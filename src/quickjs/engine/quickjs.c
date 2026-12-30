@@ -20236,9 +20236,12 @@ static JSString *js_copy_with_room(JSContext *ctx, JSString *p, const JSString *
     return text;
 }
 
-/// `a + b` where a variable holds the only count of `a` and gets the sum at once, before anything else runs. Gives the text or rope that the variable gets, with a count of its own, or
-/// JS_UNDEFINED if this needs the way that all take; then nothing has changed.
-static no_inline JSValue js_grow_text(JSContext *ctx, JSValue a, JSValue b)
+/// The spare room of a text that is copied to grow is its length divided by this. There are few variables, but a list can have many texts of which each grows once.
+enum { JS_SPARE_OF_VARIABLE = 2, JS_SPARE_OF_ELEMENT = 8 };
+
+/// `a + b` where a variable, an element or a property holds the only count of `a` and gets the sum at once, before anything else runs. Gives the text or rope that it gets, with a count of its
+/// own, or JS_UNDEFINED if this needs the way that all take; then nothing has changed.
+static no_inline JSValue js_grow_text(JSContext *ctx, JSValue a, JSValue b, uint32_t spare)
 {
     char digits[16];
     JSString *q = NULL;
@@ -20267,7 +20270,7 @@ static no_inline JSValue js_grow_text(JSContext *ctx, JSValue a, JSValue b)
             return js_dup(a);
         if (p->is_wide_char || (q && q->is_wide_char))
             return JS_UNDEFINED;
-        JSString *text = js_copy_with_room(ctx, p, q, (uint8_t *)digits, count, length + length / 2);
+        JSString *text = js_copy_with_room(ctx, p, q, (uint8_t *)digits, count, length + length / spare);
         return text ? JS_MKPTR(JS_TAG_STRING, text) : JS_UNDEFINED;
     }
     JSStringRope *rope = JS_VALUE_GET_STRING_ROPE(a);
@@ -20308,23 +20311,68 @@ static inline JSValue *js_captured_target(const JSStackFrame *sf)
 
 _Static_assert(OP_set_var_ref0 == OP_put_var_ref0 + 4 && OP_set_var_ref3 == OP_put_var_ref0 + 7, "the short forms stand in a row");
 
-/// `a + b` where `a` is the text of a captured variable, the operation that runs holds it once more, and its sum goes there at once: as js_grow_text(). The count of the
-/// operation goes over if there is a sum. Whoever else has the text holds a count too, so there are more than two then.
-static inline JSValue js_grow_captured(JSContext *ctx, JSValue a, JSValue b)
+/// The element of a list or the property of an object that gets the result of the operation that runs, or NULL. `pc` stands behind that operation, `behind` is the place of its result on the stack:
+/// the object lies below it, and the index or the name of `object[key]` in between. Only a place that the write is sure to reach, without a script and without an exception.
+static inline const JSValue *js_element_target(JSContext *ctx, const uint8_t *pc, const JSValue *behind)
 {
-    if (!tag_is_string(JS_VALUE_GET_TAG(a)) || JS_REF_COUNT(JS_VALUE_GET_PTR(a)) != 2 || (JS_VALUE_GET_TAG(a) == JS_TAG_STRING && JS_VALUE_GET_STRING(a)->len < JS_TEXT_GROWS_FROM))
-        return JS_UNDEFINED;
-    const JSValue *target = js_captured_target(ctx->rt->current_stack_frame);
+    const bool is_kept = *pc == OP_insert2 || *pc == OP_insert3;
+    const uint8_t *write = pc + is_kept;
+    const int below = *write == OP_put_field ? 1 : *write == OP_put_array_el ? 2 : 0;
+    JSProperty *pr;
+    JSAtom atom;
+
+    if (!below || (is_kept && *pc != (below == 1 ? OP_insert2 : OP_insert3)) || JS_VALUE_GET_TAG(behind[-below]) != JS_TAG_OBJECT)
+        return NULL;
+    JSObject *p = JS_VALUE_GET_OBJ(behind[-below]);
+    if (below == 1) {
+        atom = get_u32(write + 1);
+    } else if (JS_VALUE_GET_TAG(behind[-1]) == JS_TAG_INT) {
+        const uint32_t index = JS_VALUE_GET_INT(behind[-1]);
+        if (p->class_id == JS_CLASS_ARRAY && p->fast_array)
+            return index < p->u.array.count ? &p->u.array.u.values[index] : NULL;
+        if (index > JS_ATOM_MAX_INT)
+            return NULL;
+        atom = __JS_AtomFromUInt32(index);
+    } else if (JS_VALUE_GET_TAG(behind[-1]) == JS_TAG_STRING && JS_VALUE_GET_STRING(behind[-1])->atom_type == JS_ATOM_TYPE_STRING) {
+        atom = js_get_atom_index(ctx->rt, JS_VALUE_GET_STRING(behind[-1]));
+    } else {
+        return NULL;
+    }
+    if ((p->is_exotic && p->class_id != JS_CLASS_ARRAY) || p->is_prototype)
+        return NULL;
+    const JSShapeProperty *prs = find_own_property(&pr, p, atom);
+    return prs && (prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) == JS_PROP_WRITABLE ? &pr->u.value : NULL;
+}
+
+/// The part of js_grow_held() that is only asked for a text which could grow.
+static no_inline JSValue js_grow_at_target(JSContext *ctx, JSValue a, JSValue b, const JSValue *behind)
+{
+    const JSStackFrame *sf = ctx->rt->current_stack_frame;
+    const JSValue *target = behind ? js_element_target(ctx, sf->cur_pc, behind) : NULL;
+    const uint32_t spare = target ? JS_SPARE_OF_ELEMENT : JS_SPARE_OF_VARIABLE;
+    if (!target)
+        target = js_captured_target(sf);
     if (!target || JS_VALUE_GET_TAG(*target) != JS_VALUE_GET_TAG(a) || JS_VALUE_GET_PTR(*target) != JS_VALUE_GET_PTR(a))
         return JS_UNDEFINED;
     JS_REF_COUNT_DEC(JS_VALUE_GET_PTR(a));
-    const JSValue sum = js_grow_text(ctx, a, b);
+    const JSValue sum = js_grow_text(ctx, a, b, spare);
     if (JS_IsUndefined(sum))
         JS_REF_COUNT_INC(JS_VALUE_GET_PTR(a));
     return sum;
 }
 
-static no_inline __exception int js_add_slow(JSContext *ctx, JSValue *sp)
+/// `a + b` where `a` is the text of a captured variable, of an element or of a property, the operation that runs holds it once more, and its sum goes there at once: as js_grow_text(). The count
+/// of the operation goes over if there is a sum. Whoever else has the text holds a count too, so there are more than two then. `behind` is that of js_element_target(), or NULL if nobody
+/// knows where the object is.
+static inline __attribute__((always_inline)) JSValue js_grow_held(JSContext *ctx, JSValue a, JSValue b, const JSValue *behind)
+{
+    if (!tag_is_string(JS_VALUE_GET_TAG(a)) || JS_REF_COUNT(JS_VALUE_GET_PTR(a)) != 2 || (JS_VALUE_GET_TAG(a) == JS_TAG_STRING && JS_VALUE_GET_STRING(a)->len < JS_TEXT_GROWS_FROM))
+        return JS_UNDEFINED;
+    return js_grow_at_target(ctx, a, b, behind);
+}
+
+/// `behind` is that of js_grow_held().
+static no_inline __exception int js_add_slow(JSContext *ctx, JSValue *sp, const JSValue *behind)
 {
     JSValue op1, op2;
     uint32_t tag1, tag2;
@@ -20377,7 +20425,7 @@ static no_inline __exception int js_add_slow(JSContext *ctx, JSValue *sp)
     }
 
     if (tag_is_string(tag1) || tag_is_string(tag2)) {
-        const JSValue sum = js_grow_captured(ctx, op1, op2);
+        const JSValue sum = js_grow_held(ctx, op1, op2, behind);
         if (!JS_IsUndefined(sum)) {
             JS_FreeValue(ctx, op2);
             sp[-2] = sum;
@@ -25675,7 +25723,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 } else {
                 add_slow_case:
                     sf->cur_pc = pc;
-                    if (js_add_slow(ctx, sp))
+                    if (js_add_slow(ctx, sp, sp - 2))
                         goto exception;
                     sp--;
                 }
@@ -25718,7 +25766,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     ops[0] = js_dup(*pv);
                     ops[1] = sp[-1];
                     sp--;
-                    if (js_add_slow(ctx, ops + 2))
+                    if (js_add_slow(ctx, ops + 2, NULL))
                         goto exception;
                     set_value(ctx, pv, ops[0]);
                 }

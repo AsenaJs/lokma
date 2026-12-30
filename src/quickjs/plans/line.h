@@ -254,7 +254,7 @@ static P_SMALL void p_drop_exception(JSContext *ctx)
 static bool p_is_unary(int op) { return op == OP_neg || op == OP_plus || op == OP_inc || op == OP_dec || op == OP_not; }
 
 /// Runs an operation of the engine that finds its operands on a stack and leaves the result in place of the first one.
-/// Texts are joined here and never by js_add_slow(): that lets a text grow where it lies if the operation that comes next puts the sum into the variable that has it (js_grow_captured), and it
+/// Texts are joined here and never by js_add_slow(): that lets a text grow where it lies if the operation that comes next puts the sum into the variable that has it (js_grow_held), and it
 /// finds that out in the frame that runs. Here that is the frame of the caller, which only waits for an answer: the text would have grown already when the plan ends without one.
 static no_inline JSValue p_operate(JSContext *ctx, int op, JSValueConst a, JSValueConst b)
 {
@@ -271,7 +271,7 @@ static no_inline JSValue p_operate(JSContext *ctx, int op, JSValueConst a, JSVal
     switch (op) {
     case OP_neg: case OP_plus: case OP_inc: case OP_dec: failed = js_unary_arith_slow(ctx, two + 1, op); break;
     case OP_not: failed = js_not_slow(ctx, two + 1); break;
-    case OP_add: failed = js_add_slow(ctx, two + 2); break;
+    case OP_add: failed = js_add_slow(ctx, two + 2, NULL); break;
     case OP_shr: failed = js_shr_slow(ctx, two + 2); break;
     case OP_shl: case OP_sar: case OP_and: case OP_or: case OP_xor: failed = js_binary_logic_slow(ctx, two + 2, op); break;
     case OP_lt: case OP_lte: case OP_gt: case OP_gte: failed = js_relational_slow(ctx, two + 2, op); break;

@@ -147,8 +147,8 @@ typedef struct J2Names {
 } J2Names;
 enum { J2_NAMES = 64, J2_WALKS = 8 };
 
-/// What `j2_add` is told: which of its texts go over to it, and that the first one is a variable that gets the sum.
-enum { J2_OWNS_A = 1, J2_OWNS_B = 2, J2_REPLACES = 4 };
+/// What `j2_add` is told: which of its texts go over to it, and that the first one is a variable that gets the sum. The rest is 0 or the place in the frame that js_grow_held() asks for.
+enum { J2_OWNS_A = 1, J2_OWNS_B = 2, J2_REPLACES = 4, J2_BEHIND_SHIFT = 3 };
 
 /// A frame whose rest runs in the code of loops, one after the other. Whoever leaves such code and comes to a loop again puts the values back here and ends:
 /// if it went on by itself, each time would lie on the stack above the one before, and a loop that leaves often would run out of it.

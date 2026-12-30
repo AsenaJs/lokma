@@ -4,8 +4,9 @@
 static B2_CALLED no_inline JSValue j2_add(JSContext *ctx, uint64_t a, int64_t tag_a, uint64_t b, int64_t tag_b, uint32_t owns)
 {
     JSValue pair[2] = { { .u.uint64 = a, .tag = tag_a }, { .u.uint64 = b, .tag = tag_b } }, sum;
+    const JSValue *behind = owns >> J2_BEHIND_SHIFT ? (JSValue *)(ctx->rt->current_stack_frame + 1) + (owns >> J2_BEHIND_SHIFT) : NULL;
     if (owns & (J2_REPLACES | J2_OWNS_A)) {
-        sum = owns & J2_REPLACES ? js_grow_text(ctx, pair[0], pair[1]) : js_grow_captured(ctx, pair[0], pair[1]);
+        sum = owns & J2_REPLACES ? js_grow_text(ctx, pair[0], pair[1], JS_SPARE_OF_VARIABLE) : js_grow_held(ctx, pair[0], pair[1], behind);
         if (!JS_IsUndefined(sum)) {
             if (owns & J2_OWNS_B)
                 JS_FreeValueRT(ctx->rt, pair[1]);
@@ -13,12 +14,12 @@ static B2_CALLED no_inline JSValue j2_add(JSContext *ctx, uint64_t a, int64_t ta
         }
     }
     if (tag_a == JS_TAG_STRING && tag_b == JS_TAG_STRING)
-        return t2_join(ctx, &pair[0], &pair[1], &sum, (owns & J2_OWNS_A ? T2_X_OWNS_A : 0) | (owns & J2_OWNS_B ? T2_X_OWNS_B : 0)) ? JS_EXCEPTION : sum;
+        return t2_join(ctx, &pair[0], &pair[1], &sum, (owns & J2_OWNS_A ? T2_X_OWNS_A : 0) | (owns & J2_OWNS_B ? T2_X_OWNS_B : 0), behind) ? JS_EXCEPTION : sum;
     if (!(owns & J2_OWNS_A))
         js_dup(pair[0]);
     if (!(owns & J2_OWNS_B))
         js_dup(pair[1]);
-    return js_add_slow(ctx, pair + 2) ? JS_EXCEPTION : pair[0];
+    return js_add_slow(ctx, pair + 2, behind) ? JS_EXCEPTION : pair[0];
 }
 
 /// A text of one letter. Whoever goes through a text letter by letter meets few different ones.
