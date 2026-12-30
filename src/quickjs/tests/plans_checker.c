@@ -37,6 +37,7 @@ static uint64_t answers_so_far(void) { return p_counts.answers; }
 static const char needs[] = "const hot = (f, ...args) => { for (let i = 0; i < 8; i++) f(...args); };"
     "class A { constructor() { this.a = { b: { c: 5 } }; } get none() {} } A.prototype.above = 1; const silent = Object.defineProperty({}, 'g', { set() {}, configurable: true });"
     "hot(o => o.a, { a: 1 }); hot(o => o.a.b.c, new A()); hot(o => o.above, new A()); hot(o => o.nowhere, new A()); hot(l => l[7], [1, 2]);"
+    "hot((a, b) => ({ x: a, y: b }), 1, 2); hot(a => [a, 5], 1); hot(o => ({ p: o.q, r: [o.z, 7] }), { q: 2, z: 3 }); hot(o => { const { q, ...r } = o; return [r, q]; }, { q: 2, z: 3, n: 4 });"
     "hot(l => l[3] === undefined && l[4], ['x']); hot(o => o.g, silent); hot((k, o) => k in o, 'x', { a: 1 }); hot((o, t) => o instanceof t, new A(), A); hot(f => f.name, () => 1); hot((o, k) => o[k], { q: 1 }, 'q');";
 
 #ifndef MOST_CHECKS
@@ -44,6 +45,9 @@ static const char needs[] = "const hot = (f, ...args) => { for (let i = 0; i < 8
 #endif
 static bool is_on, is_busy, has_plants;
 static int planted[P_GIVE], noticed[P_GIVE];
+/// Births that were made in a wrong way on purpose, and how many of them the comparison of probation has seen: two values exchanged, another layout, a list without its last element.
+enum { WRONG_VALUES, WRONG_LAYOUT, WRONG_COUNT, WRONG_BIRTHS };
+static int misborn[WRONG_BIRTHS], seen_misborn[WRONG_BIRTHS];
 
 typedef struct Question {
     JSContext *ctx;
@@ -76,6 +80,28 @@ static CHECKER_QUIET void read_text(JSValueConst v)
 {
     if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING)
         checker_note((uintptr_t)strv(JS_VALUE_GET_STRING(v)), (size_t)JS_VALUE_GET_STRING(v)->len << JS_VALUE_GET_STRING(v)->is_wide_char, false, NULL);
+}
+
+/// The plan without its births: all that it asks, and then nothing. What is born would read layouts that nobody has asked for.
+static PPlan *only_questions(PPlan *plan)
+{
+    PLine *lines = calloc(plan->line_count * 2 + 1, sizeof(PLine));
+    int count = 0;
+
+    while (plan->lines[count].op < P_BEAR) {
+        lines[count] = plan->lines[count];
+        count++;
+    }
+    for (int i = 0, asked = count; i < asked; i++)
+        if (lines[i].op == P_COMPUTE)
+            lines[count++] = (PLine){ P_DROP, 0, lines[i].to, 0, 0 };
+    lines[count++] = (PLine){ P_GIVE, 0, 0, 0, 0 };
+    plan->is_playing = true;
+    PPlan *made = p_new_plan(rt, plan->argc, plan->slot_count, plan->held, plan->held_count, plan->passports, plan->passport_count, lines, count, plan->settled, plan->settled_count, NULL, 0);
+    plan->is_playing = false;
+    free(lines);
+    CHECK(made != NULL);
+    return made;
 }
 
 /// Goes through a plan as a call does. Nothing is born in it, so letting its answer go changes nothing.
@@ -137,6 +163,57 @@ static void marks_are_no_values(const Question *q, const JSValue *argv)
     free(s);
 }
 
+/// Makes one thing in another way than the function does and compares what comes out.
+static void judge_wrong_birth(const Question *q, const JSValue *argv, JSValueConst given, int what)
+{
+    JSValue wrong;
+
+    CHECK(p_replay(q->ctx, q->plan, q->function, q->this_obj, vc((JSValue *)argv), &wrong));
+    misborn[what]++;
+    seen_misborn[what] += !p_is_alike(q->ctx, given, wrong);
+    JS_FreeValue(q->ctx, wrong);
+}
+static void births_go_wrong(const Question *q, const JSValue *argv, JSValueConst given)
+{
+    uint16_t *sources = (uint16_t *)q->plan->sources;
+
+    for (int i = 0; i < q->plan->line_count; i++) {
+        PLine *line = (PLine *)&q->plan->lines[i], was = *line;
+        if (line->op != P_BEAR_OBJECT && line->op != P_BEAR_LIST)
+            continue;
+        const int count = line->op == P_BEAR_LIST ? line->a : q->plan->passports[line->a].shape->prop_count;
+        if (count >= 2) {
+            const uint16_t first = sources[line->b];
+            sources[line->b] = sources[line->b + 1];
+            sources[line->b + 1] = first;
+            judge_wrong_birth(q, argv, given, WRONG_VALUES);
+            sources[line->b + 1] = sources[line->b];
+            sources[line->b] = first;
+        }
+        if (line->op == P_BEAR_LIST && count && !(sources[line->b + count - 1] & P_TAKES)) {
+            line->a--;
+            judge_wrong_birth(q, argv, given, WRONG_COUNT);
+            *line = was;
+        }
+        for (int k = 0; line->op == P_BEAR_OBJECT && k < q->plan->passport_count; k++)
+            if (k != was.a && q->plan->passports[k].word == q->plan->passports[was.a].word && q->plan->passports[k].shape->prop_count == count) {
+                line->a = k;
+                judge_wrong_birth(q, argv, given, WRONG_LAYOUT);
+                *line = was;
+            }
+    }
+}
+
+/// The function itself and what the plan holds are the very same objects in each call.
+static const Question *asked;
+static bool is_known(const JSObject *p)
+{
+    bool knows = p == JS_VALUE_GET_OBJ(asked->function);
+    for (int i = 0; i < asked->plan->held_count && !knows; i++)
+        knows = JS_VALUE_GET_TAG(asked->plan->held[i]) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(asked->plan->held[i]) == p;
+    return knows;
+}
+
 static void plan_made(void *in, void *function, const void *this_obj, int argc, const void *argv, void *plan)
 {
     Question q = { in, JS_MKPTR(JS_TAG_OBJECT, function), *(const JSValueConst *)this_obj, plan };
@@ -147,6 +224,10 @@ static void plan_made(void *in, void *function, const void *this_obj, int argc, 
     q.ctx->rt->plans->is_shut = true;
     JSValue given = JS_UNDEFINED;
     CHECK(p_replay(q.ctx, q.plan, q.function, q.this_obj, vc((JSValue *)argv), &given));
+    if (has_plants)
+        births_go_wrong(&q, argv, given);
+    q.plan = only_questions(plan);
+    asked = &q;
     checker_run(in, function, q.this_obj, argc, argv, plan_holds, &q, given);
     marks_are_no_values(&q, argv);
     int found = checker_found, checks = checker_checks;
@@ -161,6 +242,7 @@ static void plan_made(void *in, void *function, const void *this_obj, int argc, 
         *line = was;
     }
     JS_FreeValue(q.ctx, given);
+    p_free_plan(rt, q.plan);
     checker_is_planted = false;
     checker_found = found;
     checker_checks = checks;
@@ -185,6 +267,7 @@ static void look_beside(const char *name, const char *source, int parts)
     JS_FreeValue(of, JS_Eval(of, "globalThis.console = { log: print };", 36, "before.js", JS_EVAL_TYPE_GLOBAL));
     JS_FreeValue(of, global);
     is_on = true;
+    checker_knows = is_known;
     CHECK(ran_to_its_end(of, source, name));
     is_on = false;
     p_setting = 0;
@@ -218,6 +301,11 @@ static void what_is_forgotten_is_found(void)
     for (size_t i = 0; i < countof(ops); i++) {
         printf("     a forgotten %s: found %d of %d\n", names[i], noticed[ops[i]], planted[ops[i]]);
         CHECK(planted[ops[i]] && noticed[ops[i]] == planted[ops[i]]);
+    }
+    static const char *const births[] = { "values exchanged", "another layout", "a list too short" };
+    for (int i = 0; i < WRONG_BIRTHS; i++) {
+        printf("     born with %s: seen %d of %d\n", births[i], seen_misborn[i], misborn[i]);
+        CHECK(misborn[i] && seen_misborn[i] == misborn[i]);
     }
 }
 

@@ -1,6 +1,6 @@
 /// What a plan has to ask, as programs: each warms a function up, changes one thing and says what comes. The same has to come with plans and without.
 /// The letters are the rows of the list that these programs were written from. The first half has the form in which each mistake was seen first. In `bare` the function
-/// makes no object, so that it gets a plan already from an evaluator that only reads. They run first, because some of the others leave `Array.prototype` with a hole.
+/// calls no other one, so that it gets a plan already from an evaluator that knows no calls. They run first, because some of the others leave `Array.prototype` with a hole.
 ///
 /// `../plans.c` gives `print`, `script` (runs a text as a script of its own), `realm` (the global object of another realm) and `answers` (how often a plan has answered).
 const ROUNDS = 12;
@@ -506,6 +506,30 @@ const cases = {
         hot(f, 1);
         return [f(1), f(5)];
     },
+    C11_spread_in_another_way() {
+        const f = l => [...l];
+        hot(f, [1, 2]);
+        const old = Array.prototype[Symbol.iterator];
+        Array.prototype[Symbol.iterator] = function* () { yield "other"; };
+        const during = f([1, 2]);
+        Array.prototype[Symbol.iterator] = old;
+        const steps = Object.getPrototypeOf([][Symbol.iterator]()), next = steps.next;
+        let left = 2;
+        steps.next = function () { return { value: "next", done: !left-- }; };
+        const stepped = f([1, 2]);
+        steps.next = next;
+        return [during, stepped, f([1, 2])];
+    },
+    C11_spread_at_its_first_call() {
+        const steps = Object.getPrototypeOf([][Symbol.iterator]()), next = steps.next, f = l => [...l, 1];
+        let left = 1;
+        steps.next = function () { return { value: "next", done: !left-- }; };
+        const out = [];
+        for (let i = 0; i < ROUNDS; i++) out.push(f([1, 2]).length), (left = 1);
+        steps.next = next;
+        hot(f, [1, 2]);
+        return [out, f([1, 2])];
+    },
 };
 
 const bare = {
@@ -726,6 +750,143 @@ const bare = {
         hot(f, Object.freeze({ a: 1 }));
         return [f(Object.freeze({ a: 2 })), f({ a: 3 }), f(Object.freeze({ b: 1, a: 4 })), f(Object.freeze({ a: 5, b: 1 }))];
     },
+    E1_births_are_new() {
+        function f(o) { const both = [o.a]; return { x: both, y: both, z: { o } }; }
+        const o = { a: 1 };
+        hot(f, o);
+        const one = f(o), two = f(o);
+        one.x.push(2);
+        one.z.more = 1;
+        delete two.z.o;
+        return [one !== two, one.x === one.y, one.x !== two.x, one.z !== two.z, one, two, f(o), f(o).z.o === o, Object.isExtensible(f(o)), Object.getOwnPropertyDescriptor(f(o), "x").writable];
+    },
+    E1_collections_know_it() {
+        function f(a) { return { a }; }
+        hot(f, 1);
+        const all = new Set([f(1), f(1), f(1)]), weak = new WeakMap(), first = f(1);
+        weak.set(first, "first");
+        return [all.size, weak.get(first), weak.has(f(1))];
+    },
+    E3_order_of_names() {
+        function f(o, k) { return { z: 1, ...o, a: 2, [k]: 3, z: 4 }; }
+        hot(f, { m: 5 }, "k");
+        const say = (o, k) => Reflect.ownKeys(f(o, k)).map(String).join();
+        return [say({ m: 5 }, "k"), say({ m: 5 }, "a"), say({ a: 5 }, "k"), say({ m: 5 }, "7"), say({ m: 5 }, 7), say({ 2: 1, 1: 1 }, "k"), say({ "3000000000": 1, b: 1, "2999999999": 2 }, "k"),
+            say({ [Symbol.iterator]: 1, m: 5 }, "k"), say({ m: 5 }, Symbol.iterator), say({ "1x": 1, "01": 2 }, "k"), f({ m: 1 }, "m")];
+    },
+    E3_name_of_the_prototype() {
+        function f(k, v) { return { [k]: v, b: 1 }; }
+        hot(f, "a", 1);
+        const own = f("__proto__", null);
+        return [Object.keys(own).join(), Object.getPrototypeOf(own) === Object.prototype, f("a", 1), f("constructor", 5).constructor];
+    },
+    B1_values_of_births() {
+        function f(a, b) { return { a, l: [b, a], s: a + b }; }
+        hot(f, 1, 2);
+        const of = (...v) => { const r = f(...v); return [r.a, ...r.l, r.s]; };
+        return [of(1, 2), of(-0, 0), of(NaN, 1.5), of(1, "2"), of("x", null), of(undefined, true), said(() => of(Symbol.iterator, 1)), of(1n, 2n), said(() => of(1n, 1)), of("left" + String(1), "right")];
+    },
+    C24_a_text_of_pieces() {
+        function f(a, b) { return { t: a + "/" + b, l: [a] }; }
+        const long = "l".repeat(3000);
+        hot(f, long, long);
+        const one = f(long, long), two = f(one.t, "x");
+        return [one.t.length, two.t.length, two.l[0] === one.t, f("a", "b").t, one.t === f(long, long).t];
+    },
+    C7_copy() {
+        const f = o => ({ ...o, end: 1 });
+        hot(f, { a: 1, b: 2 });
+        let calls = 0;
+        const counted = { a: 1, get b() { return ++calls; } };
+        const out = [f({ a: 5, b: 6 }), f({ b: 6, a: 5 }), f(Object.freeze({ a: 7, b: 8 })), f(Object.create({ a: 1, b: 2 })), f(Object.defineProperty({ a: 1 }, "b", { value: 2 })), f(null), f(undefined), f(5), f("ab"), f([7, 8]),
+            f(() => 1), f(new Proxy({ a: 1, b: 2 }, { ownKeys: () => ["b", "a"] }))];
+        return [...out, f(counted), f(counted), f(counted), calls];
+    },
+    C7_copy_of_getter() {
+        let calls = 0;
+        const o = { get g() { return ++calls; } }, f = o => ({ ...o });
+        for (let i = 0; i < ROUNDS; i++) f(o);
+        hot(f, { g: 1 });
+        return [calls, f(o).g, Object.getOwnPropertyDescriptor(f(o), "g").value, calls];
+    },
+    C7_what_is_left() {
+        const f = o => { const { a, ["b"]: second, ...rest } = o; return [rest, a, second]; };
+        hot(f, { a: 1, b: 2, c: 3, d: 4 });
+        return [f({ a: 1, b: 2, c: 3, d: 4 }), f({ d: 1, c: 2, b: 3, a: 4 }), f({ c: 1 }), f({ a: 1, 5: 2, d: 3 }), f({ c: 1, [Symbol.iterator]: 2 })[0][Symbol.iterator], f("ab"), said(() => f(null))];
+    },
+    C11_spread() {
+        const f = l => [0, ...l, 9];
+        hot(f, [1, 2]);
+        const own = [1, 2], sub = new (class L extends Array { *[Symbol.iterator]() { yield "sub"; } })(3, 4);
+        own[Symbol.iterator] = function* () { yield "own"; };
+        const plain = Object.setPrototypeOf([1, 2], { [Symbol.iterator]: function* () { yield "above"; } });
+        return [f([3, 4]), f([3]), f([]), f([1, , 2]), f(own), f(sub), f(plain), f("ab"), f(new Set([5, 6])), f(new Proxy([7, 8], {})), said(() => f(null)), said(() => f({})), f(Object.freeze([1, 2])), f((function () { return arguments; })(1, 2))];
+    },
+    C9_write_past_a_setter() {
+        const f = v => { const o = {}; o.fresh = v; o.fresh2 = v; return o; };
+        hot(f, 1);
+        const seen = [];
+        Object.defineProperty(Object.prototype, "fresh", { set(v) { seen.push(v); }, configurable: true });
+        const during = f(2);
+        delete Object.prototype.fresh;
+        Object.defineProperty(Object.prototype, "fresh2", { value: 0, writable: false, configurable: true });
+        const refused = said(() => f(3));
+        delete Object.prototype.fresh2;
+        return [Object.keys(during).join(), seen, refused, f(4)];
+    },
+    C9_define_past_a_setter() {
+        const f = v => ({ fresh: v });
+        hot(f, 1);
+        const seen = [];
+        Object.defineProperty(Object.prototype, "fresh", { set(v) { seen.push(v); }, configurable: true });
+        const during = f(2);
+        delete Object.prototype.fresh;
+        return [during, seen];
+    },
+    C9_write_to_a_new_list() {
+        const f = (i, v) => { const l = [1, 2]; l[i] = v; return l; };
+        hot(f, 2, "x");
+        const out = [f(2, 3), f(0, 3), f(3, 3).length, f(-1, 3).length, f("2", 3), f("length", 1), said(() => f("length", -1)), f(1.5, 0).length, f("name", 4).name];
+        for (let i = 0; i < ROUNDS; i++) f("length", 1);
+        return [...out, f("length", 1), f("length", 5).length];
+    },
+    C9_a_value_is_overwritten() {
+        const f = (a, b) => { const o = { v: a }; const was = o.v; o.v = b; o["w"] = was; return [o, was, o.v]; };
+        hot(f, 1, 2);
+        return [f(1, 2), f("a", { b: 1 }), f(undefined, undefined)];
+    },
+    C3_the_rest_of_the_arguments() {
+        const f = (a, ...r) => [r, r.length, a];
+        hot(f, 1, 2, 3);
+        return [f(1, 2, 3), f(4, 5, 6), f(1), f(), f(1, undefined), f(1, 2, 3, 4)];
+    },
+    F5_a_ring() {
+        const f = a => { const o = { a }; o.self = o; return o; };
+        hot(f, 1);
+        const r = f(2), g = a => { const o = { a }; o.self = o; return o.self.self.a; };
+        hot(g, 1);
+        return [r.self === r, r.a, f(3) !== f(3), g(5)];
+    },
+    A5_nothing_is_kept_of_births() {
+        let seen = 0;
+        const f = o => { const made = { v: o.v }; if (o.w) o.w.push(made); return made; };
+        hot(f, { v: 1, w: null });
+        const w = [], a = f({ v: 2, w }), b = f({ v: 3, w });
+        seen = w[0] === a && w[1] === b;
+        return [seen, w];
+    },
+    E11_compared_births() {
+        const f = (a, b) => { const x = { a }, y = { a }; return [x === y, x === x, x == y, x === a, a === b, x != null, typeof x, !x, x instanceof Object, "a" in x, "b" in x, "toString" in x]; };
+        const o = {};
+        hot(f, o, o);
+        return [f(o, o), f(o, {}), f(1, 1)];
+    },
+    F9_many_values() {
+        const f = (...l) => { const o = { l }; for (let i = 0; i < 20; i++) o["n" + i] = [i, l[0]]; return o; };
+        hot(f, 1, 2, 3);
+        const r = f(4, 5, 6);
+        return [Object.keys(r).length, r.n19, r.n0, r.l, JSON.stringify(f(1, 2, 3)).length];
+    },
     C12_past_the_end() {
         const l = [1, 2];
         function f(l) { return l[5]; }
@@ -741,6 +902,8 @@ const bare = {
     },
 };
 
+/// Programs of `bare` in which no plan has to answer: what they show is that nothing is made in a plan that writes, or that knows itself.
+const may_be_silent = ["E7", "F5", "C7_copy_of_getter"];
 const run = (name, f, isBare) => {
     const before = answers();
     let text;
@@ -752,5 +915,5 @@ const run = (name, f, isBare) => {
     print(`${name}: ${text}`);
     if (isBare && answers() === before) silent(name);
 };
-for (const [name, f] of Object.entries(bare)) run("bare " + name, f, !name.startsWith("E7"));
+for (const [name, f] of Object.entries(bare)) run("bare " + name, f, !may_be_silent.some(s => name.startsWith(s)));
 for (const [name, f] of Object.entries(cases)) run(name, f, false);

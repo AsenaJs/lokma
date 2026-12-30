@@ -34,7 +34,7 @@ static void begin(void)
 }
 static PPlan *plan(const JSValue *held, int held_count, const PPassport *passports, int passport_count, const PLine *lines, int line_count, const PLine *settled, int settled_count)
 {
-    PPlan *made = p_new_plan(rt, 1, 8, held, held_count, passports, passport_count, lines, line_count, settled, settled_count);
+    PPlan *made = p_new_plan(rt, 1, 8, held, held_count, passports, passport_count, lines, line_count, settled, settled_count, NULL, 0);
     CHECK(made != NULL);
     made->next = plans->first;
     plans->first = made;
@@ -178,7 +178,7 @@ static void what_is_computed_is_let_go(void)
     begin();
     PPassport passport = passport_of("o");
     JSValue one = js_int32(1), text = value_of("'long enough to be a text of its own'");
-    const PLine lines[] = { { P_PASS, 1, 2, 0, 0 }, { P_LOAD, 0, 2, 0, 3 }, { P_LET, 0, 0, 1, 4 }, { P_COMPUTE, OP_add, 3, 4, 5 }, { P_LET, 0, 0, 0, 6 }, { P_COMPUTE, OP_add, 5, 6, 7 }, { P_TRUTH, 1, 3, 0, 0 }, { P_GIVE, 0, 7, 0, 0 } };
+    const PLine lines[] = { { P_PASS, 1, 2, 0, 0 }, { P_LOAD, 0, 2, 0, 3 }, { P_LET, 0, 0, 1, 4 }, { P_COMPUTE, OP_add, 3, 4, 5 }, { P_LET, 0, 0, 0, 6 }, { P_COMPUTE, OP_add, 5, 6, 7 }, { P_TRUTH, 1, 3, 0, 0 }, { P_DROP, 0, 5, 0, 0 }, { P_GIVE, 0, 7 | P_TAKES, 0, 0 } };
     PPlan *made = plan((JSValue[]){ one, text }, 2, &passport, 1, lines, countof(lines), NULL, 0);
     SAYS(made, "({ a: 5, b: 0 })", "5long enough to be a text of its own1");
     SAYS(made, "({ a: 'x', b: 0 })", "xlong enough to be a text of its own1");
@@ -186,6 +186,93 @@ static void what_is_computed_is_let_go(void)
     IS_SILENT(made, "({ a: Symbol(), b: 0 })");
     IS_SILENT(made, "({ a: { valueOf: () => { throw 1; } }, b: 0 })");
     CHECK(!JS_HasException(ctx));
+}
+
+/// A new object with the same new list in both its places: `o.a`, a text, the text and `o.a` in one, `o.a`. And `o.a` and the text in one, which nobody takes.
+static const PLine births[] = { { P_PASS, 1, 2, 0, 0 }, { P_LOAD, 0, 2, 0, 3 }, { P_LET, 0, 0, 0, 4 }, { P_COMPUTE, OP_add, 3, 4, 5 }, { P_COMPUTE, OP_add, 4, 3, 6 }, { P_BEAR_LIST, 0, 4, 0, 7 },
+    { P_BEAR_OBJECT, 0, 1, 4, 0 }, { P_DROP, 0, 5, 0, 0 }, { P_GIVE, 0, 0 | P_TAKES, 0, 0 } };
+static const uint16_t birth_sources[] = { 3, 0 | P_FROM_HELD, 6 | P_TAKES, 3, 7, 7 | P_TAKES };
+static PPlan *plan_of_births(void)
+{
+    const PPassport like[] = { passport_of("o"), passport_of("({ first: 1, second: 2 })") };
+    JSValue text = value_of("'long enough to be a text of its own'");
+    PPlan *made = p_new_plan(rt, 1, 8, &text, 1, like, 2, births, countof(births), NULL, 0, birth_sources, countof(birth_sources));
+    CHECK(made != NULL && made->most_values == 4);
+    made->next = plans->first;
+    plans->first = made;
+    plans->count++;
+    return made;
+}
+
+/// What a plan gives away is new in each call, and the plan does not have it.
+static void what_is_born_is_new(void)
+{
+    begin();
+    PPlan *made = plan_of_births();
+    JSValue argument = value_of("({ a: 'x', b: 0 })"), one, two;
+    CHECK(p_replay(ctx, made, function, JS_UNDEFINED, vc(&argument), &one) && p_replay(ctx, made, function, JS_UNDEFINED, vc(&argument), &two));
+    CHECK(JS_REF_COUNT(JS_VALUE_GET_PTR(one)) == 1 && JS_REF_COUNT(JS_VALUE_GET_PTR(two)) == 1);
+    give("one", lk_own(ctx, one));
+    give("two", lk_own(ctx, two));
+    CHECK(holds("JSON.stringify(one) === JSON.stringify(two) && Object.keys(one).join() === 'first,second'"));
+    CHECK(holds("one !== two && one.first !== two.first && one.first === one.second && one.first.length === 4"));
+    CHECK(holds("one.first[0] === 'x' && one.first[2] === 'long enough to be a text of its ownx' && one.first[3] === 'x'"));
+    CHECK(holds("one.first.push(5) === 5 && two.first.length === 4 && (one.third = 1, !('third' in two))"));
+    CHECK(holds("Object.isExtensible(one) && Object.getPrototypeOf(one) === Object.prototype && Array.isArray(one.first)"));
+}
+
+/// A layout belongs to the plan alone when nobody has such an object any more, so it counts, and its names do.
+static void layouts_of_births_count(void)
+{
+    begin();
+    const PPassport like[] = { passport_of("o"), passport_of("({ first: 1, second: 2 })") };
+    const size_t before = rt->plans->bytes;
+    PPlan *made = plan_of_births();
+    const size_t block = sizeof(PPlan) + sizeof(JSValue) + 2 * sizeof(PPassport) + sizeof(births) + sizeof(birth_sources);
+    CHECK(rt->plans->bytes - before == made->bytes);
+    CHECK(made->bytes >= block + get_shape_size(like[1].shape->prop_hash_mask + 1, like[1].shape->prop_size));
+    const PLine lines[] = { { P_PASS, 1, 2, 0, 0 }, { P_GIVE, 0, 2, 0, 0 } };
+    const PPassport named = passport_of("({ ['n'.repeat(200000)]: 1 })"), wide = passport_of("(() => { const o = {}; for (let i = 0; i < 1000; i++) o['x' + i] = i; return o; })()");
+    CHECK(plan(NULL, 0, &named, 1, lines, 2, NULL, 0)->bytes >= 200000);
+    CHECK(plan(NULL, 0, &wide, 1, lines, 2, NULL, 0)->bytes >= 1000 * sizeof(JSShapeProperty));
+}
+
+/// There may be no memory for any of the births, and then it is as if the plan had said nothing.
+static void a_birth_can_fail(void)
+{
+    begin();
+    PPlan *made = plan_of_births();
+    JSValue argument = value_of("({ a: 'x', b: 0 })"), answer;
+    const size_t limit = rt->malloc_state.malloc_limit;
+    int failed = 0;
+    for (size_t room = 0; room < 4096; room += 8) {
+        const size_t size = rt->malloc_state.malloc_size;
+        rt->malloc_state.malloc_limit = size + room;
+        const bool answers = p_replay(ctx, made, function, JS_UNDEFINED, vc(&argument), &answer);
+        rt->malloc_state.malloc_limit = limit;
+        if (answers)
+            JS_FreeValue(ctx, answer);
+        failed += !answers;
+        CHECK(!JS_HasException(ctx) && !made->is_playing);
+        CHECK(rt->malloc_state.malloc_size == size);
+    }
+    CHECK(failed >= 3);
+    CHECK(p_replay(ctx, made, function, JS_UNDEFINED, vc(&argument), &answer));
+    JS_FreeValue(ctx, answer);
+}
+
+/// Whether lists are walked in the usual way is asked again when the surroundings have moved.
+static void how_lists_are_walked_is_settled(void)
+{
+    begin();
+    const PLine lines[] = { { P_GIVE, 0, 2, 0, 0 } }, settled[] = { { P_WALKS, 1, 0, 0, 0 } };
+    PPlan *made = plan(NULL, 0, NULL, 0, lines, 1, settled, 1);
+    SAYS(made, "1", "1");
+    ctx->std_array_iterator = false;
+    rt->surroundings++;
+    IS_SILENT(made, "1");
+    ctx->std_array_iterator = true;
+    SAYS(made, "1", "1");
 }
 
 /// The layout of a prototype is asked again only when some layout of that kind has changed anywhere.
@@ -271,7 +358,7 @@ static void a_plan_is_the_last_to_hold_its_function(void)
         js("globalThis.g = new Function('o', 'return o'); undefined");
         JSValue self = value_of("g");
         JSPlans *own = plans_of("g");
-        own->first = p_new_plan(rt, 1, 8, &self, 1, NULL, 0, lines, 1, NULL, 0);
+        own->first = p_new_plan(rt, 1, 8, &self, 1, NULL, 0, lines, 1, NULL, 0, NULL, 0);
         own->count = 1;
         js("g = null; undefined");
         lk_scope_close(runtime, mark);
@@ -285,15 +372,15 @@ static void a_plan_is_the_last_to_hold_its_function(void)
 static void texts_count(void)
 {
     static const PLine lines[] = { { P_TEXT, 1, 2, 0, 0 }, { P_GIVE, 0, 2, 0, 0 } };
-    static const char *const kinds[] = { "'x'.repeat(300000)", "'\u20ac'.repeat(150000)", "'y'.repeat(300100).slice(50, 300050)" };
+    static const char *const kinds[] = { "'x'.repeat(300000)", "'\u20ac'.repeat(150000)", "'y'.repeat(300100).slice(50, 300050)", "Symbol('z'.repeat(300000))" };
     begin();
     p_let_go(rt, plans);
     size_t threshold = rt->malloc_gc_threshold;
     rt->malloc_gc_threshold = SIZE_MAX;
-    for (int i = 0; i < 30; i++) {
+    for (int i = 0; i < 40; i++) {
         size_t mark = lk_scope_open(runtime);
-        JSValue text = value_of(kinds[i % 3]);
-        PPlan *made = p_new_plan(rt, 1, 8, &text, 1, NULL, 0, lines, countof(lines), NULL, 0);
+        JSValue text = value_of(kinds[i % 4]);
+        PPlan *made = p_new_plan(rt, 1, 8, &text, 1, NULL, 0, lines, countof(lines), NULL, 0, NULL, 0);
         CHECK(made && made->bytes >= 300000 && rt->plans->bytes <= P_MOST_BYTES);
         made->next = plans->first;
         plans->first = made;
@@ -302,7 +389,7 @@ static void texts_count(void)
     }
     CHECK(plans->count == 3);
     JSValue huge = value_of("'z'.repeat(2000000)");
-    CHECK(!p_new_plan(rt, 1, 8, &huge, 1, NULL, 0, lines, countof(lines), NULL, 0) && plans->count == 3);
+    CHECK(!p_new_plan(rt, 1, 8, &huge, 1, NULL, 0, lines, countof(lines), NULL, 0, NULL, 0) && plans->count == 3);
     p_let_go(rt, plans);
     CHECK(rt->plans->bytes == 0);
     rt->malloc_gc_threshold = threshold;
@@ -330,7 +417,7 @@ static void there_is_a_limit(void)
     CHECK(is_there);
     PLine *huge = calloc(P_MOST_BYTES, 1);
     size_t bytes = rt->plans->bytes;
-    CHECK(!p_new_plan(rt, 1, 8, NULL, 0, NULL, 0, huge, P_MOST_BYTES / sizeof(PLine), NULL, 0));
+    CHECK(!p_new_plan(rt, 1, 8, NULL, 0, NULL, 0, huge, P_MOST_BYTES / sizeof(PLine), NULL, 0, NULL, 0));
     CHECK(rt->plans->bytes == bytes);
     free(huge);
     p_let_go(rt, plans);
@@ -343,5 +430,6 @@ static void there_is_a_limit(void)
 }
 
 RUN_TESTS({ "a passport knows layout, class and flags", a_passport_knows_layout_class_and_flags }, { "a passport forgets nothing", a_passport_forgets_nothing }, { "each question knows its values", each_question_knows_its_values }, { "a list is its elements", a_list_is_its_elements },
-    { "what is computed is let go", what_is_computed_is_let_go }, { "prototypes are settled", prototypes_are_settled }, { "who holds a plan", who_holds_a_plan },
+    { "what is computed is let go", what_is_computed_is_let_go }, { "what is born is new", what_is_born_is_new }, { "layouts of births count", layouts_of_births_count }, { "a birth can fail", a_birth_can_fail },
+    { "how lists are walked is settled", how_lists_are_walked_is_settled }, { "prototypes are settled", prototypes_are_settled }, { "who holds a plan", who_holds_a_plan },
     { "a ring through a plan is made", a_ring_through_a_plan_is_found }, { "a ring through a plan is found", the_ring_is_gone }, { "a plan is the last to hold its function", a_plan_is_the_last_to_hold_its_function }, { "texts count", texts_count }, { "there is a limit", there_is_a_limit })

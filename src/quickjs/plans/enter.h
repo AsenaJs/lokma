@@ -18,7 +18,9 @@ enum { P_MOST_TRIES = 24, P_MOST_SENT_BACK = 8, P_EACH = 4096 };
 /// What happened, for the tests.
 static struct PCounts { uint64_t rehearsals, plans, answers, misses, compared, differ, given_up; const char *why; } p_counts;
 #define P_COUNT_ONE(what) (p_counts.what++)
+#ifndef P_SAY_WHY
 #define P_SAY_WHY(text) (p_counts.why = (text))
+#endif
 #else
 #define P_COUNT_ONE(what) ((void)0)
 #define P_SAY_WHY(text) ((void)0)
@@ -29,8 +31,18 @@ static struct PCounts { uint64_t rehearsals, plans, answers, misses, compared, d
 #define P_PLAN_MADE(ctx, function, this_obj, argc, argv, plan)
 #endif
 
-/// Whether the function and its plan have given the same. An object has to be the very same one, because nothing is born in a plan.
-static P_SMALL bool p_is_alike(JSContext *ctx, JSValueConst a, JSValueConst b)
+/// Two objects that have to be one and the same, or both new and alike. `seen` counts how often the walk has come to them.
+typedef struct PPair {
+    const JSObject *a, *b;
+    int seen;
+} PPair;
+typedef struct PPairs {
+    int count;
+    PPair of[P_MOST_PAPERS];
+} PPairs;
+
+/// Whether two values are the same. Two objects that are not one go into the list of pairs, where their contents are compared later.
+static P_SMALL bool p_is_alike_here(JSContext *ctx, PPairs *pairs, JSValueConst a, JSValueConst b)
 {
     PKind kind = p_kind(a);
 
@@ -38,6 +50,16 @@ static P_SMALL bool p_is_alike(JSContext *ctx, JSValueConst a, JSValueConst b)
         return false;
     if (kind != p_kind(b))
         return false;
+    if (kind == P_OBJECT && JS_VALUE_GET_PTR(a) != JS_VALUE_GET_PTR(b)) {
+        const PPair own = { JS_VALUE_GET_OBJ(a), JS_VALUE_GET_OBJ(b), 1 };
+        for (int i = 0; i < pairs->count; i++)
+            if (pairs->of[i].a == own.a || pairs->of[i].b == own.b)
+                return pairs->of[i].seen++, pairs->of[i].a == own.a && pairs->of[i].b == own.b;
+        if (pairs->count == P_MOST_PAPERS)
+            return false;
+        pairs->of[pairs->count++] = own;
+        return true;
+    }
     if (kind != P_STRING)
         return js_same_value(ctx, a, b);
     JSValue x = JS_ToString(ctx, a), y = JS_ToString(ctx, b);
@@ -46,6 +68,45 @@ static P_SMALL bool p_is_alike(JSContext *ctx, JSValueConst a, JSValueConst b)
         JS_FreeValue(ctx, JS_GetException(ctx));
     JS_FreeValue(ctx, x);
     JS_FreeValue(ctx, y);
+    return is_same;
+}
+/// Whether two different objects have the same layout, class, flags and values, as far as a plan can make them.
+static P_SMALL bool p_is_alike_inside(JSContext *ctx, PPairs *pairs, const JSObject *a, const JSObject *b)
+{
+    const JSShape *sh = a->shape;
+
+    if (p_word(a) != p_word(b) || a->is_prototype != b->is_prototype || a->first_weak_ref || b->first_weak_ref || (a->class_id != JS_CLASS_OBJECT && !(a->class_id == JS_CLASS_ARRAY && a->fast_array)))
+        return false;
+    if (sh != b->shape && !p_same_layout(a->shape, b->shape))
+        return false;
+    for (int i = 0; i < sh->prop_count; i++)
+        if ((get_shape_prop(a->shape)[i].flags & JS_PROP_TMASK) || !p_is_alike_here(ctx, pairs, a->prop[i].u.value, b->prop[i].u.value))
+            return false;
+    if (a->class_id != JS_CLASS_ARRAY)
+        return true;
+    if (a->u.array.count != b->u.array.count)
+        return false;
+    for (uint32_t i = 0; i < a->u.array.count; i++)
+        if (!p_is_alike_here(ctx, pairs, a->u.array.u.values[i], b->u.array.u.values[i]))
+            return false;
+    return true;
+}
+/// Whether the function and its plan have given the same. An object that was there has to be the very same one. New ones have to be alike in all that can be seen, and
+/// connected in the same way. That they are new is seen by their counts: whoever else holds one is not on the walk.
+static P_SMALL bool p_is_alike(JSContext *ctx, JSValueConst a, JSValueConst b)
+{
+    PPairs *pairs = js_malloc_rt(ctx->rt, sizeof(PPairs));
+    bool is_same = pairs != NULL;
+
+    if (!pairs)
+        return false;
+    pairs->count = 0;
+    is_same = p_is_alike_here(ctx, pairs, a, b);
+    for (int i = 0; i < pairs->count && is_same; i++)
+        is_same = p_is_alike_inside(ctx, pairs, pairs->of[i].a, pairs->of[i].b);
+    for (int i = 0; i < pairs->count && is_same; i++)
+        is_same = JS_REF_COUNT(pairs->of[i].a) == pairs->of[i].seen && JS_REF_COUNT(pairs->of[i].b) == pairs->of[i].seen;
+    js_free_rt(ctx->rt, pairs);
     return is_same;
 }
 

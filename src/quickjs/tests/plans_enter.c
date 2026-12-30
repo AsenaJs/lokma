@@ -19,7 +19,7 @@ static JSPlans *plan_that_gives(const char *held, uint32_t probation)
     b->plans->is_given_up = false;
     b->plan_calls = 0;
     p_let_go(rt, b->plans);
-    PPlan *made = p_new_plan(rt, 1, 4, &value, 1, NULL, 0, lines, countof(lines), NULL, 0);
+    PPlan *made = p_new_plan(rt, 1, 4, &value, 1, NULL, 0, lines, countof(lines), NULL, 0, NULL, 0);
     made->on_probation = p_probation = probation;
     b->plans->first = made;
     b->plans->count = 1;
@@ -68,6 +68,46 @@ static void each_difference_is_one(void)
             printf("     %s and %s\n", pairs[i].body, pairs[i].held);
         }
     }
+}
+
+/// A plan of one function is asked in place of another one that gives something else. What is new has to be alike in all that can be seen of it.
+static void what_is_born_is_compared_as_a_whole(void)
+{
+    static const struct {
+        const char *plan, *body;
+        bool is_same;
+    } pairs[] = {
+        { "{ a: 1, b: 'x' }", "{ a: 1, b: 'x' }", true }, { "{ a: 1, b: 'x' }", "{ b: 'x', a: 1 }", false }, { "{ a: 1, b: 'x' }", "{ a: 1, b: 'y' }", false }, { "{ a: 1 }", "{ a: 1, b: undefined }", false },
+        { "{ a: 0 }", "{ a: -0 }", false }, { "{ a: 1 }", "Object.freeze({ a: 1 })", false }, { "{ a: 1 }", "Object.preventExtensions({ a: 1 })", false }, { "{ a: 1 }", "{ __proto__: null, a: 1 }", false },
+        { "{ a: 1 }", "{ get a() { return 1; } }", false }, { "{ a: 1 }", "Object.defineProperty({ a: 1 }, 'a', { enumerable: false })", false }, { "{}", "[]", false }, { "{}", "() => 1", false }, { "{}", "new Date(0)", false },
+        { "[1, 'b']", "[1, 'b']", true }, { "[1, 'b']", "[1, 'b', 3]", false }, { "[1, 'b']", "[1, 'c']", false }, { "[1, undefined]", "[1, , ]", false }, { "[]", "new (class extends Array {})()", false },
+        { "[1]", "Object.assign([1], { q: 1 })", false }, { "[[1], [1]]", "[[1], [1]]", true }, { "[[1], [1]]", "(l => [l, l])([1])", false }, { "[[[1]]]", "[[[2]]]", false },
+        { "{ a: 1 }", "old", false }, { "{ q: { a: 1 } }", "{ q: old }", false }, { "{ q: old }", "{ q: old }", true }, { "{ q: old }", "{ q: { a: 1 } }", false }, { "{ q: old }", "{ q: twin }", false },
+        { "{ a: 1 }", "keep({ a: 1 })", false }, { "{ q: [2] }", "{ q: keep([2]) }", false }, { "{ a: 1 }", "(o => (kept.push(new WeakRef(o)), o))({ a: 1 })", false }, { "{ a: 1 }", "(o => (Object.create(o), o))({ a: 1 })", false },
+        { "{ a: 1 }", "5", false }, { "[]", "null", false },
+    };
+    js("globalThis.old = { a: 1 }; globalThis.twin = { a: 1 }; globalThis.kept = []; globalThis.keep = o => (kept.push(o), o); undefined");
+    for (size_t i = 0; i < countof(pairs); i++) {
+        char source[400];
+        const char *why;
+        snprintf(source, sizeof(source), "globalThis.f = function (x) { return (%s); }; globalThis.g = function (x) { return (%s); }; undefined", pairs[i].body, pairs[i].plan);
+        js(source);
+        JSPlans *plans = plan_that_gives("5", 4);
+        p_let_go(rt, plans);
+        JSValue argument = js_int32(1);
+        PPlan *made = p_rehearse(ctx, lk_decode(js("g")), JS_UNDEFINED, 1, vc(&argument), &why);
+        CHECK(made != NULL);
+        made->on_probation = 4;
+        plans->first = made;
+        plans->count = 1;
+        js("f(1); undefined");
+        CHECK(p_counts.compared == 1);
+        if (plans->is_given_up == pairs[i].is_same) {
+            CHECK(!"the comparison is wrong");
+            printf("     %s and %s\n", pairs[i].plan, pairs[i].body);
+        }
+    }
+    js("kept = 0; undefined");
 }
 
 /// The preamble: whoever calls in another way gets the function.
@@ -122,7 +162,7 @@ static void a_miss_does_not_end_the_doubt(void)
     static const PLine only_numbers[] = { { P_KIND, P_NUMBER, 2, 0, 0 }, { P_LET, 0, 0, 0, 3 }, { P_GIVE, 0, 3, 0, 0 } };
     JSValue five = js_int32(5);
     p_let_go(rt, plans);
-    plans->first = p_new_plan(rt, 1, 4, &five, 1, NULL, 0, only_numbers, countof(only_numbers), NULL, 0);
+    plans->first = p_new_plan(rt, 1, 4, &five, 1, NULL, 0, only_numbers, countof(only_numbers), NULL, 0, NULL, 0);
     plans->count = 1;
     CHECK(holds("f(5) === 5"));
     CHECK(p_counts.compared == 0);
@@ -169,6 +209,6 @@ static void a_coverage_sees_every_call(void)
     CHECK(holds("f(1) === 5"));
 }
 
-RUN_TESTS({ "a wrong plan is caught", a_wrong_plan_is_caught }, { "each difference is one", each_difference_is_one }, { "other calls get the function", other_calls_get_the_function },
+RUN_TESTS({ "a wrong plan is caught", a_wrong_plan_is_caught }, { "each difference is one", each_difference_is_one }, { "what is born is compared as a whole", what_is_born_is_compared_as_a_whole }, { "other calls get the function", other_calls_get_the_function },
     { "moved surroundings mean probation", moved_surroundings_mean_probation }, { "a miss does not end the doubt", a_miss_does_not_end_the_doubt }, { "old plans are asked again", old_plans_are_asked_again }, { "a plan needs its room on the stack", a_plan_needs_its_room_on_the_stack },
     { "a coverage sees every call", a_coverage_sees_every_call })

@@ -25,7 +25,7 @@ static int checker_phase;
 #include "harness.h"
 #define CHECKER_QUIET __attribute__((no_sanitize("coverage", "address")))
 
-typedef enum CheckerWhat { CHECKER_FIXED, CHECKER_OBJECT, CHECKER_VALUES, CHECKER_ITEMS, CHECKER_SHAPE, CHECKER_REF, CHECKER_ENTRIES, CHECKER_TEXT, CHECKER_CONTEXT, CHECKER_RUNTIME } CheckerWhat;
+typedef enum CheckerWhat { CHECKER_FIXED, CHECKER_OBJECT, CHECKER_VALUES, CHECKER_ITEMS, CHECKER_SHAPE, CHECKER_REF, CHECKER_ENTRIES, CHECKER_TEXT, CHECKER_CONTEXT, CHECKER_RUNTIME, CHECKER_TABLE, CHECKER_COUNT } CheckerWhat;
 
 /// Variables lie on the stack and not in memory of the sanitizer, so that an address says whose they are.
 const char *__asan_default_options(void) { return "detect_stack_use_after_return=0"; }
@@ -70,6 +70,9 @@ static int checker_found, checker_kept, checker_checks, checker_lost;
 static bool checker_is_planted;
 /// Somebody else is told when the layout of a prototype changes, so an answer need not compare it.
 static bool checker_trusts_prototypes;
+/// If this is set the answer has to ask for class and flags itself, but for the class of an object that it knows as the very same one. An answer of the JIT rests on objects that it has met
+/// before and that keep both.
+static bool (*checker_knows)(const JSObject *p);
 static uintptr_t checker_frame;
 
 CHECKER_QUIET static void checker_note(uintptr_t at, size_t size, bool writes, void *pc)
@@ -209,6 +212,8 @@ static void checker_area(const void *from, size_t size, const void *of, CheckerW
     if (from && size)
         checker_add(&checker_areas, &checker_area_count, &checker_area_room, (CheckerArea){ (uintptr_t)from, (uintptr_t)from + size, of, what });
 }
+/// How often something is held stands in front of it. That and the marks of the collector beside it decide nothing that a script sees.
+static void checker_counted(const void *p) { checker_area(js_rc((void *)p), (const char *)p - (const char *)js_rc((void *)p), p, CHECKER_COUNT); }
 
 /// A text that somebody holds never changes. That of an argument is another one the next time, and no answer holds it.
 static void checker_value(JSValueConst v, CheckerWhat what)
@@ -217,6 +222,7 @@ static void checker_value(JSValueConst v, CheckerWhat what)
 
     if (tag == JS_TAG_STRING || tag == JS_TAG_SYMBOL) {
         JSString *p = JS_VALUE_GET_STRING(v);
+        checker_counted(p);
         checker_area(p, sizeof(*p), p, CHECKER_FIXED);
         if (p->kind != JS_STRING_KIND_NORMAL)
             checker_area(p + 1, sizeof(JSStringSlice), p, CHECKER_FIXED);
@@ -235,6 +241,7 @@ static void checker_object(const JSObject *p)
 {
     const JSShapeProperty *names = get_shape_prop(p->shape);
 
+    checker_counted(p);
     checker_area(p, sizeof(*p), p, CHECKER_OBJECT);
     checker_area(p->prop, p->shape->prop_count * sizeof(JSProperty), p, CHECKER_VALUES);
     for (int i = 0; p->prop && i < p->shape->prop_count; i++)
@@ -283,7 +290,7 @@ static void checker_look_around(JSContext *ctx, JSValueConst this_obj, int argc,
     checker_area(rt->class_array, rt->class_count * sizeof(JSClass), NULL, CHECKER_FIXED);
     checker_area(rt->atom_array, rt->atom_size * sizeof(void *), NULL, CHECKER_FIXED);
     checker_area(rt->atom_hash, rt->atom_hash_size * sizeof(uint32_t), NULL, CHECKER_FIXED);
-    checker_area(rt->shape_hash, rt->shape_hash_size * sizeof(JSShape *), NULL, CHECKER_FIXED);
+    checker_area(rt->shape_hash, rt->shape_hash_size * sizeof(JSShape *), NULL, CHECKER_TABLE);
     for (int i = 0; i < rt->atom_size; i++)
         if (!atom_is_free(rt->atom_array[i]))
             checker_value(JS_MKPTR(JS_TAG_STRING, rt->atom_array[i]), CHECKER_FIXED);
@@ -296,7 +303,8 @@ static void checker_look_around(JSContext *ctx, JSValueConst this_obj, int argc,
         case JS_GC_OBJ_TYPE_FUNCTION_BYTECODE: checker_bytecode((const JSFunctionBytecode *)gp); break;
         case JS_GC_OBJ_TYPE_SHAPE: {
             const JSShape *sh = (const JSShape *)gp;
-            checker_area(sh, (const char *)(get_shape_prop((JSShape *)gp) + sh->prop_count) - (const char *)sh, sh, CHECKER_SHAPE);
+            checker_counted(sh);
+            checker_area(sh, (const char *)(get_shape_prop((JSShape *)gp) + sh->prop_size) - (const char *)sh, sh, CHECKER_SHAPE);
             break;
         }
         case JS_GC_OBJ_TYPE_VAR_REF:
@@ -352,22 +360,39 @@ static bool checker_is_opened(const JSShape *shape)
     return false;
 }
 
+/// How a new object finds its layout: the table of all layouts, the links between them and the guesses about their room. A plan has the layout itself, and
+/// what the function has found is compared with it.
+static bool checker_finds_layout(const CheckerArea *a, size_t off)
+{
+    switch (a->what) {
+    case CHECKER_TABLE: case CHECKER_COUNT: return true;
+    case CHECKER_SHAPE: return CHECKER_IS_AT(JSShape, shape_hash_next) || CHECKER_IS_AT(JSShape, next_shape) || CHECKER_IS_AT(JSShape, births);
+    case CHECKER_RUNTIME:
+        return CHECKER_IS_AT(JSRuntime, hash_key) || CHECKER_IS_AT(JSRuntime, prop_hash_seed) || CHECKER_IS_AT(JSRuntime, shape_hash_mul) || CHECKER_IS_AT(JSRuntime, shape_hash_bits) || CHECKER_IS_AT(JSRuntime, shape_hash_size)
+            || CHECKER_IS_AT(JSRuntime, shape_hash_count) || CHECKER_IS_AT(JSRuntime, shape_hash) || CHECKER_IS_AT(JSRuntime, shape_history) || CHECKER_IS_AT(JSRuntime, kept_shape_index)
+            || CHECKER_IS_AT(JSRuntime, keeps_shapes) || CHECKER_IS_AT(JSRuntime, copied_shapes) || CHECKER_IS_AT(JSRuntime, learns_step) || CHECKER_IS_AT(JSRuntime, forgotten) || CHECKER_IS_AT(JSRuntime, forgets);
+    default: return false;
+    }
+}
+
 /// What never changes as long as its owner lives, and what lies behind an address that is asked for itself: a layout is only found through an object,
 /// whose word for it is looked at.
 static bool checker_is_fixed(const CheckerArea *a, size_t off)
 {
+    if (checker_finds_layout(a, off))
+        return true;
     switch (a->what) {
     case CHECKER_FIXED: return true;
     case CHECKER_SHAPE: return CHECKER_IS_AT(JSShape, header) || !checker_is_opened(a->of);
     case CHECKER_OBJECT: {
         const JSObject *p = a->of;
         bool is_function = p->class_id == JS_CLASS_BYTECODE_FUNCTION || p->class_id == JS_CLASS_C_FUNCTION;
-        return CHECKER_IS_AT(JSObject, header) || CHECKER_IS_AT(JSObject, class_id) || CHECKER_IS_AT(JSObject, prop) || (is_function && off >= offsetof(JSObject, u))
+        return CHECKER_IS_AT(JSObject, header) || ((!checker_knows || checker_knows(p)) && CHECKER_IS_AT(JSObject, class_id)) || CHECKER_IS_AT(JSObject, prop) || (is_function && off >= offsetof(JSObject, u))
             || (checker_trusts_prototypes && p->is_prototype && CHECKER_IS_AT(JSObject, shape));
     }
     case CHECKER_REF: return off < offsetof(JSVarRef, pvalue);
     case CHECKER_CONTEXT:
-        return CHECKER_IS_AT(JSContext, rt) || CHECKER_IS_AT(JSContext, class_proto) || CHECKER_IS_AT(JSContext, global_obj) || CHECKER_IS_AT(JSContext, global_var_obj)
+        return CHECKER_IS_AT(JSContext, rt) || CHECKER_IS_AT(JSContext, class_proto) || CHECKER_IS_AT(JSContext, object_shape) || CHECKER_IS_AT(JSContext, array_shape) || CHECKER_IS_AT(JSContext, global_obj) || CHECKER_IS_AT(JSContext, global_var_obj)
             || CHECKER_IS_AT(JSContext, interrupt_counter);
     case CHECKER_RUNTIME:
         return CHECKER_IS_AT(JSRuntime, class_array) || CHECKER_IS_AT(JSRuntime, class_count) || CHECKER_IS_AT(JSRuntime, atom_array) || CHECKER_IS_AT(JSRuntime, atom_size)
@@ -378,7 +403,7 @@ static bool checker_is_fixed(const CheckerArea *a, size_t off)
 
 static const char *checker_field(JSContext *ctx, const CheckerArea *a, size_t off, char *room, size_t size)
 {
-    static const char *const names[] = { "fixed", "object", "value of", "element", "layout", "captured variable", "entries", "text of an argument", "context", "runtime" };
+    static const char *const names[] = { "fixed", "object", "value of", "element", "layout", "captured variable", "entries", "text of an argument", "context", "runtime", "table of layouts", "count" };
     char name[64] = "";
 
     if (a->what == CHECKER_VALUES)
@@ -434,16 +459,23 @@ static bool checker_asks_kind(const CheckerArea *a, size_t off, uintptr_t pc)
         js_object_hasOwnProperty, js_operator_typeof };
     uintptr_t function = checker_function_of(pc);
 
-    for (size_t i = 0; a->what == CHECKER_OBJECT && off >= sizeof(JSGCObjectHeader) && off < offsetof(JSObject, class_id) && i < countof(asking); i++)
+    for (size_t i = 0; !checker_knows && a->what == CHECKER_OBJECT && off >= sizeof(JSGCObjectHeader) && off < offsetof(JSObject, class_id) && i < countof(asking); i++)
         if ((uintptr_t)asking[i] == function)
             return true;
     return false;
 }
 
+/// Whether lists are filled in the usual way, asked by those who add an element: JSRuntime.surroundings counts when it changes. The flag beside it says how lists are walked, and that is asked.
+static bool checker_asks_filling(const CheckerArea *a, size_t off, uintptr_t pc)
+{
+    const uintptr_t function = checker_function_of(pc);
+    return checker_knows && a->what == CHECKER_CONTEXT && off < offsetof(JSContext, array_shape) && (function == (uintptr_t)JS_SetPropertyValue || function == (uintptr_t)JS_CallInternal);
+}
+
 /// What a call writes and takes back or what only counts calls: the frame that runs, and the counter that says when to ask whether to stop.
 static bool checker_is_no_effect(const CheckerArea *a, size_t off)
 {
-    return (a->what == CHECKER_RUNTIME && CHECKER_IS_AT(JSRuntime, current_stack_frame)) || (a->what == CHECKER_CONTEXT && CHECKER_IS_AT(JSContext, interrupt_counter));
+    return checker_finds_layout(a, off) || (a->what == CHECKER_RUNTIME && CHECKER_IS_AT(JSRuntime, current_stack_frame)) || (a->what == CHECKER_CONTEXT && CHECKER_IS_AT(JSContext, interrupt_counter));
 }
 
 /// Functions whose reads and writes decide nothing that a script sees: they count references, find memory and let go of it.
@@ -451,7 +483,7 @@ static bool checker_keeps_house(uintptr_t pc)
 {
     static const void *const house[] = {
         js_malloc_rt, js_calloc_rt, js_malloc_slow, js_free_rt, js_realloc_rt, js_arena_malloc, js_arena_calloc, js_arena_free, js_arena_realloc, js_trigger_gc,
-        JS_FreeValueRT, js_free_value_rt, js_dup, free_zero_refcount, arena_malloc_large, js_arena_usable_size, list_add_tail, __list_add, list_del,
+        JS_FreeValueRT, js_free_value_rt, js_dup, free_zero_refcount, arena_malloc_large, js_arena_usable_size, list_add_tail, __list_add, list_del, list_empty, js_free_value_slow, js_free_first, js_count_growth,
 #ifdef LOKMA_PLANS
         p_asks, p_answer, p_open_plans,
 #endif
@@ -501,7 +533,7 @@ static void checker_judge(JSContext *ctx, const JSFunctionBytecode *b)
             const CheckerArea *a = checker_find(at);
             if (checker_is_own(at) || checker_keeps_house((uintptr_t)pc - 1))
                 continue;
-            if (a && (writes ? checker_is_no_effect(a, at - a->from) : checker_is_fixed(a, at - a->from) || checker_asks_kind(a, at - a->from, (uintptr_t)pc - 1)))
+            if (a && (writes ? checker_is_no_effect(a, at - a->from) : checker_is_fixed(a, at - a->from) || checker_asks_kind(a, at - a->from, (uintptr_t)pc - 1) || checker_asks_filling(a, at - a->from, (uintptr_t)pc - 1)))
                 continue;
             if (a)
                 checker_field(ctx, a, at - a->from, room, sizeof(room));
@@ -520,9 +552,12 @@ static void checker_judge(JSContext *ctx, const JSFunctionBytecode *b)
     }
 }
 
-/// Two texts that say the same are one, as for a script.
+/// Two texts that say the same are one, as for a script. A plan can give something new, and that is compared as on probation.
 static bool checker_is_same(JSContext *ctx, JSValueConst a, JSValueConst b)
 {
+#ifdef LOKMA_PLANS
+    return p_is_alike(ctx, a, b);
+#endif
     if (!JS_IsString(a) || !JS_IsString(b))
         return js_same_value(ctx, a, b);
     JSValue x = JS_ToString(ctx, a), y = JS_ToString(ctx, b);

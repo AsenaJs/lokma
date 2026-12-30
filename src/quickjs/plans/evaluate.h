@@ -1,5 +1,6 @@
 /// Runs the bytecode of a function on tickets. It is a table: for each operation what it takes, what it gives and when it throws. What stands in no table
-/// refuses, and so does everything that would throw, that writes to something, that makes an object or that calls. Nothing here knows the engine (wall.h).
+/// refuses, and so does everything that would throw, that writes to something that was there or that calls. What the function makes itself it may write to: that exists only on paper.
+/// Nothing here knows the engine (wall.h).
 #include "wall.h"
 
 typedef enum POpcode {
@@ -63,9 +64,10 @@ static P_SMALL PStep ev_decode(const uint8_t *code, int at)
     case PO_set_loc8: return EV_LONG(PO_set_loc, rest[0]);
     case PO_inc_loc: case PO_dec_loc: case PO_add_loc: return EV_LONG(op, rest[0]);
     case PO_get_loc: case PO_put_loc: case PO_set_loc: case PO_get_arg: case PO_put_arg: case PO_set_arg: case PO_get_var_ref:
-    case PO_get_loc_check: case PO_put_loc_check: case PO_set_loc_uninitialized: case PO_get_var_ref_check:
+    case PO_get_loc_check: case PO_put_loc_check: case PO_set_loc_uninitialized: case PO_get_var_ref_check: case PO_array_from: case PO_object_from: case PO_rest:
         return EV_LONG(op, ev_read(rest, 2) & 0xffff);
-    case PO_push_i32: case PO_push_const: case PO_push_atom_value: case PO_get_field: case PO_get_field2: case PO_get_var: return EV_LONG(op, ev_read(rest, 4));
+    case PO_copy_data_properties: return EV_LONG(op, rest[0]);
+    case PO_push_i32: case PO_push_const: case PO_push_atom_value: case PO_get_field: case PO_get_field2: case PO_get_var: case PO_put_field: case PO_define_field: return EV_LONG(op, ev_read(rest, 4));
     case PO_if_false8: return EV_LONG(PO_if_false, at + 1 + ev_read(rest, 1));
     case PO_if_true8: return EV_LONG(PO_if_true, at + 1 + ev_read(rest, 1));
     case PO_goto8: return EV_LONG(PO_goto, at + 1 + ev_read(rest, 1));
@@ -182,6 +184,93 @@ static P_SMALL PName ev_typeof(PDesk *d, PTicket t)
     return door_word(d, pass == P_SCRIPT || pass == P_ENGINE ? P_WORD_FUNCTION : P_WORD_OBJECT);
 }
 
+/// `object.name = value`. A name that a prototype has as well could mean something else there.
+static P_SMALL void ev_set(PDesk *d, PTicket object, PName name, PTicket value)
+{
+    PTicket held, above;
+
+    if (!door_is_made(d, object))
+        door_refuse(d, P_WHY("a write to something that was there"));
+    above = door_proto(d, object);
+    if (door_own(d, object, name, &held) == P_NOT_THERE && above != P_NO_TICKET && ev_find(d, above, name) != P_NO_TICKET)
+        door_refuse(d, P_WHY("a write over a prototype"));
+    door_put(d, object, name, value);
+}
+
+/// `{ ...from }`, without the names that `without` has itself.
+static P_SMALL void ev_copy(PDesk *d, PTicket to, PTicket from, PTicket without)
+{
+    const PKind kind = door_kind(d, from);
+    const bool leaves_out = door_kind(d, without) == P_OBJECT;
+    PTicket value, held;
+    PFound found;
+    PName name;
+
+    if (kind == P_STRING)
+        door_refuse(d, P_WHY("a copy of a text"));
+    for (int i = 0; kind == P_OBJECT && (found = door_next(d, from, i, &name, &value)) != P_NOT_THERE; i++) {
+        door_step(d);
+        if (!name || (leaves_out && door_own(d, without, name, &held) != P_NOT_THERE))
+            continue;
+        if (found == P_GETS)
+            door_refuse(d, P_WHY("a getter"));
+        door_put(d, to, name, value);
+    }
+}
+
+/// How many elements a list has that is walked in the usual way.
+static P_SMALL int ev_walk(PDesk *d, PTicket over)
+{
+    PTicket held;
+
+    if (door_kind(d, over) != P_OBJECT || door_pass(d, over) != P_LIST || door_proto(d, over) != door_usual(d, P_LIST) || door_own(d, over, door_word(d, P_WORD_ITERATOR), &held) != P_NOT_THERE)
+        door_refuse(d, P_WHY("something else than a list is walked"));
+    door_walks(d);
+    return door_count(d, over);
+}
+static P_SMALL PTicket ev_item(PDesk *d, PTicket list, int i)
+{
+    PTicket value = P_NO_TICKET;
+
+    door_step(d);
+    door_own(d, list, door_index(d, i), &value);
+    return value;
+}
+static P_SMALL PTicket ev_make(PDesk *d, PPass pass) { return door_make(d, pass, door_usual(d, pass)); }
+/// A list of `count` elements.
+static P_SMALL PTicket ev_list(PDesk *d, int count, const PTicket *values)
+{
+    PTicket list = ev_make(d, P_LIST);
+
+    for (int i = 0; i < count; i++)
+        door_put(d, list, door_index(d, i), values[i]);
+    return list;
+}
+
+/// Operations that only move what lies on the stack. False if this is none.
+static P_SMALL bool ev_moves(int op, PTicket **top)
+{
+    static const struct {
+        uint8_t op, takes;
+        char gives[7];
+    } moves[] = { { PO_nip, 2, "1" }, { PO_nip1, 3, "12" }, { PO_dup, 1, "00" }, { PO_dup1, 2, "001" }, { PO_dup2, 2, "0101" }, { PO_dup3, 3, "012012" }, { PO_insert2, 2, "101" }, { PO_insert3, 3, "2012" },
+        { PO_insert4, 4, "30123" }, { PO_perm3, 3, "102" }, { PO_perm4, 4, "2013" }, { PO_perm5, 5, "30124" }, { PO_swap, 2, "10" }, { PO_swap2, 4, "2301" }, { PO_rot3l, 3, "120" }, { PO_rot3r, 3, "201" },
+        { PO_rot4l, 4, "1230" }, { PO_rot5l, 5, "12340" } };
+    PTicket was[5];
+
+    for (unsigned i = 0; i < sizeof(moves) / sizeof(moves[0]); i++) {
+        if (moves[i].op != op)
+            continue;
+        *top -= moves[i].takes;
+        for (int k = 0; k < moves[i].takes; k++)
+            was[k] = (*top)[k];
+        for (const char *from = moves[i].gives; *from; from++)
+            *(*top)++ = was[*from - '0'];
+        return true;
+    }
+    return false;
+}
+
 /// What the function gives back.
 static P_SMALL PTicket ev_run(PDesk *d)
 {
@@ -219,10 +308,6 @@ static P_SMALL PTicket ev_run(PDesk *d)
             *sp++ = door_this(d);
             break;
         case PO_drop: sp--; break;
-        case PO_dup: sp[0] = sp[-1]; sp++; break;
-        case PO_dup2: sp[0] = sp[-2]; sp[1] = sp[-1]; sp += 2; break;
-        case PO_nip: sp[-2] = sp[-1]; sp--; break;
-        case PO_swap: { PTicket t = sp[-1]; sp[-1] = sp[-2]; sp[-2] = t; break; }
         case PO_get_arg: *sp++ = places[n]; break;
         case PO_put_arg: places[n] = *--sp; break;
         case PO_set_arg: places[n] = sp[-1]; break;
@@ -293,7 +378,48 @@ static P_SMALL PTicket ev_run(PDesk *d)
         case PO_goto: at = n; break;
         case PO_return: return sp[-1];
         case PO_return_undef: return door_simple(d, P_UNDEFINED, false);
-        default: door_refuse(d, P_WHY("an operation that is in no table"));
+        case PO_object: *sp++ = ev_make(d, P_PLAIN); break;
+        case PO_object_from: {
+            PTicket made = ev_make(d, P_PLAIN);
+            sp -= n;
+            for (int i = 0; i < n; i++, at += 5)
+                door_put(d, made, ev_read(f.code + at + 1, 4), sp[i]);
+            *sp++ = made;
+            break;
+        }
+        case PO_array_from: sp -= n; *sp = ev_list(d, n, sp); sp++; break;
+        case PO_rest: {
+            const int count = door_argument_count(d);
+            PTicket list = ev_make(d, P_LIST);
+            for (int i = n; i < count; i++)
+                door_put(d, list, door_index(d, i - n), door_argument(d, i));
+            *sp++ = list;
+            break;
+        }
+        case PO_define_field: door_put(d, sp[-2], n, sp[-1]); sp--; break;
+        case PO_define_array_el: door_put(d, sp[-3], ev_name(d, sp[-2]), sp[-1]); sp--; break;
+        case PO_put_field: ev_set(d, sp[-2], n, sp[-1]); sp -= 2; break;
+        case PO_put_array_el: ev_set(d, sp[-3], ev_name(d, sp[-2]), sp[-1]); sp -= 3; break;
+        case PO_get_array_el2: EV_ONE(ev_get(d, sp[-2], ev_name(d, sp[-1])));
+        case PO_append: {
+            const int from = door_count(d, sp[-3]), count = ev_walk(d, sp[-1]);
+            if (!door_compare(d, P_STRICT, sp[-2], door_number(d, from)))
+                door_refuse(d, P_WHY("a list with holes"));
+            for (int i = 0; i < count; i++)
+                door_put(d, sp[-3], door_index(d, from + i), ev_item(d, sp[-1], i));
+            sp[-2] = door_number(d, from + count);
+            sp--;
+            break;
+        }
+        case PO_copy_data_properties: ev_copy(d, sp[-1 - (n & 3)], sp[-1 - (n >> 2 & 7)], sp[-1 - (n >> 5 & 7)]); break;
+        case PO_to_object:
+            if (door_kind(d, sp[-1]) != P_OBJECT)
+                door_refuse(d, P_WHY("an object of something simple"));
+            break;
+        case PO_to_propkey: case PO_to_propkey2: ev_name(d, sp[-1]); break;
+        default:
+            if (!ev_moves(step.op, &sp))
+                door_refuse(d, P_WHY("an operation that is in no table"));
         }
 #undef EV_ONE
 #undef EV_TWO

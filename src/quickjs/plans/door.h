@@ -9,19 +9,37 @@ typedef struct PKnown {
     JSValue v;
     int32_t slot;
     uint8_t kind, truth;
-    bool constant, has_kind, has_truth, is_coded;
+    bool constant, has_kind, has_truth;
+    /// Its slot owns it, and one of those who want it has taken it.
+    bool is_owned, is_taken;
     /// The passport that it was let in with, or P_NOTHING, and for a list the number of its elements.
     uint16_t passport, count;
+    /// Where it lies on paper, or P_NOTHING if it was there before.
+    uint16_t paper;
     /// The next constant in the same place of `constants`.
     PTicket next;
     PPass pass;
 } PKnown;
 
-enum { P_MOST_TICKETS = 6000, P_MOST_SLOTS = 3000, P_MOST_LINES = 4000, P_MOST_HELD = 2000, P_MOST_PASSPORTS = 1000, P_MOST_STEPS = 50000, P_HEADS = 256 };
+/// Something that the call makes. Its properties are the entries from `at` on, and there is room for `room`.
+typedef struct PPaper {
+    PTicket proto;
+    uint16_t count, room, at;
+    bool is_busy;
+} PPaper;
+typedef struct PEntry {
+    PName name;
+    PTicket value;
+} PEntry;
+
+enum { P_MOST_TICKETS = 6000, P_MOST_SLOTS = 3000, P_MOST_LINES = 4000, P_MOST_HELD = 2000, P_MOST_PASSPORTS = 1000, P_MOST_STEPS = 50000, P_HEADS = 256, P_MOST_PAPERS = 1000, P_MOST_ENTRIES = 8000,
+    P_MOST_SOURCES = 8000, P_MOST_DEPTH = 60 };
 struct PDesk {
     JSContext *ctx;
     const JSFunctionBytecode *b;
-    int argc, steps, known_count, slot_count, line_count, settled_count, held_count, passport_count;
+    int argc, steps, known_count, slot_count, line_count, settled_count, held_count, passport_count, paper_count, entry_count, source_count;
+    /// Whether it was asked how lists are walked.
+    bool walks;
     const char *why;
     jmp_buf out;
     PKnown known[P_MOST_TICKETS];
@@ -33,6 +51,9 @@ struct PDesk {
     PTicket constants[P_HEADS];
     JSValue held[P_MOST_HELD];
     PPassport passports[P_MOST_PASSPORTS];
+    PPaper papers[P_MOST_PAPERS];
+    PEntry entries[P_MOST_ENTRIES];
+    uint16_t sources[P_MOST_SOURCES];
 };
 
 static P_SMALL _Noreturn void door_refuse(PDesk *d, const char *why)
@@ -50,7 +71,7 @@ static P_SMALL PTicket p_ticket(PDesk *d, JSValue v, int slot, bool constant)
 {
     if (d->known_count == P_MOST_TICKETS)
         door_refuse(d, P_WHY("too large"));
-    d->known[d->known_count] = (PKnown){ .v = v, .slot = slot, .constant = constant, .passport = P_NOTHING };
+    d->known[d->known_count] = (PKnown){ .v = v, .slot = slot, .constant = constant, .passport = P_NOTHING, .paper = P_NOTHING };
     return d->known_count++;
 }
 /// A value that is the same in every call has one ticket, however often it is met, so that nothing is asked of it twice.
@@ -97,13 +118,15 @@ static P_SMALL PLine *p_write(PDesk *d, PLine line)
     d->lines[d->line_count] = line;
     return &d->lines[d->line_count++];
 }
-/// The lines run here with the code of the replay, which has a copy of it for each operation.
-static P_SMALL uint8_t p_ask_once(PDesk *d, const PLine *line, const JSValue *s) { return p_ask(d->ctx, (PHeld){ d->held, d->passports }, line->op, line, s); }
+/// The lines run here with the code of the replay.
+static P_SMALL uint8_t p_ask_once(PDesk *d, const PLine *line, const JSValue *s) { return p_ask_slowly(d->ctx, (PHeld){ d->held, d->passports }, line, s); }
 static P_SMALL bool p_fill_once(PDesk *d, const PLine *line) { return p_fill(d->ctx, (PHeld){ d->held, d->passports }, line->op, line, d->slots); }
 
 static P_SMALL uint16_t p_slot_of(PDesk *d, PTicket t)
 {
     PKnown *known = &d->known[t];
+    if (known->slot < 0 && known->paper != P_NOTHING)
+        door_refuse(d, P_WHY("something new where something old is wanted"));
     if (known->slot < 0) {
         PLine line = { P_LET, 0, 0, p_hold(d, known->v), p_new_slot(d, JS_UNDEFINED, t) };
         p_fill_once(d, p_write(d, line));
@@ -165,6 +188,7 @@ static P_SMALL PCode door_own_code(PDesk *d)
 }
 static P_SMALL PTicket door_function(PDesk *d) { return 0; }
 static P_SMALL PTicket door_this(PDesk *d) { return 1; }
+static P_SMALL int door_argument_count(PDesk *d) { return d->argc; }
 static P_SMALL PTicket door_argument(PDesk *d, int i) { return i < d->argc ? 2 + i : door_simple(d, P_UNDEFINED, false); }
 static P_SMALL PTicket door_number(PDesk *d, int32_t n) { return p_constant(d, js_int32(n)); }
 static P_SMALL PTicket door_simple(PDesk *d, PKind kind, bool truth) { return p_constant(d, kind == P_NULL ? JS_NULL : kind == P_BOOL ? js_bool(truth) : JS_UNDEFINED); }
@@ -214,16 +238,12 @@ static P_SMALL PPass p_let_in(PDesk *d, const JSObject *p)
     default: door_refuse(d, P_WHY("an object of a rare class"));
     }
 }
-static P_SMALL PPass door_pass(PDesk *d, PTicket t)
+/// The number of the passport for objects like this one.
+static P_SMALL int p_passport(PDesk *d, const JSObject *p)
 {
-    if (d->known[t].passport != P_NOTHING)
-        return d->known[t].pass;
-    if (JS_VALUE_GET_TAG(d->known[t].v) != JS_TAG_OBJECT)
-        door_refuse(d, P_WHY("no object"));
-    const JSObject *p = JS_VALUE_GET_OBJ(d->known[t].v);
     const PPassport own = { p->shape, p_word(p) };
-    const PPass pass = p_let_in(d, p);
     int i = 0;
+
     while (i < d->passport_count && (d->passports[i].shape != own.shape || d->passports[i].word != own.word))
         i++;
     if (i == d->passport_count) {
@@ -232,13 +252,28 @@ static P_SMALL PPass door_pass(PDesk *d, PTicket t)
         js_dup_shape(own.shape);
         d->passports[d->passport_count++] = own;
     }
+    return i;
+}
+/// Writes a question that is asked again only when the surroundings have moved.
+static P_SMALL void p_settled(PDesk *d, PLine line)
+{
+    if (d->settled_count == P_MOST_PASSPORTS)
+        door_refuse(d, P_WHY("too large"));
+    d->settled[d->settled_count++] = line;
+    if (p_ask_once(d, &line, d->held) != 1)
+        door_refuse(d, P_WHY("something was not as it looked"));
+}
+static P_SMALL PPass door_pass(PDesk *d, PTicket t)
+{
+    if (d->known[t].passport != P_NOTHING || d->known[t].paper != P_NOTHING)
+        return d->known[t].pass;
+    if (JS_VALUE_GET_TAG(d->known[t].v) != JS_TAG_OBJECT)
+        door_refuse(d, P_WHY("no object"));
+    const JSObject *p = JS_VALUE_GET_OBJ(d->known[t].v);
+    const PPass pass = p_let_in(d, p);
+    const int i = p_passport(d, p);
     if (d->known[t].constant && js_is_surrounding(p)) {
-        if (d->settled_count == P_MOST_PASSPORTS)
-            door_refuse(d, P_WHY("too large"));
-        PLine *line = &d->settled[d->settled_count++];
-        *line = (PLine){ P_PASS, 1, p_hold(d, d->known[t].v), i, 0 };
-        if (p_ask_once(d, line, d->held) != 1)
-            door_refuse(d, P_WHY("something was not as it looked"));
+        p_settled(d, (PLine){ P_PASS, 1, p_hold(d, d->known[t].v), i, 0 });
     } else {
         p_insist(d, P_PASS, t, i, 0, false);
     }
@@ -262,22 +297,88 @@ static P_SMALL JSObject *p_open(PDesk *d, PTicket t)
     return JS_VALUE_GET_OBJ(d->known[t].v);
 }
 
+/// The entry that a name has in something made, or NULL. An element of a list is one without a name.
+static P_SMALL PEntry *p_entry(PDesk *d, PTicket made, PName name)
+{
+    const PPaper *paper = &d->papers[d->known[made].paper];
+    PEntry *entries = &d->entries[paper->at];
+
+    if (d->known[made].pass == P_LIST)
+        return __JS_AtomIsTaggedInt(name) && __JS_AtomToUInt32(name) < paper->count ? &entries[__JS_AtomToUInt32(name)] : NULL;
+    for (int i = 0; i < paper->count; i++)
+        if (entries[i].name == name)
+            return &entries[i];
+    return NULL;
+}
+static P_SMALL PTicket door_make(PDesk *d, PPass pass, PTicket proto)
+{
+    if (d->paper_count == P_MOST_PAPERS)
+        door_refuse(d, P_WHY("too large"));
+    if (proto != P_NO_TICKET && !d->known[proto].constant)
+        door_refuse(d, P_WHY("nobody has asked which prototype it is"));
+    PTicket t = p_ticket(d, JS_UNDEFINED, -1, false);
+    PKnown *known = &d->known[t];
+    known->paper = d->paper_count;
+    known->pass = pass;
+    known->kind = P_OBJECT;
+    known->truth = known->has_kind = known->has_truth = true;
+    d->papers[d->paper_count++] = (PPaper){ .proto = proto, .at = d->entry_count };
+    return t;
+}
+static P_SMALL bool door_is_made(PDesk *d, PTicket t) { return d->known[t].paper != P_NOTHING; }
+static P_SMALL void door_put(PDesk *d, PTicket made, PName name, PTicket value)
+{
+    if (!door_is_made(d, made))
+        door_refuse(d, P_WHY("a write to something that was there"));
+    PEntry *entry = p_entry(d, made, name);
+    if (entry) {
+        entry->value = value;
+        return;
+    }
+    PPaper *paper = &d->papers[d->known[made].paper];
+    if (d->known[made].pass == P_LIST ? name != __JS_AtomFromUInt32(paper->count) : __JS_AtomIsTaggedInt(name))
+        door_refuse(d, P_WHY("a name that has an order of its own"));
+    if (paper->count == paper->room) {
+        const int room = paper->room * 2 + 4;
+        const bool is_last = paper->at + paper->room == d->entry_count;
+        if (d->entry_count + room > P_MOST_ENTRIES)
+            door_refuse(d, P_WHY("too large"));
+        if (!is_last)
+            memcpy(&d->entries[d->entry_count], &d->entries[paper->at], paper->count * sizeof(PEntry));
+        paper->at = is_last ? paper->at : d->entry_count;
+        paper->room = room;
+        d->entry_count = paper->at + room;
+    }
+    d->entries[paper->at + paper->count++] = (PEntry){ name, value };
+}
+static P_SMALL PName door_index(PDesk *d, int i) { return __JS_AtomFromUInt32(i); }
+static P_SMALL int door_count(PDesk *d, PTicket t)
+{
+    if (door_pass(d, t) != P_LIST)
+        door_refuse(d, P_WHY("no list"));
+    return door_is_made(d, t) ? d->papers[d->known[t].paper].count : d->known[t].count;
+}
+
 static P_SMALL PFound door_own(PDesk *d, PTicket t, PName name, PTicket *value)
 {
+    if (d->known[t].pass == P_LIST && name == JS_ATOM_length) {
+        *value = door_number(d, door_count(d, t));
+        return P_VALUE;
+    }
+    if (door_is_made(d, t)) {
+        const PEntry *entry = p_entry(d, t, name);
+        if (entry)
+            *value = entry->value;
+        return entry ? P_VALUE : P_NOT_THERE;
+    }
+
     JSObject *p = p_open(d, t);
     JSProperty *pr;
-
-    if (d->known[t].pass == P_LIST) {
-        if (name == JS_ATOM_length) {
-            *value = door_number(d, d->known[t].count);
-            return P_VALUE;
-        }
-        if (__JS_AtomIsTaggedInt(name)) {
-            if (__JS_AtomToUInt32(name) >= d->known[t].count)
-                return P_NOT_THERE;
-            *value = p_read(d, P_ITEM, t, __JS_AtomToUInt32(name));
-            return P_VALUE;
-        }
+    if (d->known[t].pass == P_LIST && __JS_AtomIsTaggedInt(name)) {
+        if (__JS_AtomToUInt32(name) >= d->known[t].count)
+            return P_NOT_THERE;
+        *value = p_read(d, P_ITEM, t, __JS_AtomToUInt32(name));
+        return P_VALUE;
     }
     JSShapeProperty *prs = find_own_property(&pr, p, name);
     if (!prs)
@@ -297,9 +398,40 @@ static P_SMALL PFound door_own(PDesk *d, PTicket t, PName name, PTicket *value)
     default: door_refuse(d, P_WHY("a value that is made when it is read"));
     }
 }
+static P_SMALL PFound door_next(PDesk *d, PTicket t, int i, PName *name, PTicket *value)
+{
+    if (door_pass(d, t) != P_PLAIN)
+        door_refuse(d, P_WHY("a copy of no plain object"));
+    if (door_is_made(d, t)) {
+        const PPaper *paper = &d->papers[d->known[t].paper];
+        if (i == paper->count)
+            return P_NOT_THERE;
+        *name = d->entries[paper->at + i].name;
+    } else {
+        const JSShape *sh = p_open(d, t)->shape;
+        if (i == sh->prop_count)
+            return P_NOT_THERE;
+        const JSShapeProperty *prs = &get_shape_prop((JSShape *)sh)[i];
+        *name = prs->flags & JS_PROP_ENUMERABLE ? prs->atom : 0;
+    }
+    if (!*name)
+        return P_VALUE;
+    if (__JS_AtomIsTaggedInt(*name) || d->ctx->rt->atom_array[*name]->atom_type != JS_ATOM_TYPE_STRING || js_may_be_number(d->ctx->rt->atom_array[*name]))
+        door_refuse(d, P_WHY("a name that has an order of its own"));
+    return door_own(d, t, *name, value);
+}
+static P_SMALL PTicket door_usual(PDesk *d, PPass pass) { return p_constant(d, d->ctx->class_proto[pass == P_LIST ? JS_CLASS_ARRAY : JS_CLASS_OBJECT]); }
+static P_SMALL void door_walks(PDesk *d)
+{
+    if (!d->walks)
+        p_settled(d, (PLine){ P_WALKS, 1, 0, 0, 0 });
+    d->walks = true;
+}
 /// The layout says which prototype it is, and the plan holds the layout.
 static P_SMALL PTicket door_proto(PDesk *d, PTicket t)
 {
+    if (door_is_made(d, t))
+        return d->papers[d->known[t].paper].proto;
     JSObject *proto = p_open(d, t)->shape->proto;
     return proto ? p_constant(d, JS_MKPTR(JS_TAG_OBJECT, proto)) : P_NO_TICKET;
 }
@@ -322,6 +454,8 @@ static P_SMALL PTicket door_same(PDesk *d, PTicket t)
     PKnown *known = &d->known[t];
     if (known->constant)
         return t;
+    if (known->paper != P_NOTHING)
+        door_refuse(d, P_WHY("something new where something old is wanted"));
     if (JS_VALUE_GET_TAG(known->v) == JS_TAG_STRING_ROPE)
         door_refuse(d, P_WHY("a text in pieces"));
     p_insist(d, JS_VALUE_GET_TAG(known->v) == JS_TAG_STRING ? P_TEXT : P_SAME, t, p_hold(d, known->v), 0, false);
@@ -353,7 +487,7 @@ static P_SMALL PName door_name(PDesk *d, PTicket t)
 }
 static P_SMALL PName door_word(PDesk *d, PWord word)
 {
-    static const JSAtom words[] = { [P_WORD_EMPTY] = JS_ATOM_empty_string, [P_WORD_LENGTH] = JS_ATOM_length, [P_WORD_PROTOTYPE] = JS_ATOM_prototype, [P_WORD_HAS_INSTANCE] = JS_ATOM_Symbol_hasInstance,
+    static const JSAtom words[] = { [P_WORD_EMPTY] = JS_ATOM_empty_string, [P_WORD_LENGTH] = JS_ATOM_length, [P_WORD_PROTOTYPE] = JS_ATOM_prototype, [P_WORD_HAS_INSTANCE] = JS_ATOM_Symbol_hasInstance, [P_WORD_ITERATOR] = JS_ATOM_Symbol_iterator,
         [P_WORD_OBJECT] = JS_ATOM_object, [P_WORD_FUNCTION] = JS_ATOM_function, [P_WORD_STRING] = JS_ATOM_string, [P_WORD_NUMBER] = JS_ATOM_number, [P_WORD_BOOLEAN] = JS_ATOM_boolean,
         [P_WORD_UNDEFINED] = JS_ATOM_undefined, [P_WORD_SYMBOL] = JS_ATOM_symbol };
     return words[word];
@@ -369,6 +503,8 @@ static P_SMALL bool door_compare(PDesk *d, int how, PTicket a, PTicket b)
 {
     int answer;
 
+    if (how == P_STRICT && (door_is_made(d, a) || door_is_made(d, b)))
+        return a == b;
     if (d->known[a].constant && d->known[b].constant) {
         answer = p_compare(d->ctx, how, d->known[a].v, d->known[b].v);
     } else {
@@ -403,10 +539,83 @@ static P_SMALL PTicket door_compute(PDesk *d, int op, PTicket a, PTicket b)
     }
     d->known[t].v = d->slots[line->to];
     d->known[t].slot = line->to;
+    d->known[t].is_owned = true;
     return t;
 }
 
 #include "evaluate.h"
+
+/// Where a value comes from that leaves the plan.
+static P_SMALL uint16_t p_source(PDesk *d, PTicket t) { return d->known[t].slot < 0 && d->known[t].constant ? P_FROM_HELD | p_hold(d, d->known[t].v) : p_slot_of(d, t); }
+
+/// The passport of a plain object that was made: the engine makes one like it, with the same names in the same order.
+static P_SMALL int p_model(PDesk *d, const PPaper *paper)
+{
+    JSContext *ctx = d->ctx;
+    JSValue one = JS_NewObjectProto(ctx, paper->proto == P_NO_TICKET ? JS_NULL : d->known[paper->proto].v);
+    bool is_there = !JS_IsException(one);
+
+    for (int i = 0; is_there && i < paper->count; i++) {
+        JSProperty *pr = add_property(ctx, JS_VALUE_GET_OBJ(one), d->entries[paper->at + i].name, JS_PROP_C_W_E);
+        is_there = pr != NULL;
+        if (pr)
+            pr->u.value = JS_UNDEFINED;
+    }
+    if (is_there && JS_VALUE_GET_OBJ(one)->shape->is_hashed && d->passport_count < P_MOST_PASSPORTS) {
+        const int i = p_passport(d, JS_VALUE_GET_OBJ(one));
+        JS_FreeValue(ctx, one);
+        return i;
+    }
+    JS_FreeValue(ctx, one);
+    if (!is_there)
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    door_refuse(d, P_WHY("a layout of its own"));
+}
+
+/// Writes the birth of something that was made, behind those of what hangs on it.
+static P_SMALL void p_write_birth(PDesk *d, PTicket t, int depth)
+{
+    if (!door_is_made(d, t) || d->known[t].slot >= 0)
+        return;
+    PPaper *paper = &d->papers[d->known[t].paper];
+    const PEntry *entries = &d->entries[paper->at];
+    const bool is_list = d->known[t].pass == P_LIST;
+    if (paper->is_busy)
+        door_refuse(d, P_WHY("a ring is given away"));
+    if (depth == P_MOST_DEPTH || d->source_count + paper->count > P_MOST_SOURCES || (!is_list && paper->count > P_MOST_COMPARED_NAMES))
+        door_refuse(d, P_WHY("too large"));
+    paper->is_busy = true;
+    for (int i = 0; i < paper->count; i++)
+        p_write_birth(d, entries[i].value, depth + 1);
+    const int from = d->source_count;
+    d->source_count += paper->count;
+    for (int i = 0; i < paper->count; i++)
+        d->sources[from + i] = p_source(d, entries[i].value);
+    const uint16_t like = is_list ? paper->count : p_model(d, paper), to = p_new_slot(d, JS_UNDEFINED, t);
+    d->known[t].slot = to;
+    d->known[t].is_owned = true;
+    p_write(d, (PLine){ is_list ? P_BEAR_LIST : P_BEAR_OBJECT, 0, like, from, to });
+}
+
+/// The end of a plan: births, who takes what the slots own, and what the function gives back.
+static P_SMALL void p_write_end(PDesk *d, PTicket given)
+{
+    p_write_birth(d, given, 0);
+    uint16_t last = p_source(d, given);
+    const int count = d->line_count;
+    for (int i = d->source_count; i >= 0; i--) {
+        uint16_t *source = i == d->source_count ? &last : &d->sources[i];
+        PKnown *known = *source & P_FROM_HELD ? NULL : &d->known[d->ticket_of[*source]];
+        if (known && known->is_owned && !known->is_taken) {
+            known->is_taken = true;
+            *source |= P_TAKES;
+        }
+    }
+    for (int i = 0; i < count; i++)
+        if (d->lines[i].op == P_COMPUTE && !d->known[d->ticket_of[d->lines[i].to]].is_taken)
+            p_write(d, (PLine){ P_DROP, 0, d->lines[i].to, 0, 0 });
+    p_write(d, (PLine){ P_GIVE, 0, last, 0, 0 });
+}
 
 /// Runs a function on paper. The steps are taken off the counter of interrupts, as those of a function are, so that a time limit is asked as often as without plans. NULL if it gets no plan for this call, and `why` says for what reason.
 static P_SMALL PPlan *p_rehearse(JSContext *ctx, JSValue function, JSValueConst this_obj, int argc, JSValueConst *argv, const char **why)
@@ -421,7 +630,8 @@ static P_SMALL PPlan *p_rehearse(JSContext *ctx, JSValue function, JSValueConst 
     d->ctx = ctx;
     d->b = JS_VALUE_GET_OBJ(function)->u.func.function_bytecode;
     d->argc = argc;
-    d->steps = d->known_count = d->slot_count = d->line_count = d->settled_count = d->held_count = d->passport_count = 0;
+    d->steps = d->known_count = d->slot_count = d->line_count = d->settled_count = d->held_count = d->passport_count = d->paper_count = d->entry_count = d->source_count = 0;
+    d->walks = false;
     d->why = P_WHY("no memory");
     memset(d->heads, 0xff, sizeof(d->heads));
     memset(d->constants, 0xff, sizeof(d->constants));
@@ -434,9 +644,8 @@ static P_SMALL PPlan *p_rehearse(JSContext *ctx, JSValue function, JSValueConst 
                 door_refuse(d, P_WHY("an argument that is no value"));
             p_ticket(d, v, p_new_slot(d, v, i), false);
         }
-        PTicket given = ev_run(d);
-        p_write(d, (PLine){ P_GIVE, 0, p_slot_of(d, given), 0, 0 });
-        plan = p_new_plan(rt, argc, d->slot_count, d->held, d->held_count, d->passports, d->passport_count, d->lines, d->line_count, d->settled, d->settled_count);
+        p_write_end(d, ev_run(d));
+        plan = p_new_plan(rt, argc, d->slot_count, d->held, d->held_count, d->passports, d->passport_count, d->lines, d->line_count, d->settled, d->settled_count, d->sources, d->source_count);
     }
     for (int i = 0; i < d->line_count; i++)
         if (d->lines[i].op == P_COMPUTE)
