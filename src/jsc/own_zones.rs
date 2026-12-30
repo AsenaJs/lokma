@@ -24,7 +24,7 @@ extern "C" fn lokma_zones_use() {
     HAS_ZONES.store(true, Ordering::Relaxed);
 }
 
-fn has_zones() -> bool {
+pub(crate) fn has_zones() -> bool {
     lokma_zones_use();
     HAS_ZONES.load(Ordering::Relaxed)
 }

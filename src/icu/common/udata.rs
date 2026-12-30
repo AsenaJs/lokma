@@ -211,12 +211,17 @@ impl<T: Default> CompressedTable<T> {
     }
 }
 
-/// Returns a list of directories as it was at the first call, so that all files come from one setting.
+/// Returns a list of directories as it was at the first call, so that all files come from one setting. It is empty in an
+/// executable without the data of English: the files would replace some of its answers and not the others.
 fn directories(
     list: &'static OnceBox<Vec<u8>>,
     variable: &ZStr,
 ) -> Result<&'static [u8], UErrorCode> {
     let list = list.get_or_try_init(|| {
+        if crate::is_language_removed(b"en") {
+            crate::say_once_which_files_are_ignored();
+            return Ok(Vec::new());
+        }
         let mut directories = try_to_vec(bun_core::getenv_z(variable).unwrap_or_default())?;
         to_native_in_place(&mut directories);
         Ok(directories)

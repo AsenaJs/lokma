@@ -21,3 +21,6 @@ bun-by-a-made-name	g19.mjs	-	-	error	P1
 what-a-stack-and-a-method-say	g20.mjs	-	-	same	-
 files-of-data-from-disk	g22.cjs	g22-driver.js	-	same	P1
 file-of-code-that-is-there	g23.cjs	g23-driver.js	-	error	P1
+zones-in-other-letters	g24.js	g24-driver.js	-	same	P1
+zone-with-colons	g24.js	g25-driver.js	-	error	P1
+files-of-zones-without-english	g26.js	g26-driver.js	-	same	P1
