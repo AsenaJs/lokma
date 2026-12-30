@@ -593,6 +593,16 @@ static bool checked_is_same(JSContext *ctx, JSValueConst a, JSValueConst b)
     return is_same;
 }
 
+/// Who listens to blocks that are let go reads his own memory, as the heap snapshot does with its table of numbers. That is nothing of the function.
+static JSFreeHook *checked_listener;
+static CHECKED_QUIET void checked_on_free(JSRuntime *rt, void *block)
+{
+    const int phase = checked_phase;
+    checked_phase = CHECKED_REST;
+    checked_listener(rt, block);
+    checked_phase = phase;
+}
+
 /// Runs `compares`, and then the function, which has to give `given`.
 static CHECKED_QUIET void checked_run(JSContext *ctx, JSObject *f, JSValueConst this_obj, int argc, const JSValue *argv, bool (*compares)(const void *answer, int argc, const JSValue *argv), const void *answer, JSValueConst given, const char *kind)
 {
@@ -613,9 +623,12 @@ static CHECKED_QUIET void checked_run(JSContext *ctx, JSObject *f, JSValueConst 
     checked_phase = CHECKED_REST;
     rt->malloc_gc_threshold = SIZE_MAX;
     ctx->interrupt_counter = INT32_MAX;
+    checked_listener = rt->free_hook;
+    rt->free_hook = checked_listener ? checked_on_free : NULL;
     checked_phase = CHECKED_RUNS;
     JSValue real = JS_CallInternal(ctx, JS_MKPTR(JS_TAG_OBJECT, f), this_obj, JS_UNDEFINED, argc, (JSValueConst *)argv, JS_CALL_FLAG_COPY_ARGV);
     checked_phase = CHECKED_REST;
+    rt->free_hook = checked_listener;
     rt->malloc_gc_threshold = threshold;
     ctx->interrupt_counter = counter;
     checked_judge(ctx, this_obj, argc, (JSValueConst *)argv, f->u.func.function_bytecode, kind);
