@@ -186,6 +186,7 @@ static bool resolve_path(const char *specifier, const char *from, char *out, siz
 }
 
 static char imported_by[4096];
+static uint32_t fetched_for_graph;
 
 static bool resolves_statement;
 static char statements[256];
@@ -860,6 +861,7 @@ static int fetches_open;
 void Bun__willFetch(void *bun_vm, uint32_t graph, const BunString *importer)
 {
     fetches_open++;
+    fetched_for_graph = graph;
 }
 
 void Bun__didFetch(void *bun_vm)
@@ -4141,6 +4143,7 @@ static void looks_again_at_a_file_that_a_graph_has_loaded(void)
     lk_module_set_graph(ctx, 5, NULL, NULL);
     file("/app/graph.js", ESM, "log.push('one')");
     load("/app/graph.js");
+    CHECK(fetched_for_graph == 5);
     file("/app/graph.js", ESM, "log.push('two')");
     lk_module_clear(ctx);
     is_unchanged = true;
