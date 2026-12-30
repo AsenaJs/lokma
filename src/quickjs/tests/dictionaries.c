@@ -70,7 +70,7 @@ static const char *const objects[] = {
 ///
 /// The luck lies in the addresses: the JIT remembers which large layouts it has counted in 64 places by their address, and layouts that share one push each other out. In one
 /// run all questions to a kind of object can have bad luck together, and then a single one copies up to 60 names. So each question is judged by the mean of all kinds of objects:
-/// that was 31 at most in 53 runs. One kind that copies its whole layout for each name adds hundreds to it.
+/// that was 31 at most in 53 runs. A single case may copy twice as much as the mean, which no bad luck has come near to, so that one kind of object alone that gets worse is seen too.
 #ifdef FORCE_GC_AT_MALLOC
 /// With a collection at every allocation the sizes are small, or it takes ten minutes. Each collection gives the names back that go at once, so the
 /// bounds say nothing there, and nothing stays learned.
@@ -103,6 +103,8 @@ static void a_new_name_costs_the_same(void)
         for (size_t i = 0; i < countof(objects); i++)
             all += by_object[j][i];
         bool is_right = all < (uint64_t)NAMES * MOST_COPIES * countof(objects);
+        for (size_t i = 0; i < countof(objects); i++)
+            is_right &= by_object[j][i] < (uint64_t)NAMES * MOST_COPIES * 2;
         CHECK(is_right);
         for (size_t i = 0; !is_right && i < countof(objects); i++)
             printf("     %s, %s: %.0f names copied for each new one\n", objects[i], questions[j], (double)by_object[j][i] / NAMES);
