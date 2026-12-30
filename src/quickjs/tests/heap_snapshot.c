@@ -100,6 +100,17 @@ static void follows_what_holds_a_cell(void)
     CHECK(holds("heap.of('WeakMap').length === 0"));
 }
 
+/// A symbol that is a key of a weak map stands in the snapshot, with what the map has for it.
+static void a_symbol_holds_what_a_weak_map_has_for_it(void)
+{
+    js("globalThis.map = new WeakMap; globalThis.held = { key: Symbol('key') }; map.set(held.key, new Map([[1, held.key]])); globalThis.heap = read(); 0");
+    CHECK(holds("heap.of('Symbol').length === 1 && !heap.reason.has(heap.of('Symbol')[0]) && heap.reached.has(heap.of('Symbol')[0])"));
+    CHECK(holds("heap.out.get(heap.of('Symbol')[0]).some(id => heap.of('Map').includes(id) && heap.out.get(id).includes(heap.of('Symbol')[0]) && !heap.reason.has(id))"));
+    js("held = undefined; globalThis.heap = read(); 0");
+    CHECK(holds("heap.of('Symbol').length === 0"));
+    js("delete globalThis.map; delete globalThis.held; 0");
+}
+
 static void tells_the_roots_apart(void)
 {
     strong = js("new WeakSet");
@@ -184,6 +195,7 @@ RUN_TESTS({ "tells the size of a string", tells_the_size_of_a_string },
     { "names an ordinary object by its constructor", names_an_ordinary_object_by_its_constructor },
     { "counts every snapshot", counts_every_snapshot },
     { "follows what holds a cell", follows_what_holds_a_cell },
+    { "a symbol holds what a weak map has for it", a_symbol_holds_what_a_weak_map_has_for_it },
     { "tells the roots apart", tells_the_roots_apart },
     { "a function without a frame holds no root", a_function_without_a_frame_holds_no_root },
     { "names functions without running anything", names_functions_without_running_anything },

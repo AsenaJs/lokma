@@ -105,6 +105,31 @@ static B2_CALLED no_inline JSValue j2_answer_has_own(JSContext *ctx, const JSObj
     return prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF ? J2_NOT_NOW : js_bool(prs != NULL);
 }
 
+/// How many values of a list are copied onto the stack.
+enum { J2_MOST_APPLIED = 16 };
+
+/// `f.apply(object, list)` for a function of a script that has code, and a list without holes and getters. The values are copied with counts: the function can empty the list while it reads
+/// them. Unlike the answers above this one runs a script, so whoever calls it has given its frame and its values what a call needs. It enters where every caller does: a function that has plans is asked for them there. "Not now" has changed nothing.
+static B2_CALLED no_inline JSValue j2_apply_list(JSContext *ctx, JSObject *f, uint64_t object, int64_t object_tag, uint64_t list, int64_t list_tag)
+{
+    const JSObject *l = (const JSObject *)(uintptr_t)list;
+    JSValue given[J2_MOST_APPLIED];
+    if (f->class_id != JS_CLASS_BYTECODE_FUNCTION || list_tag != JS_TAG_OBJECT || l->class_id != JS_CLASS_ARRAY || !l->fast_array)
+        return J2_NOT_NOW;
+    const JSFunctionBytecode *b = f->u.func.function_bytecode;
+    const uint32_t count = l->u.array.count;
+    if (!b->t2 || !b->t2->j2 || count > J2_MOST_APPLIED || b->arg_count > J2_MOST_APPLIED || T2_TAG(l->prop[0].u.value) != JS_TAG_INT || (uint32_t)T2_INT(l->prop[0].u.value) != count)
+        return J2_NOT_NOW;
+    for (uint32_t i = 0; i < count; i++)
+        given[i] = js_dup(l->u.array.u.values[i]);
+    for (uint32_t i = count; i < b->arg_count; i++)
+        given[i] = JS_UNDEFINED;
+    const JSValue ret = j2_go(b->t2->j2_entry, vc(given), count, (JSValue){ .u.uint64 = object, .tag = object_tag }, f, ctx);
+    for (uint32_t i = 0; i < count; i++)
+        JS_FreeValueRT(ctx->rt, given[i]);
+    return ret;
+}
+
 /// The functions that can answer: how many arguments they have to get, and whether they look at their `this`.
 static const struct J2Known {
     const void *function;

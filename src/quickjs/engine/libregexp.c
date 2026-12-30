@@ -721,6 +721,8 @@ static int re_parse_out_of_memory(REParseState *s)
 /// Counts `work` steps of reading a pattern and asks the host now and then whether to go on. Returns -1 with the error "interrupted" if not.
 static int re_poll(REParseState *s, uint64_t work)
 {
+    if (unlikely(s->is_stopped))
+        return -1;
     s->work += 1 + work;
     if (likely(s->work < 4096))
         return 0;
@@ -1059,6 +1061,8 @@ static int parse_class_string_disjunction(REParseState *s, REStringList *cr,
     p++;
     for(;;) {
         str.size = 0;
+        if (re_poll(s, 0))
+            goto fail;
         while (*p != '}' && *p != '|') {
             c = re_poll(s, 0) ? -1 : get_class_atom(s, NULL, &p, true);
             if (c < 0)
@@ -1574,7 +1578,7 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
                     } else {
                         goto invalid_operation;
                     }
-                    if (re_poll(s, cr->cr.len / 4) || re_parse_class_set_operand(s, cr1, &p))
+                    if (re_poll(s, cr->cr.len / 4 + cr->n_strings) || re_parse_class_set_operand(s, cr1, &p))
                         goto fail;
                     ret = re_string_list_op(cr, cr1, CR_OP_INTER);
                     re_string_list_free(cr1);
@@ -1593,7 +1597,7 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
                         re_parse_error(s, "invalid operation in regular expression");
                         goto fail;
                     }
-                    if (re_poll(s, cr->cr.len / 4) || re_parse_class_set_operand(s, cr1, &p))
+                    if (re_poll(s, cr->cr.len / 4 + cr->n_strings) || re_parse_class_set_operand(s, cr1, &p))
                         goto fail;
                     ret = re_string_list_op(cr, cr1, CR_OP_SUB);
                     re_string_list_free(cr1);
@@ -1785,6 +1789,8 @@ static int re_parse_captures(REParseState *s, int *phas_named_captures,
     n = 0;
     *phas_named_captures = 0;
     for (p = s->buf_start; p < s->buf_end; p++) {
+        if (re_poll(s, 0))
+            return -1;
         switch (*p) {
         case '(':
             if (p[1] == '?') {
@@ -1818,6 +1824,8 @@ static int re_parse_captures(REParseState *s, int *phas_named_captures,
             for (p += 1 + (*p == ']'); p < s->buf_end && *p != ']'; p++) {
                 if (*p == '\\')
                     p++;
+                if (re_poll(s, 0))
+                    return -1;
             }
             break;
         }
@@ -2168,9 +2176,9 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
                 if (n == 0) {
                     /* no capture name parsed before, try to look
                        after (inefficient, but hopefully not common */
-                    if (re_poll(s, (s->buf_end - s->buf_start) / 4))
-                        return -1;
                     n = re_parse_captures(s, &dummy_res, s->u.tmp_buf, false);
+                    if (n < 0)
+                        return -1;
                     if (n == 0) {
                         if (s->is_unicode || re_has_named_captures(s))
                             return re_parse_error(s, "group name not defined");
@@ -2185,7 +2193,8 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
                 /* emit back references to all the captures indexes matching the group name */
                 re_emit_op_u16(s, REOP_back_reference + 2 * is_backward_dir + s->ignore_case, n);
                 if (is_forward) {
-                    re_parse_captures(s, &dummy_res, s->u.tmp_buf, true);
+                    if (re_parse_captures(s, &dummy_res, s->u.tmp_buf, true) < 0)
+                        return -1;
                 } else {
                     find_group_name(s, s->u.tmp_buf, true);
                 }
@@ -2498,6 +2507,8 @@ static int re_parse_alternative(REParseState *s, bool is_backward_dir)
                speed is not really critical here) */
             end = s->byte_code.size;
             term_size = end - term_start;
+            if (re_poll(s, (end - start) / 256))
+                return -1;
             if (dbuf_claim(&s->byte_code, term_size))
                 return re_parse_out_of_memory(s);
             memmove(s->byte_code.buf + start + term_size,
@@ -2558,7 +2569,7 @@ static int re_parse_disjunction(REParseState *s, bool is_backward_dir)
 
 /* Allocate the registers as a stack. The control flow is recursive so
    the analysis can be linear. */
-static int compute_register_count(uint8_t *bc_buf, int bc_buf_len)
+static int compute_register_count(REParseState *s, uint8_t *bc_buf, int bc_buf_len)
 {
     int stack_size, stack_size_max, pos, opcode, len;
     uint32_t val;
@@ -2569,6 +2580,8 @@ static int compute_register_count(uint8_t *bc_buf, int bc_buf_len)
     bc_buf_len -= RE_HEADER_LEN;
     pos = 0;
     while (pos < bc_buf_len) {
+        if (re_poll(s, 0))
+            return -1;
         opcode = bc_buf[pos];
         len = reopcode_info[opcode].size;
         assert(opcode < REOP_COUNT);
@@ -2893,7 +2906,7 @@ static no_inline small_code void lre_add_letters(REParseState *s, uint32_t from,
 /// Two ways to do less. A loop over one set, `[^"]*` or `\d+`, leaves a place to come back to behind each letter. None of them can help if no letter of the set
 /// can come behind the loop: at such a place the next letter is one of the set, and what follows wants another one or the end of the text. So the loop runs to
 /// its end at once. And if a match has to begin with a letter, the letters with which it can are noted for the search.
-static no_inline small_code void lre_shorten(REParseState *s)
+static no_inline small_code int lre_shorten(REParseState *s)
 {
     static const uint8_t others[] = { [ABOVE_SPACE] = ABOVE_NO_SPACE, [ABOVE_NO_SPACE] = ABOVE_SPACE | ABOVE_LINE, [ABOVE_NO_LINE] = ABOVE_LINE };
     const uint32_t length = s->byte_code.size - RE_HEADER_LEN;
@@ -2901,6 +2914,8 @@ static no_inline small_code void lre_shorten(REParseState *s)
         const uint8_t *bc = s->byte_code.buf + RE_HEADER_LEN;
         uint32_t set = at + 5, behind = at + 5, to;
         uint8_t own[32] = { 0 }, next[32] = { 0 }, shared = 0;
+        if (re_poll(s, 0))
+            return -1;
         loop = at;
         at += lre_op_size(bc + at);
         if (bc[loop] != REOP_split_next_first && bc[loop] != REOP_split_goto_first)
@@ -2927,7 +2942,7 @@ static no_inline small_code void lre_shorten(REParseState *s)
             lre_add_letters(s, loop, REOP_eat, own, set, behind);
     }
     if (dbuf_error(&s->byte_code) || s->byte_code.buf[RE_HEADER_LEN] != REOP_split_goto_first)
-        return;
+        return 0;
     uint8_t map[32] = { 0 };
     int found = lre_next_letters(s->byte_code.buf + RE_HEADER_LEN, 11, map, NEXT_MOST, s->is_unicode);
     uint8_t all = found ? 255 : 0, any = 0;
@@ -2937,6 +2952,7 @@ static no_inline small_code void lre_shorten(REParseState *s)
     }
     if (found < NEXT_END && all != 255)
         lre_add_letters(s, 0, REOP_search, map, found != 0, !any);
+    return 0;
 }
 
 /* 'buf' must be a zero terminated UTF-8 string of length buf_len.
@@ -3010,13 +3026,18 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
         goto error;
     }
 
-    register_count = compute_register_count(s->byte_code.buf, s->byte_code.size);
+    if (s->is_stopped)
+        goto error;
+
+    register_count = compute_register_count(s, s->byte_code.buf, s->byte_code.size);
     if (register_count < 0) {
-        re_parse_error(s, "too many imbricated quantifiers");
+        if (!s->is_stopped)
+            re_parse_error(s, "too many imbricated quantifiers");
         goto error;
     }
 
-    lre_shorten(s);
+    if (lre_shorten(s))
+        goto error;
     if (dbuf_error(&s->byte_code)) {
         re_parse_out_of_memory(s);
         goto error;

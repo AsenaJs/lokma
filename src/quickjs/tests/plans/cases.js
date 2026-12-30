@@ -1461,6 +1461,22 @@ const bare = {
         hot(f, new Set([1, "a"])), hot(g, new Set([{ a: 1 }])), hot(h, new Set(["a"]), { a: 1, b: 2 }), hot(t, new Set(["a"]), "cat");
         return [f(new Set([0, "a"])), f(new Set(["", 1])), f(new Set([null, {}])), g(new Set([{ a: 2 }])), g(new Set([{ b: 2, a: 3 }])), g(new Set(["text"])), h(new Set(["b"]), { a: 1, b: 2 }), t(new Set(["z"]), "cat")];
     },
+    N_texts_that_grow_in_a_captured_variable() {
+        const long = "a text of more than thirty-two letters, which can grow where it lies: ", out = [];
+        const forms = [
+            () => { let total = long; const next = x => total + x; return [x => { total = next(x); }, () => total]; },
+            () => { let total = long; const next = x => { const s = total + x; return x === "k" ? s : s + "!"; }; return [x => { total = next(x); }, () => total]; },
+            () => { let total = long, kept; const next = x => ({ s: total + x, t: total }); return [x => { const r = next(x); total = r.s; kept = r.t; }, () => [total, kept]]; },
+            () => { let total = long; const add = (t, x) => t + x; return [x => { total = add(total, x); }, () => total]; },
+            () => { let total = long; const add = (t, x) => { const s = t + x; return s.length % 7 ? s : t; }; return [x => { total = add(total, x); }, () => total]; },
+            () => { let total = long; const next = () => total + total.length; return [() => { total = next(); }, () => total]; },
+        ];
+        for (const form of forms) {
+            const [step, said] = form();
+            for (let i = 0; i < 60; i++) step(["k", "k", "l", 7, "k", "m", 1, "", "é", "kkk"][i % 10]), i % 5 || out.push(said());
+        }
+        return out;
+    },
     N_sets_walked_in_another_way() {
         return apart(() => {
         const f = s => [...s], first = s => { for (const x of s) return [x]; }, s = new Set([1, 2]), steps = Object.getPrototypeOf(s.values()), { next } = steps, usual = Set.prototype[Symbol.iterator], out = [];

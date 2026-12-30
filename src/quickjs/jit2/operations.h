@@ -254,6 +254,10 @@ static bool j2_add_texts(J2 *j)
     if (!((left && !(left & ~texts)) || (right && !(right & ~texts))))
         return false;
     J2Val l = *j2_bring(j, a), r = is_number ? j2_number(j, JS_TAG_INT, J2_B) : *j2_bring(j, other);
+    if (x & T2_X_OWNS_A && l.own == J2_HEAP) {
+        j2_count(j, a);
+        l = j->v[a];
+    }
     const bool gives_l = x & T2_X_OWNS_A && l.own == J2_OWNED, gives_r = x & T2_X_OWNS_B && r.own == J2_OWNED;
     const bool replaces = !(x & T2_X_OWNS_A) && j2_is_replaced(j, a, d);
     if (gives_l || replaces)
@@ -945,7 +949,7 @@ static void j2_let_go_of_call(J2 *j, int from, int to)
         j2_let_go(j, i);
 }
 
-/// `Object.prototype.hasOwnProperty.call(object, name)`.
+/// `Object.prototype.hasOwnProperty.call(object, name)`, whatever the function is called in the program.
 static bool j2_has_own(J2 *j)
 {
     const int first = J2_SLOT(J2_A);
@@ -1532,15 +1536,20 @@ static void j2_ref_element(J2 *j, bool asks_null, bool turned)
     j2_element_of_all(j, &object, key);
 }
 
-/// Calls. What was met here says which function it is, and the code asks whether it still is.
-static const T2Met *j2_met(const J2 *j)
+/// Calls. What was met here says which function it is, and the code asks whether it still is. `back` is 1 for the function that is called, 2 for the one that lies
+/// below it if the call goes through `Function.prototype.call` or `apply` (t2_call_op).
+static const T2Met *j2_met_at(const J2 *j, uint32_t back)
 {
-    const uint64_t *before = j->word - T2_WORDS;
-    if (!j->w || before[0] != T2O_note_call)
+    const uint64_t *before = j->word - back * T2_WORDS;
+    if (j->w < back || before[0] != T2O_note_call || (back > 1 && before[T2_WORDS] != T2O_note_call))
         return NULL;
     const T2Met *met = &j->code->mets[before[3] - 1];
     return met->what && met->others * 8 <= met->times ? met : NULL;
 }
+static const T2Met *j2_met(const J2 *j) { return j2_met_at(j, 1); }
+
+/// Whether a note has met this function of the engine and nothing else.
+static bool j2_has_met(const T2Met *met, const void *function) { return met && met->what == &t2_no_script && met->engine == function; }
 
 /// The arguments lie in the frame, where the function that is called reads them. They keep the counts that they have: whoever lends them cannot lose them
 /// while the call lasts.
@@ -1754,8 +1763,96 @@ static const struct J2Known *j2_known_function(J2 *j, const T2Met *met, int argc
     return NULL;
 }
 
+/// Asks that the function that is called is `call` or `apply` of the realm that runs. Through that of another realm the errors of a call would belong to the other one.
+static bool j2_ask_through(J2 *j, const void *function)
+{
+    B2 *b = &j->b;
+    const int slot = J2_SLOT(J2_A) - 1;
+    if (j2_want_kind(j, slot, JS_TAG_OBJECT) != JS_TAG_OBJECT || j2_want_kind(j, slot - 1, JS_TAG_OBJECT) != JS_TAG_OBJECT)
+        return false;
+    const B2V through = j2_payload(j, slot, JS_TAG_OBJECT);
+    b2_guard(b, B2_I32, B2_EQ, b2_load(b, B2_M16, through, offsetof(JSObject, class_id)), b2_constant(b, JS_CLASS_C_FUNCTION), j2_exit(j));
+    b2_guard(b, B2_I64, B2_EQ, b2_load(b, B2_M64, through, offsetof(JSObject, u.cfunc.c_function)), b2_address(b, function), j2_exit(j));
+    b2_guard(b, B2_I64, B2_EQ, b2_load(b, B2_M64, through, offsetof(JSObject, u.cfunc.realm)), j2_ctx(j), j2_exit(j));
+    return true;
+}
+
+/// Whether a call goes through `Function.prototype.call` to a function of a script. The code asks for `call` then. Who had to leave here twice too often goes through C, and so does a
+/// function that wants more arguments than it is given if the frame has no room for the missing ones: the code would ask in vain.
+static bool j2_goes_through(J2 *j, const T2Met *met)
+{
+    const T2Met *meant = j2_met_at(j, 2);
+    if (J2_STEP >= 2 || !j2_has_met(met, js_function_call) || (meant && meant->what == &t2_no_script))
+        return false;
+    if (meant) {
+        const int wanted = ((JSFunctionBytecode *)meant->what)->arg_count;
+        if (wanted > J2_B - 1 && (!j2_can_enter(j, meant) || J2_SLOT(J2_A) + 1 + wanted > j->count - 1))
+            return false;
+    }
+    return j2_ask_through(j, js_function_call);
+}
+
+/// `function.apply(object, list)` without the engine's own `apply` in between. What j2_apply_list() does not take goes the usual way. Where that is known before, or one look tells it, nothing
+/// is asked: a function of the engine, something that never was a list, a list that is too long. Any object can be asked for its number of elements, a wrong one only leads to a longer way.
+static bool j2_apply(J2 *j)
+{
+    B2 *b = &j->b;
+    enum { MOST = 4 };
+    const int first = J2_SLOT(J2_A), from = first - 2;
+    const T2Met *meant = j2_met_at(j, 2);
+    J2Val temporaries[MOST];
+    uint32_t sets[4];
+    if (J2_STEP >= 2 || (meant && meant->what == &t2_no_script))
+        return false;
+    const int kind = j2_kind_of(j, first + 1);
+    if (kind == J2_ANYTHING ? j->v[first + 1].seen && !(j->v[first + 1].seen & J2_KIND(JS_TAG_OBJECT)) : kind != JS_TAG_OBJECT)
+        return false;
+    if (!j2_ask_through(j, js_function_apply))
+        return false;
+    const uint32_t applied = b2_new_block(b, false), other = b2_new_block(b, true), next = b2_new_block(b, false);
+    const B2V function = j2_payload(j, from, JS_TAG_OBJECT);
+    for (int i = from; i < first + 2; i++)
+        j2_bring(j, i);
+    j2_settle(j);
+    j2_part_with_all(j, from, first + 2);
+    const J2Val object = j->v[first], list = j->v[first + 1];
+    const B2V args[] = { j2_ctx(j), function, j2_bits_of(j, &object), j2_tag_of(j, &object), j2_bits_of(j, &list), j2_tag_of(j, &list) };
+    j2_note_position(j);
+    j2_ask_frame(j);
+    J2State *before = j2_keep(j);
+    if (!before)
+        return true;
+    if (kind == JS_TAG_OBJECT) {
+        const uint32_t is_short = b2_new_block(b, false);
+        b2_branch(b, B2_I32, B2_LE, b2_load(b, B2_M32, list.payload, offsetof(JSObject, u.array.count)), b2_constant(b, J2_MOST_APPLIED), is_short, other);
+        b2_begin(b, is_short);
+    }
+    B2V result = b2_call(b, B2_I64, b2_address(b, j2_apply_list), 6, args, false), tag = b2_emit(b, (B2Op){ .op = B2_RESULT2, .type = B2_I64 });
+    b2_branch(b, B2_I64, B2_NE, tag, b2_constant(b, JS_TAG_UNINITIALIZED), applied, other);
+    b2_begin(b, other);
+    B2V called_tag, called = j2_call_in_c(j, true, &called_tag);
+    sets[0] = j2_set_later(j, called);
+    sets[2] = j2_set_later(j, called_tag);
+    b2_jump(b, next);
+    j2_go_back_to(j, before);
+    b2_begin(b, applied);
+    const int count = j2_take_temporaries(j, from, first + 2, temporaries);
+    j2_effect(j);
+    j2_ask_thrown(j, tag, temporaries, count);
+    for (int i = 0; i < count; i++)
+        j2_drop(j, &temporaries[i]);
+    sets[1] = j2_set_later(j, result);
+    sets[3] = j2_set_later(j, tag);
+    b2_jump(b, next);
+    b2_begin(b, next);
+    j2_give(j, from, j2_anything(j2_phi(j, B2_I64, 2, sets), j2_phi(j, B2_I64, 2, sets + 2), J2_OWNED));
+    return true;
+}
+
 /// A call. `wanted` is the function that was met here, or NULL. A function that nobody expects is entered directly as well if it has code of the second
 /// compiler and does not want more arguments than there are. For everything else there is the way through C.
+/// `function.call(object, ...)` goes straight to `function`, if it is one of a script: then everything that it is given lies one place further on. The way through C finds the places as
+/// the first JIT has filled them, with `call` among them.
 static void j2_call_function(J2 *j, bool is_method)
 {
     B2 *b = &j->b;
@@ -1765,37 +1862,46 @@ static void j2_call_function(J2 *j, bool is_method)
     const struct J2Known *engine = j2_known_function(j, met, argc, is_method);
     J2Val temporaries[MOST];
     B2V tag, result;
+    int function_at = first - 1, handed = first, given = argc;
 
     if (j2_seen_behind(j, from) == J2_NEVER) {
         j2_leave_unseen(j);
         return;
     }
-    if (is_method && argc == 2 && met && met->what == &t2_no_script && met->engine == js_math_imul && j2_multiply(j))
+    if (is_method && argc == 2 && j2_has_met(met, js_math_imul) && j2_multiply(j))
         return;
+    if (is_method && argc == 2 && j2_has_met(met, js_function_call) && j2_has_met(j2_met_at(j, 2), js_object_hasOwnProperty) && j2_has_own(j))
+        return;
+    if (is_method && argc == 2 && j2_has_met(met, js_function_apply) && j2_apply(j))
+        return;
+    if (is_method && argc && argc + 2 <= MOST && j2_goes_through(j, met)) {
+        met = j2_met_at(j, 2);
+        function_at = from, handed = first + 1, given = argc - 1;
+    }
     if (is_method && argc == 1)
         j2_place_below_bind(j, from);
-    const bool is_known = j2_can_enter(j, met) && first + ((JSFunctionBytecode *)met->what)->arg_count <= j->count - 1;
-    if (argc + 2 > MOST || J2_STEP >= 3 || j2_want_kind(j, first - 1, JS_TAG_OBJECT) != JS_TAG_OBJECT) {
+    const bool is_known = j2_can_enter(j, met) && handed + ((JSFunctionBytecode *)met->what)->arg_count <= j->count - 1;
+    if (argc + 2 > MOST || J2_STEP >= 3 || j2_want_kind(j, function_at, JS_TAG_OBJECT) != JS_TAG_OBJECT) {
         j2_general(j);
         return;
     }
-    B2V function = j2_payload(j, first - 1, JS_TAG_OBJECT), callee = is_known ? j2_ask_callee(j, function, met->what) : 0;
+    B2V function = j2_payload(j, function_at, JS_TAG_OBJECT), callee = is_known ? j2_ask_callee(j, function, met->what) : 0;
     for (int i = from; i < first + argc; i++)
         j2_bring(j, i);
     j2_settle(j);
     j2_part_with_all(j, from, first + argc);
     if (is_known) {
-        j2_place_arguments(j, first, argc, ((JSFunctionBytecode *)met->what)->arg_count);
-        J2Val receiver = is_method ? j->v[first - 2] : j2_number(j, JS_TAG_UNDEFINED, 0);
+        j2_place_arguments(j, handed, given, ((JSFunctionBytecode *)met->what)->arg_count);
+        J2Val receiver = handed > first ? j->v[first] : is_method ? j->v[from] : j2_number(j, JS_TAG_UNDEFINED, 0);
         j2_note_position(j);
         B2V bits = j2_bits_of(j, &receiver);
-        result = j2_enter(j, callee, first, argc, bits, j2_tag_of(j, &receiver), function, &tag);
+        result = j2_enter(j, callee, handed, given, bits, j2_tag_of(j, &receiver), function, &tag);
         const int count = j2_take_temporaries(j, from, first + argc, temporaries);
         j2_effect(j);
         j2_ask_thrown(j, tag, temporaries, count);
         for (int i = 0; i < count; i++)
             j2_drop(j, &temporaries[i]);
-    } else if (engine || j2_only_looks(met, argc)) {
+    } else if (engine || (handed == first && j2_only_looks(met, argc))) {
         result = j2_call_looking(j, is_method, function, engine, &tag);
     } else if (met && !t2_is_script(met->what)) {
         result = j2_call_in_c(j, is_method, &tag);
@@ -1804,8 +1910,8 @@ static void j2_call_function(J2 *j, bool is_method)
         j2_effect(j);
     } else {
         uint32_t of_script = b2_new_block(b, false), is_translated = b2_new_block(b, false), has_code = b2_new_block(b, false), direct = b2_new_block(b, false), other = b2_new_block(b, false), next = b2_new_block(b, false), sets[4];
-        j2_place_arguments(j, first, argc, argc);
-        J2Val receiver = is_method ? j->v[first - 2] : j2_number(j, JS_TAG_UNDEFINED, 0);
+        j2_place_arguments(j, handed, given, given);
+        J2Val receiver = handed > first ? j->v[first] : is_method ? j->v[from] : j2_number(j, JS_TAG_UNDEFINED, 0);
         B2V bits = j2_bits_of(j, &receiver);
         b2_branch(b, B2_I32, B2_EQ, b2_load(b, B2_M16, function, offsetof(JSObject, class_id)), b2_constant(b, JS_CLASS_BYTECODE_FUNCTION), of_script, other);
         b2_begin(b, of_script);
@@ -1815,11 +1921,11 @@ static void j2_call_function(J2 *j, bool is_method)
         b2_begin(b, is_translated);
         b2_branch(b, B2_I64, B2_NE, b2_load(b, B2_M64, listing, offsetof(T2Code, j2)), b2_constant(b, 0), has_code, other);
         b2_begin(b, has_code);
-        b2_branch(b, B2_I32, B2_LE, b2_load(b, B2_M16, code, offsetof(JSFunctionBytecode, arg_count)), b2_constant(b, argc), direct, other);
+        b2_branch(b, B2_I32, B2_LE, b2_load(b, B2_M16, code, offsetof(JSFunctionBytecode, arg_count)), b2_constant(b, given), direct, other);
         b2_begin(b, direct);
         J2State *before = j2_keep(j);
         j2_note_position(j);
-        result = j2_enter(j, code, first, argc, bits, j2_tag_of(j, &receiver), function, &tag);
+        result = j2_enter(j, code, handed, given, bits, j2_tag_of(j, &receiver), function, &tag);
         const int count = j2_take_temporaries(j, from, first + argc, temporaries);
         j2_effect(j);
         j2_ask_thrown(j, tag, temporaries, count);

@@ -1,6 +1,6 @@
 /**
  * Runs a Lokma binary with the JIT and without it. The programs of random.js have to see the same each time: always the first ones, and as many
- * that no run had before. The same with those of interrupted.js, in which something happens in the middle of functions that the second compiler trusts, those of numbers.js, at the edges where numbers change their kind, those of finallies.js, in which one `finally` is left in the middle of another, and those of engine-calls.js, around functions of the engine that answer compiled code directly, and those of called-once-random.js, whose frames move when a loop turns hot. So do the texts and symbols of names.js. calls.js, called-once.js, corners.js, sizes.js, conditions.js, captured.js, lent.js, literals.js, empty.js, returns.js, joins.js, leaks.js, promises.js,
+ * that no run had before. The same with those of interrupted.js, in which something happens in the middle of functions that the second compiler trusts, those of numbers.js, at the edges where numbers change their kind, those of finallies.js, in which one `finally` is left in the middle of another, and those of engine-calls.js, around functions of the engine that answer compiled code directly, those of through.js, around `f.call`, `f.apply` and `own.call`, and those of called-once-random.js, whose frames move when a loop turns hot. So do the texts and symbols of names.js. calls.js, called-once.js, corners.js, sizes.js, conditions.js, captured.js, lent.js, borrow.js, literals.js, empty.js, returns.js, joins.js, leaks.js, promises.js,
  * timeout.js, workers.js and second.js say themselves whether they are right.
  *
  *     . "$LOKMA/tools/env.sh" && bun src/quickjs/tests/jit/run.ts <binary> [programs] [first of the new ones]
@@ -46,7 +46,7 @@ async function output(setting: string | undefined, script: string, ...rest: stri
     env: {
       ...env,
       BUN_DEBUG_QUIET_LOGS: "1",
-      ...(script === "random.js" || script === "interrupted.js" || script === "rounds.js" || script === "finallies.js" || script === "facts.js" || script === "numbers.js" || script === "known.js" || script === "matrix.js" || script === "engine-calls.js" || script === "called-once-random.js" ? { LIMIT_MEMORY: MEMORY_OF_PROGRAMS } : {}),
+      ...(script === "random.js" || script === "interrupted.js" || script === "rounds.js" || script === "finallies.js" || script === "facts.js" || script === "numbers.js" || script === "known.js" || script === "matrix.js" || script === "engine-calls.js" || script === "through.js" || script === "growing.js" || script === "called-once-random.js" ? { LIMIT_MEMORY: MEMORY_OF_PROGRAMS } : {}),
       ...(calls ? { LOKMA_JIT: calls } : {}),
       ...(runs ? { LOKMA_INLINE: runs, LOKMA_JIT2: second } : {}),
     },
@@ -119,11 +119,13 @@ const EXPECTED: Record<string, RegExp> = {
   "captured.js": /^every element is right\n$/,
   "bits.js": /^every bit is right\n$/,
   "lent.js": /^nobody takes what is lent\n$/,
+  "borrow.js": /^nobody loses what is borrowed\n$/,
   "literals.js": /^nothing wrong with the literals\n$/,
   "promises.js": /^the order of Bun\n$/,
   "properties.js": /^nothing wrong with the properties\n$/,
   "returns.js": /^every return brings its value\n$/,
   "joins.js": /^nothing is wrong when texts are joined\n$/,
+  "grown.js": /^nothing is wrong with texts that grow\n$/,
   "timeout.js": /^(ERR_SCRIPT_EXECUTION_TIMEOUT true\n){5}worker stopped\n$/,
   "workers.js": /: the same\n$/,
 };
@@ -157,6 +159,10 @@ await Promise.all([
   randomPrograms(fresh, count, "matrix.js"),
   randomPrograms(1, count, "engine-calls.js"),
   randomPrograms(fresh, count, "engine-calls.js"),
+  randomPrograms(1, count, "through.js"),
+  randomPrograms(fresh, count, "through.js"),
+  randomPrograms(1, count, "growing.js"),
+  randomPrograms(fresh, count, "growing.js"),
   randomPrograms(1, count, "called-once-random.js"),
   randomPrograms(fresh, count, "called-once-random.js"),
 ]);
