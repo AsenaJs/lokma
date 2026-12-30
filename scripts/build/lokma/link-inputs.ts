@@ -19,12 +19,12 @@ export function cutLinkInputs(cwd: string): string[] {
 export const tablesOf = (executable: string) => executable + ".cut";
 
 /** The file that the link of `executable` writes beside it, where `cfg` asks for one: an output of the link, and an input of the strip. */
-export function cutTablesOf(cfg: Pick<Config, "trimmable" | "linux" | "x64">, executable: string): string[] {
-  return cfg.trimmable && cfg.linux && cfg.x64 ? [tablesOf(executable)] : [];
+export function cutTablesOf(cfg: Pick<Config, "trimmable" | "linux">, executable: string): string[] {
+  return cfg.trimmable && cfg.linux ? [tablesOf(executable)] : [];
 }
 
 /** What the command of the strip rule ends with, where the link before it wrote tables. */
-export function addCutTables(cfg: Pick<Config, "trimmable" | "linux" | "x64">): string {
+export function addCutTables(cfg: Pick<Config, "trimmable" | "linux">): string {
   return cutTablesOf(cfg, "$in")
     .map(tables => ` && cat ${tables} >> $out`)
     .join("");

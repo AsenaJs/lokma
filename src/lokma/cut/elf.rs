@@ -7,6 +7,8 @@ pub(crate) const SECTION_HEADER_BYTES: usize = 64;
 pub(crate) const LOAD: u32 = 1;
 pub(crate) const NO_BITS: u32 = 8;
 pub(crate) const STRING_TABLE: u32 = 3;
+const X86_64: u16 = 62;
+const ARM64: u16 = 183;
 const EXECUTABLE: u32 = 1;
 const WRITABLE: u32 = 2;
 const IS_LOADED: u64 = 2;
@@ -135,10 +137,11 @@ impl ProgramHeader {
     }
 }
 
-/// An executable for x86-64 with its headers read. The bytes of its segments and of its loaded sections are inside the
+/// An executable for x86-64 or arm64 with its headers read. The bytes of its segments and of its loaded sections are inside the
 /// file, and its addresses, sizes and alignments are below their limits.
 pub(crate) struct Image<'a> {
     pub(crate) data: &'a [u8],
+    pub(crate) is_arm64: bool,
     pub(crate) entry: u64,
     pub(crate) programs: Vec<ProgramHeader>,
     pub(crate) sections: Vec<SectionHeader>,
@@ -147,9 +150,14 @@ pub(crate) struct Image<'a> {
 impl<'a> Image<'a> {
     pub(crate) fn read(data: &'a [u8]) -> Result<Self, Error> {
         let is_elf64 = data.starts_with(b"\x7fELF\x02\x01");
-        if !is_elf64 || u16_at(data, 0x10)? != 2 || u16_at(data, 0x12)? != 62 {
+        if !is_elf64 || u16_at(data, 0x10)? != 2 {
             return Err(Error::NotAnExecutable);
         }
+        let is_arm64 = match u16_at(data, 0x12)? {
+            X86_64 => false,
+            ARM64 => true,
+            _ => return Err(Error::NotAnExecutable),
+        };
         let place = |at: usize| -> Result<usize, Error> {
             usize::try_from(u64_at(data, at)?).map_err(|_| Error::NotAnExecutable)
         };
@@ -171,6 +179,7 @@ impl<'a> Image<'a> {
         }
         let mut image = Self {
             data,
+            is_arm64,
             entry: u64_at(data, 0x18)?,
             programs,
             sections: Vec::new(),
@@ -178,6 +187,11 @@ impl<'a> Image<'a> {
         image.read_sections(place(0x28)?)?;
         image.validate()?;
         Ok(image)
+    }
+
+    /// The largest page that a kernel for this processor can have. Two segments with different rights never share one.
+    pub(crate) fn page(&self) -> u64 {
+        if self.is_arm64 { 0x1_0000 } else { 0x1000 }
     }
 
     fn validate(&self) -> Result<(), Error> {
