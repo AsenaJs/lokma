@@ -288,6 +288,8 @@ class MachOTables {
   readonly #words = new Map<string, number[]>();
   readonly #nodeByStart = new Map<number, Node>();
   readonly #coveredPointers = new Set<number>();
+  /** For every entry of a table of addresses that code loads, the node that the code means. */
+  readonly #targetOfEntry = new Map<number, number>();
 
   constructor(image: MachOImage, mapPath: string) {
     this.#image = image;
@@ -640,7 +642,10 @@ class MachOTables {
         else if (image.at(actual)?.name === stubs) {
           this.#checkEntry(this.#entryOfStub(actual), aim, this.#nameOf(object, entry), fail);
           add(Kind.Branch26, actual, { address: actual });
-          if (aim.address !== undefined) add(Kind.Mark, aim.address, aim);
+          if (aim.address !== undefined) {
+            add(Kind.Mark, aim.address, aim);
+            this.#noteReader(this.#entryOfStub(actual), node.references.at(-1)!.target, fail);
+          }
         } else fail(`it branches to ${hex(actual)}, expected ${this.#describe(aim)}`);
         continue;
       }
@@ -672,7 +677,10 @@ class MachOTables {
         }
         this.#checkEntry(page! + low, aim, this.#nameOf(object, entry), fail);
         add(Kind.Page21, page! + low, { address: page! + low });
-        if (aim.address !== undefined) add(Kind.Mark, aim.address, aim);
+        if (aim.address !== undefined) {
+          add(Kind.Mark, aim.address, aim);
+          this.#noteReader(page! + low, node.references.at(-1)!.target, fail);
+        }
         continue;
       }
       const address = this.#oneOf(
@@ -721,6 +729,16 @@ class MachOTables {
     if (!tablesOfAddresses.includes(this.#image.at(entry)?.name ?? "")) fail(`${hex(entry)} is in no table of addresses`);
     else if (imported !== undefined ? imported !== name : this.#image.pointers.get(entry) !== aim.address)
       fail(`the table has ${imported ?? hex(this.#image.pointers.get(entry) ?? 0)}, expected ${this.#describe(aim)}`);
+  }
+
+  /**
+   * Whoever loads an entry of a table of addresses has a mark to what the entry leads to. A cut may leave out what the
+   * entry alone refers to (`ReadsNoLeftOutData` in `cut-rules.ts`), so both have to mean the same node.
+   */
+  #noteReader(entry: number, target: number, fail: (reason: string) => void): void {
+    const known = this.#targetOfEntry.get(entry);
+    if (known !== undefined && known !== target) fail(`others that load ${hex(entry)} mean ${this.nodes[known]!.names[0]}`);
+    this.#targetOfEntry.set(entry, target);
   }
 
   /** The records of `src/lokma/marks`: three words with a place in a function, the name it is marked with, and a number. */
@@ -780,7 +798,12 @@ class MachOTables {
           const address = image.pointers.get(place);
           if (address === undefined) continue;
           const target = this.nodeAt(address);
+          const read = this.#targetOfEntry.get(place) ?? target;
           if (target < 0) this.failures.add(`${section.name} + ${hex(offset)}: no node at ${hex(address)}`);
+          else if (read !== target)
+            this.failures.add(
+              `${section.name} + ${hex(offset)} leads to ${this.nodes[target]!.names[0]}, and code that loads it means ${this.nodes[read]!.names[0]}`,
+            );
           else node.references.push({ offset, kind: Kind.Absolute64, target });
         }
     }
