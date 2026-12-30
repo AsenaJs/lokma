@@ -4001,7 +4001,7 @@ static void module_entry_fetch(JSContext *ctx, ModuleState *state, ModuleEntry *
         module_entry_ask_everyone(ctx, state, entry, &key, true);
     } else {
         BunString by = importer == JS_ATOM_NULL ? (BunString){ 0 } : module_string_of_atom(ctx, importer);
-        Bun__willFetch(bun_vm, 0, importer == JS_ATOM_NULL ? NULL : &by);
+        Bun__willFetch(bun_vm, state->graph, importer == JS_ATOM_NULL ? NULL : &by);
         module_entry_ask_everyone(ctx, state, entry, &key, false);
         if (importer != JS_ATOM_NULL && entry->status == MODULE_READY && !entry->definition->init_func)
             Bun__didFetchImport(bun_vm, &key);
