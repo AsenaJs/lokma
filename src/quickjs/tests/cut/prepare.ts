@@ -18,6 +18,7 @@ import { readBuiltins, type Piece } from "../../../../scripts/build/lokma/cut-pi
 import {
   armsIn,
   classOfConstructor,
+  distancesIn,
   globalsIn,
   hasRegularExpression,
   identifiers,
@@ -292,6 +293,16 @@ for (const [words, places] of [
   [[0xd65f03c0], []],
 ] as const)
   assert.deepEqual([...methodsCalledInArm64(new Uint8Array(new Uint32Array(words).buffer))], [...places], `${words.map(word => word.toString(16))}`);
+assert.deepEqual(
+  distancesIn(
+    "\n  1000:      \tcallq\t0x2000 <a>\n  1005:      \tmovq\t0x10(%rip), %rax # 0x3000 <b>\n  100c:      \tjne\t0x1010 <c+0x10>\n  100e:      \tmovl\t$0x2000, %eax\n  1013:      \tjmpq\t*%rax\n  1015:      \tretq",
+  ),
+  [
+    { address: 0x1000, target: 0x2000, end: 0x1005 },
+    { address: 0x1005, target: 0x3000, end: 0x100c },
+    { address: 0x100c, target: 0x1010, end: 0x100e },
+  ],
+);
 const codeOf = (...words: number[]) => new Uint8Array(new Uint32Array(words).buffer);
 const planted = codeOf(0x14000001, 0x94000100, 0xd503201f, 0xb0000001, 0xb4000040);
 assert.deepEqual(leavesWithoutReference(planted, 0x1000, new Set([4, 12])), []);
