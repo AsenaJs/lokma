@@ -197,6 +197,7 @@ static bool t2_measure(T2Builder *t)
     const uint8_t *code = t->code;
     int *work = js_malloc_rt(t->ctx->rt, sizeof(int) * (t->length + 1)), count = 0;
 
+    assert(code != js_unread_listing);
     if (!work)
         return false;
     memset(t->level, 0xff, sizeof(uint16_t) * t->length);
@@ -1848,7 +1849,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     T2Code *code = NULL;
     uint64_t began = unlikely(t2_log) ? js__hrtime_ns() : 0;
 
-    if (!t2_enabled || n > 60000 || b->stack_size > 1000 || b->backtrace_barrier)
+    if (!t2_enabled || n > 60000 || b->stack_size > 1000 || b->backtrace_barrier || js_is_unread(b))
         return;
 #ifdef T2_NATIVE
     if (rt->t2_native_off || !rt->t2_code_size)

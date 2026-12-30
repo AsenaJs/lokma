@@ -143,8 +143,8 @@ static void a_stream_that_was_damaged_is_refused_or_read(void)
 /// A symbol tag followed by the name of something else: a number, and the predefined text "null".
 static void a_symbol_tag_names_a_symbol(void)
 {
-    static const uint8_t number[] = { 36, 0xff, 0xff, 0xff, 0xff, 0, 23, 1 };
-    static const uint8_t text[] = { 36, 0xff, 0xff, 0xff, 0xff, 1, 0x81, 23, 2 };
+    static const uint8_t number[] = { BC_VERSION, 0xff, 0xff, 0xff, 0xff, 0, 23, 1 };
+    static const uint8_t text[] = { BC_VERSION, 0xff, 0xff, 0xff, 0xff, 1, 0x81, 23, 2 };
     const struct {
         const uint8_t *bytes;
         size_t size;
