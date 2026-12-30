@@ -1140,9 +1140,16 @@ static UsesValue uses_result(UsesReader *reader, UsesValue function, UsesValue a
     return uses_other();
 }
 
+/// `object["constructor"]` with the text in a variable, and `super.constructor`.
+static void uses_note_constructor(UsesReader *reader, UsesValue key)
+{
+    reader->asks_for_constructor |= key.kind == USES_TEXT && reader->texts[key.index] == JS_ATOM_constructor;
+}
+
 static void uses_read_computed(UsesWalk *walk, UsesValue object, UsesValue key, UsesValue *value)
 {
     *value = uses_other();
+    uses_note_constructor(walk->reader, key);
     if (object.kind == USES_FUNCTION) {
         bool is_text = key.kind == USES_TEXT;
         if (is_text ? walk->reader->texts[key.index] == JS_ATOM_constructor : key.kind != USES_PLAIN && key.kind != USES_NOTHING)
@@ -1824,6 +1831,7 @@ static bool uses_step(UsesWalk *walk, int position)
         key = uses_pop(walk);
         uses_let_go(reader, uses_pop(walk));
         uses_let_go(reader, uses_pop(walk));
+        uses_note_constructor(reader, key);
         if (key.kind == USES_TEXT && uses_method_named(reader, reader->texts[key.index]) >= 0) {
             uses_push(walk, (UsesValue){ USES_METHOD, uses_method_named(reader, reader->texts[key.index]) });
             return true;

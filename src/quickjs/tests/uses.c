@@ -720,6 +720,11 @@ static void knows_functions_that_do_nothing(void)
         "const o = {}; Object.setPrototypeOf(o, Function.prototype); o.constructor(x)()", "const o = {}; Object.setPrototypeOf(o, Function.prototype); const { constructor: c } = o; c(x)()",
         "const o = {}; const p = Object.setPrototypeOf(o, Function.prototype); p.constructor(x)()", "function F() {} Object.setPrototypeOf(F.prototype, Function.prototype); new F().constructor(x)()",
         "class F {} Object.setPrototypeOf(F.prototype, Function.prototype); F.prototype.constructor(x)()", "Object.setPrototypeOf(Math, Function.prototype); Math.constructor(x)()",
+        "const o = { run(s) { return super.constructor(s)() } }; Object.setPrototypeOf(o, Function.prototype); o.run(x)",
+        "const o = { run() { return super.constructor } }; Object.setPrototypeOf(o, Function.prototype); o.run()(x)()",
+        "const o = {}; Object.setPrototypeOf(o, Function.prototype); const k = 'constructor'; o[k](x)()",
+        "const o = {}; Object.setPrototypeOf(o, Function.prototype); o?.['constructor'](x)()",
+        "const o = {}; Object.setPrototypeOf(o, Function.prototype); const { ['constructor']: c } = o; c(x)()",
     };
     for (size_t i = 0; i < countof(asked); i++) {
         uses_of(asked[i]);
