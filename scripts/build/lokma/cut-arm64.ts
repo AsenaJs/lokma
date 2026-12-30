@@ -139,9 +139,9 @@ function written({ mnemonic, operands }: Instruction): string[] | undefined {
     return isWrittenBack ? (registerOf(/^\[(\w+)/.exec(operand)?.[1]) ?? []) : [];
   });
   if (writesNothing.test(mnemonic)) return base;
-  if (writesFirst.test(mnemonic)) return [...base, ...(registerOf(operands[0]) ?? [])];
-  if (writesFirstTwo.test(mnemonic)) return [...base, ...operands.slice(0, 2).flatMap(name => registerOf(name) ?? [])];
-  return undefined;
+  const count = writesFirst.test(mnemonic) ? 1 : writesFirstTwo.test(mnemonic) ? 2 : undefined;
+  if (count === undefined) return undefined;
+  return [...base, ...operands.slice(0, count).flatMap(name => registerOf(name) ?? [])];
 }
 
 interface Jump {
