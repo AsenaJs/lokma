@@ -1749,7 +1749,17 @@ static bool node_vm_run_finish(JSContext *ctx, NodeVmRun *run)
     return true;
 }
 
-/// `microtaskMode: "afterEvaluate"`: runs the jobs of the context, and those that they add, before the run ends.
+static void node_vm_drop_own_jobs(JSContext *ctx)
+{
+    while (!list_empty(&ctx->held_jobs)) {
+        JSJobEntry *job = list_entry(ctx->held_jobs.next, JSJobEntry, link);
+        list_del(&job->link);
+        js_free_job(ctx->rt, job);
+    }
+}
+
+/// `microtaskMode: "afterEvaluate"`: runs the jobs of the context, and those that they add, before the run ends. A stop in one of them drops
+/// the others, a stop before the first one leaves them all to the next run.
 static void node_vm_run_own_jobs(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
@@ -1760,6 +1770,8 @@ static void node_vm_run_own_jobs(JSContext *ctx)
         LkValue error = JSGlobalObject__tryTakeException(ctx);
         Bun__reportUnhandledError(lk_realm_default(ctx), error);
     }
+    if (JS_HasException(ctx))
+        node_vm_drop_own_jobs(ctx);
 }
 
 static bool node_vm_is_line_end(uint32_t unit)

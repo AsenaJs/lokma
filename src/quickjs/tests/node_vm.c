@@ -662,6 +662,14 @@ static void own_queue(void)
     jobs();
     IS("text(c.order)", "[0,1,2,\"outside\"]");
 
+    js("var after = code => { const seen = [], own = createContext({ seen }, { microtaskMode: 'afterEvaluate' });"
+       "  const { code: said } = failure(() => runInContext(code, own, { timeout: 30 }));"
+       "  runInContext('Promise.resolve().then(() => seen.push(\"job\")); seen.push(\"next run\")', own); return said.at(-1) + seen.join() }");
+    IS("after('Promise.resolve().then(() => { seen.push(1); for (;;); }); Promise.resolve().then(() => seen.push(2)); Promise.resolve().then(() => seen.push(3))')",
+       "T1,next run,job");
+    IS("after('(async () => { await 0; seen.push(1); for (;;); })(); (async () => { await 0; seen.push(2) })()')", "T1,next run,job");
+    IS("after('Promise.resolve().then(() => seen.push(1)); Promise.resolve().then(() => seen.push(2)); for (;;);')", "Tnext run,1,2,job");
+
     js("var ticks = 'Promise.resolve().finally(() => {}).then(() => order.push(\"finally\")); { let c = Promise.resolve(); for (let i = 1; i < 6; i++) c = c.then(() => order.push(i)) }';"
        "var f = createContext({ order: [] }, { microtaskMode: 'afterEvaluate' }); runInContext(ticks, f); var g = createContext({ order: [] }); runInContext(ticks, g)");
     jobs();
