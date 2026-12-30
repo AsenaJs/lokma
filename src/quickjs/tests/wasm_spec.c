@@ -91,7 +91,7 @@ static void *run_files(void *opaque)
     JSValue global = JS_GetGlobalObject(ctx), result;
     int i;
 
-    JS_SetMaxStackSize(rt, 4 << 20);
+    JS_SetMaxStackSize(rt, 12 << 20);
     JS_SetPropertyStr(ctx, global, "read", JS_NewCFunction(ctx, spec_read, "read", 1));
     JS_FreeValue(ctx, global);
     result = JS_Eval(ctx, (const char *)wast_js, sizeof(wast_js) - 1, "wast.js", JS_EVAL_TYPE_GLOBAL);

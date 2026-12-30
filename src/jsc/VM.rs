@@ -31,6 +31,8 @@ unsafe extern "C" {
     safe fn JSC__VM__releaseWeakRefs(vm: &VM);
     safe fn JSC__VM__drainMicrotasks(vm: &VM);
     safe fn JSC__VM__blockBytesAllocated(vm: &VM) -> usize;
+    safe fn lk_vm_request_begins(vm: &VM, size: usize);
+    safe fn lk_vm_request_ends(vm: &VM, size: usize);
 }
 
 bun_opaque::opaque_handle! {
@@ -67,6 +69,18 @@ impl VM {
     #[inline]
     pub fn deprecated_report_extra_memory(&self, size: usize) {
         JSC__VM__deprecatedReportExtraMemory(self, size)
+    }
+
+    /// The memory of a server's request: it counts towards the next collection, and as external memory until [`request_ends`](Self::request_ends).
+    #[inline]
+    pub fn request_begins(&self, size: usize) {
+        lk_vm_request_begins(self, size)
+    }
+
+    /// The counterpart of [`request_begins`](Self::request_begins), once for each request and with the same `size`.
+    #[inline]
+    pub fn request_ends(&self, size: usize) {
+        lk_vm_request_ends(self, size)
     }
 
     /// `Heap::reportExtraMemoryAllocated`, for memory that `owner` reports each time it is marked (`estimatedSize` in

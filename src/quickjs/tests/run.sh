@@ -31,6 +31,14 @@ translated="-DLOKMA_JIT -DT2_CALLS_BEFORE=1"
 fast_jit="$fast $translated"
 asan_jit="$asan $translated"
 asan_jit2="$asan_jit -DT2_RUNS_BEFORE=2 -DJ2_IS_ON=1 -DJ2_RUNS_BEFORE=2 -DB2_VERIFIES -DJ2_SHOWS -DJ2_ASKS -DT2_ASKS_HELD -fno-omit-frame-pointer"
+compiles_twice=
+case $(uname -sm) in
+  "Linux x86_64" | "Linux aarch64") compiles_twice=usually ;;
+  "Darwin arm64")
+    compiles_twice=asked
+    asan_jit2="$asan_jit2 -DJ2_HAS_WRITER"
+    ;;
+esac
 tsan_jit="$tsan $translated"
 key=$(cat "$here"/../engine/*.c "$here"/../engine/*.h | cksum | cut -d' ' -f1)
 library=$cache/$key
@@ -79,7 +87,9 @@ unit() {
   [ -d "$here/$name" ] && include="-I$here/.. -I$here/$name -I$out/$name"
   [ -f "$here/$name/flags-$(uname -s)" ] && include="$include $(cat "$here/$name/flags-$(uname -s)")"
   [ -f "$here/$name/flags" ] && include="$include $(cat "$here/$name/flags")"
-  time=${LIMIT_SECONDS:-60}
+  time=60
+  [ ! -f "$here/$name/seconds" ] || time=$(cat "$here/$name/seconds")
+  time=${LIMIT_SECONDS:-$time}
   [ "$mode" != asan_jit2 ] || { time=280 && export LIMIT_MEMORY=3G; }
   if within "$lane" clang $flags $common -I"$out/codegen" -Wall -Wno-unused-function -Wno-sign-compare -Wno-missing-braces $include "$here/$name.c" \
     "$library/${mode%_jit*}-libregexp.o" "$library/${mode%_jit*}-libunicode.o" "$library/${mode%_jit*}-dtoa.o" $libraries -o "$out/$name-$mode$suffix" > "$out/$name-$mode.out" 2>&1 \
@@ -102,8 +112,8 @@ unit() {
   : > "$out/$name-$mode.done"
 }
 
-if [ "${JIT2:-}" = only ] && [ "$(uname -sm)" != "Linux x86_64" ]; then
-  echo "FAIL  JIT2=only: the second compiler is only there on Linux x86_64"
+if [ "${JIT2:-}" = only ] && [ -z "$compiles_twice" ]; then
+  echo "FAIL  JIT2=only: the second compiler has no writer for this system"
   exit 1
 fi
 modes=${quick:+fast}
@@ -114,7 +124,10 @@ case $(uname -sm) in
     if clang -dM -E -x c /dev/null | awk '$2 == "__clang_major__" { major = $3 } $2 == "__apple_build_version__" { apple = 1 } END { exit major != 23 || apple }'; then
       translating=${quick:+fast_jit}
       second=0
-      [ "$(uname -sm)" != "Linux x86_64" ] || second=${JIT2:-1}
+      case $compiles_twice in
+        usually) second=${JIT2:-1} ;;
+        asked) second=${JIT2:-0} ;;
+      esac
       [ "$second" = 0 ] && second= || second=" asan_jit2"
       translating=${translating:-asan_jit$second}
       modes="$modes $translating"

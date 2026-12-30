@@ -141,11 +141,11 @@ typedef struct J2Past {
 /// The bit of T2_FLAGS_OF that says that an object can be called with `new`.
 #define J2_IS_CONSTRUCTOR 0x0020
 
-/// The layout of a plain object, and that of the list of its names for a loop.
+/// The layout of a plain object, and that of the list of its names for a loop: NULL if the layout of the object is that list itself (j2_is_list_of_names).
 typedef struct J2Names {
     JSShape *of, *names;
 } J2Names;
-enum { J2_NAMES = 64 };
+enum { J2_NAMES = 64, J2_WALKS = 8 };
 
 /// What `j2_add` is told: which of its texts go over to it, and that the first one is a variable that gets the sum.
 enum { J2_OWNS_A = 1, J2_OWNS_B = 2, J2_REPLACES = 4 };
@@ -185,6 +185,9 @@ typedef struct J2Runtime {
     /// The texts of one letter that came out of longer ones.
     JSString *letters[256];
     J2Names names[J2_NAMES];
+    /// The objects of walks that have ended, for the next ones: without object and layout, and nobody else has them. They go before each full collection.
+    JSObject *walks[J2_WALKS];
+    uint32_t walk_count;
 #ifdef J2_ASKS
     /// Every address that is written into living code (ask.h).
     struct J2Address *addresses;
@@ -1087,7 +1090,7 @@ go_on:
     return (B2Pair){ ret.u.uint64, ret.tag };
 }
 
-#ifdef J2_TALLY
+#if defined(J2_TALLY) && defined(__x86_64__)
 __attribute__((used)) _Thread_local void *volatile j2_entered;
 __attribute__((used)) _Thread_local volatile uint64_t j2_changed;
 /// Enters code and looks whether it brings back the registers that belong to the caller.
@@ -1130,7 +1133,7 @@ static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     }
     if (!moves)
         JS_REF_COUNT_INC(p);
-#ifdef J2_TALLY
+#if defined(J2_TALLY) && defined(__x86_64__)
     const JSStackFrame *current = rt->current_stack_frame;
     const uint64_t exits = rt->j2->exits;
     const J2Code *code = b->t2->j2;
@@ -1152,7 +1155,7 @@ static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
         abort();
     }
 #endif
-#ifdef J2_TALLY
+#if defined(J2_TALLY) && defined(__x86_64__)
     if (rt->current_stack_frame != current) {
         char name[128];
         fprintf(stderr, "jit2: %s:%d with %d operations came back and left another frame, framed %d, exits in between %d, result tag %d, exits %u, stack%s\n", JS_AtomGetStrRT(rt, name, sizeof(name), b->func_name), b->line_num, (int)b->t2->word_count / 4, framed, (int)(rt->j2->exits - exits), T2_TAG(ret), code->exits_taken, j2_say_frames(rt->current_stack_frame));
