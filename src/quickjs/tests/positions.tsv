@@ -1,0 +1,77 @@
+function	why nobody asks from there where the frame is
+JS_AddBrand	reads or writes an own slot, no trap and no accessor
+JS_AtomGetStr	makes a value of the engine, with no script and no stack in it
+JS_AtomToString	makes a value of the engine, with no script and no stack in it
+JS_AtomToValue	makes a value of the engine, with no script and no stack in it
+JS_DefineObjectName	the function or class was just made: a plain own property
+JS_DefineObjectNameComputed	the function or class was just made, and OP_to_propkey has made the key a name before
+JS_DefinePrivateField	private names go past every trap of a proxy
+JS_FreeValue	lets go of a value: what a finalizer does is no script and asks nobody
+JS_IsException	reads the tag
+JS_IsNull	reads the tag
+JS_IsObject	reads the tag
+JS_IsUndefined	reads the tag
+JS_IsUninitialized	reads the tag
+JS_NewArrayFrom	makes a value of the engine, with no script and no stack in it
+JS_NewCatchOffset	makes a value of the engine, with no script and no stack in it
+JS_NewObject	makes a value of the engine, with no script and no stack in it
+JS_NewObjectProto	makes a value of the engine, with no script and no stack in it
+JS_NewSymbolFromAtom	makes a value of the engine, with no script and no stack in it
+JS_SetPrototypeInternal	the object is a literal that was just made, and the way up along the prototypes does not ask a proxy
+JS_ThrowInternalError	an error of a frame with bytecode gets its stack at `exception`, which writes the place first
+JS_ThrowReferenceError	an error of a frame with bytecode gets its stack at `exception`, which writes the place first
+JS_ThrowReferenceErrorUninitialized	an error of a frame with bytecode gets its stack at `exception`, which writes the place first
+JS_ThrowReferenceErrorUninitialized2	for a captured variable, whose name does not depend on the place; the error gets its stack at `exception`
+JS_ThrowSyntaxErrorVarRedeclaration	an error of a frame with bytecode gets its stack at `exception`, which writes the place first
+JS_ThrowTypeError	an error of a frame with bytecode gets its stack at `exception`, which writes the place first
+JS_ThrowTypeErrorReadOnly	an error of a frame with bytecode gets its stack at `exception`, which writes the place first
+JS_ToBoolFree	no object has a say in it
+JS_ToObject	only for `this`, which is a plain value then: wraps it
+__JS_NewFloat64	makes a value of the engine, with no script and no stack in it
+__JS_NewShortBigInt	makes a value of the engine, with no script and no stack in it
+add_fast_array_element	reads or writes an own slot, no trap and no accessor
+add_property	the object was just made
+close_lexical_var	moves the value of a captured variable
+eval_scope_operand_decode	reads the operand
+find_own_property	reads or writes an own slot, no trap and no accessor
+fprintf	a debug build says what is wrong and stops
+free_var_ref	lets go of a value: what a finalizer does is no script and asks nobody
+get_shape_prop	reads or writes an own slot, no trap and no accessor
+get_var_ref	finds or makes the cell of a captured variable
+js_arith_to_float64	numbers only
+js_bool	makes a value of the engine, with no script and no stack in it
+js_build_arguments	makes a value of the engine, with no script and no stack in it
+js_build_mapped_arguments	makes a value of the engine, with no script and no stack in it
+js_check_std_array_iterator	notes that a prototype of the engine has changed
+js_closure	makes a value of the engine, with no script and no stack in it
+js_code_of	reads which listing the frame runs
+js_copy_function_name	reads the own `name`, only if it is a text
+js_create_array	makes a value of the engine, with no script and no stack in it
+js_dup	counts
+js_empty_string	makes a value of the engine, with no script and no stack in it
+js_float64	makes a value of the engine, with no script and no stack in it
+js_get_fast_array_element	reads or writes an own slot, no trap and no accessor
+js_int32	makes a value of the engine, with no script and no stack in it
+js_keep_thrown	puts the error and its surroundings into an object of the engine
+js_method_set_home_object	writes a field of the function
+js_number	makes a value of the engine, with no script and no stack in it
+js_operator_typeof	asks the class
+js_poll_jump	a macro that writes the place itself when the counter is at its end
+js_regexp_constructor_internal	makes the object from bytecode that is there
+js_strict_eq	compares, no object has a say in it
+js_throw_kept	only puts the error down. An error of a frame with bytecode gets its stack at `exception`, which writes the place first
+js_uint32	makes a value of the engine, with no script and no stack in it
+js_write_value	writes an own slot and lets go of the old value
+memcmp	compares bytes
+min_int	numbers only
+set_value	lets go of a value: what a finalizer does is no script and asks nobody
+t2_far_literal	makes a value of the engine, with no script and no stack in it
+t2_far_object	makes a value of the engine, with no script and no stack in it
+t2_far_object_from	makes a value of the engine, with no script and no stack in it
+t2_free	lets go of a value: what a finalizer does is no script and asks nobody
+t2_judge	makes another listing, which calls no script
+t2_return_from_finally	looks an address up
+t2_same_text	compares bytes
+t2_throw	the operation that has failed has written the place
+t2_translate	makes machine code, which calls no script
+t2_truth	no object has a say in it

@@ -2171,6 +2171,7 @@ typedef int T2Helper(JSContext *ctx, JSStackFrame *sf, JSValue *sp, const uint8_
 HELPER(special_object)
 {
     JSValue v;
+    AFTER(1);
     switch (pc[1]) {
     case OP_SPECIAL_OBJECT_ARGUMENTS: v = js_build_arguments(ctx, sf->t2_argc, sf->t2_argv); break;
     case OP_SPECIAL_OBJECT_THIS_FUNC: v = js_dup(sf->cur_func); break;
@@ -2185,7 +2186,6 @@ HELPER(special_object)
     case OP_SPECIAL_OBJECT_HOLDS_SELF: js_watch_self_held(ctx, sf->t2_this); v = JS_UNDEFINED; break;
     default: v = JS_NewObjectProtoClass(ctx, JS_NULL, JS_CLASS_OBJECT); break;
     }
-    AFTER(1);
     sp[0] = FAILED(v) ? JS_UNDEFINED : v;
     return FAILED(v);
 }
@@ -2256,8 +2256,8 @@ HELPER(regexp)
 }
 HELPER(get_super)
 {
-    JSValue v = JS_GetPrototype(ctx, sp[-1]);
     AFTER(0);
+    JSValue v = JS_GetPrototype(ctx, sp[-1]);
     if (FAILED(v))
         return 1;
     set_value(ctx, &sp[-1], v);
@@ -2867,6 +2867,12 @@ general:;
 }
 
 #ifndef NDEBUG
+/// A debug build comes here when a part has ended.
+HELPER(left)
+{
+    sf->cur_pc = (uint8_t *)js_nowhere;
+    return 0;
+}
 /// Before a debug build stores a value over an empty variable without freeing what is there, it comes here.
 HELPER(is_empty)
 {
@@ -2906,7 +2912,7 @@ enum {
     T2H_define_private_field, T2H_check_brand, T2H_add_brand, T2H_delete, T2H_instanceof, T2H_private_in, T2H_typeof, T2H_unary, T2H_post, T2H_put_var,
     T2H_shuffle, T2H_close_loc, T2H_check_ctor, T2H_init_ctor, T2H_keep_thrown, T2H_ref_init, T2H_loc_init, T2H_atom_value, T2H_check_ctor_return, T2H_push_spread,
 #ifndef NDEBUG
-    T2H_is_still_lent, T2H_is_empty, T2H_is_mark,
+    T2H_is_still_lent, T2H_is_empty, T2H_is_mark, T2H_left,
 #endif
     T2H_COUNT
 };
@@ -2919,6 +2925,6 @@ static T2Helper *const t2_helpers[] = {
     t2h_define_private_field, t2h_check_brand, t2h_add_brand, t2h_delete, t2h_instanceof, t2h_private_in, t2h_typeof, t2h_unary, t2h_post, t2h_put_var,
     t2h_shuffle, t2h_close_loc, t2h_check_ctor, t2h_init_ctor, t2h_keep_thrown, t2h_ref_init, t2h_loc_init, t2h_atom_value, t2h_check_ctor_return, t2h_push_spread,
 #ifndef NDEBUG
-    t2h_is_still_lent, t2h_is_empty, t2h_is_mark,
+    t2h_is_still_lent, t2h_is_empty, t2h_is_mark, t2h_left,
 #endif
 };
