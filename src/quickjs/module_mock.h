@@ -63,6 +63,7 @@ JSValue lk_module_mock_package_import(JSContext *ctx, JSValue key, JSValueConst 
 /// The exports of a builtin that is imported as the original of its mock. `JS_UNINITIALIZED` if `key` is no such key. The
 /// caller owns the value.
 JSValue lk_module_mock_original_builtin(JSContext *ctx, JSValueConst key);
+bool lk_module_mock_is_original_builtin(JSContext *ctx, JSValueConst key);
 
 /// The path, with its query, that `./` or `../` in `specifier` means from the file `from`. The caller owns the value.
 /// `JS_UNDEFINED` if it is none.

@@ -905,6 +905,15 @@ static void a_factory_that_requires_its_own_builtin_gets_the_builtin(void)
     end();
 }
 
+static void a_factory_that_requires_a_builtin_with_a_default_gets_all_of_it(void)
+{
+    begin();
+    require_from("/app/x.js");
+    CHECK(run("vi.mock('bun:db', () => { globalThis.inner = require('bun:db'); return { ...globalThis.inner, extra: 1 } }); await import('bun:db')"));
+    CHECK(holds("inner === jest.requireActual('bun:db') && typeof inner.Database === 'function'"));
+    end();
+}
+
 static void a_factory_that_removes_its_mock_leaves_none_to_a_load_that_fails(void)
 {
     static const char *importers[] = { "import './throws.js'", "import { nope } from './a.js'" };
@@ -2340,6 +2349,7 @@ RUN_TESTS(
     { "a factory that resets the modules still installs its mock", a_factory_that_resets_the_modules_still_installs_its_mock },
     { "a require() before an async factory leaves the mock to later ones", a_require_before_an_async_factory_leaves_the_mock_to_later_ones },
     { "a factory that requires its own builtin gets the builtin", a_factory_that_requires_its_own_builtin_gets_the_builtin },
+    { "a factory that requires a builtin with a default gets all of it", a_factory_that_requires_a_builtin_with_a_default_gets_all_of_it },
     { "a factory that removes its mock leaves none to a load that fails", a_factory_that_removes_its_mock_leaves_none_to_a_load_that_fails },
     { "a required automock of a module in a cycle", a_required_automock_of_a_module_in_a_cycle },
     { "a reset forgets that importActual() was first", a_reset_forgets_that_import_actual_was_first },

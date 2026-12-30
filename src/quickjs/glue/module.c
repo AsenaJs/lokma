@@ -8399,7 +8399,7 @@ static JSValue module_require(JSContext *ctx, ModuleState *state, JSValueConst p
             exports = module_exports_of_existing(ctx, existing, parent);
         } else {
             JS_FreeValue(ctx, existing);
-            if (is_node)
+            if (is_node || (isBunTest && lk_module_mock_is_original_builtin(ctx, id)))
                 exports = module_require_builtin(ctx, id);
             else if (module_has_suffix(&view, path_length, ".node"))
                 exports = module_require_addon(ctx, state, id, path_length, parent);

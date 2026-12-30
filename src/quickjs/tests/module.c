@@ -260,7 +260,7 @@ LkValue Resolver__nodeModulePathsJSValue(const BunString *path, JSContext *realm
 
 bool ModuleLoader__isBuiltin(const char *name, size_t length)
 {
-    static const char *const names[] = { "fs", "node:fs", "node:native", "node:process", "node:buffer", "bun", "bun:test" };
+    static const char *const names[] = { "fs", "node:fs", "node:native", "node:process", "node:buffer", "bun", "bun:test", "bun:db" };
     for (size_t i = 0; i < countof(names); i++)
         if (strlen(names[i]) == length && memcmp(names[i], name, length) == 0)
             return true;
@@ -477,6 +477,7 @@ const LkBuiltin lk_builtin_modules[] = {
     { "node:lazy", 1, 0, "(function(){ return { get eager() { log.push('eager'); return 1 }, get later() { log.push('later'); return 2 }, get bad() { throw new Error('bad') } } })" },
     { "internal:html", 2, 0, "(function(){ return function() { log.push('html'); return new Promise(done => { finishHtml = done }) } })" },
     { "internal:bake", 3, 0, "(function(){ return function() { throw new Error('bake') } })" },
+    { "bun:db", 4, 0, "(function(){ const Database = function Database() {}; return { __esModule: true, Database, default: Database } })" },
 };
 const uint32_t lk_builtin_module_count = countof(lk_builtin_modules);
 
@@ -944,6 +945,11 @@ JSValue lk_module_mock_require(JSContext *realm, JSValueConst name)
     LkValue answer = js("globalThis.mocks && mockedBuiltin in mocks ? mocks[mockedBuiltin]() : undefined");
     js("delete globalThis.mockedBuiltin");
     return answer == LK_UNDEFINED ? JS_UNINITIALIZED : lk_dup(answer);
+}
+
+bool lk_module_mock_is_original_builtin(JSContext *realm, JSValueConst key)
+{
+    return false;
 }
 
 bool lk_module_mock_is_uncalled_factory(JSContext *realm, JSValueConst key)
