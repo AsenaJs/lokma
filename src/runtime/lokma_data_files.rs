@@ -299,7 +299,7 @@ fn load_web_assembly(
 /// Bun runs as code because it does not know the ending.
 fn loader_of_name(name: &[u8]) -> Option<Loader> {
     let is_config = name.starts_with(b"tsconfig.") || name.starts_with(b"jsconfig.");
-    let ending = name.iter().rposition(|&byte| byte == b'.').map_or(&b""[..], |dot| &name[dot..]);
+    let ending = strings::last_index_of_char(name, b'.').map_or(&b""[..], |dot| &name[dot..]);
     match ending {
         _ if matches!(name, b"package.json" | b"bun.lock") => Some(Loader::Jsonc),
         b".json" if is_config => Some(Loader::Jsonc),

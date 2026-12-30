@@ -11,6 +11,7 @@
 use core::ops::Range;
 use std::collections::BTreeSet;
 
+use bun_core::strings;
 use bun_sort::{SharedSort as _, SortByNumber as _};
 
 use crate::compact::{Order, align_up, shuffle};
@@ -169,7 +170,7 @@ pub fn take_tables_out(file: &mut [u8]) -> Option<usize> {
 
 fn name_at(data: &[u8], at: usize) -> Result<&[u8], Error> {
     let name = data.get(at..at + 16).ok_or(Error::NotAnExecutable)?;
-    Ok(&name[..name.iter().position(|&byte| byte == 0).unwrap_or(16)])
+    Ok(&name[..strings::index_of_char_usize(name, 0).unwrap_or(16)])
 }
 
 fn usize_of(value: u64) -> Result<usize, Error> {
@@ -885,7 +886,7 @@ impl<'c> Layout<'c> {
                 put(&mut entry, 8, address.to_le_bytes());
             }
             let name = data[names.clone()].get(u32_at(&entry, 0)? as usize..).ok_or(Error::NotAnExecutable)?;
-            let end = name.iter().position(|&byte| byte == 0).ok_or(Error::NotAnExecutable)?;
+            let end = strings::index_of_char_usize(name, 0).ok_or(Error::NotAnExecutable)?;
             put(&mut entry, 0, (new_names.len() as u32).to_le_bytes());
             new_names.extend_from_slice(&name[..=end]);
             tail.extend_from_slice(&entry);

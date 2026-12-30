@@ -911,7 +911,7 @@ mod tests {
     fn an_option_that_connects_brings_its_client() {
         let words = |argv: &[u8]| {
             let mut words = Words::default();
-            let argv: Vec<_> = argv.split(|byte| *byte == b' ').map(<[u8]>::to_vec).collect();
+            let argv: Vec<_> = strings::split_any(argv, b" ").map(<[u8]>::to_vec).collect();
             words.add_run_options(&argv);
             words.finish().unwrap().words
         };
