@@ -1108,15 +1108,25 @@ static bool node_vm_line_ends(const char *text, size_t length, size_t at)
     return length - at >= 3 && !memcmp(text + at, "\xe2\x80", 2) && (text[at + 2] == '\xa8' || text[at + 2] == '\xa9');
 }
 
+/// How many bytes the blank at `at` takes, 0 for anything else. A blank is white space of JavaScript that ends no line.
+static size_t node_vm_blank(const char *text, size_t length, size_t at)
+{
+    if (node_vm_line_ends(text, length, at))
+        return 0;
+    const uint8_t *next = (const uint8_t *)text + at;
+    uint32_t c = utf8_decode(next, &next);
+    return lre_is_space(c) ? (size_t)(next - (const uint8_t *)text) - at : 0;
+}
+
 /// The value that starts at `start`, if only blanks follow it in its line.
 static LkStringView node_vm_directive_value(const char *text, size_t length, size_t start)
 {
     size_t end = start;
-    while (end < length && !strchr(" \t\r\n\"'`", text[end]) && !node_vm_line_ends(text, length, end))
+    while (end < length && !strchr("\"'`", text[end]) && !node_vm_line_ends(text, length, end) && !node_vm_blank(text, length, end))
         end++;
     size_t rest = end;
-    while (rest < length && (text[rest] == ' ' || text[rest] == '\t'))
-        rest++;
+    for (size_t blank; rest < length && (blank = node_vm_blank(text, length, rest));)
+        rest += blank;
     if (end > start && node_vm_line_ends(text, length, rest))
         return (LkStringView){ text + start, end - start, false };
     return (LkStringView){ NULL, 0, false };
