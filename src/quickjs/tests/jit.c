@@ -1930,6 +1930,48 @@ static void call_and_apply_are_not_in_the_stack(void)
     js("for (const name of ['tells', 'cuts', 'names', 'byCall', 'byApply', 'byReflect', 'cutsCall', 'cutsApply']) delete globalThis[name]; undefined");
 }
 
+/// `function.call(object, ...)` goes straight to the function: no exit, the same answers, no count lost. With other functions in its place too, and what is not a function of a script goes through C.
+static void a_call_goes_straight(void)
+{
+#if J2_IS_BUILT
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    j2_is_on = true;
+    j2_runs_before = 2;
+    second_after(2);
+    translate_after(1);
+    js("globalThis.count = 0; globalThis.item = { id: 1 }; globalThis.kept = { id: 2 }; globalThis.saved = Function.prototype.call;"
+       "globalThis.meant = new Function('a', 'b', 'c', `count++; for (let i = 0; i < 1; i++) count++; return [this && this.id, a, b, c].join();`);"
+       "globalThis.strict = new Function('a', `'use strict'; count++; for (let i = 0; i < 1; i++) count++; return [this === undefined ? 'none' : typeof this, a].join();`);"
+       "globalThis.through = new Function('f', 'o', 'a', `count++; return [f.call(o), f.call(o, a), f.call(o, a, 2, 3, 4), f.call(o, a, kept)].length + f.call(o, 1, 2);`);"
+       "for (let i = 0; i < 300; i++) { meant(i); strict(i); } for (let i = 0; i < 300; i++) through(meant, item, kept); undefined");
+    const JSFunctionBytecode *b = bytecode_of("through");
+    const T2Code *code = b->second ? b->second->t2 : b->t2;
+    CHECK(code && code->j2 && code->met_count >= 10 && code->mets[0].what == bytecode_of("meant") && code->mets[1].engine == js_function_call);
+    CHECK(bytecode_of("meant")->t2 && bytecode_of("meant")->t2->j2);
+    const void *held[] = { JS_VALUE_GET_PTR(lk_decode(js("item"))), JS_VALUE_GET_PTR(lk_decode(js("kept"))), JS_VALUE_GET_PTR(lk_decode(js("meant"))) };
+    int counts[countof(held)];
+    for (int i = 0; i < countof(held); i++)
+        counts[i] = JS_REF_COUNT(held[i]);
+    const uint64_t before = rt->j2->exits;
+    CHECK(holds("(() => { for (let i = 0; i < 50; i++) if (through(meant, item, kept) !== '41,1,2,') return false; return true; })()") && rt->j2->exits == before);
+    for (int i = 0; i < countof(held); i++)
+        CHECK(JS_REF_COUNT(held[i]) == counts[i]);
+    for (int i = 0; i < 2; i++) {
+        CHECK(holds("through(strict, undefined, 1) === '4none,1' && through(strict, 'text', 1) === '4string,1' && through(meant, null, 1) === '4,1,2,' && through(meant, { id: 'x' }, 1) === '4x,1,2,'"));
+        CHECK(holds("through(Math.max, null, 7) === 6 && through(Math.max.bind(null, 9), null, 7) === 13 && through(new Proxy(meant, {}), item, 7) === '41,1,2,'"));
+        CHECK(holds("through((a, b, c, d) => a + '' + d, null, 7) === '41undefined' && through(function () { return arguments.length; }, null, 7) === 6 && through({ call: () => 5 }, null, 7) === 9"));
+        CHECK(holds("[class { constructor() {} }, null, 5].map(f => { try { through(f, item, 1); } catch (e) { return e.name; } }).join() === 'TypeError,TypeError,TypeError'"));
+        CHECK(holds("(() => { Function.prototype.call = function () { return 'struck'; }; try { return through(meant, item, 1) === '4struck'; } finally { Function.prototype.call = saved; } })()"));
+        js("for (let i = 0; i < 300; i++) through([meant, strict, Math.max][i % 3], item, kept); undefined");
+    }
+    js("for (const name of ['count', 'item', 'kept', 'saved', 'meant', 'strict', 'through']) delete globalThis[name]; undefined");
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+    j2_is_on = was_on;
+#endif
+}
+
 /// Each turn of a loop and each call takes one from the counter of interrupts. With an odd number of calls in a turn the counter is at its end at a call each time, and never at the end of a
 /// turn, where a loop gets its code. Inside of a loop that takes one as well it moves by a few steps only.
 static void a_loop_with_calls_gets_code_of_its_own(void)
@@ -2095,6 +2137,7 @@ RUN_TESTS(
     { "the engine answers directly", the_engine_answers_directly },
     { "a borrowed question is answered", a_borrowed_question_is_answered },
     { "call and apply are not in the stack", call_and_apply_are_not_in_the_stack },
+    { "a call goes straight", a_call_goes_straight },
     { "a loop with calls gets code of its own", a_loop_with_calls_gets_code_of_its_own },
     { "a live binding is read each time", a_live_binding_is_read_each_time },
     { "variables hold what they get", variables_hold_what_they_get },

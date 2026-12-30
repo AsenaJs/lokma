@@ -870,7 +870,7 @@ static void t2_call_op(T2Builder *t, uint64_t op, int argc, int below, const uin
     for (int i = at; i < t->depth; i++)
         t2_place(t, i);
     t->has_calls |= op != OP_WORD(construct);
-    if (t->has_notes && op == OP_WORD(call_method) && argc == 2 && t->stack[t->depth - argc - 1].name == JS_ATOM_call)
+    if (t->has_notes && op == OP_WORD(call_method) && argc && t->stack[t->depth - argc - 1].name == JS_ATOM_call)
         t2_note_call(t, at);
     if (t->has_notes)
         t2_note_call(t, op == OP_WORD(construct) ? at : t->depth - argc - 1);
