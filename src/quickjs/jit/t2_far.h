@@ -22,6 +22,11 @@ extern int T2_FAR_t2_far_set(JSContext *ctx, JSStackFrame *sf, const JSValue *at
 extern int T2_FAR_t2_far_set_element(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *key, const JSValue *value, uint32_t x, const uint8_t *pc);
 extern int T2_FAR_t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *sp, int offset, const uint8_t *pc);
 extern void T2_FAR_t2_free(JSContext *ctx, JSValue v);
+extern int T2_FAR_t2_far_private_brand(JSContext *ctx, JSStackFrame *sf, const JSValue *object, const JSValue *function, T2IC *ic);
+extern int T2_FAR_t2_far_private_define(JSContext *ctx, JSStackFrame *sf, const JSValue *object, const JSValue *name, const JSValue *value, uint32_t x, T2IC *ic);
+extern int T2_FAR_t2_far_private_get(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *name, JSValue *to, uint32_t x, T2IC *ic);
+extern int T2_FAR_t2_far_private_mark(JSContext *ctx, JSStackFrame *sf, const JSValue *home, JSValue *to, uint32_t x, T2IC *ic);
+extern int T2_FAR_t2_far_private_set(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *name, const JSValue *value, uint32_t x, T2IC *ic);
 extern int T2_FAR_t2_in(JSContext *ctx, JSStackFrame *sf, const JSValue *key, const JSValue *object, uint32_t x, const uint8_t *pc);
 extern int T2_FAR_t2_increment_slow(JSContext *ctx, JSStackFrame *sf, JSValue *at, int step, const uint8_t *pc);
 extern void T2_FAR_t2_judge(JSStackFrame *sf);

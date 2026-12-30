@@ -880,6 +880,12 @@ static inline bool t2_passes_names(JSObject *p)
     return !p->is_exotic || (p->fast_array && !is_typed_array(p->class_id));
 }
 
+/// Whether a name is the private one of a class (`#x`). Only the object itself is asked for such a name, a proxy too, and never a prototype.
+static inline bool t2_is_private(const JSRuntime *rt, JSAtom atom)
+{
+    return !__JS_AtomIsTaggedInt(atom) && rt->atom_array[atom]->atom_type == JS_ATOM_TYPE_SYMBOL && rt->atom_array[atom]->hash == JS_ATOM_HASH_PRIVATE;
+}
+
 /// Looks for an ordinary property with a value. Returns NULL if there is none or if only the general way can tell.
 static const JSValue *t2_find(JSObject *p, JSAtom atom, JSObject **holder, uint32_t *offset, bool *is_absent)
 {
@@ -923,7 +929,16 @@ static const JSValue *t2_find_shared(JSContext *ctx, JSObject *p, JSAtom atom, v
         way->offset = known->offset;
         return t2_found(way, p);
     }
-    const JSValue *found = t2_find(p, atom, &way->holder, &way->offset, &is_absent);
+    const JSValue *found;
+    if (unlikely(t2_is_private(rt, atom))) {
+        JSProperty *pr;
+        is_absent = !find_own_property(&pr, p, atom);
+        found = is_absent ? NULL : &pr->u.value;
+        way->holder = NULL;
+        way->offset = is_absent ? 0 : (char *)pr - (char *)p->prop;
+    } else {
+        found = t2_find(p, atom, &way->holder, &way->offset, &is_absent);
+    }
     if (!found) {
         if (!is_absent)
             return NULL;
@@ -1101,6 +1116,7 @@ static bool t2_remembers_hiding(JSRuntime *rt, const JSShape *shape, JSAtom atom
 /// Keeps where it leads if the shape says so. Takes over `value`. A step to a new name counts two shapes, and t2_may_step is asked once for both.
 static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom atom, void *name, int kind, JSValue value, T2IC *ic)
 {
+    const bool is_private = T2_TAG(object) == JS_TAG_OBJECT && name && t2_is_private(ctx->rt, atom);
     int flags = kind == T2_WRITE ? JS_PROP_THROW_STRICT : JS_PROP_C_W_E | JS_PROP_THROW, step = T2_NO_STEP, ret;
     void *key = name ? t2_key(name, kind) : NULL;
     JSRuntime *rt = ctx->rt;
@@ -1122,14 +1138,14 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
                 set_value(ctx, &pr->u.value, value);
                 return 0;
             }
-            if (kind == T2_DEFINE && !p->is_exotic && !p->is_prototype && (prs->flags & (JS_PROP_TMASK | JS_PROP_C_W_E | JS_PROP_LENGTH)) == JS_PROP_C_W_E) {
+            if (kind == T2_DEFINE && !is_private && !p->is_exotic && !p->is_prototype && (prs->flags & (JS_PROP_TMASK | JS_PROP_C_W_E | JS_PROP_LENGTH)) == JS_PROP_C_W_E) {
                 js_tell_change(rt, p);
                 set_value(ctx, &pr->u.value, value);
                 return 0;
             }
         } else if (p->extensible && t2_passes_names(p) && !p->is_prototype && p->shape->is_hashed
                    && (!p->is_exotic || (atom != JS_ATOM_length && !JS_AtomIsArrayIndex(ctx, &index, atom)))
-                   && (kind == T2_DEFINE || (t2_may_hide(p->shape->proto, atom, &hides) && (!hides || t2_remembers_hiding(rt, p->shape, atom, JS_PROP_C_W_E))))) {
+                   && (kind == T2_DEFINE || (!is_private && t2_may_hide(p->shape->proto, atom, &hides) && (!hides || t2_remembers_hiding(rt, p->shape, atom, JS_PROP_C_W_E))))) {
             pays = t2_has_price(rt, p->shape);
             step = t2_may_step(rt, p->shape, key, pays);
             if (step != T2_NO_STEP) {
@@ -1139,7 +1155,10 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
         }
     }
     rt->learns_step = old != NULL;
-    ret = kind == T2_WRITE ? JS_SetPropertyInternal2(ctx, object, atom, value, object, flags) : JS_DefinePropertyValue(ctx, object, atom, value, flags);
+    if (unlikely(is_private))
+        ret = kind == T2_WRITE ? JS_SetPrivateField(ctx, object, JS_MKPTR(JS_TAG_SYMBOL, name), value) : JS_DefinePrivateField(ctx, object, JS_MKPTR(JS_TAG_SYMBOL, name), value);
+    else
+        ret = kind == T2_WRITE ? JS_SetPropertyInternal2(ctx, object, atom, value, object, flags) : JS_DefinePropertyValue(ctx, object, atom, value, flags);
     rt->learns_step = false;
     if (old) {
         JSShape *next = JS_VALUE_GET_OBJ(object)->shape;
@@ -1203,6 +1222,113 @@ static no_inline int t2_set_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst 
         }
     }
     return t2_write_named(ctx, object, ic->atom, ic->key, kind, value, ic);
+}
+
+/// The place of a private name, made ready for `name`: it is this one that it knows, or it knows nothing yet, or it has met others so often that it changes over. NULL if it
+/// stays with another name. Then only the table is asked. A place without a layout holds no name, and the address that it has kept can be that of a new one with another number.
+static T2IC *t2_place_of_private(JSRuntime *rt, T2IC *ic, void *name, JSAtom atom)
+{
+    if (ic->key == name) {
+        ic->atom = atom;
+        return ic;
+    }
+    if (!t2_wants_way(ic) && --ic->patience)
+        return NULL;
+    t2_empty_way(rt, &ic->way);
+    ic->key = name;
+    ic->atom = atom;
+    ic->patience = 1;
+    return ic;
+}
+
+/// `object.#name`. Nothing is let go of.
+static no_inline JSValue t2_private_get_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValueConst name, T2IC *ic)
+{
+    sf->cur_pc = (uint8_t *)ic->pc;
+    if (likely(T2_TAG(object) == JS_TAG_OBJECT && T2_TAG(name) == JS_TAG_SYMBOL)) {
+        JSObject *p = JS_VALUE_GET_OBJ(object);
+        JSAtom atom = js_symbol_to_atom(ctx, name);
+        T2IC *place = t2_place_of_private(ctx->rt, ic, JS_VALUE_GET_PTR(name), atom);
+        const bool wants = place && t2_wants_way(place);
+        T2Way way;
+        const JSValue *found = t2_find_shared(ctx, p, atom, JS_VALUE_GET_PTR(name), &way, !wants);
+        if (likely(!way.holder)) {
+            if (wants)
+                t2_place_way(ctx->rt, place, p->shape, NULL, NULL, way.offset);
+            return js_dup(*found);
+        }
+    }
+    return JS_GetPrivateField(ctx, object, name);
+}
+
+/// `object.#name = value`, or with T2_DEFINE a new field. Takes over `value` and nothing else. Where a class is made OP_add_brand has no object yet, only the class gets its mark.
+static no_inline int t2_private_set_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValueConst name, JSValue value, T2IC *ic, int kind)
+{
+    sf->cur_pc = (uint8_t *)ic->pc;
+    if (likely(T2_TAG(object) == JS_TAG_OBJECT && T2_TAG(name) == JS_TAG_SYMBOL)) {
+        JSObject *p = JS_VALUE_GET_OBJ(object);
+        void *own = JS_VALUE_GET_PTR(name);
+        JSAtom atom = js_symbol_to_atom(ctx, name);
+        T2IC *place = t2_place_of_private(ctx->rt, ic, own, atom);
+        if (place && p->shape == place->way.shape) {
+            if (!place->way.next_shape) {
+                set_value(ctx, (JSValue *)((char *)p->prop + place->way.offset), value);
+                return 0;
+            }
+            if (likely(p->extensible && !p->is_prototype))
+                return t2_add_known(ctx, p, place->way.next_shape, value);
+        }
+        if (unlikely(ic->pc[-1] == OP_add_brand && (p->extensible || JS_PRIVATE_ON_NON_EXTENSIBLE) && find_own_property1(p, atom))) {
+            JS_ThrowTypeError(ctx, "private method is already present");
+            return -1;
+        }
+        int ret = t2_write_known(ctx, p, t2_key(own, kind), value, place);
+        return ret != 2 ? ret : t2_write_named(ctx, object, atom, own, kind, value, place);
+    }
+    if (ic->pc[-1] == OP_add_brand)
+        return 0;
+    return kind == T2_WRITE ? JS_SetPrivateField(ctx, object, name, value) : JS_DefinePrivateField(ctx, object, name, value);
+}
+
+/// The mark of the class that has its methods on `home`, which holds it. Makes it if the class has none yet.
+static no_inline JSValueConst t2_private_mark_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst home, T2IC *ic)
+{
+    JSProperty *pr;
+    sf->cur_pc = (uint8_t *)ic->pc;
+    if (unlikely(JS_AddBrand(ctx, JS_NULL, home) < 0))
+        return JS_EXCEPTION;
+    JSObject *p = JS_VALUE_GET_OBJ(home);
+    find_own_property(&pr, p, JS_ATOM_Private_brand);
+    if (t2_wants_way(ic) || !--ic->patience)
+        t2_place_way(ctx->rt, ic, p->shape, NULL, NULL, (char *)pr - (char *)p->prop);
+    return pr->u.value;
+}
+
+/// Asks whether `object` has the private methods of the class that `function` belongs to, and throws if not. A place that sees another class or layout than before asks
+/// as the interpreter does, and now and then it changes over.
+static no_inline int t2_private_brand_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValueConst function, T2IC *ic)
+{
+    JSRuntime *rt = ctx->rt;
+    int ret;
+
+    sf->cur_pc = (uint8_t *)ic->pc;
+    ret = JS_CheckBrand(ctx, object, function);
+    if (!ret)
+        js_throw_evaluating(ctx, "Cannot access private method or acessor");
+    if (ret <= 0)
+        return -1;
+    if (t2_wants_way(ic) || !--ic->patience) {
+        JSObject *p = JS_VALUE_GET_OBJ(object), *home = JS_VALUE_GET_OBJ(function)->u.func.home_object;
+        JSProperty *pr;
+        find_own_property(&pr, home, JS_ATOM_Private_brand);
+        void *brand = JS_VALUE_GET_PTR(pr->u.value);
+        if (t2_may_count(rt, p->shape) && t2_may_count(rt, home->shape)) {
+            t2_place_way(rt, ic, p->shape, NULL, home->shape, (char *)pr - (char *)home->prop);
+            ic->key = brand;
+            ic->atom = js_get_atom_index(rt, brand);
+        }
+    }
+    return 0;
 }
 
 static no_inline JSValue t2_get_var_slow(JSContext *ctx, JSStackFrame *sf, T2IC *ic, bool throws)
@@ -1750,6 +1876,50 @@ static no_inline int t2_far_set(JSContext *ctx, JSStackFrame *sf, const JSValue 
 static no_inline int t2_far_define(JSContext *ctx, JSStackFrame *sf, const JSValue *object, const JSValue *value, T2IC *ic)
 {
     return t2_set_slow(ctx, sf, *object, *value, ic, T2_DEFINE) < 0;
+}
+static inline __attribute__((always_inline)) void t2_let_go_of_private(JSContext *ctx, JSValue object, JSValue name, uint32_t x)
+{
+    if (x & T2_X_OWNS_B)
+        JS_FreeValue(ctx, name);
+    if (x & T2_X_OWNS_A)
+        JS_FreeValue(ctx, object);
+}
+static no_inline int t2_far_private_get(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *name, JSValue *to, uint32_t x, T2IC *ic)
+{
+    JSValue object = *at, key = *name, v = t2_private_get_slow(ctx, sf, object, key, ic);
+    t2_let_go_of_private(ctx, object, key, x);
+    if (unlikely(JS_IsException(v)))
+        return 1;
+    *to = v;
+    return 0;
+}
+static no_inline int t2_far_private_set(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *name, const JSValue *value, uint32_t x, T2IC *ic)
+{
+    JSValue object = *at, key = *name;
+    int r = t2_private_set_slow(ctx, sf, object, key, *value, ic, T2_WRITE);
+    t2_let_go_of_private(ctx, object, key, x);
+    return r < 0;
+}
+static no_inline int t2_far_private_define(JSContext *ctx, JSStackFrame *sf, const JSValue *object, const JSValue *name, const JSValue *value, uint32_t x, T2IC *ic)
+{
+    JSValue key = *name;
+    int r = t2_private_set_slow(ctx, sf, *object, key, *value, ic, T2_DEFINE);
+    t2_let_go_of_private(ctx, JS_UNDEFINED, key, x & T2_X_OWNS_B);
+    return r < 0;
+}
+static no_inline int t2_far_private_mark(JSContext *ctx, JSStackFrame *sf, const JSValue *home, JSValue *to, uint32_t x, T2IC *ic)
+{
+    JSValue object = *home, mark = t2_private_mark_slow(ctx, sf, object, ic);
+    if (x & T2_X_OWNS_A)
+        JS_FreeValue(ctx, object);
+    if (unlikely(JS_IsException(mark)))
+        return 1;
+    *to = mark;
+    return 0;
+}
+static no_inline int t2_far_private_brand(JSContext *ctx, JSStackFrame *sf, const JSValue *object, const JSValue *function, T2IC *ic)
+{
+    return t2_private_brand_slow(ctx, sf, *object, *function, ic) < 0;
 }
 static no_inline int t2_far_get_var(JSContext *ctx, JSStackFrame *sf, JSValue *to, T2IC *ic, int throws)
 {
@@ -2861,56 +3031,8 @@ HELPER(get_super_value)
     set_value(ctx, &sp[-3], v);
     return 0;
 }
-HELPER(get_private_field)
-{
-    JSValue v;
-    AFTER(0);
-    v = JS_GetPrivateField(ctx, sp[-2], sp[-1]);
-    JS_FreeValue(ctx, sp[-1]);
-    sp[-1] = JS_UNDEFINED;
-    set_value(ctx, &sp[-2], FAILED(v) ? JS_UNDEFINED : v);
-    return FAILED(v);
-}
-HELPER(put_private_field)
-{
-    int ret;
-    AFTER(0);
-    ret = JS_SetPrivateField(ctx, sp[-3], sp[-1], sp[-2]);
-    JS_FreeValue(ctx, sp[-3]);
-    JS_FreeValue(ctx, sp[-1]);
-    sp[-1] = sp[-2] = sp[-3] = JS_UNDEFINED;
-    return ret < 0;
-}
-HELPER(define_private_field)
-{
-    int ret;
-    AFTER(0);
-    ret = JS_DefinePrivateField(ctx, sp[-3], sp[-2], sp[-1]);
-    JS_FreeValue(ctx, sp[-2]);
-    sp[-1] = sp[-2] = JS_UNDEFINED;
-    return ret < 0;
-}
-HELPER(check_brand)
-{
-    int ret;
-    AFTER(0);
-    ret = JS_CheckBrand(ctx, sp[-2], sp[-1]);
-    if (!ret)
-        js_throw_evaluating(ctx, "Cannot access private method or acessor");
-    return ret <= 0;
-}
-HELPER(add_brand)
-{
-    AFTER(0);
-    if (JS_AddBrand(ctx, sp[-2], sp[-1]) < 0)
-        return 1;
-    JS_FreeValue(ctx, sp[-2]);
-    JS_FreeValue(ctx, sp[-1]);
-    return 0;
-}
 HELPER(delete) { AFTER(0); return js_operator_delete(ctx, sp) != 0; }
 HELPER(instanceof) { AFTER(0); return js_operator_instanceof(ctx, sp) != 0; }
-HELPER(private_in) { AFTER(0); return js_operator_private_in(ctx, sp) != 0; }
 HELPER(typeof)
 {
     JSAtom atom = js_operator_typeof(ctx, sp[-1]);
@@ -3039,11 +3161,12 @@ HELPER(loc_init)
     return 0;
 }
 
-/// `key in object`. Returns -1 after an exception.
+/// `key in object`, and `#key in object`, whose instruction is the one before `pc`. Returns -1 after an exception.
 static no_inline int t2_in(JSContext *ctx, JSStackFrame *sf, const JSValue *key, const JSValue *object, uint32_t x, const uint8_t *pc)
 {
     JSValue left = *key, right = *object;
-    JSAtom atom = t2_name_of_key(ctx, left);
+    const bool is_private = pc[-1] == OP_private_in;
+    JSAtom atom = !is_private ? t2_name_of_key(ctx, left) : T2_TAG(left) == JS_TAG_SYMBOL ? js_symbol_to_atom(ctx, left) : JS_ATOM_NULL;
     T2Way way;
     const JSValue *found = T2_TAG(right) != JS_TAG_OBJECT || atom == JS_ATOM_NULL ? NULL : t2_find_shared(ctx, JS_VALUE_GET_OBJ(right), atom, JS_VALUE_GET_PTR(left), &way, true);
     if (found) {
@@ -3055,9 +3178,9 @@ static no_inline int t2_in(JSContext *ctx, JSStackFrame *sf, const JSValue *key,
     }
     JSValue pair[2];
     sf->cur_pc = (uint8_t *)pc;
-    pair[0] = (x & T2_X_OWNS_A) ? left : js_dup(left);
-    pair[1] = (x & T2_X_OWNS_B) ? right : js_dup(right);
-    if (js_operator_in(ctx, pair + 2)) {
+    pair[is_private] = (x & T2_X_OWNS_A) ? left : js_dup(left);
+    pair[!is_private] = (x & T2_X_OWNS_B) ? right : js_dup(right);
+    if (is_private ? js_operator_private_in(ctx, pair + 2) : js_operator_in(ctx, pair + 2)) {
         JS_FreeValue(ctx, pair[0]);
         JS_FreeValue(ctx, pair[1]);
         return -1;
@@ -3211,8 +3334,8 @@ enum {
     T2H_special_object, T2H_rest, T2H_push_this, T2H_closure, T2H_array_from, T2H_apply, T2H_regexp, T2H_get_super, T2H_private_symbol, T2H_set_name,
     T2H_set_name_computed, T2H_set_proto, T2H_set_home_object, T2H_define_method, T2H_define_class, T2H_define_array_el, T2H_append,
     T2H_copy_data_properties, T2H_for_in_start, T2H_for_in_next, T2H_for_of_start, T2H_iterator_get_value_done, T2H_iterator_close, T2H_iterator_next,
-    T2H_iterator_call, T2H_check_object, T2H_to_object, T2H_to_propkey, T2H_get_super_value, T2H_get_private_field, T2H_put_private_field,
-    T2H_define_private_field, T2H_check_brand, T2H_add_brand, T2H_delete, T2H_instanceof, T2H_private_in, T2H_typeof, T2H_unary, T2H_post, T2H_put_var,
+    T2H_iterator_call, T2H_check_object, T2H_to_object, T2H_to_propkey, T2H_get_super_value,
+    T2H_delete, T2H_instanceof, T2H_typeof, T2H_unary, T2H_post, T2H_put_var,
     T2H_shuffle, T2H_close_loc, T2H_check_ctor, T2H_init_ctor, T2H_keep_thrown, T2H_ref_init, T2H_loc_init, T2H_atom_value, T2H_check_ctor_return, T2H_push_spread,
 #ifndef NDEBUG
     T2H_is_still_lent, T2H_is_empty, T2H_is_mark, T2H_left,
@@ -3224,8 +3347,8 @@ static T2Helper *const t2_helpers[] = {
     t2h_special_object, t2h_rest, t2h_push_this, t2h_closure, t2h_array_from, t2h_apply, t2h_regexp, t2h_get_super, t2h_private_symbol, t2h_set_name,
     t2h_set_name_computed, t2h_set_proto, t2h_set_home_object, t2h_define_method, t2h_define_class, t2h_define_array_el, t2h_append,
     t2h_copy_data_properties, t2h_for_in_start, t2h_for_in_next, t2h_for_of_start, t2h_iterator_get_value_done, t2h_iterator_close, t2h_iterator_next,
-    t2h_iterator_call, t2h_check_object, t2h_to_object, t2h_to_propkey, t2h_get_super_value, t2h_get_private_field, t2h_put_private_field,
-    t2h_define_private_field, t2h_check_brand, t2h_add_brand, t2h_delete, t2h_instanceof, t2h_private_in, t2h_typeof, t2h_unary, t2h_post, t2h_put_var,
+    t2h_iterator_call, t2h_check_object, t2h_to_object, t2h_to_propkey, t2h_get_super_value,
+    t2h_delete, t2h_instanceof, t2h_typeof, t2h_unary, t2h_post, t2h_put_var,
     t2h_shuffle, t2h_close_loc, t2h_check_ctor, t2h_init_ctor, t2h_keep_thrown, t2h_ref_init, t2h_loc_init, t2h_atom_value, t2h_check_ctor_return, t2h_push_spread,
 #ifndef NDEBUG
     t2h_is_still_lent, t2h_is_empty, t2h_is_mark, t2h_left,

@@ -35,10 +35,11 @@ typedef struct J2Place {
     /// J2_OBJECT: the shape that objects are born with. The place `offset` of the first JIT finds it again when it makes such an object.
     /// J2_CLASS: a function whose `prototype` lies at the lower half of `offset`, and that `instanceof` asks in the usual way.
     /// J2_STEPS_FROM: a new name leads from this shape to that of the place `offset`, which is J2_STEPS_TO.
+    /// J2_NAME: there is no shape. The code compares with the address of the private name `atom`, which the place holds until the code is freed.
     /// J2_CALLS: there is no shape. The code has built in how many parameters the function has (`offset`) and whether it makes its `this` by itself (`is_alone`).
     uint8_t kind;
 } J2Place;
-enum { J2_READS, J2_WRITES, J2_GLOBALS, J2_VARIABLES, J2_SHAPE, J2_OBJECT, J2_CLASS, J2_STEPS_FROM, J2_STEPS_TO, J2_CALLS };
+enum { J2_READS, J2_WRITES, J2_GLOBALS, J2_VARIABLES, J2_SHAPE, J2_OBJECT, J2_CLASS, J2_STEPS_FROM, J2_STEPS_TO, J2_CALLS, J2_NAME };
 
 /// A line of an exit, as small as it goes: which place of the frame, and where its value is now.
 typedef struct J2Line {
@@ -350,8 +351,11 @@ static void j2_free_code(JSRuntime *rt, J2Code *code)
     j2_ask_buried(code);
     j2_forget_addresses(rt, code);
 #endif
-    for (uint32_t i = 0; i < code->place_count; i++)
+    for (uint32_t i = 0; i < code->place_count; i++) {
         j2_empty_place(rt, &code->places[i]);
+        if (code->places[i].kind == J2_NAME)
+            JS_FreeAtomRT(rt, code->places[i].atom);
+    }
     rt->j2->bytes -= code->code_size;
     t2_native_freed(rt, code->block);
     js_free_rt(rt, code->exits);
@@ -658,6 +662,19 @@ static B2_CALLED no_inline int j2_set_element_all(JSContext *ctx, JSObject *p, u
     return t2_set_element_slow(ctx, sf, JS_MKPTR(JS_TAG_OBJECT, p), (JSValue){ .u.uint64 = key, .tag = key_tag }, (JSValue){ .u.uint64 = payload, .tag = tag }, 0, sf->cur_pc);
 }
 
+/// `object.#name` of any value, with all that the first JIT would do for it.
+static B2_CALLED no_inline JSValue j2_private_get_all(JSContext *ctx, uint64_t payload, int64_t tag, uint64_t name, int64_t name_tag, T2IC *ic)
+{
+    return t2_private_get_slow(ctx, ctx->rt->current_stack_frame, (JSValue){ .u.uint64 = payload, .tag = tag }, (JSValue){ .u.uint64 = name, .tag = name_tag }, ic);
+}
+
+/// `object.#name = value` of an object. `ic` is one more for a new field. The value goes over. A variable that has no private name yet has no payload either.
+static B2_CALLED no_inline int j2_private_set_all(JSContext *ctx, JSObject *p, uint64_t name, uintptr_t ic, uint64_t payload, int64_t tag)
+{
+    const JSValue key = { .u.uint64 = name, .tag = name ? JS_TAG_SYMBOL : JS_TAG_UNINITIALIZED };
+    return t2_private_set_slow(ctx, ctx->rt->current_stack_frame, JS_MKPTR(JS_TAG_OBJECT, p), key, (JSValue){ .u.uint64 = payload, .tag = tag }, (T2IC *)(ic & ~(uintptr_t)1), ic & 1 ? T2_DEFINE : T2_WRITE);
+}
+
 /// `list[index] = value` right behind the last element of a plain list that has room, or false.
 static B2_CALLED no_inline int j2_append(JSContext *ctx, JSObject *p, uint32_t index, uint64_t payload, int64_t tag)
 {
@@ -845,6 +862,11 @@ static B2_CALLED no_inline int j2_step(JSContext *ctx, JSStackFrame *sf, const u
     case T2O_ref_element: return J2_THREW(t2_far_element(ctx, sf, sf->closure_refs[b / (int)sizeof(JSVarRef *)]->pvalue, J2_AT(a), J2_AT(d), x, pc));
     case T2O_jref_element_null: return t2_far_element_null(ctx, sf, sf->closure_refs[b / (int)sizeof(JSVarRef *)]->pvalue, J2_AT(a), x, pc);
     case T2O_jnref_element_null: { int r = t2_far_element_null(ctx, sf, sf->closure_refs[b / (int)sizeof(JSVarRef *)]->pvalue, J2_AT(a), x, pc); return r < 0 ? r : !r; }
+    case T2O_private_get: return J2_THREW(t2_far_private_get(ctx, sf, J2_AT(a), J2_AT(b), J2_AT(d), x, ic));
+    case T2O_private_set: return J2_THREW(t2_far_private_set(ctx, sf, J2_AT(a), J2_AT(b), J2_AT(d), x, ic));
+    case T2O_private_define: return J2_THREW(t2_far_private_define(ctx, sf, J2_AT(a), J2_AT(b), J2_AT(d), x, ic));
+    case T2O_private_mark: return J2_THREW(t2_far_private_mark(ctx, sf, J2_AT(a), J2_AT(d), x, ic));
+    case T2O_private_brand: return J2_THREW(t2_far_private_brand(ctx, sf, J2_AT(a), J2_AT(b), ic));
     case T2O_set_element: return J2_THREW(t2_far_set_element(ctx, sf, J2_AT(a), J2_AT(b), J2_AT(d), x, pc));
     case T2O_construct: return J2_THREW(t2_far_construct(ctx, sf, J2_AT(a), b, pc));
     case T2O_call: return J2_THREW(t2_far_call(ctx, sf, J2_AT(a), b, pc));

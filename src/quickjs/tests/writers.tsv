@@ -9,6 +9,7 @@ bytes	jit/t2_ops.h	in	1	reads
 bytes	jit/t2_ops.h	set	1	because: the shape is one that `t2_keep_write()` has learned, which is never a watched one
 bytes	jit/t2_run.h	t2_bind_late	1	because: only a hashed shape reaches the fast path and watched shapes are never hashed
 bytes	jit/t2_run.h	t2_found_at	1	reads
+bytes	jit/t2_run.h	t2_private_set_slow	1	because: the shape is one that `t2_keep_write()` has learned, which is never a watched one
 bytes	jit/t2_run.h	t2_prototype_of	1	reads
 bytes	jit/t2_run.h	t2_set_slow	1	because: the shape is one that `t2_keep_write()` has learned, which is never a watched one
 bytes	jit/t2_run.h	t2_write_known	1	because: the shape is one that `t2_keep_write()` has learned, which is never a watched one
@@ -42,6 +43,7 @@ layout	glue/test_mock.c	test_mock_force	1	tells
 layout	glue/test_runner.c	jsFunctionDeleteOwnProperty	1	tells
 layout	jit/t2_looks.h	t2_watch	1	because: the layout stays as it is, only the shape becomes the own one of the object
 layout	jit/t2_ops.h	define	1	because: the shape is one that `t2_keep_write()` has learned, or that of a literal which nobody has seen yet
+layout	jit/t2_ops.h	private_define	1	because: the shape is one that `t2_keep_write()` has learned, which is never a watched one
 layout	jit/t2_ops.h	set	1	because: the shape is one that `t2_keep_write()` has learned, which is never a watched one
 layout	jit/t2_run.h	t2_add_known	1	because: leads from a shape that `t2_keep_write()` has learned, which is never a watched one
 layout	jit/t2_run.h	t2_bind_late	1	because: only a hashed shape reaches the fast path and watched shapes are never hashed
@@ -99,6 +101,8 @@ value	glue/streams_bun.c	streams_bun_set_field	1	tells
 value	glue/structured_clone.c	structured_clone_set_mark	1	tells
 value	glue/vm.c	vm_slot_settle	1	tells
 value	jit/t2_ops.h	define	1	because: the shape is one that `t2_keep_write()` has learned, or that of a literal which nobody has seen yet
+value	jit/t2_ops.h	private_define	1	because: the shape is one that `t2_keep_write()` has learned, which is never a watched one
+value	jit/t2_ops.h	private_set	1	because: the shape is one that `t2_keep_write()` has learned, which is never a watched one
 value	jit/t2_ops.h	set	1	because: the shape is one that `t2_keep_write()` has learned, which is never a watched one
 value	jit/t2_ops.h	set_element	1	because: the shape is one that `t2_keep_write()` has learned under a key for writing, which is never a watched one
 value	jit/t2_run.h	push_spread	1	length

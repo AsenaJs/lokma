@@ -64,6 +64,11 @@ static const char bits[] = {
 #embed "jit/bits.js"
     , 0
 };
+static const char private_names[] = {
+#embed "jit/private.js"
+    , 0
+};
+
 static const char lent[] = {
 #embed "jit/lent.js"
     , 0
@@ -274,6 +279,11 @@ static void nothing_is_wrong_with_the_properties(void)
 static void no_condition_goes_wrong(void)
 {
     says_with_each_setting(conditions, "conditions.js", "every condition is right");
+}
+
+static void private_names_are_right(void)
+{
+    says_with_each_setting(private_names, "private.js", "every private name is right");
 }
 
 static void what_is_lent_stays(void)
@@ -1624,6 +1634,7 @@ static void nothing_is_wrong_in_place_of_a_call(void)
     nothing_is_wrong_with_the_literals();
     nothing_is_wrong_with_the_properties();
     no_condition_goes_wrong();
+    private_names_are_right();
     what_is_lent_stays();
     nothing_is_wrong_in_the_loops();
     variables_hold_what_they_get();
@@ -2451,6 +2462,7 @@ RUN_TESTS(
     { "closures see the variables of Bun", closures_see_the_variables_of_bun },
     { "a symbol is not its text", a_symbol_is_not_its_text },
     { "no condition goes wrong", no_condition_goes_wrong },
+    { "private names", private_names_are_right },
     { "what is lent stays", what_is_lent_stays },
     { "every element is right", every_element_is_right },
     { "every bit is right", every_bit_is_right },

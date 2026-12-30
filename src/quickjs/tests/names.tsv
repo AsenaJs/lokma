@@ -35,6 +35,7 @@ jit/t2_build.h	t2_instruction	1	reads, own
 jit/t2_looks.h	t2_evaluate	2	reads, own, made
 jit/t2_run.h	t2_learn	2	reads, own
 jit/t2_run.h	t2_get_named	1	key
+jit/t2_run.h	t2_is_private	2	reads
 jit/t2_run.h	t2_bind_late	1	key
 jit/t2_run.h	t2_enter_answer	1	reads, key
 jit/t2_run.h	t2_sign_of	1	reads

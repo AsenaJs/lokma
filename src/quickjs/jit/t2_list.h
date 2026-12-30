@@ -125,6 +125,11 @@
     X(jref_element_null) \
     X(jnref_element_null) \
     X(set_element) \
+    X(private_get) \
+    X(private_set) \
+    X(private_define) \
+    X(private_mark) \
+    X(private_brand) \
     X(call) \
     X(call_method) \
     X(prototype_of) \

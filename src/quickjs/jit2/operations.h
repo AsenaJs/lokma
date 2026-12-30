@@ -76,7 +76,8 @@ static void j2_general(J2 *j)
         used[0] = a, used[1] = J2_SLOT(J2_B), takes[1] = J2_SLOT(J2_B);
         if (owns_a && op == T2O_set) takes[0] = a;
         break;
-    case T2O_set_element:
+    case T2O_private_brand: used[0] = a, used[1] = J2_SLOT(J2_B); break;
+    case T2O_set_element: case T2O_private_set: case T2O_private_define:
         used[0] = a, used[1] = J2_SLOT(J2_B), used[2] = d, takes[2] = d;
         if (owns_a) takes[0] = a;
         if (owns_b) takes[1] = J2_SLOT(J2_B);
@@ -892,7 +893,12 @@ static B2V j2_name_at(J2 *j, int slot)
 static void j2_is_in(J2 *j, bool turned, bool jumps)
 {
     const int key = J2_SLOT(J2_A), object = J2_SLOT(J2_B);
+    const bool is_private = ((const uint8_t *)(uintptr_t)J2_P)[-1] == OP_private_in;
     B2V name;
+    if (is_private && (J2_STEP >= 2 || j2_want_kind(j, key, JS_TAG_SYMBOL) != JS_TAG_SYMBOL)) {
+        j2_general(j);
+        return;
+    }
     if (J2_STEP >= 2 || j2_want_kind(j, object, JS_TAG_OBJECT) != JS_TAG_OBJECT || !(name = j2_name_at(j, key))) {
         j2_general(j);
         return;
@@ -1509,6 +1515,136 @@ static void j2_get_var(J2 *j)
     j2_ask_shape(j, b2_address(b, vars), vars->shape, ic->way.holder, ic->atom, ic->way.offset, J2_VARIABLES);
     B2V base = ic->way.holder ? b2_address(b, ic->way.holder) : b2_load(b, B2_M64, b2_address(b, global), offsetof(JSObject, prop));
     j2_give(j, d, j2_read(j, base, ic->way.holder ? 0 : ic->way.offset, d));
+}
+
+/// Private fields. Asks that a name is the one that the place of the first JIT knows, whose layout holds it at this moment.
+static void j2_ask_name(J2 *j, B2V name)
+{
+    B2 *b = &j->b;
+    const T2IC *ic = j2_ic(j);
+    uint32_t i = 0;
+    while (i < j->place_count && (j->places[i].kind != J2_NAME || j->places[i].atom != ic->atom))
+        i++;
+    if (i == j->place_count) {
+        if (j->place_count >= J2_MOST_PLACES)
+            b->failed = true;
+        if (!b2_grow(b, (void **)&j->places, &j->place_size, j->place_count + 1, sizeof(J2Place)))
+            return;
+        j->places[j->place_count] = (J2Place){ .atom = ic->atom, .number = j->place_count, .kind = J2_NAME };
+        j->place_count++;
+    }
+    b2_guard(b, B2_I64, B2_EQ, name, b2_address(b, ic->key), j2_exit(j));
+}
+static void j2_ask_private(J2 *j, int slot)
+{
+    const J2Val name = *j2_bring(j, slot);
+    j2_ask_name(j, j2_bits_of(j, &name));
+}
+
+/// `object.#name`.
+static void j2_private_get(J2 *j)
+{
+    B2 *b = &j->b;
+    const int a = J2_SLOT(J2_A), name = J2_SLOT(J2_B), d = J2_SLOT(J2_D);
+    const T2IC *ic = j2_ic(j);
+    if (j2_seen_behind(j, d) == J2_NEVER) {
+        j2_leave_unseen(j);
+        return;
+    }
+    if (J2_STEP < 1 && ic->way.shape && j2_want_kind(j, a, JS_TAG_OBJECT) == JS_TAG_OBJECT) {
+        const B2V object = j2_payload(j, a, JS_TAG_OBJECT);
+        j2_ask_private(j, name);
+        j2_ask_shape(j, object, ic->way.shape, NULL, ic->atom, ic->way.offset, J2_READS);
+        J2Val v = j2_read(j, b2_load(b, B2_M64, object, offsetof(JSObject, prop)), ic->way.offset, d);
+        if ((J2_X & T2_X_OWNS_A && j->v[a].own == J2_OWNED) || (J2_X & T2_X_OWNS_B && j->v[name].own == J2_OWNED))
+            j2_count_value(j, &v, d);
+        j2_release_operands(j);
+        j2_give(j, d, v);
+        return;
+    }
+    j2_bring(j, a);
+    j2_bring(j, name);
+    j2_settle(j);
+    const J2Val object = *j2_bring(j, a), key = *j2_bring(j, name);
+    const B2V args[] = { j2_ctx(j), j2_bits_of(j, &object), j2_tag_of(j, &object), j2_bits_of(j, &key), j2_tag_of(j, &key), b2_address(b, ic) };
+    j2_give_answer(j, j2_private_get_all, args, 6, d);
+}
+
+/// `object.#name = value`, or with `defines` a new field of an object that stays where it is.
+static void j2_private_set(J2 *j, bool defines)
+{
+    B2 *b = &j->b;
+    const int a = J2_SLOT(J2_A), name = J2_SLOT(J2_B), value = J2_SLOT(J2_D);
+    T2IC *ic = j2_ic(j);
+    JSShape *shape = ic->way.shape, *next = ic->way.next_shape;
+    if (J2_STEP >= 2 || j2_want_kind(j, a, JS_TAG_OBJECT) != JS_TAG_OBJECT) {
+        j2_general(j);
+        return;
+    }
+    const B2V object = j2_payload(j, a, JS_TAG_OBJECT);
+    if (J2_STEP < 1 && shape && defines == (next != NULL) && (!defines || (next->prop_count == shape->prop_count + 1 && !(J2_X & T2_X_OWNS_B)))) {
+        j2_ask_private(j, name);
+        if (defines) {
+            j2_ask_steps(j, object, shape, next, ic->atom, true);
+            j2_forget_shape(j, shape);
+            j2_add_property(j, object, shape, next, value, -1);
+        } else {
+            j2_ask_shape(j, object, shape, NULL, ic->atom, ic->way.offset, J2_WRITES);
+            j2_settle(j);
+            j2_store_over(j, b2_load(b, B2_M64, object, offsetof(JSObject, prop)), ic->way.offset, value, 0);
+        }
+        j2_release_operands(j);
+        return;
+    }
+    j2_bring(j, name);
+    j2_settle(j);
+    j2_part_with(j, value);
+    j2_count(j, value);
+    const J2Val key = *j2_bring(j, name), v = *j2_bring(j, value);
+    const B2V args[] = { j2_ctx(j), object, j2_bits_of(j, &key), b2_constant(b, (int64_t)(uintptr_t)ic + defines), j2_bits_of(j, &v), j2_tag_of(j, &v) };
+    j2_ask_frame(j);
+    const B2V done = b2_call(b, B2_I32, b2_address(b, j2_private_set_all), 6, args, false);
+    j->v[value] = (J2Val){ .is_gone = true };
+    j2_effect(j);
+    j2_release_operands(j);
+    b2_guard(b, B2_I32, B2_GE, done, b2_constant(b, 0), j2_exit_thrown(j, J2_X));
+}
+
+/// The mark of a class, lent from the object that has its methods.
+static void j2_private_mark(J2 *j)
+{
+    B2 *b = &j->b;
+    const int a = J2_SLOT(J2_A), d = J2_SLOT(J2_D);
+    const T2IC *ic = j2_ic(j);
+    if (J2_STEP >= 1 || !ic->way.shape || j2_want_kind(j, a, JS_TAG_OBJECT) != JS_TAG_OBJECT) {
+        j2_general(j);
+    } else {
+        const B2V home = j2_payload(j, a, JS_TAG_OBJECT);
+        j2_ask_shape(j, home, ic->way.shape, NULL, JS_ATOM_Private_brand, ic->way.offset, J2_READS);
+        const B2V mark = b2_load(b, B2_M64, b2_load(b, B2_M64, home, offsetof(JSObject, prop)), ic->way.offset);
+        j2_release_operands(j);
+        j2_give(j, d, j2_known(JS_TAG_SYMBOL, mark, J2_LENT));
+    }
+    j->v[d].own = J2_LENT;
+}
+
+/// Whether an object has the private methods of the class of a function. Both stay where they are.
+static void j2_private_brand(J2 *j)
+{
+    B2 *b = &j->b;
+    const int a = J2_SLOT(J2_A), f = J2_SLOT(J2_B);
+    const T2IC *ic = j2_ic(j);
+    if (J2_STEP >= 1 || !ic->way.shape || !ic->way.shape->is_hashed || j2_want_kind(j, a, JS_TAG_OBJECT) != JS_TAG_OBJECT || j2_want_kind(j, f, JS_TAG_OBJECT) != JS_TAG_OBJECT) {
+        j2_general(j);
+        return;
+    }
+    const B2V object = j2_payload(j, a, JS_TAG_OBJECT), function = j2_payload(j, f, JS_TAG_OBJECT);
+    b2_guard(b, B2_I32, B2_EQ, b2_load(b, B2_M16, function, offsetof(JSObject, class_id)), b2_constant(b, JS_CLASS_BYTECODE_FUNCTION), j2_exit(j));
+    const B2V home = b2_load(b, B2_M64, function, offsetof(JSObject, u.func.home_object));
+    b2_guard(b, B2_I64, B2_NE, home, b2_constant(b, 0), j2_exit(j));
+    j2_ask_shape(j, home, ic->way.next_shape, NULL, JS_ATOM_Private_brand, ic->way.offset, J2_READS);
+    j2_ask_name(j, b2_load(b, B2_M64, b2_load(b, B2_M64, home, offsetof(JSObject, prop)), ic->way.offset));
+    j2_ask_shape(j, object, ic->way.shape, NULL, JS_ATOM_NULL, 0, J2_SHAPE);
 }
 
 /// Captured variables.
@@ -2815,6 +2951,11 @@ static void j2_operation(J2 *j)
     case T2O_set: j2_set(j, false); break;
     case T2O_define: j2_set(j, true); break;
     case T2O_set_element: j2_set_element(j); break;
+    case T2O_private_get: j2_private_get(j); break;
+    case T2O_private_set: j2_private_set(j, false); break;
+    case T2O_private_define: j2_private_set(j, true); break;
+    case T2O_private_brand: j2_private_brand(j); break;
+    case T2O_private_mark: j2_private_mark(j); break;
     case T2O_call: j2_call_function(j, false); break;
     case T2O_call_method: j2_call_function(j, true); break;
     case T2O_construct: j2_construct(j); break;

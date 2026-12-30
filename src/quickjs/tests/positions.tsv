@@ -62,6 +62,7 @@ js_operator_typeof	asks the class
 js_poll_jump	a macro that writes the place itself when the counter is at its end
 js_regexp_constructor_internal	makes the object from bytecode that is there
 js_strict_eq	compares, no object has a say in it
+js_symbol_to_atom	finds the number of a name that is a symbol already
 js_throw_kept	only puts the error down. An error of a frame with bytecode gets its stack at `exception`, which writes the place first
 js_uint32	makes a value of the engine, with no script and no stack in it
 js_write_value	writes an own slot and lets go of the old value

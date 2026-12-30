@@ -693,7 +693,7 @@ static bool t2_gives_value(uint64_t op)
     switch (op) {
     case T2O_undefined: case T2O_null: case T2O_no: case T2O_yes: case T2O_ref_element:
     case T2O_dup: case T2O_int: case T2O_imm: case T2O_constant: case T2O_string: case T2O_ref: case T2O_ref_check: case T2O_ref_of: case T2O_ref_of_check: case T2O_home_of: case T2O_this: case T2O_get: case T2O_get_free:
-    case T2O_get_var: case T2O_get_number: case T2O_length: case T2O_element: case T2O_in: case T2O_instanceof: case T2O_literal: case T2O_object_from: case T2O_new_object: case T2O_not_bool:
+    case T2O_get_var: case T2O_get_number: case T2O_length: case T2O_element: case T2O_private_get: case T2O_in: case T2O_instanceof: case T2O_literal: case T2O_object_from: case T2O_new_object: case T2O_not_bool:
     case T2O_is_true: case T2O_isnt_true: case T2O_is_nullish: case T2O_isnt_nullish: case T2O_is_tag: case T2O_isnt_tag: case T2O_is_text: case T2O_isnt_text:
     case T2O_is_type: case T2O_isnt_type: case T2O_seq_ss: case T2O_eq_ss: case T2O_lt_ss: case T2O_lte_ss: case T2O_gt_ss: case T2O_gte_ss:
     case T2O_add_ss: case T2O_add_si: case T2O_sub_ss: case T2O_sub_si: case T2O_mul_ss: case T2O_mul_si: case T2O_div_ss: case T2O_div_si:
@@ -1093,6 +1093,7 @@ static bool t2_keeps_lent(int opcode)
     case OP_get_arg: case OP_get_arg0: case OP_get_arg1: case OP_get_arg2: case OP_get_arg3:
     case OP_get_var_ref: case OP_get_var_ref_check: case OP_get_var_ref0: case OP_get_var_ref1: case OP_get_var_ref2: case OP_get_var_ref3:
     case OP_get_field: case OP_get_field2: case OP_get_length: case OP_get_array_el: case OP_get_array_el2: case OP_in: case OP_instanceof:
+    case OP_get_private_field: case OP_put_private_field: case OP_define_private_field: case OP_private_in:
     case OP_strict_eq: case OP_strict_neq: case OP_eq: case OP_neq: case OP_lt: case OP_lte: case OP_gt: case OP_gte:
     case OP_is_undefined_or_null: case OP_is_undefined: case OP_is_null: case OP_typeof_is_undefined: case OP_typeof_is_function: case OP_typeof:
     case OP_lnot: case OP_if_true: case OP_if_true8: case OP_if_false: case OP_if_false8:
@@ -1176,9 +1177,9 @@ static int t2_only_put(T2Builder *t, int next)
 static int t2_question_of_two(T2Builder *t, int next, const uint64_t ops[3], const void *p)
 {
     int at = t->depth - 2, target;
-    bool owns_a, owns_b, when;
+    bool owns_a, owns_b, when, turned = ops[0] == OP_WORD(in) && ((const uint8_t *)p)[-1] == OP_private_in;
     int after = t2_jump_after(t, next, -1, true, &target, &when);
-    int32_t a = t2_operand(t, at, &owns_a), b = t2_operand(t, at + 1, &owns_b);
+    int32_t a = t2_operand(t, at + turned, &owns_a), b = t2_operand(t, at + !turned, &owns_b);
     uint32_t owns = (owns_a ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0);
     t->depth = at;
     if (after >= 0) {
@@ -1648,13 +1649,60 @@ static int t2_instruction(T2Builder *t, int at)
     case OP_to_object: t2_helper(t, T2H_to_object, pc); break;
     case OP_to_propkey: case OP_to_propkey2: t2_helper(t, T2H_to_propkey, pc); break;
     case OP_get_super_value: t2_helper(t, T2H_get_super_value, pc); break;
-    case OP_get_private_field: t2_helper(t, T2H_get_private_field, pc); break;
-    case OP_put_private_field: t2_helper(t, T2H_put_private_field, pc); break;
-    case OP_define_private_field: t2_helper(t, T2H_define_private_field, pc); break;
-    case OP_check_brand: t2_helper(t, T2H_check_brand, pc); break;
-    case OP_add_brand: t2_helper(t, T2H_add_brand, pc); break;
+    case OP_get_private_field: {
+        int object = t->depth - 2;
+        bool owns_a, owns_b;
+        const void *ic = t2_new_ic(t, JS_ATOM_NULL, pc + 1);
+        int32_t a = t2_operand(t, object, &owns_a), name = t2_operand(t, object + 1, &owns_b);
+        t->depth = object;
+        t2_emit(t, OP_WORD(private_get), a, name, STACK_AT(object), t2_exit_at(t, object) | (owns_a ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0), ic);
+        t2_push_placed(t);
+        break;
+    }
+    case OP_put_private_field: {
+        int object = t->depth - 3;
+        bool owns_a, owns_b;
+        const void *ic = t2_new_ic(t, JS_ATOM_NULL, pc + 1);
+        t2_place(t, object + 1);
+        int32_t a = t2_operand(t, object, &owns_a), name = t2_operand(t, object + 2, &owns_b);
+        t->depth = object;
+        t2_emit(t, OP_WORD(private_set), a, name, STACK_AT(object + 1), t2_exit_at(t, object) | (owns_a ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0), ic);
+        break;
+    }
+    case OP_define_private_field: {
+        int object = t->depth - 3;
+        bool owns_name;
+        const void *ic = t2_new_ic(t, JS_ATOM_NULL, pc + 1);
+        t2_place(t, object + 2);
+        t2_place(t, object);
+        int32_t name = t2_operand(t, object + 1, &owns_name);
+        t->depth = object + 1;
+        t2_emit(t, OP_WORD(private_define), STACK_AT(object), name, STACK_AT(object + 2), t2_exit_at(t, t->depth) | (owns_name ? T2_X_OWNS_B : 0), ic);
+        break;
+    }
+    case OP_check_brand: {
+        const void *ic = t2_new_ic(t, JS_ATOM_NULL, pc + 1);
+        t2_place(t, t->depth - 2);
+        t2_place(t, t->depth - 1);
+        t2_emit(t, OP_WORD(private_brand), STACK_AT(t->depth - 2), STACK_AT(t->depth - 1), 0, t2_exit_at(t, t->depth), ic);
+        break;
+    }
+    case OP_add_brand: {
+        int object = t->depth - 2;
+        bool owns_home;
+        const void *of_home = t2_new_ic(t, JS_ATOM_NULL, pc + 1), *of_object = t2_new_ic(t, JS_ATOM_NULL, pc + 1);
+        t2_place(t, object);
+        int32_t home = t2_operand(t, object + 1, &owns_home);
+        t->depth = object + 1;
+        t2_emit(t, OP_WORD(private_mark), home, 0, STACK_AT(object + 1), t2_exit_at(t, t->depth) | (owns_home ? T2_X_OWNS_A : 0), of_home);
+        t2_emit(t, OP_WORD(undefined), 0, 0, STACK_AT(object + 2), 0, NULL);
+        t2_emit(t, OP_WORD(private_define), STACK_AT(object), STACK_AT(object + 1), STACK_AT(object + 2), t2_exit_at(t, t->depth), of_object);
+        t2_emit(t, OP_WORD(free), STACK_AT(object), 0, 0, 0, NULL);
+        t->depth = object;
+        break;
+    }
     case OP_delete: t2_helper(t, T2H_delete, pc); break;
-    case OP_private_in: t2_helper(t, T2H_private_in, pc); break;
+    case OP_private_in: return QUESTION_OF_TWO(in, pc + 1);
     case OP_put_var: case OP_put_var_init: t2_helper(t, T2H_put_var, pc); break;
     case OP_close_loc: {
         int index = b->arg_count + get_u16(pc + 1);
@@ -1688,6 +1736,7 @@ static int t2_instruction(T2Builder *t, int at)
 static bool t2_takes_cache(uint64_t op)
 {
     return op == OP_WORD(literal) || op == OP_WORD(object_from) || op == OP_WORD(get) || op == OP_WORD(get_free) || op == OP_WORD(length) || op == OP_WORD(set) || op == OP_WORD(define) || op == OP_WORD(get_var)
+        || op == OP_WORD(private_get) || op == OP_WORD(private_set) || op == OP_WORD(private_define) || op == OP_WORD(private_brand) || op == OP_WORD(private_mark)
         || op == OP_WORD(get_number) || op == OP_WORD(instanceof) || op == OP_WORD(jinstanceof) || op == OP_WORD(jninstanceof);
 }
 
