@@ -1,6 +1,10 @@
 /// The part of `src/jsc/webcore/Event.rs` that the cases of `own.ts` reach. A function in `unreached.h` aborts.
 
+#ifdef __APPLE__
+#define UNREACHED(name) __asm__(".globl _" #name "\n.set _" #name ", _unreached");
+#else
 #define UNREACHED(name) __asm__(".globl " #name "\n.set " #name ", unreached");
+#endif
 #define UNREACHED_SIZE(name) const size_t name = 8;
 
 __attribute__((used)) void unreached(void)
