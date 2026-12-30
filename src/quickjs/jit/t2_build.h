@@ -1216,7 +1216,7 @@ static int t2_instruction(T2Builder *t, int at)
     case OP_push_atom_value: case OP_push_empty_string: {
         JSAtom atom = op == OP_push_empty_string ? JS_ATOM_empty_string : get_u32(pc + 1);
         if (!__JS_AtomIsTaggedInt(atom) && t->ctx->rt->atom_array[atom]->atom_type == JS_ATOM_TYPE_STRING) {
-            t2_push(t, (T2Value){ .kind = T2_TEXT, .text = t->ctx->rt->atom_array[atom] });
+            t2_push(t, (T2Value){ .kind = T2_TEXT, .text = js_atom_string(t->ctx->rt, atom) });
             break;
         }
         t2_helper(t, T2H_atom_value, pc);

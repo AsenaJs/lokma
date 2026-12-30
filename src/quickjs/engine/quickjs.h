@@ -571,6 +571,16 @@ JS_EXTERN JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);
 // |options| can be NULL. Returns NULL when the version of |options| is not
 // JS_RUNTIME_OPTIONS_VERSION, and when no random bytes can be obtained.
 JS_EXTERN JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options);
+#ifdef LOKMA_SHARES_NAMES
+/// Like JS_NewRuntime2(), for a process with many runtimes: the texts of the built-in names, about 27 KiB, are read by all of them from
+/// pages that cannot be written, and a runtime makes a string of its own of a name when it first needs one. The names are found by a
+/// hash of their own; all other text keeps the key of the runtime. Without mprotect() it is like JS_NewRuntime2().
+JS_EXTERN JSRuntime *JS_NewRuntimeWithSharedNames(const JSMallocFunctions *mf, void *opaque);
+/// The bytes that such a runtime counts against its memory limit without holding them: room for its own copies of the built-in names,
+/// which come from the C library and not from `mf`. A host that counts for itself adds them at the birth of the
+/// runtime. 0 for others.
+JS_EXTERN size_t JS_GetHeldBackBytes(JSRuntime *rt);
+#endif
 JS_EXTERN void JS_FreeRuntime(JSRuntime *rt);
 JS_EXTERN void *JS_GetRuntimeOpaque(JSRuntime *rt);
 JS_EXTERN void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque);

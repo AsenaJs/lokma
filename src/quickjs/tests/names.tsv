@@ -1,0 +1,56 @@
+file	function	places	why
+engine/quickjs.c	js_atom_is_shared	1	table
+engine/quickjs.c	js_atom_string	2	own
+engine/quickjs.c	JS_FreeRuntime	3	table
+engine/quickjs.c	JS_DumpAtoms	2	reads
+engine/quickjs.c	JS_ResizeAtomHash	1	table
+engine/quickjs.c	js_init_shared_atoms	1	table
+engine/quickjs.c	js_own_atom_string	2	table
+engine/quickjs.c	JS_DupAtomRT	1	reads
+engine/quickjs.c	JS_DupAtom	1	reads
+engine/quickjs.c	JS_AtomGetKind	1	reads
+engine/quickjs.c	js_get_atom_index	2	key
+engine/quickjs.c	__JS_NewAtom	6	table
+engine/quickjs.c	__JS_FindAtom	1	table
+engine/quickjs.c	JS_FreeAtomStruct	3	table
+engine/quickjs.c	__JS_FreeAtom	1	own
+engine/quickjs.c	JS_NewSymbolInternal	1	own
+engine/quickjs.c	JS_AtomGetStrRT	1	reads
+engine/quickjs.c	__JS_AtomToValue	1	own
+engine/quickjs.c	JS_AtomIsArrayIndex	1	reads
+engine/quickjs.c	JS_AtomIsNumericIndex1	1	reads
+engine/quickjs.c	JS_AtomSymbolHasDescription	1	reads
+engine/quickjs.c	js_empty_string	1	made
+engine/quickjs.c	shape_hash	1	reads
+engine/quickjs.c	JS_ComputeMemoryUsage	3	table
+engine/quickjs.c	js_is_es_module_atom	1	reads
+engine/quickjs.c	JS_CopyDataProperties	1	reads
+engine/quickjs.c	JS_WriteObjectAtoms	1	reads
+engine/quickjs.c	JS_ReadObjectRec	1	reads
+engine/quickjs.c	find_atom	1	reads
+engine/quickjs.c	js_list_plain_object	1	reads, own
+jit/t2_build.h	t2_new_ic	1	key
+jit/t2_build.h	t2_instruction	1	reads, own
+jit/t2_looks.h	t2_evaluate	2	reads, own, made
+jit/t2_run.h	t2_learn	2	reads, own
+jit/t2_run.h	t2_get_named	1	key
+jit/t2_run.h	t2_bind_late	1	key
+jit/t2_run.h	t2_enter_answer	1	reads, key
+glue/bindgen.c	bindgen_property_key	1	reads
+glue/collections.c	collections_atom_index	1	reads
+glue/heap_snapshot.c	heap_snapshot_walk_strings	1	reads
+glue/json.c	json_template_make	2	reads
+glue/json.c	json_key	1	reads
+glue/json.c	json_member	1	reads
+glue/json.c	json_put_key	1	reads
+glue/json.c	json_is_plain_shape	1	reads
+glue/json.c	json_put_shape	1	reads
+glue/module.c	module_drop_old_metas	1	reads
+glue/native_modules.c	native_modules_is_mark	1	reads
+glue/node_sqlite.c	node_sqlite_limit_of	1	reads
+glue/profiler.c	profiler_put_atom	1	reads
+glue/profiler.c	profiler_property_edges	2	reads
+glue/test_runner.c	test_runner_compare_nodes	1	reads
+glue/value.c	value_is_napi_external	1	reads
+glue/value.c	JSC__JSValue__getClassInfoName	1	reads
+jit2/names.h	j2_for_in_next	1	reads, own

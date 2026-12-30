@@ -12,7 +12,7 @@ if [ "${1:-}" = --quick ]; then
   shift
 fi
 [ $# -gt 0 ] || set -- $(cd "$here" && ls *.c | sed 's/\.c$//')
-common="-std=gnu17 -D_GNU_SOURCE -DLOKMA_WASM -funsigned-char"
+common="-std=gnu17 -D_GNU_SOURCE -DLOKMA_WASM -funsigned-char ${UNIT_FLAGS:-}"
 libraries="-lm -lpthread"
 suffix=
 case $(uname -s) in
@@ -51,6 +51,7 @@ bun "$sources/codegen/generate-node-errors.ts" --codegen-path="$out/codegen" --t
 within free bun "$here/asked.ts"
 within free bun "$here/not-made-yet.ts"
 within free bun "$here/writers.ts" "$out/codegen"
+within free bun "$here/names.ts"
 
 prepare() {
   mode=${1%_jit*}
@@ -121,6 +122,11 @@ case $(uname -sm) in
     fi
     ;;
 esac
+shares="$asan -DLOKMA_SHARES_NAMES -DJS_SHARES_NAMES=true"
+if [ -z "$quick" ]; then
+  [ -z "$translating" ] || shares="$shares $translated"
+  modes="$modes shares"
+fi
 if [ -n "$translating" ] && [ -z "$quick" ]; then
   if [ "${JIT2:-}" = only ]; then
     :

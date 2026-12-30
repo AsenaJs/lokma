@@ -477,7 +477,7 @@ static T2_SMALL bool t2_evaluate(T2Evaluation *e, JSValue *answer)
             JSAtom atom = get_u32(pc + 1);
             if (__JS_AtomIsTaggedInt(atom) || e->ctx->rt->atom_array[atom]->atom_type != JS_ATOM_TYPE_STRING)
                 return false;
-            T2_GIVE(JS_MKPTR(JS_TAG_STRING, e->ctx->rt->atom_array[atom]));
+            T2_GIVE(JS_MKPTR(JS_TAG_STRING, js_atom_string(e->ctx->rt, atom)));
             break;
         }
         case OP_get_loc0_loc1:
