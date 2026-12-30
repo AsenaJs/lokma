@@ -2108,6 +2108,25 @@ static void an_error_is_named_as_in_bun(void)
     lk_context_destroy(other);
 }
 
+static void the_inside_of_streams_is_not_in_a_stack(void)
+{
+    static const char source[] = "(function pullIfNeeded(source) { const stack = source(); return stack })";
+    static const struct { const char *file; bool is_builtin, is_shown; } files[] = {
+        { "internal:webstreams/readable", true, false },
+        { "internal:webstreams/readable", false, true },
+        { "internal:streams/readable", true, true },
+    };
+    js("globalThis.pull = function pull() { return new Error('mid').stack }; undefined");
+    for (int i = 0; i < countof(files); i++) {
+        JSValue function = JS_Eval(ctx, source, sizeof(source) - 1, files[i].file, JS_EVAL_TYPE_GLOBAL);
+        JS_GetFunctionBytecode(function)->is_builtin = files[i].is_builtin;
+        give("pullIfNeeded", lk_own(ctx, function));
+        CHECK(holds("pullIfNeeded(pull).includes('at pull (')"));
+        CHECK(holds("pullIfNeeded(pull).includes('pullIfNeeded')") == files[i].is_shown);
+    }
+    js("delete globalThis.pull; delete globalThis.pullIfNeeded; undefined");
+}
+
 RUN_TESTS(
     { "installs", installs },
     { "throws for an argument of the wrong type", throws_for_an_argument_of_the_wrong_type },
@@ -2189,4 +2208,5 @@ RUN_TESTS(
     { "applies the option of the command line", applies_the_option_of_the_command_line },
     { "makes a stand-in", makes_a_stand_in },
     { "a stop runs no function of the script", a_stop_runs_no_function_of_the_script },
+    { "the inside of streams is not in a stack", the_inside_of_streams_is_not_in_a_stack },
     { "errors hold nothing back", errors_hold_nothing_back })
