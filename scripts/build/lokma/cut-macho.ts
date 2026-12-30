@@ -47,6 +47,8 @@ const stubBytes = 12;
 /** The sections that the linker fills with addresses of symbols, for code that reads them there. */
 const tablesOfAddresses = ["__DATA_CONST,__got", "__DATA,__got", "__DATA,__thread_ptrs"];
 const initOffsets = "__TEXT,__init_offsets";
+/** The trimmable link reserves its bytes, and writes them when it is done. */
+const trimTable = "__TEXT,__bun_trim";
 const pageBytes = 4096;
 /** Names that an assembler or a compiler makes up. */
 const madeUpName = /^(ltmp\d+|[lL].*)$/;
@@ -430,6 +432,7 @@ class MachOTables {
     const output = this.#image.at(address);
     if (output === undefined || address + (piece.end - piece.start) > output.address + output.size) return false;
     if (section.bytes === undefined || output.bytes === undefined) return section.bytes === output.bytes;
+    if (output.name === trimTable) return true;
     const start = piece.start - section.address;
     const place = address - output.address;
     let at = start;
@@ -566,6 +569,10 @@ class MachOTables {
           `${object.path}: ${node.names[0]} + ${hex(offset)}, type ${entry.type}, ${this.#nameOf(object, entry)} ${entry.addend}: ${reason}`,
         );
       const add = (kind: Kind, address: number, aim: Aim) => {
+        if (address === image.base && (kind === Kind.Page21 || kind === Kind.Offset12)) {
+          if (kind === Kind.Page21) node.references.push({ offset, kind: Kind.ToUnmovedPage21, target: source });
+          return;
+        }
         const known = aim.start === undefined ? -1 : this.nodeAt(aim.start);
         const target = known >= 0 && this.#touches(known, address) ? known : this.nodeAt(address);
         if (target < 0) return fail(`no node at ${hex(address)}`);

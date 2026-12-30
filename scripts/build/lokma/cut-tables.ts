@@ -739,7 +739,7 @@ class ByteWriter {
 }
 
 /** Read by `Tables::decode` in `src/lokma/cut/tables.rs`. Each kind of number is a stream of its own, which compresses better. */
-function encode(graph: SectionGraph, references: Reference[][]): Buffer {
+export function encode(graph: SectionGraph, references: Reference[][]): Buffer {
   const outputs = [...new Set(graph.output)];
   const numberOfOutput = new Map(outputs.map((output, number) => [output, number]));
   const streams = Array.from({ length: 10 }, () => new ByteWriter());
@@ -793,7 +793,7 @@ function openMembers(object: string, archives: ArchiveCache): ElfFile[] {
 }
 
 /** Read by `Rules::decode` in `src/lokma/cut/rules.rs`. */
-function encodeRules(rules: Rules): Buffer {
+export function encodeRules(rules: Rules): Buffer {
   const out = new ByteWriter();
   const list = (numbers: Iterable<number>, near = 0) => {
     const sorted = [...numbers].sort((a, b) => a - b);
@@ -878,6 +878,20 @@ function encodeRules(rules: Rules): Buffer {
   return out.finish();
 }
 
+/** The tables and the rules as they stand in the runtime, with a trailer that says how long they are. */
+export function pack(parts: readonly [tables: Buffer, rules: Buffer]): Buffer {
+  const lengths = Buffer.alloc(8);
+  lengths.writeBigUInt64LE(BigInt(parts[0].length));
+  const tables = Buffer.concat([lengths, ...parts]);
+  const packed = zstdCompressSync(tables, { params: { [constants.ZSTD_c_compressionLevel]: compressionLevel } });
+  const trailer = Buffer.alloc(trailerBytes);
+  trailer.writeBigUInt64LE(BigInt(tables.length), 0);
+  trailer.writeBigUInt64LE(BigInt(packed.length), 8);
+  trailer.writeUInt32LE(tablesVersion, 16);
+  trailer.write(magic, trailerBytes - magic.length, "latin1");
+  return Buffer.concat([packed, trailer]);
+}
+
 /** What a linked executable has for a cut: its nodes, what each of them refers to, and its bytes. */
 interface ReadLink {
   graph: SectionGraph;
@@ -945,21 +959,13 @@ export function writeCutTables(
     demangle: list => names.demangle(list),
     disassembler: demangler.replace(/llvm-cxxfilt(?=[^/]*$)/, "llvm-objdump"),
   });
-  const parts = [encode(graph, references), encodeRules(rules)];
-  const lengths = Buffer.alloc(8);
-  lengths.writeBigUInt64LE(BigInt(parts[0]!.length));
-  const tables = Buffer.concat([lengths, ...parts]);
-  const packed = zstdCompressSync(tables, { params: { [constants.ZSTD_c_compressionLevel]: compressionLevel } });
-  const trailer = Buffer.alloc(trailerBytes);
-  trailer.writeBigUInt64LE(BigInt(tables.length), 0);
-  trailer.writeBigUInt64LE(BigInt(packed.length), 8);
-  trailer.writeUInt32LE(tablesVersion, 16);
-  trailer.write(magic, trailerBytes - magic.length, "latin1");
-  writeFileSync(tablesOf(executable), Buffer.concat([packed, trailer]));
+  const parts = [encode(graph, references), encodeRules(rules)] as const;
+  const packed = pack(parts);
+  writeFileSync(tablesOf(executable), packed);
   const count = references.reduce((sum, list) => sum + list.length, 0);
   console.log(
-    `rules for a cut: ${rules.nodeCount - graph.count} further nodes, ${rules.words.length} words, ${rules.conditions.length} conditions, ${rules.guards.size} guarded functions, ${parts[1]!.length} bytes`,
+    `rules for a cut: ${rules.nodeCount - graph.count} further nodes, ${rules.words.length} words, ${rules.conditions.length} conditions, ${rules.guards.size} guarded functions, ${parts[1].length} bytes`,
   );
-  console.log(`tables for a cut: ${graph.count} sections, ${count} references, ${packed.length + trailerBytes} bytes`);
+  console.log(`tables for a cut: ${graph.count} sections, ${count} references, ${packed.length} bytes`);
   return { rules, references };
 }

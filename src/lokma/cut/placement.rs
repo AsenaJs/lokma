@@ -69,12 +69,12 @@ pub(crate) struct Stub {
     called: Vec<usize>,
 }
 
-/// How many bytes the code of one stub has.
 /// How far behind its own place a distance of four bytes starts: an instruction of x86-64 counts from its end.
 fn distance_start(runtime: &impl Runtime) -> u64 {
     if runtime.is_arm64() { 0 } else { 4 }
 }
 
+/// How many bytes the code of one stub has.
 pub(crate) fn stub_bytes(is_arm64: bool) -> usize {
     if is_arm64 {
         arm64::STUB_BYTES
@@ -427,6 +427,13 @@ impl<'c> Placement<'c> {
             put(file, row + IS_PARTIAL_IN_ROW, [u8::from(text.is_partial)]);
         }
         Ok(())
+    }
+
+    /// The new addresses of the pointers to the new texts of built-in modules.
+    pub(crate) fn places_of_texts(&self, tables: &Tables) -> impl Iterator<Item = u64> {
+        debug_assert_eq!(self.addresses.len(), tables.sections.len());
+        let place = |text: &NewText| self.addresses[text.table] + (text.row + TEXT_IN_ROW) as u64;
+        self.texts.iter().map(place)
     }
 
     /// Follows each reference of `result`, the new file, by its own headers, as the kernel and the processor would.
