@@ -303,9 +303,14 @@ bool Bun__GlobalObject__connectedIPC(JSContext *ctx)
     return is_connected;
 }
 
+static bool channel_is_left_out;
+
 void Bun__closeChildIPC(JSContext *ctx)
 {
-    note("close;");
+    if (channel_is_left_out)
+        JS_ThrowTypeError(ctx, "left out");
+    else
+        note("close;");
 }
 
 static bool can_append;
@@ -1440,6 +1445,11 @@ static void the_channel_to_the_parent(void)
     is_connected = true;
     js("process.disconnect()");
     CHECK(noted("close;"));
+    channel_is_left_out = true;
+    evaluate(ctx, "process.disconnect()");
+    CHECK(threw("TypeError"));
+    CHECK(noted(""));
+    channel_is_left_out = false;
     is_connected = false;
     lk_process_open_cluster_channel(ctx);
     CHECK(noted("channel;"));

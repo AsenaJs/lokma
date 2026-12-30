@@ -1202,7 +1202,7 @@ static LkValue process_disconnect_channel(JSContext *ctx, LkCallFrame *frame)
 {
     if (Bun__GlobalObject__connectedIPC(ctx)) {
         Bun__closeChildIPC(ctx);
-        return LK_UNDEFINED;
+        return JS_HasException(ctx) ? LK_EMPTY : LK_UNDEFINED;
     }
     LkValue error = lk_own(ctx, lk_error_with_code(ctx, "ERR_IPC_DISCONNECTED", "IPC channel is already disconnected"));
     if (error == LK_EMPTY)
