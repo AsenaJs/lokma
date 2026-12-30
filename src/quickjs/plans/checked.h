@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <sys/auxv.h>
 #include <unistd.h>
 #define CHECKED_QUIET __attribute__((no_sanitize("coverage")))
 
@@ -43,10 +44,6 @@ typedef struct CheckedQuestion {
     bool writes, is_placed;
 } CheckedQuestion;
 
-typedef struct CheckedFunction {
-    uintptr_t from, is_entry;
-} CheckedFunction;
-
 enum { CHECKED_SEEN = 1 << 16 };
 static CheckedSeen checked_seen[CHECKED_SEEN];
 static uint32_t checked_used[CHECKED_SEEN];
@@ -57,11 +54,11 @@ static CheckedQuestion checked_questions[CHECKED_SEEN * (CHECKED_READERS + 1)];
 static int checked_question_count;
 static pthread_mutex_t checked_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t checked_skipped, checked_plans, checked_looks, checked_spent, checked_since;
-static CheckedFunction *checked_functions;
-static size_t checked_function_count;
-enum { CHECKED_PARTS = 64 };
-static struct { const uintptr_t *from, *to; } checked_parts[CHECKED_PARTS];
-static int checked_part_count;
+/// Where functions begin. The release has no unwind tables and is stripped, and a table of the compiler would be new to the trimming of the link. But the compiler puts a call at the
+/// entry of each function, so each function that a check runs through says itself where it stands: `checked_entries` has the places behind those calls.
+enum { CHECKED_STARTS = 1 << 12, CHECKED_ENTRY_BYTES = 1 << 10 };
+static uintptr_t checked_entries[CHECKED_STARTS];
+static int checked_entry_count;
 /// How many reads found no room.
 static int checked_lost;
 /// Somebody else is told when the layout of a prototype changes, so an answer need not compare it.
@@ -118,35 +115,56 @@ CHECKED_REPORTS(2)
 CHECKED_REPORTS(4)
 CHECKED_REPORTS(8)
 CHECKED_REPORTS(16)
-CHECKED_QUIET void __sanitizer_cov_trace_pc_guard(uint32_t *guard) { (void)guard; }
-CHECKED_QUIET void __sanitizer_cov_trace_pc_guard_init(uint32_t *from, uint32_t *to) { (void)from, (void)to; }
-CHECKED_QUIET void __sanitizer_cov_pcs_init(const uintptr_t *from, const uintptr_t *to)
+/// Called at the entry of each function.
+CHECKED_QUIET void __sanitizer_cov_trace_pc(void)
 {
-    for (int i = 0; i < checked_part_count; i++)
-        if (checked_parts[i].from == from)
+    const uintptr_t at = (uintptr_t)__builtin_return_address(0);
+    if (likely(checked_phase != CHECKED_RUNS))
+        return;
+    for (uint32_t i = (uint32_t)(at * 0x9E3779B97F4A7C15ull >> 52), far = 0; far < CHECKED_STARTS; far++, i = (i + 1) % CHECKED_STARTS) {
+        if (checked_entries[i] == at)
             return;
-    if (checked_part_count == CHECKED_PARTS)
-        abort();
-    checked_parts[checked_part_count].from = from;
-    checked_parts[checked_part_count++].to = to;
+        if (!checked_entries[i]) {
+            if (checked_entry_count == CHECKED_STARTS - 1)
+                abort();
+            checked_entries[i] = at;
+            checked_entry_count++;
+            return;
+        }
+    }
 }
 static int checked_compare(const void *a, const void *b)
 {
     uintptr_t x = *(const uintptr_t *)a, y = *(const uintptr_t *)b;
     return x < y ? -1 : x > y;
 }
-/// The starts of all functions, in order.
-static void checked_list_functions(void)
+/// The place behind the call at the entry of a function, read out of its code. 0 for one that is not there, because a program was made without it.
+static uintptr_t checked_entry_of(const void *function)
 {
-    size_t room = 0;
-    for (int i = 0; i < checked_part_count; i++)
-        room += (checked_parts[i].to - checked_parts[i].from) / 2;
-    checked_functions = malloc((room + 1) * sizeof(CheckedFunction));
-    for (int i = 0; i < checked_part_count; i++)
-        for (const uintptr_t *at = checked_parts[i].from; at < checked_parts[i].to; at += 2)
-            if (at[1] & 1)
-                checked_functions[checked_function_count++] = (CheckedFunction){ at[0], 1 };
-    qsort(checked_functions, checked_function_count, sizeof(CheckedFunction), checked_compare);
+    const uint8_t *code = function;
+    for (int i = 0; i < CHECKED_ENTRY_BYTES; i++) {
+        int32_t far;
+        memcpy(&far, code + i + 1, sizeof(far));
+        if (code[i] == 0xe8 && (uintptr_t)(code + i + 5) + far == (uintptr_t)__sanitizer_cov_trace_pc)
+            return (uintptr_t)(code + i + 5);
+    }
+    return 0;
+}
+/// Whether an address of the program lies in one of these functions. Every function that has read something in this check has been entered in it, so the last entry in front of the
+/// address belongs to its function.
+static bool checked_is_in(uintptr_t pc, const void *const *functions, uintptr_t *entries, size_t count)
+{
+    uintptr_t entry = 0;
+    for (int i = 0; i < CHECKED_STARTS; i++)
+        if (checked_entries[i] <= pc && checked_entries[i] > entry)
+            entry = checked_entries[i];
+    for (size_t i = 0; entry && i < count; i++) {
+        if (!entries[i])
+            entries[i] = checked_entry_of(functions[i]);
+        if (entries[i] == entry)
+            return true;
+    }
+    return false;
 }
 
 static CHECKED_QUIET void checked_add(CheckedArea **list, int *count, int *room, CheckedArea area)
@@ -363,24 +381,46 @@ static const char *checked_field(JSContext *ctx, const CheckedQuestion *a, size_
     return room;
 }
 
-/// The start of the function that an address of the program belongs to.
-static uintptr_t checked_function_of(uintptr_t pc)
+/// Where the program lies, as its headers say it: symbols of the linker would be new to the trimming. What is only written before the program starts counts as fixed.
+enum { CHECKED_LOADS = 16 };
+static struct {
+    uintptr_t from, to;
+    bool is_fixed;
+} checked_loads[CHECKED_LOADS];
+static int checked_load_count;
+static uintptr_t checked_begins, checked_shift;
+static void checked_read_headers(void)
 {
-    size_t low = 0, high = checked_function_count;
-    while (low < high) {
-        size_t middle = (low + high) / 2;
-        if (checked_functions[middle].from <= pc)
-            low = middle + 1;
-        else
-            high = middle;
-    }
-    return low ? checked_functions[low - 1].from : 0;
+    const Elf64_Phdr *headers = (const Elf64_Phdr *)getauxval(AT_PHDR);
+    const int count = (int)getauxval(AT_PHNUM);
+
+    for (int i = 0; i < count; i++)
+        if (headers[i].p_type == PT_PHDR)
+            checked_shift = (uintptr_t)headers - headers[i].p_vaddr;
+    checked_begins = UINTPTR_MAX;
+    for (int late = 0; late < 2; late++)
+        for (int i = 0; i < count && checked_load_count < CHECKED_LOADS; i++) {
+            if (headers[i].p_type != (late ? PT_LOAD : PT_GNU_RELRO))
+                continue;
+            const uintptr_t from = checked_shift + headers[i].p_vaddr;
+            checked_loads[checked_load_count].from = from;
+            checked_loads[checked_load_count].to = from + headers[i].p_memsz;
+            checked_loads[checked_load_count++].is_fixed = !late || !(headers[i].p_flags & PF_W);
+            checked_begins = late && from < checked_begins ? from : checked_begins;
+        }
+}
+/// 0 for an address that is not in the program, 1 for something fixed in it, 2 for a variable of it.
+static int checked_program_has(uintptr_t at)
+{
+    for (int i = 0; i < checked_load_count; i++)
+        if (at >= checked_loads[i].from && at < checked_loads[i].to)
+            return checked_loads[i].is_fixed ? 1 : 2;
+    return 0;
 }
 
 /// The name that stands for an address in the program's own list of names. No other program is asked, because a test may not start any.
 static const char *checked_name_of(uintptr_t at)
 {
-    extern char __executable_start[];
     static char *file;
     static uintptr_t base;
 
@@ -391,7 +431,7 @@ static const char *checked_name_of(uintptr_t at)
         if (!size || fseek(self, 0, SEEK_SET) || fread(file, 1, size, self) != (size_t)size)
             abort();
         fclose(self);
-        base = ((Elf64_Ehdr *)file)->e_type == ET_DYN ? (uintptr_t)__executable_start : 0;
+        base = checked_shift;
     }
     const Elf64_Ehdr *head = (const Elf64_Ehdr *)file;
     const Elf64_Shdr *parts = (const Elf64_Shdr *)(file + head->e_shoff);
@@ -412,12 +452,9 @@ static bool checked_asks_kind(const CheckedQuestion *a, size_t off, uintptr_t pc
 {
     static const void *const asking[] = { JS_CallInternal, JS_Call, JS_IsFunction, JS_HasProperty, JS_GetPrototype, JS_GetPropertyInternal, JS_GetOwnPropertyInternal2, JS_ToBoolFree, JS_IsHTMLDDA, js_is_array,
         js_object_hasOwnProperty, js_operator_typeof };
-    uintptr_t function = checked_function_of(pc);
+    static uintptr_t entries[countof(asking)];
 
-    for (size_t i = 0; a->what == CHECKED_OBJECT && off >= sizeof(JSGCObjectHeader) && off < offsetof(JSObject, class_id) && i < countof(asking); i++)
-        if ((uintptr_t)asking[i] == function)
-            return true;
-    return false;
+    return a->what == CHECKED_OBJECT && off >= sizeof(JSGCObjectHeader) && off < offsetof(JSObject, class_id) && checked_is_in(pc, asking, entries, countof(asking));
 }
 
 /// What a call writes and takes back or what only counts calls: the frame that runs, and the counter that says when to ask whether to stop.
@@ -436,11 +473,9 @@ static bool checked_keeps_house(uintptr_t pc)
         p_asks, p_answer, p_open_plans,
 #endif
     };
-    uintptr_t function = checked_function_of(pc);
-    for (size_t i = 0; i < countof(house); i++)
-        if ((uintptr_t)house[i] == function)
-            return true;
-    return false;
+    static uintptr_t entries[countof(house)];
+
+    return checked_is_in(pc, house, entries, countof(house));
 }
 
 /// Writes a line past everything that a program has done to its streams, and ends the process.
@@ -468,7 +503,8 @@ static _Noreturn void checked_ends(JSContext *ctx, const JSFunctionBytecode *b, 
 /// any more, which is only read to find a name.
 static void checked_judge(JSContext *ctx, JSValueConst this_obj, int argc, JSValueConst *argv, const JSFunctionBytecode *b, const char *kind)
 {
-    extern char __executable_start[], _end[], __data_start[];
+    static const void *const new_name[] = { __JS_NewAtom };
+    static uintptr_t new_name_entry[1];
     char room[200], name[320], line[1000];
 
     checked_question_count = 0;
@@ -479,7 +515,7 @@ static void checked_judge(JSContext *ctx, JSValueConst this_obj, int argc, JSVal
             int bits = writes ? seen->writes : seen->bits[reader] & ~seen->compared;
             uintptr_t at = bits ? seen->at + __builtin_ctz(bits) : 0;
             void *pc = writes ? seen->writer : seen->readers[reader];
-            if (!bits || (at < checked_frame && at > checked_frame - (64 << 20)) || (at >= (uintptr_t)__executable_start && at < (uintptr_t)__data_start))
+            if (!bits || (at < checked_frame && at > checked_frame - (64 << 20)) || checked_program_has(at) == 1)
                 continue;
             if (checked_is_own(at) || checked_keeps_house((uintptr_t)pc - 1) || at - (uintptr_t)&checked_phase < sizeof(checked_phase))
                 continue;
@@ -492,17 +528,17 @@ static void checked_judge(JSContext *ctx, JSValueConst this_obj, int argc, JSVal
     checked_look_around(ctx, this_obj, argc, argv);
     for (int i = 0; i < checked_question_count; i++) {
         const CheckedQuestion *q = &checked_questions[i];
-        if (!q->is_placed && checked_function_of((uintptr_t)q->pc - 1) == (uintptr_t)__JS_NewAtom)
+        if (!q->is_placed && checked_is_in((uintptr_t)q->pc - 1, new_name, new_name_entry, 1))
             continue;
         if (q->is_placed && (q->writes ? checked_is_no_effect(q, q->off) : checked_is_fixed(q, q->off) || checked_asks_kind(q, q->off, (uintptr_t)q->pc - 1)))
             continue;
         if (q->is_placed)
             checked_field(ctx, q, q->off, room, sizeof(room));
         else
-            snprintf(room, sizeof(room), "%s", q->at >= (uintptr_t)__data_start && q->at < (uintptr_t)_end ? checked_name_of(q->at) : q->at >= checked_frame && q->at < checked_frame + (64 << 20) ? "the frame of a caller" : "something unknown");
+            snprintf(room, sizeof(room), "%s", checked_program_has(q->at) ? checked_name_of(q->at) : q->at >= checked_frame && q->at < checked_frame + (64 << 20) ? "the frame of a caller" : "something unknown");
         checked_function_name(ctx, b, name, sizeof(name));
         snprintf(line, sizeof(line), "rehearsed calls: %s forgets that the function %s %s, in %s (%p, the program begins at %p). It is %s", kind, q->writes ? "WRITES" : "reads", room,
-            checked_name_of((uintptr_t)q->pc - 1), (void *)((char *)q->pc - 1), (void *)__executable_start, name);
+            checked_name_of((uintptr_t)q->pc - 1), (void *)((char *)q->pc - 1), (void *)checked_begins, name);
         checked_say_and_end(line);
     }
 }
@@ -534,7 +570,7 @@ static bool checked_takes_turn(JSRuntime *rt)
     }
     if (!checked_since) {
         checked_since = now;
-        checked_list_functions();
+        checked_read_headers();
     }
     if (checked_spent > 1000000000 && checked_spent > (now - checked_since) / 4) {
         checked_skipped++;
@@ -568,6 +604,9 @@ static CHECKED_QUIET void checked_run(JSContext *ctx, JSObject *f, JSValueConst 
     for (int i = 0; i < checked_used_count; i++)
         checked_seen[checked_used[i]] = (CheckedSeen){ 0 };
     checked_used_count = checked_own_count = 0;
+    if (checked_entry_count)
+        memset(checked_entries, 0, sizeof(checked_entries));
+    checked_entry_count = 0;
     checked_frame = (uintptr_t)__builtin_frame_address(0);
     checked_phase = CHECKED_COMPARES;
     bool holds = compares(answer, argc, argv);
