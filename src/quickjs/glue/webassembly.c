@@ -361,9 +361,34 @@ typedef struct WebAssemblyTask {
     JSValue argv[];
 } WebAssemblyTask;
 
+/// How many of these may be settled before the immediates of one turn of the event loop.
+enum { WEB_ASSEMBLY_BEFORE_IMMEDIATES = 64 };
+
+/// What this turn of the event loop has seen of them.
+typedef struct WebAssemblyTurn {
+    unsigned settled;
+    unsigned waiting;
+    bool has_run;
+    bool is_marked;
+} WebAssemblyTurn;
+
+static _Thread_local WebAssemblyTurn web_assembly_turn;
+
+static void web_assembly_came_around(JSContext *ctx, void *data)
+{
+}
+
+static void web_assembly_start_turn(void *data)
+{
+    web_assembly_turn.settled = 0;
+    web_assembly_turn.has_run = false;
+    web_assembly_turn.is_marked = false;
+}
+
 static void web_assembly_task_free(void *data)
 {
     WebAssemblyTask *task = data;
+    web_assembly_turn.waiting--;
     if (lk_thread_runtime) {
         for (int i = 0; i < task->argc; i++)
             JS_FreeValue(task->ctx, task->argv[i]);
@@ -386,6 +411,7 @@ static void web_assembly_task_run(JSContext *ctx, void *data)
     JSRuntime *rt = JS_GetRuntime(task->ctx);
     if (web_assembly_is_over(task->ctx, task->async_context))
         return;
+    web_assembly_turn.has_run = true;
     JSValue previous = JS_GetAsyncContext(rt);
     JS_SetAsyncContext(rt, js_dup(task->async_context));
     JSValue answer = task->job(task->ctx, task->argc, vc(task->argv));
@@ -395,26 +421,12 @@ static void web_assembly_task_run(JSContext *ctx, void *data)
     JS_SetAsyncContext(rt, previous);
 }
 
-/// How many of these may run before the immediates of one turn of the event loop.
-enum { WEB_ASSEMBLY_BEFORE_IMMEDIATES = 64 };
-
-/// How many have been posted to run that way, until the event loop has come around.
-static _Thread_local unsigned web_assembly_posted;
-
-static void web_assembly_came_around(JSContext *ctx, void *data)
-{
-}
-
-static void web_assembly_count_again(void *data)
-{
-    web_assembly_posted = 0;
-}
-
 /// The stock `bun` settles these promises from its event loop, after the microtasks and before an immediate that was
-/// queued first. A task that a task posts runs in the same drain, so a loop that awaits `instantiate` would keep the
-/// timers and immediates waiting for good: past the count the tasks wait for them, until a task that was posted the same
-/// way says that they have had their turn. The task goes to the context of the running `Bun.ModuleGraph`, if it is one's.
-/// What a disposed graph asks for is taken and never run.
+/// queued first: the first of a turn is a task. Once one has run and none waits, the next ones are left to the engine,
+/// which settles them before the immediates anyway and without the price of a task. A task that a task posts runs in the
+/// same drain, so a loop that awaits `instantiate` would keep the timers and immediates waiting for good: past the count the
+/// tasks wait for them, until a task that was posted the same way says that they have had their turn. A task goes to the
+/// context of the running `Bun.ModuleGraph`, if it is one's. What a disposed graph asks for is taken and never run.
 bool lk_web_assembly_run_later(JSContext *ctx, JSJobFunc *job, int argc, JSValueConst *argv)
 {
     WebAssemblyTask *task = malloc(sizeof(*task) + argc * sizeof(JSValue));
@@ -426,19 +438,29 @@ bool lk_web_assembly_run_later(JSContext *ctx, JSJobFunc *job, int argc, JSValue
         free(task);
         return true;
     }
+    WebAssemblyTurn *turn = &web_assembly_turn;
+    bool is_early = turn->settled < WEB_ASSEMBLY_BEFORE_IMMEDIATES;
+    turn->settled += is_early;
+    if (is_early && turn->has_run && !turn->waiting) {
+        JS_FreeValue(ctx, async_context);
+        free(task);
+        return false;
+    }
     *task = (WebAssemblyTask){ .ctx = JS_DupContext(ctx), .job = job, .async_context = async_context, .argc = argc };
     for (int i = 0; i < argc; i++)
         task->argv[i] = js_dup(argv[i]);
+    if (!turn->is_marked) {
+        turn->is_marked = true;
+        Bun__Bindgen__DomContextNative__postTaskAfterYield(Bun__Bindgen__DomContextNative__ofRealm(lk_realm_default(ctx)),
+            lk_event_loop_task_create(web_assembly_came_around, web_assembly_start_turn, NULL));
+    }
+    turn->waiting++;
     const void *context = Bun__Bindgen__DomContextNative__current(lk_realm_default(ctx));
     LkEventLoopTask *queued = lk_event_loop_task_create(web_assembly_task_run, web_assembly_task_free, task);
-    if (web_assembly_posted >= WEB_ASSEMBLY_BEFORE_IMMEDIATES) {
+    if (is_early)
+        Bun__Bindgen__DomContextNative__postTask(context, queued);
+    else
         Bun__Bindgen__DomContextNative__postTaskAfterYield(context, queued);
-        return true;
-    }
-    if (!web_assembly_posted++)
-        Bun__Bindgen__DomContextNative__postTaskAfterYield(Bun__Bindgen__DomContextNative__ofRealm(lk_realm_default(ctx)),
-            lk_event_loop_task_create(web_assembly_came_around, web_assembly_count_again, NULL));
-    Bun__Bindgen__DomContextNative__postTask(context, queued);
     return true;
 }
 

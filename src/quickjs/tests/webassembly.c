@@ -25,8 +25,8 @@ LkValue Zig__GlobalObject__getBodyStreamOrBytesForWasmStreaming(JSContext *conte
 }
 
 /// The event loop: a task runs in `turn`, when no job is left.
-static LkEventLoopTask *posted[16];
-static int posted_count;
+static LkEventLoopTask *posted[16], *after_yield[16];
+static int posted_count, after_yield_count;
 
 JSContext *lk_realm_default(JSContext *context)
 {
@@ -62,7 +62,7 @@ void Bun__Bindgen__DomContextNative__postTask(const void *context, void *task)
 
 void Bun__Bindgen__DomContextNative__postTaskAfterYield(const void *context, void *task)
 {
-    posted[posted_count++] = task;
+    after_yield[after_yield_count++] = task;
 }
 
 const LkModuleGraphHooks *lk_promise_module_graph_hooks(JSRuntime *rt)
@@ -76,17 +76,23 @@ LkValue lk_builtin_function(JSContext *context, const char *name)
     return strcmp(name, "consumeStream") ? LK_EMPTY : lk_own(context, JS_Eval(context, consume, sizeof(consume) - 1, "consume.js", JS_EVAL_TYPE_GLOBAL));
 }
 
-static void turn(void)
+static void run_posted(LkEventLoopTask **tasks, int *count)
 {
-    jobs();
-    for (int i = 0; i < posted_count; i++) {
-        LkEventLoopTask *task = posted[i];
+    for (int i = 0; i < *count; i++) {
+        LkEventLoopTask *task = tasks[i];
         task->run(ctx, task->data);
         task->destroy(task->data);
         free(task);
         jobs();
     }
-    posted_count = 0;
+    *count = 0;
+}
+
+static void turn(void)
+{
+    jobs();
+    run_posted(posted, &posted_count);
+    run_posted(after_yield, &after_yield_count);
 }
 
 static void install(void)
