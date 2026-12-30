@@ -473,6 +473,10 @@ struct JSRuntime {
     uint32_t *atom_hash;
     JSAtomStruct **atom_array;
     struct T2Known *t2_lookups;
+    /// The size of the table less one place, in bytes: machine code takes the place of a key with it. How often an entry has come back that had found its places taken,
+    /// since the table has this size or a full collection has emptied it. And what is kept beside the table (jit/t2_looks.h).
+    uint32_t t2_lookup_mask, t2_crowded;
+    struct T2LookState *t2_look_state;
     /// What the calls of watched functions have met (jit/t2.h). NULL as long as nobody is watched.
     struct T2Watch *t2_watch;
     /// How many bytes of machine code belong to second listings. They come back when a function goes, and then those are asked again that got none
@@ -4011,6 +4015,8 @@ void JS_FreeRuntime(JSRuntime *rt)
     t2_forget(rt, false);
     js_free_rt(rt, rt->t2_lookups);
     rt->t2_lookups = NULL;
+    js_free_rt(rt, rt->t2_look_state);
+    rt->t2_look_state = NULL;
     JS_FreeValueRT(rt, rt->current_exception);
     JS_FreeValueRT(rt, rt->exception_async_context);
     rt->exception_async_context = JS_UNDEFINED;
@@ -22878,6 +22884,36 @@ static bool needs_backtrace(JSValue exc)
 #define js_poll_jump(ctx, sf, pc) \
     (unlikely(--(ctx)->interrupt_counter <= 0) && ((sf)->cur_pc = (uint8_t *)(pc) + 1, js_counter_is_out(ctx)))
 
+/// Bytes of a frame with its arguments directly before its variables, as machine code wants them.
+static inline size_t js_joined_frame_size(const JSFunctionBytecode *b)
+{
+    return sizeof(JSValue) * (b->arg_count + b->var_count + b->stack_size + T2_ROOM) + sizeof(JSVarRef *) * b->var_ref_count;
+}
+
+/// Moves a running frame, whose arguments lie with the caller, into a block of js_joined_frame_size(). Variables and stack move over. The caller
+/// keeps its arguments and what it holds of them, the frame gets copies with counts of their own, as every call of machine code does. Whatever has
+/// captured an argument or a variable follows to the new place. Gives the top of the stack.
+static no_inline __attribute__((cold)) JSValue *js_join_frame(JSStackFrame *sf, const JSFunctionBytecode *b, JSValue *block, const JSValue *sp)
+{
+    const JSValue *args = sf->arg_buf, *vars = sf->var_buf;
+    JSValue *to = block + b->arg_count;
+    JSVarRef **refs = (JSVarRef **)(to + b->var_count + b->stack_size + T2_ROOM);
+
+    for (int i = 0; i < b->arg_count; i++)
+        block[i] = js_dup(args[i]);
+    memcpy(to, vars, (sp - vars) * sizeof(JSValue));
+    for (int i = 0; i < b->var_ref_count; i++) {
+        JSVarRef *ref = refs[i] = sf->var_refs[i];
+        if (ref)
+            ref->pvalue = ref->pvalue >= args && ref->pvalue < args + b->arg_count ? block + (ref->pvalue - args) : to + (ref->pvalue - vars);
+    }
+    sf->arg_buf = block;
+    sf->arg_count = b->arg_count;
+    sf->var_buf = to;
+    sf->var_refs = refs;
+    return to + (sp - vars);
+}
+
 /* argv[] is modified if (flags & JS_CALL_FLAG_COPY_ARGV) = 0. */
 static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                                JSValueConst this_obj, JSValueConst new_target,
@@ -23057,8 +23093,18 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     if (T2_IS_BUILT && unlikely(++b->t2_loops == T2_LOOPS_BEFORE) && !b->t2)
         t2_translate(ctx, b);
  enter:
-    if (T2_IS_BUILT && b->t2_own && (b->arg_count == 0 || var_buf == arg_buf + b->arg_count)) {
+    if (T2_IS_BUILT && b->t2_own && (b->func_kind == JS_FUNC_NORMAL || b->arg_count == 0 || var_buf == arg_buf + b->arg_count)) {
         const void *code = t2_entry(b->t2_own, pc - b->byte_code_buf);
+        if (code && unlikely(b->arg_count != 0 && var_buf != arg_buf + b->arg_count)) {
+            if (likely(!js_check_stack_overflow(rt, js_joined_frame_size(b)))) {
+                sp = js_join_frame(sf, b, alloca(js_joined_frame_size(b)), sp);
+                local_buf = arg_buf = sf->arg_buf;
+                var_buf = sf->var_buf;
+                stack_buf = var_buf + b->var_count;
+            } else {
+                code = NULL;
+            }
+        }
         if (code) {
             sf->t2_code = b->t2_own;
             sf->closure_refs = var_refs;

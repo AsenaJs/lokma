@@ -750,14 +750,14 @@ static void j2_give_read(J2 *j, int d, J2Val v, bool owns, int a)
 static B2V j2_ask_table(J2 *j, B2V object, B2V key, uint32_t look)
 {
     B2 *b = &j->b;
-    enum { SHIFT = 27 - T2_LOOKUP_BITS };
     uint32_t ask = b2_new_block(b, false), found = b2_new_block(b, false);
     B2V shape = b2_load(b, B2_M64, object, offsetof(JSObject, shape));
     B2V part = b2_two(b, B2_MUL, B2_I32, b2_one(b, B2_LOW, B2_I32, shape), b2_constant(b, 0x9e3779b1u));
     B2V other = b2_is_constant(key) ? b2_constant(b, (uint32_t)b2_value_of(b, key) * 0x2545f491u) : b2_two(b, B2_MUL, B2_I32, b2_one(b, B2_LOW, B2_I32, key), b2_constant(b, 0x2545f491u));
-    B2V hash = b2_two(b, B2_SHR, B2_I32, b2_two(b, B2_ADD, B2_I32, part, other), b2_constant(b, SHIFT));
-    B2V at = b2_one(b, B2_ZEXT, B2_I64, b2_two(b, B2_AND, B2_I32, hash, b2_constant(b, (T2_LOOKUPS - 1) * 32)));
-    B2V known = b2_two(b, B2_ADD, B2_I64, at, b2_address(b, j->rt->t2_lookups));
+    B2V hash = b2_two(b, B2_SHR, B2_I32, b2_two(b, B2_ADD, B2_I32, part, other), b2_constant(b, T2_LOOKUP_SHIFT));
+    B2V rt = b2_address(b, j->rt), mask = b2_load(b, B2_M32, rt, offsetof(JSRuntime, t2_lookup_mask));
+    B2V at = b2_one(b, B2_ZEXT, B2_I64, b2_two(b, B2_AND, B2_I32, hash, mask));
+    B2V known = b2_two(b, B2_ADD, B2_I64, at, b2_load(b, B2_M64, rt, offsetof(JSRuntime, t2_lookups)));
     b2_branch(b, B2_I64, B2_EQ, b2_load(b, B2_M64, known, offsetof(T2Known, shape)), shape, ask, look);
     b2_begin(b, ask);
     b2_branch(b, B2_I64, B2_EQ, b2_load(b, B2_M64, known, offsetof(T2Known, key)), key, found, look);
@@ -1686,31 +1686,31 @@ static void j2_place_below_bind(J2 *j, int from)
 
 /// A call of a function that only looks, with two arguments. What is remembered of its answer needs no counts and no frame, so the place asks for that first. The
 /// usual call stands on a rare way. All that is borrowed from the heap has its count already, and nobody outside borrows from what goes with the call.
-static B2V j2_call_looking(J2 *j, bool is_method, B2V function, B2V *second)
+static B2V j2_call_looking(J2 *j, bool is_method, B2V function, const struct J2Known *engine, B2V *second)
 {
     B2 *b = &j->b;
     enum { MOST = 4 };
-    const int first = J2_SLOT(J2_A), from = first - 1 - is_method;
+    const int first = J2_SLOT(J2_A), from = first - 1 - is_method, argc = J2_B;
     const uint32_t known = b2_new_block(b, false), unknown = b2_new_block(b, true), next = b2_new_block(b, false);
-    const J2Val a = j->v[first], other = j->v[first + 1];
+    const J2Val a = j->v[engine && engine->of_this ? from : first], other = !engine || argc == 2 ? j->v[first + 1] : engine->of_this && argc ? j->v[first] : j2_number(j, JS_TAG_UNDEFINED, 0);
     const B2V args[] = { j2_ctx(j), function, j2_bits_of(j, &a), j2_tag_of(j, &a), j2_bits_of(j, &other), j2_tag_of(j, &other) };
     J2Val temporaries[MOST];
     uint32_t sets[4];
-    B2V result = b2_call(b, B2_I64, b2_address(b, j2_front_answer), 6, args, false), tag = b2_emit(b, (B2Op){ .op = B2_RESULT2, .type = B2_I64 });
+    B2V result = b2_call(b, B2_I64, b2_address(b, engine ? (void *)engine->answer : (void *)j2_front_answer), 6, args, false), tag = b2_emit(b, (B2Op){ .op = B2_RESULT2, .type = B2_I64 });
     b2_branch(b, B2_I64, B2_NE, tag, b2_constant(b, JS_TAG_UNINITIALIZED), known, unknown);
     J2State *before = j2_keep(j);
     if (!before)
         return result;
     b2_begin(b, unknown);
     b2_guard(b, B2_I64, B2_EQ, result, b2_constant(b, 0), j2_exit(j));
-    j2_place_arguments(j, first, 2, 2);
+    j2_place_arguments(j, first, argc, argc);
     B2V called_tag, called = j2_call_in_c(j, is_method, &called_tag);
     sets[0] = j2_set_later(j, called);
     sets[2] = j2_set_later(j, called_tag);
     b2_jump(b, next);
     j2_go_back_to(j, before);
     b2_begin(b, known);
-    const int count = j2_take_temporaries(j, from, first + 2, temporaries);
+    const int count = j2_take_temporaries(j, from, first + argc, temporaries);
     j2_effect(j);
     for (int i = 0; i < count; i++)
         j2_drop(j, &temporaries[i]);
@@ -1745,6 +1745,15 @@ static bool j2_multiply(J2 *j)
     return true;
 }
 
+/// The short answer that a place can ask for: it has only met this one function of the engine, and has not had to leave since.
+static const struct J2Known *j2_known_function(J2 *j, const T2Met *met, int argc, bool is_method)
+{
+    for (int i = 0; met && met->what == &t2_no_script && J2_STEP < 1 && i < countof(j2_known_functions); i++)
+        if (j2_known_functions[i].function == met->engine)
+            return j2_known_functions[i].argc == argc && (is_method || !j2_known_functions[i].of_this) ? &j2_known_functions[i] : NULL;
+    return NULL;
+}
+
 /// A call. `wanted` is the function that was met here, or NULL. A function that nobody expects is entered directly as well if it has code of the second
 /// compiler and does not want more arguments than there are. For everything else there is the way through C.
 static void j2_call_function(J2 *j, bool is_method)
@@ -1753,6 +1762,7 @@ static void j2_call_function(J2 *j, bool is_method)
     enum { MOST = 16 };
     const int first = J2_SLOT(J2_A), argc = J2_B, from = first - 1 - is_method;
     const T2Met *met = j2_met(j);
+    const struct J2Known *engine = j2_known_function(j, met, argc, is_method);
     J2Val temporaries[MOST];
     B2V tag, result;
 
@@ -1760,7 +1770,7 @@ static void j2_call_function(J2 *j, bool is_method)
         j2_leave_unseen(j);
         return;
     }
-    if (is_method && argc == 2 && met && met->what == &t2_is_imul && j2_multiply(j))
+    if (is_method && argc == 2 && met && met->what == &t2_no_script && met->engine == js_math_imul && j2_multiply(j))
         return;
     if (is_method && argc == 1)
         j2_place_below_bind(j, from);
@@ -1785,13 +1795,13 @@ static void j2_call_function(J2 *j, bool is_method)
         j2_ask_thrown(j, tag, temporaries, count);
         for (int i = 0; i < count; i++)
             j2_drop(j, &temporaries[i]);
+    } else if (engine || j2_only_looks(met, argc)) {
+        result = j2_call_looking(j, is_method, function, engine, &tag);
     } else if (met && !t2_is_script(met->what)) {
         result = j2_call_in_c(j, is_method, &tag);
         for (int i = from; i < first + argc; i++)
             j->v[i] = (J2Val){ .is_gone = true };
         j2_effect(j);
-    } else if (j2_only_looks(met, argc)) {
-        result = j2_call_looking(j, is_method, function, &tag);
     } else {
         uint32_t of_script = b2_new_block(b, false), is_translated = b2_new_block(b, false), has_code = b2_new_block(b, false), direct = b2_new_block(b, false), other = b2_new_block(b, false), next = b2_new_block(b, false), sets[4];
         j2_place_arguments(j, first, argc, argc);

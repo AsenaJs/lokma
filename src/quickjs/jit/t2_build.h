@@ -115,7 +115,6 @@ typedef struct T2Builder {
 #define T2_MAKES(builder)
 #endif
 
-static FILE *t2_log;
 static bool t2_translates_all;
 
 static bool t2_grow(T2Builder *t, void **array, uint32_t *size, uint32_t wanted, size_t item)
@@ -1858,7 +1857,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     if (rt->t2_native_off || !rt->t2_code_size)
         return;
 #endif
-    if (!rt->t2_lookups && !(rt->t2_lookups = js_mallocz_rt(rt, sizeof(T2Known) * T2_LOOKUPS + sizeof(T2LookState))))
+    if (!rt->t2_lookups && !t2_make_table(rt))
         return;
     if (!t2_list(t))
         goto done;

@@ -575,7 +575,7 @@ answered:
     return true;
 }
 
-/// What a runtime keeps behind the shared table of properties, which is there as soon as anything is translated. While `is_closed` nobody asks.
+/// What a runtime keeps beside the shared table of properties, which is there as soon as anything is translated. While `is_closed` nobody asks.
 typedef struct T2LookState {
     T2Looks *looks;
     bool is_closed;
@@ -594,7 +594,17 @@ typedef struct T2LookState {
     const JSShape *end;
     int end_counts, steps_left;
 } T2LookState;
-static T2LookState *t2_look_state(JSRuntime *rt) { return (T2LookState *)&rt->t2_lookups[T2_LOOKUPS]; }
+static T2LookState *t2_look_state(JSRuntime *rt) { return rt->t2_look_state; }
+
+/// The first table of a runtime, and what lies beside it.
+static bool t2_make_table(JSRuntime *rt)
+{
+    if (!rt->t2_look_state && !(rt->t2_look_state = js_mallocz_rt(rt, sizeof(T2LookState))))
+        return false;
+    rt->t2_lookup_mask = (T2_LOOKUPS - 1) * sizeof(T2Known);
+    rt->t2_crowded = 0;
+    return (rt->t2_lookups = t2_new_table(rt, T2_LOOKUPS)) != NULL;
+}
 
 static struct T2Counted *t2_counted_at(JSRuntime *rt, const JSShape *shape)
 {
@@ -617,8 +627,9 @@ static bool t2_comes_again(JSRuntime *rt, const JSShape *shape, const void *key)
 /// known grows at its end only. When the steps that go at once are used up each object teaches one there, which costs it one copy more than to go on
 /// alone, and T2_STEPS_A_TURN if the last one wanted the same name. That ends early if others have come to the same layout, because objects that grow in
 /// turn would copy it for each name. For the same reason a step that costs nothing is not kept if others have the next layout already and no cache has
-/// counted it: they grow in turn, and the first of them would copy it at its next name. A chain that would fill half of the table does not get longer.
+/// counted it: they grow in turn, and the first of them would copy it at its next name. A chain that would fill half of the first table does not get longer.
 #define T2_STEPS_A_TURN 16
+enum { T2_LONGEST_CHAIN = 512 };
 static int t2_may_step(JSRuntime *rt, const JSShape *shape, const void *key, bool pays)
 {
     T2LookState *state = t2_look_state(rt);
@@ -629,7 +640,7 @@ static int t2_may_step(JSRuntime *rt, const JSShape *shape, const void *key, boo
     if (pays && JS_REF_COUNT(shape) == 1)
         return T2_NO_STEP;
     again = t2_comes_again(rt, shape, key);
-    if (pays && !(again && shape->prop_count < T2_LOOKUPS / 2))
+    if (pays && !(again && shape->prop_count < T2_LONGEST_CHAIN))
         return t2_can_pay(rt, 2 * shape->prop_count) ? T2_PAID_STEP : T2_NO_STEP;
     if (state->end == shape) {
         if (state->steps_left && state->end_counts == JS_REF_COUNT(shape)) {
@@ -642,7 +653,7 @@ static int t2_may_step(JSRuntime *rt, const JSShape *shape, const void *key, boo
     if (t2_can_pay(rt, shape->prop_count + 1))
         return T2_PAID_STEP;
     state->steps_left = again ? T2_STEPS_A_TURN - 1 : 0;
-    return shape->prop_count < T2_LOOKUPS / 2 ? T2_FREE_STEP : T2_NO_STEP;
+    return shape->prop_count < T2_LONGEST_CHAIN ? T2_FREE_STEP : T2_NO_STEP;
 }
 static void t2_has_stepped(JSRuntime *rt, const JSShape *shape)
 {

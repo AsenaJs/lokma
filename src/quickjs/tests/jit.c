@@ -78,6 +78,16 @@ static const char joins[] = {
     , 0
 };
 
+static const char called_once[] = {
+#embed "jit/called-once.js"
+    , 0
+};
+
+static const char random_called_once[] = {
+#embed "jit/called-once-random.js"
+    , 0
+};
+
 static const char loops_and_closures[] = {
 #embed "jit/loops.js"
     , 0
@@ -287,6 +297,34 @@ static void a_live_binding_is_read_each_time(void)
 static void nothing_is_wrong_in_the_loops(void)
 {
     says_with_each_setting(loops_and_closures, "loops.js", "nothing wrong in the loops");
+}
+
+/// Whether the function that calls it runs in machine code.
+static JSValue calls_from_machine_code(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    return js_bool(ctx->rt->current_stack_frame->prev_frame->t2_code != NULL);
+}
+
+/// Called once by the interpreter, with all arguments or with more: the frame of a hot loop moves, so that machine code can go on in it.
+static void a_loop_that_is_called_once_leaves_the_interpreter(void)
+{
+    static const struct { const char *call; bool leaves; } calls[] = {
+        { "(function (n, o) { let last; for (let i = 0; i < n; i++) last = ask(); return last && o.a === 1; })(1000, { a: 1 })", true },
+        { "(function (n) { let last; for (let i = 0; i < n; i++) last = ask(); return last; })(1000, 2, 3)", true },
+        { "(function (n, o) { let last; const f = () => o; for (let i = 0; i < n; i++) last = ask(); o = 7; return last && f() === 7; })(1000, 1)", true },
+        { "(function (n) { let last; for (let i = 0; i < n; i++) last = ask(); return last; })(1000)", true },
+        { "(function (n) { let last; for (let i = 0; i < n; i++) last = ask(); return last; })(20)", false },
+    };
+    translate_after(40);
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "ask", JS_NewCFunction(ctx, calls_from_machine_code, "ask", 0));
+    for (size_t i = 0; i < countof(calls); i++)
+        CHECK(holds(calls[i].call) == calls[i].leaves);
+    JS_SetPropertyStr(ctx, global, "ask", JS_UNDEFINED);
+    JS_FreeValue(ctx, global);
+    says_with_each_setting(called_once, "called-once.js", "every frame moves whole");
+    same_with_each_setting(random_called_once, "called-once-random.js", 1, PROGRAMS);
+    translate_after(1);
 }
 
 /// The number is the digest of what `bun loops-random.js 1 200` of the stock Bun prints, without the newline at its end.
@@ -603,7 +641,7 @@ static void a_full_table_learns_a_copy(void)
     for (int turn = 0; rt->t2_lookups && turn < 8; turn++) {
         bool assigns = turn >= 4;
         t2_forget(rt, false);
-        for (int i = 0; i < T2_LOOKUPS; i++) {
+        for (uint32_t i = 0; i < t2_places(rt); i++) {
             if (!rt->t2_lookups[i].shape) {
                 JS_REF_COUNT_INC(from);
                 rt->t2_lookups[i] = (T2Known){ .shape = from, .key = from };
@@ -616,6 +654,71 @@ static void a_full_table_learns_a_copy(void)
     }
     t2_forget(rt, false);
     js("delete globalThis.config; delete globalThis.kept");
+}
+
+static uint32_t taken_places(bool that_depend)
+{
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < t2_places(rt); i++)
+        count += rt->t2_lookups[i].shape && (!that_depend || rt->t2_lookups[i].holder);
+    return count;
+}
+
+/// Without memory the table stays as it is. With it, it has twice the places, and each entry is found again with the same answer. When a prototype changes exactly those
+/// that hang on one go.
+static void a_table_that_grows_loses_nothing(void)
+{
+    js("globalThis.Kind = class { m() { return 1 } }; globalThis.many = []; for (let i = 0; i < 700; i++) { const o = i & 1 ? new Kind : {}; o['f' + i] = i; o.a = i; many.push(o) } globalThis.read = o => o.a; globalThis.ask = o => o.m; undefined");
+    t2_forget(rt, false);
+    CHECK(holds("(() => { let sum = 0; for (let i = 0; i < 3; i++) for (const o of many) { sum += read(o); ask(o) } return sum === 3 * 699 * 350 })()"));
+    const uint32_t places = t2_places(rt), taken = taken_places(false), dependent = taken_places(true);
+    CHECK(taken > 200 && dependent > 50 && dependent < taken && places < T2_MOST_LOOKUPS);
+    T2Known *old = rt->t2_lookups, *copy = malloc(places * sizeof(T2Known));
+    memcpy(copy, old, places * sizeof(T2Known));
+
+    rt->t2_crowded = places;
+    JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + 1024);
+    CHECK(!t2_grow_table(rt) && rt->t2_lookups == old && t2_places(rt) == places && taken_places(false) == taken);
+    JS_SetMemoryLimit(rt, 0);
+    CHECK(!t2_grow_table(rt));
+    rt->t2_crowded = places;
+    CHECK(t2_grow_table(rt) && t2_places(rt) == 2 * places && taken_places(false) == taken && taken_places(true) == dependent);
+    for (uint32_t i = 0; i < places; i++) {
+        const T2Known *known = copy[i].shape ? t2_look(rt, copy[i].shape, copy[i].key) : NULL;
+        CHECK(!copy[i].shape || (known && known->holder == copy[i].holder && known->offset == copy[i].offset && known->atom == copy[i].atom));
+    }
+    free(copy);
+    t2_forget(rt, true);
+    CHECK(taken_places(true) == 0 && taken_places(false) == taken - dependent);
+    CHECK(holds("(() => { Kind.prototype.m = 7; for (let i = 0; i < 3; i++) for (const o of many) if (ask(o) !== (o instanceof Kind ? 7 : undefined) || read(o) !== many.indexOf(o)) return false; return true })()"));
+    js("for (const name of ['Kind', 'many', 'read', 'ask']) delete globalThis[name]; 0");
+}
+
+/// A program that knows more than the first table holds makes it grow by itself, also while its own machine code runs. One that knows little never does, nor one that makes ever new layouts
+/// and never comes back for them. What it
+/// has grown goes back when nothing was learned between two full collections.
+static void a_table_grows_only_for_who_needs_it(void)
+{
+    js("globalThis.few = [{ a: 1 }, { b: 0, a: 1 }, { c: 0, a: 1 }]; globalThis.read = o => o.a; undefined");
+    t2_forget(rt, false);
+    const uint32_t places = t2_places(rt);
+    CHECK(holds("(() => { let sum = 0; for (let i = 0; i < 20000; i++) sum += read(few[i % 3]); return sum === 20000 })()"));
+    CHECK(t2_places(rt) == places);
+    js("for (let i = 0; i < 30000; i++) { const o = {}; o['new' + i] = i; o.b = o.c = o.a = 1; if (read(o) + read(o) + read(o) !== 3) throw 0; } undefined");
+    CHECK(t2_places(rt) == places);
+    if (places < T2_MOST_LOOKUPS)
+        CHECK(holds("(() => { const many = []; for (let i = 0; i < 6000; i++) { const o = {}; o['g' + i] = i; o.a = 1; many.push(o) } let sum = 0; for (let i = 0; i < 12; i++) for (const o of many) sum += read(o); return sum === 72000 })()") && t2_places(rt) > places);
+    t2_forget(rt, false);
+    const uint32_t grown = t2_places(rt);
+    CHECK(holds("read(few[0]) + read(few[1]) + read(few[2]) + read({ z: 1, a: 1 }) === 4"));
+    if (taken_places(false)) {
+        t2_forget(rt, false);
+        CHECK(t2_places(rt) == grown);
+    }
+    t2_forget(rt, false);
+    CHECK(t2_places(rt) == T2_LOOKUPS);
+    CHECK(holds("read(few[0]) + read(few[1]) + read(few[2]) === 3"));
+    js("delete globalThis.few; delete globalThis.read; 0");
 }
 
 static const JSShape *next_shape_of(const JSObject *proto)
@@ -1619,11 +1722,13 @@ static void notes_say_what_came_by(void)
     js("for (let i = 0; i < 99; i++) noted(1, other); undefined");
     CHECK(code->mets[0].what == bytecode_of("other"));
     js("for (let i = 0; i < 999; i++) noted(1, Math.abs); undefined");
-    CHECK(code->mets[0].what == &t2_no_script);
+    CHECK(code->mets[0].what == &t2_no_script && code->mets[0].engine == JS_VALUE_GET_OBJ(lk_decode(js("Math.abs")))->u.cfunc.c_function.generic);
+    js("for (let i = 0; i < 9; i++) noted(1, Array.isArray); undefined");
+    CHECK(code->mets[0].what == &t2_no_script && code->mets[0].engine == &t2_no_script);
     js("for (let i = 0; i < 9999; i++) noted(1, same); undefined");
     CHECK(code->mets[0].what == bytecode_of("same"));
     JS_RunGC(rt);
-    CHECK(!code->mets[0].what && !code->mets[0].times && code->notes[1] == KIND(JS_TAG_OBJECT));
+    CHECK(!code->mets[0].what && !code->mets[0].engine && !code->mets[0].times && code->notes[1] == KIND(JS_TAG_OBJECT));
 #undef KIND
 done:
     js("for (const name of ['asked', 'same', 'other', 'noted']) delete globalThis[name]; 0");
@@ -1716,6 +1821,47 @@ static void a_constant_fills_its_place_again(void)
         CHECK(rt->j2->exits == before);
     }
     js("delete globalThis.named; delete globalThis.asked; undefined");
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+    j2_is_on = was_on;
+#endif
+}
+
+/// A function of the engine answers compiled code directly, and the code does not leave for it. `unshift` and `shift` are the same functions as `push` and `pop` with another number: they do
+/// not make it leave either. Another function in its place does, and is called.
+static void the_engine_answers_directly(void)
+{
+#if J2_IS_BUILT
+    static const struct { const char *body, *right, *replaces; } asked[] = {
+        { "Array.isArray(list)", "true", "Array.isArray" }, { "(list.push(x), list.length > 1)", "true", "Array.prototype.push" }, { "(list.push(x), list.pop())", "7", "Array.prototype.pop" },
+        { "'abc'.charCodeAt(1)", "98", "String.prototype.charCodeAt" }, { "'abc'.codePointAt(9)", "undefined", "String.prototype.codePointAt" }, { "Math.clz32(x)", "29", "Math.clz32" },
+        { "Math.sign(x)", "1", "Math.sign" }, { "Math.imul(x, 3)", "21", "Math.imul" }, { "map.get(x)", "'seven'", "Map.prototype.get" }, { "map.has(x)", "true", "Map.prototype.has" },
+        { "list.hasOwnProperty('length')", "true", "Object.prototype.hasOwnProperty" }, { "(list.unshift(x), list.shift())", "7", "Array.prototype.shift" },
+    };
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    char text[512];
+    j2_is_on = true;
+    j2_runs_before = 2;
+    second_after(2);
+    translate_after(1);
+    for (int i = 0; i < countof(asked); i++) {
+        snprintf(text, sizeof(text), "globalThis.count = 0; globalThis.list = [1]; globalThis.map = new Map([[7, 'seven']]); globalThis.answers = new Function('x', `count++; const r = %s; return r;`);"
+                 "for (let i = 0; i < 200; i++) { list.length = 1; list[0] = 1; answers(7); } undefined", asked[i].body);
+        js(text);
+        const JSFunctionBytecode *b = bytecode_of("answers");
+        const T2Code *code = b->second ? b->second->t2 : b->t2;
+        CHECK(code && code->j2);
+        const uint64_t before = rt->j2->exits;
+        snprintf(text, sizeof(text), "(() => { let r; for (let i = 0; i < 50; i++) { list.length = 1; list[0] = 1; r = answers(7); if (r !== %s) return false; } return true; })()", asked[i].right);
+        const bool is_right = holds(text) && rt->j2->exits == before;
+        CHECK(is_right);
+        if (!is_right)
+            printf("     %s: %llu exits\n", asked[i].body, (unsigned long long)(rt->j2->exits - before));
+        snprintf(text, sizeof(text), "(() => { const was = %s; let met = 0; try { %s = function () { met++; return 7; }; answers(7); answers(7); } finally { %s = was; } return met === 2; })()", asked[i].replaces, asked[i].replaces, asked[i].replaces);
+        CHECK(holds(text));
+    }
+    js("for (const name of ['count', 'list', 'map', 'answers']) delete globalThis[name]; undefined");
     j2_runs_before = runs;
     second_after(T2_RUNS_BEFORE);
     j2_is_on = was_on;
@@ -1841,6 +1987,8 @@ static void who_has_gone_is_not_found(void)
 }
 
 RUN_TESTS(
+    { "a table that grows loses nothing", a_table_that_grows_loses_nothing },
+    { "a table grows only for who needs it", a_table_grows_only_for_who_needs_it },
     { "every loop can be stopped", every_loop_can_be_stopped },
     { "a loop is translated while it runs", a_loop_is_translated_while_it_runs },
     { "a frame says which code it runs", a_frame_says_which_code_it_runs },
@@ -1875,12 +2023,14 @@ RUN_TESTS(
     { "nothing is wrong with the literals", nothing_is_wrong_with_the_literals },
     { "nothing is wrong with the properties", nothing_is_wrong_with_the_properties },
     { "nothing is wrong in the loops", nothing_is_wrong_in_the_loops },
+    { "a loop that is called once leaves the interpreter", a_loop_that_is_called_once_leaves_the_interpreter },
     { "closures see the variables of Bun", closures_see_the_variables_of_bun },
     { "a symbol is not its text", a_symbol_is_not_its_text },
     { "no condition goes wrong", no_condition_goes_wrong },
     { "what is lent stays", what_is_lent_stays },
     { "every element is right", every_element_is_right },
     { "every bit is right", every_bit_is_right },
+    { "the engine answers directly", the_engine_answers_directly },
     { "a loop with calls gets code of its own", a_loop_with_calls_gets_code_of_its_own },
     { "a live binding is read each time", a_live_binding_is_read_each_time },
     { "variables hold what they get", variables_hold_what_they_get },
