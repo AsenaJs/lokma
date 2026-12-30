@@ -812,8 +812,60 @@ static void the_clock_is_finer_than_a_call(void)
     CHECK(least < 1000);
 }
 
+/// What new things hold that hang on each other is counted together: the values of the inner ones take room before those of the one around them are written. `values`: of the lists from the inside out,
+/// where each holds the one before.
+static void nested_births_share_the_room(void)
+{
+    static const struct {
+        int values[8];
+        bool has_plan;
+    } chains[] = {
+        { { P_MOST_SOURCES }, true }, { { P_MOST_SOURCES + 1 }, false }, { { 500, P_MOST_SOURCES - 500 }, true }, { { 500, P_MOST_SOURCES - 499 }, false }, { { P_MOST_SOURCES - 1, 1 }, true },
+        { { P_MOST_SOURCES, 1 }, false }, { { 1, P_MOST_SOURCES }, false }, { { 600, 600 }, false }, { { 250, 250, 250, 250 }, true }, { { 250, 250, 250, 251 }, false }, { { 480, 999, 999, 999 }, false },
+        { { 400, 400, 400, 400, 400, 400, 400, 400 }, false },
+    };
+    const uint32_t calls_before = p_calls_before, probation = p_probation;
+
+    p_setting = 0;
+    p_is_strict = false;
+    for (size_t i = 0; i < countof(chains); i++) {
+        char source[2500], is_right[300];
+        int at = snprintf(source, sizeof(source), "globalThis.f = function (x) { let inner = x; const many = []; for (let i = 0; i < 100; i++) many.push(x);"), all = 0;
+        for (int k = 0; k < countof(chains[i].values) && chains[i].values[k]; all += chains[i].values[k++]) {
+            at += snprintf(source + at, sizeof(source) - at, " { const list = [inner");
+            for (int more = (chains[i].values[k] - 1) / 100; more > 0; more--)
+                at += snprintf(source + at, sizeof(source) - at, ", ...many");
+            at += snprintf(source + at, sizeof(source) - at, "]; for (let i = %d; i < %d; i++) list.push(x); inner = list; }", (chains[i].values[k] - 1) / 100 * 100 + 1, chains[i].values[k]);
+        }
+        snprintf(source + at, sizeof(source) - at, " return inner; }; undefined");
+        snprintf(is_right, sizeof(is_right), "(() => { let n = 0; for (let at = globalThis.given; at !== 7; at = at[0]) { n += at.length; for (let i = 1; i < at.length; i++) if (at[i] !== 7) return false } return n === %d })()", all);
+        js(source);
+        JSObject *f = JS_VALUE_GET_OBJ(lk_decode(js("f")));
+        JSPlans *plans = begin_again(f);
+        p_calls_before = 1;
+        p_probation = 4;
+        p_counts.why = NULL;
+        for (int call = 0; call < 3; call++) {
+            JSValue given = JS_UNDEFINED, argument = js_int32(7);
+            if (!p_answer(ctx, f, JS_UNDEFINED, 1, vc(&argument), &given))
+                given = JS_Call(ctx, JS_MKPTR(JS_TAG_OBJECT, f), JS_UNDEFINED, 1, vc(&argument));
+            give("given", lk_own(ctx, given));
+            CHECK(holds(is_right));
+            if (!call && !chains[i].has_plan)
+                CHECK(p_counts.why && !strcmp(p_counts.why, "too large"));
+        }
+        CHECK(plans->count == chains[i].has_plan && (!plans->first || (plans->first->source_count == all && !plans->is_given_up)));
+        if (plans->count != chains[i].has_plan)
+            printf("     chain %zu with %d values: %d plans, %s\n", i, all, plans->count, p_counts.why ? p_counts.why : "no reason");
+        p_let_go(rt, plans);
+    }
+    js("delete globalThis.given; undefined");
+    p_calls_before = calls_before;
+    p_probation = probation;
+}
+
 RUN_TESTS({ "the clock is finer than a call", the_clock_is_finer_than_a_call },
-    { "a stop goes on", a_stop_goes_on }, { "a question of the host makes no price smaller", a_question_makes_no_price_smaller }, { "a wrong plan is caught", a_wrong_plan_is_caught }, { "each difference is one", each_difference_is_one }, { "simple values need no memory", simple_values_need_no_memory }, { "what is born is compared as a whole", what_is_born_is_compared_as_a_whole }, { "other calls get the function", other_calls_get_the_function },
+    { "a stop goes on", a_stop_goes_on }, { "nested births share the room", nested_births_share_the_room }, { "a question of the host makes no price smaller", a_question_makes_no_price_smaller }, { "a wrong plan is caught", a_wrong_plan_is_caught }, { "each difference is one", each_difference_is_one }, { "simple values need no memory", simple_values_need_no_memory }, { "what is born is compared as a whole", what_is_born_is_compared_as_a_whole }, { "other calls get the function", other_calls_get_the_function },
     { "moved surroundings mean probation", moved_surroundings_mean_probation }, { "a miss does not end the doubt", a_miss_does_not_end_the_doubt }, { "old plans are asked again", old_plans_are_asked_again }, { "plans have to be worth it", plans_have_to_be_worth_it }, { "both are timed on probation", both_are_timed_on_probation }, { "who answers comes to the front", who_answers_comes_to_the_front },
     { "who cannot pay waits", who_cannot_pay_waits }, { "what takes no time is left alone", what_takes_no_time_is_left_alone }, { "a seed chooses the same again", a_seed_chooses_the_same_again }, { "a recursion is timed once", a_recursion_is_timed_once }, { "a small runtime makes no plans", a_small_runtime_makes_no_plans },
 #ifdef LOKMA_JIT

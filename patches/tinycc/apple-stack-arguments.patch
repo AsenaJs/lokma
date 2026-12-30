@@ -1,0 +1,182 @@
+--- a/arm64-gen.c
++++ b/arm64-gen.c
+@@ -871,6 +871,26 @@
+     return 0;
+ }
+ 
++#if defined(TCC_TARGET_MACHO)
++#define ARM64_ON_STACK(ns) (32 + (((ns) - 32) << 1))
++#define ARM64_STACK_POINTER(a) (((a) - 32) >> 1)
++#define ARM64_STACK_VALUE(a) (((a) - 32) >> 1)
++
++static void arm64_promote(int n, CType **type)
++{
++    int i;
++    for (i = 0; i < n; i++) {
++        int bt = type[i]->t & VT_BTYPE;
++        if (bt == VT_BYTE || bt == VT_SHORT || bt == VT_BOOL)
++            type[i] = &int_type;
++    }
++}
++#else
++#define ARM64_ON_STACK(ns) (ns)
++#define ARM64_STACK_POINTER(a) (((a) - 32) >> 1 << 1)
++#define ARM64_STACK_VALUE(a) ((a) - 32)
++#endif
++
+ static unsigned long arm64_pcs_aux(int variadic, int n, CType **type, unsigned long *a)
+ {
+     int nx = 0; // next integer register
+@@ -910,7 +930,7 @@
+                 a[i] = nx++ << 1 | 1;
+             else {
+                 ns = (ns + 7) & ~7;
+-                a[i] = ns | 1;
++                a[i] = ARM64_ON_STACK(ns) | 1;
+                 ns += 8;
+             }
+             continue;
+@@ -932,25 +952,37 @@
+             continue;
+         }
+ 
++#if defined(TCC_TARGET_MACHO)
++        int packed = (hfa || bt != VT_STRUCT) && !(variadic && i >= variadic);
++#else
++        int packed = 0;
++#endif
++
+         // C.3
+         if (hfa) {
+             nv = 8;
+-            size = (size + 7) & ~7;
++            if (!packed)
++                size = (size + 7) & ~7;
+         }
+ 
+         // C.4
+-        if (hfa || bt == VT_LDOUBLE) {
+-            ns = (ns + 7) & ~7;
++        if (hfa || bt == VT_LDOUBLE || (packed && is_float(bt))) {
++            if (!packed)
++                ns = (ns + 7) & ~7;
+             ns = (ns + align - 1) & -align;
+         }
++#if defined(TCC_TARGET_MACHO)
++        else if (is_float(bt))
++            ns = (ns + 7) & ~7;
++#endif
+ 
+         // C.5
+-        if (bt == VT_FLOAT)
++        if (bt == VT_FLOAT && !packed)
+             size = 8;
+ 
+         // C.6
+         if (hfa || is_float(bt)) {
+-            a[i] = ns;
++            a[i] = ARM64_ON_STACK(ns);
+             ns += size;
+             continue;
+         }
+@@ -983,25 +1015,29 @@
+         nx = 8;
+ 
+         // C.12
+-        ns = (ns + 7) & ~7;
++        if (!packed)
++            ns = (ns + 7) & ~7;
+         ns = (ns + align - 1) & -align;
+ 
+         // C.13
+         if (bt == VT_STRUCT) {
+-            a[i] = ns;
++            a[i] = ARM64_ON_STACK(ns);
+             ns += size;
+             continue;
+         }
+ 
+         // C.14
+-        if (size < 8)
++        if (size < 8 && !packed)
+             size = 8;
+ 
+         // C.15
+-        a[i] = ns;
++        a[i] = ARM64_ON_STACK(ns);
+         ns += size;
+     }
+ 
++#if defined(TCC_TARGET_MACHO)
++    ns = (ns + 7) & ~7;
++#endif
+     return ns - 32;
+ }
+ 
+@@ -1117,6 +1153,10 @@
+     t[0] = return_type;
+     for (i = 0; i < nb_args; i++)
+         t[nb_args - i] = &vtop[-i].type;
++#if defined(TCC_TARGET_MACHO)
++    if (old_style)
++        arm64_promote(nb_args, t + 1);
++#endif
+ 
+     stack = arm64_pcs(
+ #ifdef TCC_TARGET_PE
+@@ -1156,14 +1196,14 @@
+                 // pointer on stack
+                 r = get_reg(RC_INT);
+                 arm64_spoff(intr(r), a1[i]);
+-                arm64_strx(3, intr(r), 31, (a[i] - 32) >> 1 << 1);
++                arm64_strx(3, intr(r), 31, ARM64_STACK_POINTER(a[i]));
+             }
+         }
+         else if (a[i] >= 32) {
+             // value on stack
+             if ((vtop->type.t & VT_BTYPE) == VT_STRUCT) {
+                 int r = get_reg(RC_INT);
+-                arm64_spoff(intr(r), a[i] - 32);
++                arm64_spoff(intr(r), ARM64_STACK_VALUE(a[i]));
+                 vset(&vtop->type, r | VT_LVAL, 0);
+                 vswap();
+                 vstore();
+@@ -1171,12 +1211,17 @@
+             else if (is_float(vtop->type.t)) {
+                 gv(RC_FLOAT);
+                 arm64_strv(arm64_type_size(vtop[0].type.t),
+-                           fltr(vtop[0].r), 31, a[i] - 32);
++                           fltr(vtop[0].r), 31, ARM64_STACK_VALUE(a[i]));
+             }
+             else {
+                 gv(RC_INT);
++#if defined(TCC_TARGET_MACHO)
++                arm64_strx(variadic && i > var_nb_arg ? 3 : arm64_type_size(t[i]->t),
++                           intr(vtop[0].r), 31, ARM64_STACK_VALUE(a[i]));
++#else
+                 arm64_strx(3, // arm64_type_size(vtop[0].type.t),
+                            intr(vtop[0].r), 31, a[i] - 32);
++#endif
+             }
+         }
+ 
+@@ -1330,6 +1375,10 @@
+         t[i] = &int_type;
+ #endif
+ 
++#if defined(TCC_TARGET_MACHO)
++    if (func_type->ref->f.func_type == FUNC_OLD)
++        arm64_promote(n - 1, t + 1);
++#endif
+     arm64_func_va_list_stack = arm64_pcs(var_nb_arg, n, t, a);
+ 
+ #ifdef TCC_TARGET_PE
+@@ -1384,7 +1433,7 @@
+     for (i = 1, sym = func_type->ref->next; sym; i++, sym = sym->next) {
+         int off = (a[i] < 16 ? 160 + a[i] / 2 * 8 :
+                    a[i] < 32 ? 16 + (a[i] - 16) / 2 * 16 :
+-                   224 + ((a[i] - 32) >> 1 << 1));
++                   224 + ARM64_STACK_POINTER(a[i]));
+ 
+         gfunc_set_param(sym, off, a[i] & 1);
+ 
