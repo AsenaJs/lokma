@@ -1,0 +1,12 @@
+diff --git a/quickjs.c b/quickjs.c
+index eb2901b69d6..da7dee7f920 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -55069,6 +55069,7 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
+                     ret = JS_UNDEFINED;
+                     goto done;
+                 }
++                JS_FreeValue(ctx, item);
+             }
+             item = JS_IteratorNext(ctx, it->obj, it->next, 0, NULL, pdone);
+             if (JS_IsException(item))
