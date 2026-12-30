@@ -218,7 +218,7 @@ fn directories(
     variable: &ZStr,
 ) -> Result<&'static [u8], UErrorCode> {
     let list = list.get_or_try_init(|| {
-        if crate::is_language_removed(b"en") {
+        if !crate::has_icu() || crate::is_language_removed(b"en") {
             crate::say_once_which_files_are_ignored();
             return Ok(Vec::new());
         }

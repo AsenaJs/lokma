@@ -196,7 +196,9 @@ pub fn language_of_item(name: &[u8]) -> Option<&[u8]> {
 /// Returns whether all data of the language were left out of the executable: `false` for a language that ICU has no data
 /// of.
 ///
-/// The records of the languages table are a code, padded with zeros, and the offset to the table of the language.
+/// The records of the languages table are a code, padded with zeros, and the offset to the table of the language. A cut without
+/// that table leaves this function out, so whoever calls it has asked [`crate::has_icu`] before.
+#[inline(never)]
 pub fn is_language_removed(language: &[u8]) -> bool {
     static HAS_ALL: OnceLock<bool> = OnceLock::new();
     let all = unsafe { records::<([u8; 4], i32)>(&raw const lokma_icu_languages) };
