@@ -8,10 +8,10 @@ lokma build --compile --sealed app.ts --outfile app
 
 | Linux x64, measured on 30 December 2026, bytes | `--sealed --no-cut` | `--sealed` | Time of the build | Its memory |
 |---|---|---|---|---|
-| `console.log("hello")` | 16,774,000 | 3,148,304 | 0.09 s instead of 0.05 | 122 MB instead of 80 |
-| A small server with `Bun.serve` and `fetch` | 18,220,528 | 7,580,176 | 0.13 s instead of 0.06 | 126 MB instead of 79 |
-| A small server with AsenaJS, which loads files by a computed name | 29,761,328 | 24,394,256 | 0.59 s instead of 0.15 | 149 MB instead of 92 |
-| The same with `--only-named-modules` | 29,761,328 | 12,208,656 | 0.43 s instead of 0.15 | 142 MB instead of 92 |
+| `console.log("hello")` | 17,040,240 | 3,324,432 | 0.08 s instead of 0.04 | 129 MB instead of 83 |
+| A small server with `Bun.serve` and `fetch` | 18,498,992 | 7,756,304 | 0.11 s instead of 0.04 | 136 MB instead of 83 |
+| A small server with AsenaJS, which loads files by a computed name | 30,056,176 | 24,619,536 | 0.49 s instead of 0.11 | |
+| The same with `--only-named-modules` | 19,899,824 | 12,892,688 | 0.35 s instead of 0.11 | |
 
 Bun makes 161,147,408 bytes of the first one with `bun build --compile`.
 
@@ -23,8 +23,8 @@ Bun makes 161,147,408 bytes of the first one with `bun build --compile`.
 - Loading code from disk: `import(path)`, `require(path)` and a `Worker` from a file that the build has not seen. Data still loads by its whole path, see below.
 - The resolver and the transpiler, unless the program names `Bun.resolve`, `Bun.Transpiler`, `Bun.build` or `Bun.plugin`, or loads code that it makes from text.
 - Variants of functions for processors with AVX-512, in programs that name neither files nor network. They help with large data, and such a program has hardly any.
-- `bunfig.toml` at the start. The build says so, and it warns of a file in the folder of the build or of the entry point with a setting that the program would follow, such as `preload`. With `--compile-autoload-bunfig` the program reads the file of the folder that it is started in, and has the transpiler for what a `preload` loads: 10.3 MB instead of 3.1 for `console.log("hello")`. A preloaded file finds the parts that the program itself uses. For any other it gets the error below.
-- `tsconfig.json` and `package.json` at the start, as in every `--compile`. With `--compile-autoload-tsconfig` or `--compile-autoload-package-json` the program has the resolver, which reads them for a name that is only known when it runs: 4,205,072 bytes instead of 3,148,304 for `console.log("hello")`.
+- `bunfig.toml` at the start. The build says so, and it warns of a file in the folder of the build or of the entry point with a setting that the program would follow, such as `preload`. With `--compile-autoload-bunfig` the program reads the file of the folder that it is started in, and has the transpiler for what a `preload` loads: 10.5 MB instead of 3.3 for `console.log("hello")`. A preloaded file finds the parts that the program itself uses. For any other it gets the error below.
+- `tsconfig.json` and `package.json` at the start, as in every `--compile`. With `--compile-autoload-tsconfig` or `--compile-autoload-package-json` the program has the resolver, which reads them for a name that is only known when it runs: 4,377,104 bytes instead of 3,324,432 for `console.log("hello")`.
 - `GET /bun:info` of a server in development, which needs the transpiler. The server answers with 501 and says so.
 - The reader of `BUN_OPTIONS`. A program that is started with this variable says so and ends. `--no-install` in it is ignored.
 
@@ -90,7 +90,7 @@ What no guard can see is a difference that nobody asks for, such as another name
 
 | In the program | What happens |
 |---|---|
-| `import(name)`, `require(name)`, `process.getBuiltinModule(name)` with a computed name | The name can be that of any built-in module, so all of them stay, but not those of the test runner. The build says where the first such place is, what it costs and how to take it back: `--only-named-modules`. A small program has 18.3 MB then instead of 3.3, the AsenaJS server 24.4 instead of 12.2 |
+| `import(name)`, `require(name)`, `process.getBuiltinModule(name)` with a computed name | The name can be that of any built-in module, so all of them stay, but not those of the test runner. The build says where the first such place is, what it costs and how to take it back: `--only-named-modules`. A small program has 18.3 MB then instead of 3.3, the AsenaJS server 24.6 instead of 12.9 |
 | The same, but a piece of the name that the program writes out says that it is a file: `import("./parts/" + name)`, `` import(`file://${path}`) ``, `require(name + ".json")`; or a name that is only looked for: `require.resolve(name)` | No module stays for it. The build names the first such place and says that data loads there from disk and code needs `--keep=build:transpiler` |
 | The same with `--only-named-modules` | Each built-in module stays that a text of the program names with its prefix, such as `"node:http"`. The build says which other modules could be meant. One that is not there gives the error above |
 | All of `globalThis`: `Object.assign(globalThis, …)`, `for (const key in globalThis)`, `globalThis[name]` with a computed name, a package that looks for the global object by hand | Everything that it leads to stays, about 20 MB. The build says where the first such place is and what it costs. `globalThis.name` costs nothing beside `name`, and neither does another name for the object |
