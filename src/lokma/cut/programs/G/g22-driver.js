@@ -8,7 +8,7 @@ const files = {
   "bad.toml": "[oops", "bad.yaml": "a: [", "bad.json5": "{", "shut.json": "{}", "shut.yaml": "a: 1", "shut.txt": "x",
   "empty.xml": "", "blank.xml": " \n ", "tab.xml": "\t", "long.xml": " ".repeat(33), "blank.yaml": " \n ", "tab.yaml": "\t", "long.yaml": " ".repeat(33), "marked.yaml": "\uFEFF" + " ".repeat(32),
   "blank.json5": " \n ", "tab.json5": "\t", "tab.toml": "\t", "empty.jsonc": "", "tab.jsonc": "\t", "long.jsonc": " ".repeat(33), "open.jsonc": "// c",
-  "more.jsonc": '{"a":1,}}', "marked-inside.jsonc": '[1]\uFEFF', "latin.jsonc": Buffer.from('{"a":"\\"\xb5",}', "latin1"), "comment.jsonc": "[1] /*", "bad.jsonc": "{a}",
+  "more.jsonc": '{"a":1,}}', "marked-inside.jsonc": '[1]\uFEFF', "latin.jsonc": Buffer.from('{"a":"\\"\xb5",}', "latin1"), "comment.jsonc": "[1] /" + "*", "bad.jsonc": "{a}",
   "deep.jsonc": "[".repeat(60000), "deep.json5": "[".repeat(60000), "deep.yaml": "[".repeat(60000), "deep.toml": "a = " + "[".repeat(60000),
   "wide.json": wide('{"a":"é"}'), "wide.jsonc": wide('{"a":"é",}'), "wide.json5": wide("{a:'é'}"), "wide.toml": wide('a = "é"'), "wide.yaml": wide("a: é"), "wide.xml": wide("<a>é</a>"), "wide.txt": wide("hé"),
   "wide-raw.conf": wide("hé"), "wide-bytes.conf": wide("hé"), "wide-text.conf": wide("hé"),

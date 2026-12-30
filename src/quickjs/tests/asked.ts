@@ -334,11 +334,11 @@ for (const line of readFileSync(join(quickjs, "glue/reads.tsv"), "utf8").split("
 }
 const rustFiles = readdirSync(src, { recursive: true, encoding: "utf8" })
   .map(withSlashes)
-  .filter(entry => entry.endsWith(".rs") && !/^(aot|sema|react_compiler|cli)\//.test(entry))
+  .filter(entry => entry.endsWith(".rs") && !/^(aot|sema|react_compiler|cli)[/]/.test(entry))
   .map(path => ({ path, text: readFileSync(join(src, path), "utf8").replace(/\/\/[^\n]*/g, "") }));
 const unanswered = new Map<string, string[]>();
 for (const file of [...cFiles, ...rustFiles])
-  for (const pattern of reads[file.path.endsWith(".rs") ? (/^(jsc|runtime)\//.test(file.path) ? "rs" : "others") : "c"])
+  for (const pattern of reads[file.path.endsWith(".rs") ? (/^(jsc|runtime)[/]/.test(file.path) ? "rs" : "others") : "c"])
     for (const read of file.text.matchAll(pattern))
       for (const name of [read[1], read[2]]) {
         if (name === undefined) continue;

@@ -3,6 +3,7 @@
 #include "../builtins.h"
 #include "../compiled.h"
 #include "../left_out.h"
+#include "missing_part.h"
 #include "../module.h"
 #include "../module_live.h"
 #include "../module_mock.h"

@@ -1,6 +1,7 @@
 #include "../builtins.h"
 #include "../module_env.h"
 #include "../left_out.h"
+#include "missing_part.h"
 #include "ErrorCode.generated.h"
 #include <poll.h>
 #include <pthread.h>
