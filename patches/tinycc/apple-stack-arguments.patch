@@ -103,7 +103,21 @@
      return ns - 32;
  }
  
-@@ -1156,14 +1182,14 @@
+@@ -1117,6 +1143,13 @@
+     t[0] = return_type;
+     for (i = 0; i < nb_args; i++)
+         t[nb_args - i] = &vtop[-i].type;
++#if defined(TCC_TARGET_MACHO)
++    for (i = 1; old_style && i <= nb_args; i++) {
++        int bt = t[i]->t & VT_BTYPE;
++        if (bt == VT_BYTE || bt == VT_SHORT || bt == VT_BOOL)
++            t[i] = &int_type;
++    }
++#endif
+ 
+     stack = arm64_pcs(
+ #ifdef TCC_TARGET_PE
+@@ -1156,14 +1189,14 @@
                  // pointer on stack
                  r = get_reg(RC_INT);
                  arm64_spoff(intr(r), a1[i]);
@@ -120,7 +134,7 @@
                  vset(&vtop->type, r | VT_LVAL, 0);
                  vswap();
                  vstore();
-@@ -1171,12 +1197,17 @@
+@@ -1171,12 +1204,17 @@
              else if (is_float(vtop->type.t)) {
                  gv(RC_FLOAT);
                  arm64_strv(arm64_type_size(vtop[0].type.t),
@@ -130,7 +144,7 @@
              else {
                  gv(RC_INT);
 +#if defined(TCC_TARGET_MACHO)
-+                arm64_strx(variadic && i > var_nb_arg ? 3 : arm64_type_size(vtop[0].type.t),
++                arm64_strx(variadic && i > var_nb_arg ? 3 : arm64_type_size(t[i]->t),
 +                           intr(vtop[0].r), 31, ARM64_STACK_VALUE(a[i]));
 +#else
                  arm64_strx(3, // arm64_type_size(vtop[0].type.t),
@@ -139,7 +153,7 @@
              }
          }
  
-@@ -1384,7 +1415,7 @@
+@@ -1384,7 +1422,7 @@
      for (i = 1, sym = func_type->ref->next; sym; i++, sym = sym->next) {
          int off = (a[i] < 16 ? 160 + a[i] / 2 * 8 :
                     a[i] < 32 ? 16 + (a[i] - 16) / 2 * 16 :
