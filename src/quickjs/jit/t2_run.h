@@ -687,6 +687,17 @@ static no_inline int t2_enter_looking(JSContext *ctx, JSStackFrame *caller, JSVa
 /// Empties the caches before a full collection, or those that depend on a prototype when one changes. Emptying can free a prototype,
 /// and with it any function. So each one is held for as long as its caches are looked at, and the list is taken apart and put
 /// together again.
+#ifdef LOKMA_CHECKED
+static void t2_forget_now(JSRuntime *rt, bool only_prototypes);
+static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
+{
+    const int phase = checked_phase;
+    checked_phase = CHECKED_REST;
+    t2_forget_now(rt, only_prototypes);
+    checked_phase = phase;
+}
+#define t2_forget t2_forget_now
+#endif
 static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
 {
     struct list_head done;
@@ -749,6 +760,7 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
     if (opens)
         t2_open_looks(rt);
 }
+#undef t2_forget
 
 static no_inline bool t2_can_pay(JSRuntime *rt, uint32_t names);
 /// What t2_may_step says to a step. One that costs nothing is only kept if it leads to a layout that is new or that a cache has counted.
@@ -842,6 +854,10 @@ static bool t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uin
 /// The table holds every layout that it knows, so one that a single object has is not in it.
 static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns)
 {
+#ifdef LOKMA_CHECKED
+    if (checked_phase != CHECKED_REST)
+        return false;
+#endif
     return JS_REF_COUNT(from) > 1 && rt->t2_lookups && t2_look(rt, from, t2_key(empty, assigns ? T2_WRITE : T2_DEFINE));
 }
 
@@ -856,6 +872,10 @@ static void t2_learn_waited(JSRuntime *rt, JSShape *from, JSShape *to, uint32_t 
 
 static no_inline __attribute__((minsize)) void t2_learn_copy(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns)
 {
+#ifdef LOKMA_CHECKED
+    if (checked_phase != CHECKED_REST)
+        return;
+#endif
     if (rt->t2_lookups && from->is_hashed && empty->is_hashed && ++rt->t2_copies % 4 == 0)
         t2_learn_waited(rt, from, empty, assigns ? T2_WRITE : T2_DEFINE, 0);
 }

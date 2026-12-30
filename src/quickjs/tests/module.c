@@ -1024,10 +1024,13 @@ void lk_module_mock_evict_loaded(JSContext *realm)
 }
 #endif
 
+/// As large as `Parsed` in src/url/whatwg/exports.rs, whose assertion says 48.
 typedef struct FakeUrl {
     LkStringImpl *path;
     LkStringImpl *query;
+    uint64_t rest[4];
 } FakeUrl;
+_Static_assert(sizeof(FakeUrl) == 48, "the size of Parsed in src/url/whatwg/exports.rs");
 
 static BunString impl_string(LkStringImpl *impl)
 {

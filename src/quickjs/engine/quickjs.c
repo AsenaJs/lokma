@@ -22642,6 +22642,9 @@ static bool p_is_heavy(const JSFunctionBytecode *b);
 static bool p_answer(JSContext *caller, JSObject *function, JSValueConst this_obj, int argc, JSValueConst *argv, JSValue *ret);
 #endif
 
+#ifdef LOKMA_CHECKED
+#include "../plans/checked_early.h"
+#endif
 #ifdef LOKMA_JIT
 #include "../jit/t2.h"
 #else
@@ -54109,6 +54112,11 @@ static JSValue js_array_join_elements(JSContext *ctx, JSValueConst this_val,
         if (JS_IsException(sep))
             goto exception;
         p = JS_VALUE_GET_STRING(sep);
+#ifdef LOKMA_CHECKED
+        if (n < 2)
+            c = -1;
+        else
+#endif
         if (p->len == 1 && !p->is_wide_char)
             c = str8(p)[0];
         else
@@ -77336,6 +77344,9 @@ uintptr_t js_std_cmd(int cmd, ...) {
 #endif
 #ifdef LOKMA_JIT
 #include "../jit/t2_end.h"
+#endif
+#ifdef LOKMA_CHECKED
+#include "../plans/checked.h"
 #endif
 #ifdef LOKMA_WASM
 #include "../wasm/wasm.h"

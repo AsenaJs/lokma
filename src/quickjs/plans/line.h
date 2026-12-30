@@ -474,7 +474,7 @@ static bool p_replay(JSContext *ctx, PPlan *plan, JSValue function, JSValueConst
         plan->is_playing = false;
         return false;
     }
-#ifndef NDEBUG
+#if !defined(NDEBUG) || defined(LOKMA_CHECKED)
     if (!p_settle(ctx, plan)) {
         fprintf(stderr, "plans: the layout of a prototype has changed and nobody has counted it\n");
         abort();

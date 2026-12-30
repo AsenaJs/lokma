@@ -11,12 +11,25 @@
 #endif
 static int p_setting = P_IS_ON;
 /// The interpreter asks for plans of a function after so many calls, machine code when it has settled, see p_is_hot().
+#ifdef LOKMA_CHECKED
+static uint32_t p_calls_before = 2;
+static uint32_t p_probation = 16;
+#else
 static uint32_t p_calls_before = 1000;
 static uint32_t p_probation = 4;
+#endif
 /// So many rehearsals in a row without a plan are enough, and so many without one that wins something.
+#ifdef LOKMA_CHECKED
+static uint32_t p_refusals = 24, p_tries = 24;
+#else
 static uint32_t p_refusals = 6, p_tries = 8;
+#endif
 /// Whether plans have to be worth it. Tests want plans that are not.
+#ifdef LOKMA_CHECKED
+static bool p_is_strict;
+#else
 static bool p_is_strict = true;
+#endif
 enum { P_SEEDS = 3, P_PAUSE = 60, P_MOST_TRIES = 24, P_MOST_SENT_BACK = 8 };
 
 /// The rule of worth. Nothing is guessed: a call that a plan answers changes nothing, so on probation the plan and the function both answer it against the clock.
@@ -302,6 +315,9 @@ static P_SMALL bool p_run_beside(JSContext *ctx, JSPlans *plans, PPlan *plan, JS
         p_is_stopped(room, ret);
     } else if (!is_alike && !is_stopped) {
         P_COUNT_ONE(differ);
+#ifdef LOKMA_CHECKED
+        checked_ends(ctx, b, "a plan says something else than its function");
+#endif
         p_give_up(rt, plans);
     }
     JS_FreeValue(ctx, answer);
@@ -482,6 +498,10 @@ static P_SMALL void p_begin(JSRuntime *rt, JSFunctionBytecode *b)
 /// Whether a call has to ask p_answer().
 static bool p_asks(JSRuntime *rt, JSFunctionBytecode *b)
 {
+#ifdef LOKMA_CHECKED
+    if (checked_phase != CHECKED_REST)
+        return false;
+#endif
     if (likely(b->plans != NULL))
         return !b->plans->is_given_up;
     if (p_setting && ++b->plan_calls == p_calls_before && p_has_room(rt)) {
