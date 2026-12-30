@@ -36,7 +36,7 @@ typedef struct PCode {
     const void *of;
     int arg_count, var_count, stack_size, captured_count;
     bool is_strict, is_derived;
-    /// Which one it is if it is no function of a script. It has no code then.
+    /// Which one it is if it is no function of a script. It has no code then, and neither has one that was never called and whose body nobody has read out of its image yet. That one can be made, but not be called.
     PEngine engine;
 } PCode;
 /// A captured variable of a function that the call makes.
@@ -80,6 +80,8 @@ PLANS_DOOR PTicket door_make(PDesk *d, PPass pass, PTicket proto);
 PLANS_DOOR bool door_is_made(PDesk *d, PTicket t);
 /// Gives something that was made a value, over the one that has this name or behind all others. The names of a list are the numbers of its elements.
 PLANS_DOOR void door_put(PDesk *d, PTicket made, PName name, PTicket value);
+/// Asks whether something takes values: that it was made, and is not frozen.
+PLANS_DOOR void door_takes(PDesk *d, PTicket made);
 
 /// Freezes a plain object or a list that was made. Nobody can give it a value any more.
 PLANS_DOOR void door_freeze(PDesk *d, PTicket made);

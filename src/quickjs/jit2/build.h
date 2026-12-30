@@ -44,6 +44,7 @@ static J2State *j2_keep(J2 *j)
     J2State *state = j2_take(j, sizeof(J2State) + j->count * sizeof(J2Val));
     if (state) {
         memcpy(state->facts, j->now->facts, sizeof(state->facts));
+        state->walk = j->now->walk;
         memcpy(state->v, j->v, j->count * sizeof(J2Val));
     }
     return state;
@@ -51,6 +52,7 @@ static J2State *j2_keep(J2 *j)
 static void j2_restore(J2 *j, const J2State *state)
 {
     memcpy(j->now->facts, state->facts, sizeof(state->facts));
+    j->now->walk = state->walk;
     memcpy(j->v, state->v, j->count * sizeof(J2Val));
 }
 /// The same for a state that nobody asks again. There is one for each edge and for many operations, with all places, so none may stay longer than it has to.
@@ -166,7 +168,7 @@ static bool j2_same_home(const J2Val *a, const J2Val *b)
 /// Whether the value of a place is what the operation that this way leads to begins with (`was`): at the end of a turn, and where ways meet. All of the two values is
 /// compared but for what this function names, so a field that comes later is compared until somebody says here that it may differ:
 ///
-/// - `seen` and `note` are only hints. `lender`, `base` and `at` say nothing unless the value is borrowed, or lies there.
+/// - `seen`, `note` and `is_walk` are only hints. `lender`, `base` and `at` say nothing unless the value is borrowed, or lies there.
 /// - A number has no count, whoever holds it, and neither has what can only be a number, `null` or a truth value (J2_FREE with an unknown kind).
 /// - The loop may know less than this turn: whether somebody has looked into a place, and of which kind a value is.
 /// - A value in registers needs no home. What `was` does not have in registers is read from the home, or this way gives it to a phi (`is_given`).
@@ -181,6 +183,7 @@ static bool j2_is_as(const J2Val *was, const J2Val *is, const J2Val *before, boo
         return v.is_gone || v.is_loose;
     v.seen = was->seen;
     v.note = was->note;
+    v.is_walk = was->is_walk;
     if (!j2_may_count(&v) || v.own == J2_FREE)
         v.own = was->own, v.lender = was->lender;
     if (v.own != J2_LOCAL && was->own != J2_LOCAL)
@@ -236,6 +239,7 @@ static J2Val j2_meet(J2 *j, const J2Val *a, const J2Val *b)
             v.own = J2_OWNED;
     }
     v.is_loose = a->is_loose || b->is_loose;
+    v.is_walk = a->is_walk && b->is_walk;
     if (a->stamp != b->stamp)
         v.stamp = ++j->stamp;
     return v;
@@ -376,10 +380,13 @@ static void j2_arrive(J2 *j)
     if (!met || !ready)
         return;
     memcpy(met->facts, edges->facts, sizeof(met->facts));
+    met->walk = edges->walk;
     memcpy(met->v, edges->v, j->count * sizeof(J2Val));
     for (J2State *edge = edges->next; edge; edge = edge->next) {
         for (int i = 0; i < j->count; i++)
             met->v[i] = j2_meet(j, &met->v[i], &edge->v[i]);
+        if (memcmp(&met->walk, &edge->walk, sizeof(met->walk)))
+            met->walk = (J2Walk){ 0 };
         for (int i = 0; i < J2_FACTS; i++) {
             J2Fact *fact = &met->facts[i];
             bool keeps_shape = false, keeps_name = false, keeps_array = false;
@@ -534,6 +541,7 @@ static void j2_arrive(J2 *j)
     j2_give_back(j, ready);
     j2_give_back(j, met);
     if (loop) {
+        j->now->walk = (J2Walk){ 0 };
         for (int i = 0; i < J2_FACTS; i++) {
             if (loop->loses_shapes)
                 j->now->facts[i].shape = NULL, j->now->facts[i].atom = JS_ATOM_NULL;

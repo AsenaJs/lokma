@@ -421,6 +421,7 @@ struct JSPlans;
 static void p_read_switch(void);
 static void p_forget_unused(JSRuntime *rt);
 static void p_wake(JSRuntime *rt);
+static void p_is_exchanged(JSRuntime *rt, const JSObject *p);
 static void p_close(JSRuntime *rt);
 static void p_free_all(JSRuntime *rt, struct JSPlans *plans);
 static void p_mark(JSRuntime *rt, const struct JSPlans *plans, JS_MarkFunc *mark);
@@ -1509,6 +1510,11 @@ typedef struct JSForInIterator {
     bool is_array;
     uint32_t array_length;
     uint32_t idx;
+    /// The second compiler makes no list of the names if the layout of the object is one (jit2/names.h): then this is the layout with which the walk began, counted, and
+    /// the object of the walk has no properties. `names` are those of the layout, `count` says how many there are. Otherwise `walked` is NULL and the other two say nothing.
+    uint32_t count;
+    JSShape *walked;
+    const struct JSShapeProperty *names;
 } JSForInIterator;
 
 typedef struct JSRegExp {
@@ -9102,6 +9108,9 @@ static void js_replace_c_function(JSRuntime *rt, JSValueConst object, JSCFunctio
     JSObject *p = JS_VALUE_GET_OBJ(object);
 
     t2_forget(rt, true);
+#ifdef LOKMA_PLANS
+    p_is_exchanged(rt, p);
+#endif
     p->u.cfunc.c_function.generic = func;
     p->u.cfunc.t2_answer = t2_answer_of(func, p->u.cfunc.magic);
 }
@@ -9694,6 +9703,7 @@ static void js_for_in_iterator_finalizer(JSRuntime *rt, JSValueConst val)
     JSObject *p = JS_VALUE_GET_OBJ(val);
     JSForInIterator *it = p->u.for_in_iterator;
     JS_FreeValueRT(rt, it->obj);
+    js_free_shape_null(rt, it->walked);
     js_free_rt(rt, it);
 }
 
@@ -9703,6 +9713,8 @@ static void js_for_in_iterator_mark(JSRuntime *rt, JSValueConst val,
     JSObject *p = JS_VALUE_GET_OBJ(val);
     JSForInIterator *it = p->u.for_in_iterator;
     JS_MarkValue(rt, it->obj, mark_func);
+    if (it->walked)
+        mark_func(rt, &it->walked->header);
 }
 
 /// Takes an object that dies out of its list. list_del() would write into it as well.
@@ -21490,6 +21502,7 @@ static JSValue build_for_in_iterator(JSContext *ctx, JSValue obj)
     it->is_array = false;
     it->obj = obj;
     it->idx = 0;
+    it->walked = NULL;
     p = JS_VALUE_GET_OBJ(enum_obj);
     p->u.for_in_iterator = it;
 
@@ -21624,7 +21637,7 @@ static __exception int js_for_in_next(JSContext *ctx, JSValue *sp)
             prop = __JS_AtomFromUInt32(it->idx);
             it->idx++;
         } else {
-            JSShape *sh = p->shape;
+            JSShape *sh = it->walked ? it->walked : p->shape;
             JSShapeProperty *prs;
             if (it->idx >= sh->prop_count)
                 goto done;

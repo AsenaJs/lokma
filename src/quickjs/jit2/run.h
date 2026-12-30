@@ -141,11 +141,11 @@ typedef struct J2Past {
 /// The bit of T2_FLAGS_OF that says that an object can be called with `new`.
 #define J2_IS_CONSTRUCTOR 0x0020
 
-/// The layout of a plain object, and that of the list of its names for a loop.
+/// The layout of a plain object, and that of the list of its names for a loop: NULL if the layout of the object is that list itself (j2_is_list_of_names).
 typedef struct J2Names {
     JSShape *of, *names;
 } J2Names;
-enum { J2_NAMES = 64 };
+enum { J2_NAMES = 64, J2_WALKS = 8 };
 
 /// What `j2_add` is told: which of its texts go over to it, and that the first one is a variable that gets the sum.
 enum { J2_OWNS_A = 1, J2_OWNS_B = 2, J2_REPLACES = 4 };
@@ -185,6 +185,9 @@ typedef struct J2Runtime {
     /// The texts of one letter that came out of longer ones.
     JSString *letters[256];
     J2Names names[J2_NAMES];
+    /// The objects of walks that have ended, for the next ones: without object and layout, and nobody else has them. They go before each full collection.
+    JSObject *walks[J2_WALKS];
+    uint32_t walk_count;
 #ifdef J2_ASKS
     /// Every address that is written into living code (ask.h).
     struct J2Address *addresses;
@@ -218,7 +221,7 @@ static void j2_read_log(void)
 
 static void j2_forget_names(JSRuntime *rt);
 static bool j2_is_kept(const JSContext *ctx, const JSShape *shape);
-static JSValue j2_letter(JSContext *ctx, uint32_t letter);
+static JSValue j2_letter(JSContext *ctx, uint32_t letter, const uint8_t *pc);
 static void j2_free_letters(JSRuntime *rt);
 static J2Code *j2_compile(T2Code *code, const uint8_t *round);
 
@@ -630,7 +633,7 @@ static B2_CALLED no_inline JSValue j2_element_all(JSContext *ctx, uint64_t paylo
 {
     const JSValue object = { .u.uint64 = payload, .tag = tag }, at = { .u.uint64 = key, .tag = key_tag };
     if (key_tag == JS_TAG_INT && tag == JS_TAG_STRING && (uint32_t)T2_INT(at) < JS_VALUE_GET_STRING(object)->len)
-        return j2_letter(ctx, string_get(JS_VALUE_GET_STRING(object), T2_INT(at)));
+        return j2_letter(ctx, string_get(JS_VALUE_GET_STRING(object), T2_INT(at)), pc);
     if (key_tag == JS_TAG_INT && tag == JS_TAG_OBJECT) {
         const JSObject *p = JS_VALUE_GET_OBJ(object);
         if (p->class_id == JS_CLASS_ARRAY && p->fast_array && (uint32_t)T2_INT(at) < p->u.array.count)
@@ -849,7 +852,7 @@ static B2_CALLED no_inline int j2_step(JSContext *ctx, JSStackFrame *sf, const u
     case T2O_helper: case T2O_close_loc: return J2_THREW(t2_helpers[b](ctx, sf, J2_AT(a), pc));
     case T2O_object_from: return J2_THREW(t2_far_object_from(ctx, J2_AT(a), J2_AT(d), ic));
     case T2O_literal: return J2_THREW(t2_far_literal(ctx, J2_AT(d), ic));
-    case T2O_new_object: return J2_THREW(t2_far_object(ctx, J2_AT(d)));
+    case T2O_new_object: return J2_THREW(t2_far_object(ctx, sf, J2_AT(d), pc));
     case T2O_loop_step: case T2O_append_turn: return t2_loop_step(ctx, sf, J2_AT(a), pc) < 0 ? -1 : 0;
     case T2O_jloop_step: case T2O_jno_loop: case T2O_jnext_map: case T2O_jnext_reduce: return t2_loop_step(ctx, sf, J2_AT(a), pc);
     case T2O_for_of_next: return J2_THREW(t2_for_of_next(ctx, sf, J2_AT(a), b, pc));
