@@ -23,7 +23,7 @@ case $(uname -s) in
     system="-DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0601"
     ;;
 esac
-case $(uname -m) in aarch64 | arm64) system="$system -DJ2_HAS_WRITER" ;; esac
+case $(uname -sm) in "Darwin arm64") system="$system -DJ2_HAS_WRITER" ;; esac
 
 mkdir -p "$out/engine"
 cp "$upstream"/*.[ch] "$out/engine/"

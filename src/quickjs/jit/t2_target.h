@@ -14,11 +14,13 @@
 /// There is a second compiler here (jit2/): somebody has written x64.h for the processor and tried it on this system.
 #define J2_HAS_WRITER
 #elif defined(__linux__) && defined(__aarch64__)
-/// There is an arm64.h too (jit2/). As long as it is switched off here it is no part of a program, only of a test build that asks for it with `-DJ2_HAS_WRITER`.
 #include "t2_stencils_linux_arm64.h"
 #include "t2_code_arm64.h"
 #include "t2_memory_linux.h"
+/// The second compiler writes with arm64.h here.
+#define J2_HAS_WRITER
 #elif defined(__APPLE__) && defined(__aarch64__)
+/// The second compiler is no part of a program here, only of a test build that asks for it with `-DJ2_HAS_WRITER`.
 #include "t2_stencils_macos_arm64.h"
 #include "t2_code_arm64.h"
 #include "t2_memory_macos.h"

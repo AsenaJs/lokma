@@ -33,8 +33,8 @@ asan_jit="$asan $translated"
 asan_jit2="$asan_jit -DT2_RUNS_BEFORE=2 -DJ2_IS_ON=1 -DJ2_RUNS_BEFORE=2 -DB2_VERIFIES -DJ2_SHOWS -DJ2_ASKS -DT2_ASKS_HELD -fno-omit-frame-pointer"
 compiles_twice=
 case $(uname -sm) in
-  "Linux x86_64") compiles_twice=usually ;;
-  "Linux aarch64" | "Darwin arm64")
+  "Linux x86_64" | "Linux aarch64") compiles_twice=usually ;;
+  "Darwin arm64")
     compiles_twice=asked
     asan_jit2="$asan_jit2 -DJ2_HAS_WRITER"
     ;;
