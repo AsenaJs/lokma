@@ -2621,6 +2621,7 @@ static void frees_a_deleted_module(void)
     js("for (let i = 0; i < 9; i++) import.defer('/app/main.js').then(late => { late.main(); delete require.cache['/app/main.js'] })");
     jobs();
     CHECK(modules_of_the_realm() == modules && old_entries() == before);
+    t2_forget(rt, false);
     js("registry.register(require('/app/dep.js'), 0); delete require.cache['/app/dep.js']");
     jobs();
     CHECK(modules_of_the_realm() == modules - 1 && old_entries() == before && module_state(ctx)->old_meta_count == 0);
