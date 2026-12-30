@@ -657,11 +657,12 @@ extern "C" fn Bun__intlZoneOfProcess() -> i64 {
 fn say_alias_is_unknown(name: &str) {
     static IS_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let zone = name.replace(':', "/");
+    let written = zone.replace('/', ":");
     if bun_intl::zone::canonical_name(zone.as_bytes()) == Some(zone.as_str())
         && !IS_SAID.swap(true, std::sync::atomic::Ordering::Relaxed)
     {
         bun_core::output::File::stderr().write_fmt(format_args!(
-            "lokma: what says whether TZ={name} is another name of a time zone was left out of this executable, and the time zone stays as it was. To keep it, build with --keep=locale:en, or write {zone}\n"
+            "lokma: what says whether TZ={written} is another name of a time zone was left out of this executable, and the time zone stays as it was. To keep it, build with --keep=locale:en, or write {zone}\n"
         ));
     }
 }
