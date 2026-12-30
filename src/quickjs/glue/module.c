@@ -1456,21 +1456,63 @@ static int module_read_for_linking(JSContext *ctx, ModuleState *state, ModuleUnr
     return result;
 }
 
+/// Reads what has stopped a linking. -1 with what a read threw.
+static int module_read_all_unread(JSContext *ctx, ModuleState *state)
+{
+    ModuleUnread *unread = state->unread;
+    int count = state->unread_count, result = 0;
+    state->unread = NULL;
+    state->unread_count = state->unread_size = 0;
+    for (int i = 0; i < count && result >= 0; i++)
+        result = module_read_for_linking(ctx, state, unread[i]);
+    js_free(ctx, unread);
+    return result;
+}
+
+/// A linking that fails for a missing export stops before the linker has come to all imports, and a getter that throws has
+/// to be what the program hears of. So the imports that the linker has not told of are looked for here.
+static int module_collect_unread(JSContext *ctx, const ModuleLoad *load)
+{
+    for (int i = 0; load && i < load->visited_count; i++) {
+        JSModuleDef *definition = load->visited[i]->definition;
+        for (int j = 0; j < definition->import_entries_count; j++) {
+            const JSImportEntry *imported = &definition->import_entries[j];
+            JSModuleDef *holder;
+            JSExportEntry *exported;
+            if (imported->import_name == JS_ATOM__star_)
+                continue;
+            JSResolveResultEnum resolved = js_resolve_export(ctx, &holder, &exported,
+                definition->req_module_entries[imported->req_module_idx].module, imported->import_name);
+            if (resolved == JS_RESOLVE_RES_EXCEPTION)
+                return -1;
+            if (resolved != JS_RESOLVE_RES_FOUND || !holder->read_import || exported->export_type != JS_EXPORT_TYPE_LOCAL
+                || !JS_IsUninitialized(*exported->u.local.var_ref->pvalue))
+                continue;
+            if (module_import_read(ctx, holder, (int)(exported - holder->export_entries), definition) < 0)
+                return -1;
+        }
+    }
+    return 0;
+}
+
 /// `js_link_module`, again for every time that it stops for exports to be read. -1 if the linking fails, -2 if a read does.
-static int module_link(JSContext *ctx, ModuleState *state, JSModuleDef *definition)
+static int module_link(JSContext *ctx, ModuleState *state, const ModuleLoad *load, JSModuleDef *definition)
 {
     while (js_link_module(ctx, definition) < 0) {
-        if (!state->unread_count)
+        if (!state->unread_count) {
+            JSValue error = JS_GetException(ctx);
+            int result = module_collect_unread(ctx, load);
+            if (result >= 0)
+                result = module_read_all_unread(ctx, state);
+            if (result < 0) {
+                JS_FreeValue(ctx, error);
+                return -2;
+            }
+            JS_Throw(ctx, error);
             return -1;
+        }
         JS_FreeValue(ctx, JS_GetException(ctx));
-        ModuleUnread *unread = state->unread;
-        int count = state->unread_count, result = 0;
-        state->unread = NULL;
-        state->unread_count = state->unread_size = 0;
-        for (int i = 0; i < count && result >= 0; i++)
-            result = module_read_for_linking(ctx, state, unread[i]);
-        js_free(ctx, unread);
-        if (result < 0)
+        if (module_read_all_unread(ctx, state) < 0)
             return -2;
     }
     return 0;
@@ -5143,7 +5185,7 @@ static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition,
     for (int i = 0; load && state->has_mock_modules && succeeded && i < load->visited_count; i++)
         if (!load->visited[i]->definition->init_func && load->visited[i]->definition->status == JS_MODULE_STATUS_UNLINKED)
             succeeded = module_detour_left_out(ctx, state, &detours, load->visited[i]->definition);
-    int linked = succeeded ? module_link(ctx, state, definition) : 0;
+    int linked = succeeded ? module_link(ctx, state, load, definition) : 0;
     if (linked < 0) {
         succeeded = false;
         for (int i = load && linked == -1 ? load->visited_count - 1 : -1; i >= 0; i--) {

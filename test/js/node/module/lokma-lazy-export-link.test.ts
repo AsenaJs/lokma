@@ -85,7 +85,10 @@ describe.concurrent("an export whose getter is the program's", () => {
     ).toEqual(["function", "function"]);
   });
 
-  test("throws its error when another module lacks an export", async () => {
+  test.each([
+    `import "./user.mjs"; import "./lacks.mjs";`,
+    `import "./lacks.mjs"; import "./user.mjs";`,
+  ])("throws its error when another module lacks an export: %s", async graph => {
     expect(
       await lines(
         {
@@ -93,7 +96,7 @@ describe.concurrent("an export whose getter is the program's", () => {
             `() => { throw new Error("theirs"); }`,
             `await import("./graph.mjs").catch(error => console.log(error.constructor.name, error.message));`,
           ),
-          "graph.mjs": `import "./user.mjs"; import "./lacks.mjs";`,
+          "graph.mjs": graph,
           "user.mjs": `import { ReadStream } from "node:fs";`,
           "lacks.mjs": `import { nope } from "./empty.mjs";`,
           "empty.mjs": `export {};`,

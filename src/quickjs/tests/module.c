@@ -2230,6 +2230,9 @@ static void keeps_the_error_of_a_getter_over_a_missing_export(void)
     file("/app/main.js", ESM, "import './user.js'; import './lacks.js'");
     load("/app/main.js");
     CHECK(holds("ns === undefined && error.message === 'theirs'"));
+    file("/app/other.js", ESM, "import './lacks.js?2'; import './user.js?2'");
+    load("/app/other.js");
+    CHECK(holds("ns === undefined && error.message === 'theirs'"));
     js("Object.defineProperty(require('lazy'), 'later', own); own = undefined");
 }
 
