@@ -1,7 +1,7 @@
 //! `compact <runtime> <output> [seed]`: lays a runtime out anew, with its sections mixed if there is a seed.
 //!
 //! `compact <runtime> <output> --words <file> [seed]`: leaves out what the words in the file, one in a line, do not need.
-//! Only for a runtime whose built-in modules are texts. `<output>.kept` gets a line for each node
+//! It runs only if the built-in modules of the runtime are texts. `<output>.kept` gets a line for each node
 //! that stays, with the one that let it stay, and one for each word, with the node that brought it.
 
 #![allow(
@@ -48,7 +48,9 @@ fn main() {
     let read = started.elapsed();
     let result = match words {
         Some(words) => {
-            assert!(!rules.has_bytecode(), "nothing here compiles bytecode");
+            if rules.has_bytecode() {
+                say(2, format_args!("nothing here compiles bytecode: the built-in modules are texts, and the result does not run"));
+            }
             let kept = rules.keep(&tables, words.lines().map(str::as_bytes));
             let texts: Vec<Vec<u8>> = rules.texts(&kept).map(|(_, text)| text.to_vec()).collect();
             say(

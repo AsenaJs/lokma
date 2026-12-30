@@ -279,6 +279,8 @@ export const silentFunctions = new Set([
  * to `std::terminate`. The linker places each object of it as one section with many names.
  */
 export const unwinder = /[/]libgcc_eh\.a\b/;
+/** Code that the compiler found in several functions and made one of. */
+const outlined = /^OUTLINED_FUNCTION_\d+$/;
 /** One object for each kind of processor, which has all methods whether the program calls them or not. */
 const simdutf = {
   table: /^vtable for simdutf::\w+::\w*implementation\w*$/,
@@ -432,13 +434,20 @@ class RuleBuilder {
 
   /**
    * Rust asks for the constructor of a class by the number of the class, which no linker sees. `get_constructor` therefore
-   * refers to the class as well (`src/codegen/bindgen-emit.ts`), and so the class stays with whoever asks for it.
+   * refers to the class as well (`src/codegen/bindgen-emit.ts`), and so the class stays with whoever asks for it. Where the
+   * compiler moved the question into a function of its own, its callers refer to the class.
    */
   #checkClassesByNumber(): void {
     const asked = this.#byLabel.get("Bun__Bindgen__constructorForClass");
     if (asked === undefined) this.#fail("the runtime has no function `Bun__Bindgen__constructorForClass`");
+    const asking = new Set([asked]);
+    for (const node of asking)
+      this.#references.forEach((references, from) => {
+        if (outlined.test(this.#label[from]!) && references.some(({ target }) => target === node)) asking.add(from);
+      });
     this.#references.forEach((references, node) => {
-      const questions = references.filter(({ target }) => target === asked).length;
+      if (asking.has(node)) return;
+      const questions = references.filter(({ target }) => asking.has(target)).length;
       const classes = references.filter(({ target }) => this.#label[target]!.startsWith("bindgen_class_")).length;
       if (questions > classes) this.#fail(`${this.#label[node]} asks for a class by its number and does not refer to it`);
     });
