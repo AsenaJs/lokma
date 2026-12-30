@@ -66,15 +66,17 @@ typedef struct T2IC {
 #define T2_HIDES_FORGIVEN 8
 
 /// Which function a call has met, a guess at the one that it meets most: the bytecode of one of a script, which the place holds until the next full collection, or for
-/// any other one the address of `t2_no_script`, or of `t2_is_imul` for `Math.imul`. That one is not held: an object that dies with the call must not live on because of a note. `others` counts all
+/// any other one the address of `t2_no_script`. That one is not held: an object that dies with the call must not live on because of a note. `others` counts all
 /// calls of another function since then and is kept when one of these takes the place, so that the compiler sees a call that meets several. A guess that is
 /// wrong costs an exit and no result.
 typedef struct T2Met {
     void *what;
     uint32_t times, others;
+    /// Which function of the engine has been met, or `t2_no_script` if there were several.
+    const void *engine;
 } T2Met;
-static char t2_no_script, t2_is_imul;
-static inline bool t2_is_script(const void *what) { return what && what != &t2_no_script && what != &t2_is_imul; }
+static char t2_no_script;
+static inline bool t2_is_script(const void *what) { return what && what != &t2_no_script; }
 
 /// What the table says about a shape and a name, for every place that sees it. The address of a name ends in three zeros, so the
 /// last bits of `key` tell what for: a read, a write, a definition, a property that waits for a function to be bound, a read that finds a

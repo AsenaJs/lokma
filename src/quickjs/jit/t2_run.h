@@ -448,14 +448,16 @@ static void t2_empty_met(JSRuntime *rt, T2Met *met)
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, what));
 }
 
-static JSValue js_math_imul(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
-
 /// The call meets another function than the one that is noted. One that only the note still holds stays until the next full collection: a note frees nothing, because
 /// what goes with a function could run a finalizer in the middle of an operation that says it runs no script.
 static no_inline void t2_note_other(T2Met *met, JSObject *p)
 {
     const bool is_script = p->class_id == JS_CLASS_BYTECODE_FUNCTION, was_script = t2_is_script(met->what);
-    void *what = is_script ? (void *)p->u.func.function_bytecode : p->class_id == JS_CLASS_C_FUNCTION && p->u.cfunc.c_function.generic == js_math_imul ? &t2_is_imul : &t2_no_script;
+    void *what = is_script ? (void *)p->u.func.function_bytecode : &t2_no_script;
+    if (!is_script) {
+        const void *engine = p->class_id == JS_CLASS_C_FUNCTION ? (const void *)p->u.cfunc.c_function.generic : &t2_no_script;
+        met->engine = !met->engine || met->engine == engine ? engine : &t2_no_script;
+    }
     if (met->what == what) {
         met->times++;
         return;
@@ -468,7 +470,7 @@ static no_inline void t2_note_other(T2Met *met, JSObject *p)
         JS_REF_COUNT_INC(what);
     if (was_script)
         JS_REF_COUNT_DEC(met->what);
-    *met = (T2Met){ .what = what, .times = 1, .others = met->others };
+    *met = (T2Met){ .what = what, .times = 1, .others = met->others, .engine = met->engine };
 }
 
 static void t2_empty_way(JSRuntime *rt, T2Way *way)

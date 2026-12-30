@@ -1684,11 +1684,13 @@ static void notes_say_what_came_by(void)
     js("for (let i = 0; i < 99; i++) noted(1, other); undefined");
     CHECK(code->mets[0].what == bytecode_of("other"));
     js("for (let i = 0; i < 999; i++) noted(1, Math.abs); undefined");
-    CHECK(code->mets[0].what == &t2_no_script);
+    CHECK(code->mets[0].what == &t2_no_script && code->mets[0].engine == JS_VALUE_GET_OBJ(lk_decode(js("Math.abs")))->u.cfunc.c_function.generic);
+    js("for (let i = 0; i < 9; i++) noted(1, Array.isArray); undefined");
+    CHECK(code->mets[0].what == &t2_no_script && code->mets[0].engine == &t2_no_script);
     js("for (let i = 0; i < 9999; i++) noted(1, same); undefined");
     CHECK(code->mets[0].what == bytecode_of("same"));
     JS_RunGC(rt);
-    CHECK(!code->mets[0].what && !code->mets[0].times && code->notes[1] == KIND(JS_TAG_OBJECT));
+    CHECK(!code->mets[0].what && !code->mets[0].engine && !code->mets[0].times && code->notes[1] == KIND(JS_TAG_OBJECT));
 #undef KIND
 done:
     js("for (const name of ['asked', 'same', 'other', 'noted']) delete globalThis[name]; 0");
@@ -1781,6 +1783,47 @@ static void a_constant_fills_its_place_again(void)
         CHECK(rt->j2->exits == before);
     }
     js("delete globalThis.named; delete globalThis.asked; undefined");
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+    j2_is_on = was_on;
+#endif
+}
+
+/// A function of the engine answers compiled code directly, and the code does not leave for it. `unshift` and `shift` are the same functions as `push` and `pop` with another number: they do
+/// not make it leave either. Another function in its place does, and is called.
+static void the_engine_answers_directly(void)
+{
+#if J2_IS_BUILT
+    static const struct { const char *body, *right, *replaces; } asked[] = {
+        { "Array.isArray(list)", "true", "Array.isArray" }, { "(list.push(x), list.length > 1)", "true", "Array.prototype.push" }, { "(list.push(x), list.pop())", "7", "Array.prototype.pop" },
+        { "'abc'.charCodeAt(1)", "98", "String.prototype.charCodeAt" }, { "'abc'.codePointAt(9)", "undefined", "String.prototype.codePointAt" }, { "Math.clz32(x)", "29", "Math.clz32" },
+        { "Math.sign(x)", "1", "Math.sign" }, { "Math.imul(x, 3)", "21", "Math.imul" }, { "map.get(x)", "'seven'", "Map.prototype.get" }, { "map.has(x)", "true", "Map.prototype.has" },
+        { "list.hasOwnProperty('length')", "true", "Object.prototype.hasOwnProperty" }, { "(list.unshift(x), list.shift())", "7", "Array.prototype.shift" },
+    };
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    char text[512];
+    j2_is_on = true;
+    j2_runs_before = 2;
+    second_after(2);
+    translate_after(1);
+    for (int i = 0; i < countof(asked); i++) {
+        snprintf(text, sizeof(text), "globalThis.count = 0; globalThis.list = [1]; globalThis.map = new Map([[7, 'seven']]); globalThis.answers = new Function('x', `count++; const r = %s; return r;`);"
+                 "for (let i = 0; i < 200; i++) { list.length = 1; list[0] = 1; answers(7); } undefined", asked[i].body);
+        js(text);
+        const JSFunctionBytecode *b = bytecode_of("answers");
+        const T2Code *code = b->second ? b->second->t2 : b->t2;
+        CHECK(code && code->j2);
+        const uint64_t before = rt->j2->exits;
+        snprintf(text, sizeof(text), "(() => { let r; for (let i = 0; i < 50; i++) { list.length = 1; list[0] = 1; r = answers(7); if (r !== %s) return false; } return true; })()", asked[i].right);
+        const bool is_right = holds(text) && rt->j2->exits == before;
+        CHECK(is_right);
+        if (!is_right)
+            printf("     %s: %llu exits\n", asked[i].body, (unsigned long long)(rt->j2->exits - before));
+        snprintf(text, sizeof(text), "(() => { const was = %s; let met = 0; try { %s = function () { met++; return 7; }; answers(7); answers(7); } finally { %s = was; } return met === 2; })()", asked[i].replaces, asked[i].replaces, asked[i].replaces);
+        CHECK(holds(text));
+    }
+    js("for (const name of ['count', 'list', 'map', 'answers']) delete globalThis[name]; undefined");
     j2_runs_before = runs;
     second_after(T2_RUNS_BEFORE);
     j2_is_on = was_on;
@@ -1948,6 +1991,7 @@ RUN_TESTS(
     { "what is lent stays", what_is_lent_stays },
     { "every element is right", every_element_is_right },
     { "every bit is right", every_bit_is_right },
+    { "the engine answers directly", the_engine_answers_directly },
     { "a loop with calls gets code of its own", a_loop_with_calls_gets_code_of_its_own },
     { "a live binding is read each time", a_live_binding_is_read_each_time },
     { "variables hold what they get", variables_hold_what_they_get },

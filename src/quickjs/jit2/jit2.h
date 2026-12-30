@@ -11,6 +11,7 @@
 #pragma clang attribute pop
 #include "run.h"
 #include "names.h"
+#include "answers.h"
 #pragma clang attribute push(__attribute__((minsize)), apply_to = function)
 #include "build.h"
 #include "operations.h"

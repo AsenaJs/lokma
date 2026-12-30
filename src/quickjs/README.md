@@ -337,9 +337,10 @@ The code is made of ready pieces, the stencils. Each operation is written once i
 | `operations.h` | What each operation of a listing becomes |
 | `compile.h` | The way through a function |
 | `run.h`, `names.h` | What compiled code calls and what calls it: places, exits, loops that are entered in the middle, texts that grow |
+| `answers.h` | Functions of the engine that answer compiled code directly: `push`, `pop`, `charCodeAt`, `codePointAt`, `Array.isArray`, `Math.clz32`, `Math.sign`, `get` and `has` of maps and sets, `hasOwnProperty` |
 | `verify.h`, `ask.h` | For tests: whether each value lies where its reader looks, and whether what is taken for granted is true |
 
-Its tests are `tests/back.c`, `tests/jit/second.js`, `tests/jit/bits.js` (operations with bits on numbers of every size, judged with BigInt), the generators `interrupted.js`, `rounds.js`, `finallies.js`, `facts.js`, `numbers.js`, `known.js` and `matrix.js`, and `tests/run.sh`, which runs every unit once more with the second compiler and all its checks (`JIT2=0`: not, `JIT2=only`: nothing else).
+Its tests are `tests/back.c`, `tests/jit/second.js`, `tests/jit/bits.js` (operations with bits on numbers of every size, judged with BigInt), the generators `interrupted.js`, `rounds.js`, `finallies.js`, `facts.js`, `numbers.js`, `known.js`, `matrix.js` and `engine-calls.js` (functions of the engine that answer directly), and `tests/run.sh`, which runs every unit once more with the second compiler and all its checks (`JIT2=0`: not, `JIT2=only`: nothing else).
 
 **When the engine changes.** The machine code has offsets of structures and numbers of instructions in it. `t2_layout.h` lists them, and a build stops with "the engine has changed" when one is another. Flags are bit fields, so it has masks for those, and an optimized build stops with "a flag that the machine code reads has moved"; any other build stops at its start. Then, and after every change of `t2_ops.h`:
 

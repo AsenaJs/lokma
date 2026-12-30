@@ -1,6 +1,6 @@
 /**
  * Runs a Lokma binary with the JIT and without it. The programs of random.js have to see the same each time: always the first ones, and as many
- * that no run had before. The same with those of interrupted.js, in which something happens in the middle of functions that the second compiler trusts, those of numbers.js, at the edges where numbers change their kind, and those of finallies.js, in which one `finally` is left in the middle of another. So do the texts and symbols of names.js. calls.js, corners.js, sizes.js, conditions.js, captured.js, lent.js, literals.js, empty.js, returns.js, joins.js, leaks.js, promises.js,
+ * that no run had before. The same with those of interrupted.js, in which something happens in the middle of functions that the second compiler trusts, those of numbers.js, at the edges where numbers change their kind, those of finallies.js, in which one `finally` is left in the middle of another, and those of engine-calls.js, around functions of the engine that answer compiled code directly. So do the texts and symbols of names.js. calls.js, corners.js, sizes.js, conditions.js, captured.js, lent.js, literals.js, empty.js, returns.js, joins.js, leaks.js, promises.js,
  * timeout.js, workers.js and second.js say themselves whether they are right.
  *
  *     . "$LOKMA/tools/env.sh" && bun src/quickjs/tests/jit/run.ts <binary> [programs] [first of the new ones]
@@ -44,7 +44,7 @@ async function output(setting: string | undefined, script: string, ...rest: stri
     env: {
       ...env,
       BUN_DEBUG_QUIET_LOGS: "1",
-      ...(script === "random.js" || script === "interrupted.js" || script === "rounds.js" || script === "finallies.js" || script === "facts.js" || script === "numbers.js" || script === "known.js" || script === "matrix.js" ? { LIMIT_MEMORY: MEMORY_OF_PROGRAMS } : {}),
+      ...(script === "random.js" || script === "interrupted.js" || script === "rounds.js" || script === "finallies.js" || script === "facts.js" || script === "numbers.js" || script === "known.js" || script === "matrix.js" || script === "engine-calls.js" ? { LIMIT_MEMORY: MEMORY_OF_PROGRAMS } : {}),
       ...(calls ? { LOKMA_JIT: calls } : {}),
       ...(runs ? { LOKMA_INLINE: runs, LOKMA_JIT2: second } : {}),
     },
@@ -152,6 +152,8 @@ await Promise.all([
   randomPrograms(fresh, count, "known.js"),
   randomPrograms(1, count, "matrix.js"),
   randomPrograms(fresh, count, "matrix.js"),
+  randomPrograms(1, count, "engine-calls.js"),
+  randomPrograms(fresh, count, "engine-calls.js"),
 ]);
 console.log(failures ? `${failures} of the checks failed` : "the same with the JIT and without it");
 process.exitCode = failures ? 1 : 0;
