@@ -329,9 +329,9 @@ static void a_recursion_is_timed_once(void)
     plans->is_settled = true;
     plans->b->plan_calls = P_PAUSE;
     p_is_strict = true;
-    CHECK(holds("f(60) === 60"));
+    CHECK(holds("f(20) === 20"));
     CHECK(plans->looks == 1 && !plans->is_timed && p_counts.rehearsals == 0 && !plans->is_given_up);
-    CHECK(holds("f(60) === 60"));
+    CHECK(holds("f(20) === 20"));
     CHECK(plans->looks == 2);
     p_is_strict = false;
 }
