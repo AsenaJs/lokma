@@ -617,16 +617,23 @@ static P_SMALL void p_write_end(PDesk *d, PTicket given)
     p_write(d, (PLine){ P_GIVE, 0, last, 0, 0 });
 }
 
+static P_SMALL PDesk *p_new_desk(JSRuntime *rt)
+{
+    const JSMallocState *has = &rt->malloc_state;
+    return has->malloc_limit && has->malloc_size + sizeof(PDesk) > has->malloc_limit ? NULL : rt->mf.js_malloc(has->opaque, sizeof(PDesk));
+}
+
 /// Runs a function on paper. The steps are taken off the counter of interrupts, as those of a function are, so that a time limit is asked as often as without plans. NULL if it gets no plan for this call, and `why` says for what reason.
 static P_SMALL PPlan *p_rehearse(JSContext *ctx, JSValue function, JSValueConst this_obj, int argc, JSValueConst *argv, const char **why)
 {
     JSRuntime *rt = ctx->rt;
-    PDesk *d = js_malloc_rt(rt, sizeof(PDesk));
+    PDesk *d = rt->plans->desk ? rt->plans->desk : p_new_desk(rt);
     PPlan *volatile plan = NULL;
 
     *why = P_WHY("no memory");
     if (!d)
         return NULL;
+    rt->plans->desk = NULL;
     d->ctx = ctx;
     d->b = JS_VALUE_GET_OBJ(function)->u.func.function_bytecode;
     d->argc = argc;
@@ -656,6 +663,6 @@ static P_SMALL PPlan *p_rehearse(JSContext *ctx, JSValue function, JSValueConst 
         js_free_shape(rt, d->passports[i].shape);
     ctx->interrupt_counter -= d->steps;
     *why = d->why;
-    js_free_rt(rt, d);
+    rt->plans->desk = d;
     return plan;
 }

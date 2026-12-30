@@ -107,6 +107,9 @@ typedef struct JSPlanRoom {
     bool is_shut;
     /// The function that runs itself the next time that it is called.
     const JSFunctionBytecode *runs_itself;
+    /// Where functions are run on paper. It is large, so it stays from one rehearsal to the next, until a collection of everything. NULL during a rehearsal, which has
+    /// taken it. The collector does not count it: in a small heap it would be what a collection is due for, and each rehearsal would bring one that lets go of all young plans.
+    struct PDesk *desk;
 } JSPlanRoom;
 
 enum { P_NOTHING = 0xffff, P_MOST_PLANS = 16, P_MOST_BYTES = 1 << 20, P_SHARE = 32, P_MOST_COMPARED_NAMES = 64 };
@@ -440,6 +443,14 @@ static P_SMALL void p_free_plans(JSRuntime *rt, PPlan *gone)
 
 static P_SMALL void p_let_go(JSRuntime *rt, JSPlans *plans) { p_free_plans(rt, p_take_out(plans, false, NULL)); }
 
+static P_SMALL void p_clear_desk(JSRuntime *rt)
+{
+    if (rt->plans) {
+        rt->mf.js_free(rt->malloc_state.opaque, rt->plans->desk);
+        rt->plans->desk = NULL;
+    }
+}
+
 /// Before a collection of everything. A build that collects at each allocation would never see a plan answer: there it is every P_COLLECTIONS-th one.
 #ifdef FORCE_GC_AT_MALLOC
 #define P_COLLECTIONS 20000
@@ -455,6 +466,7 @@ static P_SMALL void p_forget_unused(JSRuntime *rt)
         list_for_each(el, &rt->plans->all)
             gone = p_take_out(list_entry(el, JSPlans, link), true, gone);
     p_free_plans(rt, gone);
+    p_clear_desk(rt);
 }
 
 /// Before a runtime ends: a plan may hold its own function.
@@ -469,6 +481,7 @@ static P_SMALL void p_close(JSRuntime *rt)
             gone = p_take_out(list_entry(el, JSPlans, link), false, gone);
         }
     p_free_plans(rt, gone);
+    p_clear_desk(rt);
 }
 
 /// The bytecode goes.
