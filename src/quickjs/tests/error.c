@@ -432,7 +432,14 @@ static void frames_are_named_as_in_node(void)
     IS("(() => { function zz() { return at(new Error('x').stack) } Object.defineProperty(zz, 'name', { get() { throw 1 } }); return zz() })()", "at zz (test.js)");
     IS("(() => { const f = (() => () => at(new Error('x').stack))(); f.displayName = 'shown'; return f() })()", "at shown (test.js)");
     IS("at(eval(\"new Error('x')\").stack)", "at <anonymous> (<input>)");
-    IS("at((0, eval)(\"new Error('x')\").stack, 2)", "at eval (native)");
+    IS("at((0, eval)(\"new Error('x')\").stack, 2)", "at eval (unknown)");
+    IS("at(eval(\"new Error('x')\").stack, 2)", "at eval (unknown)");
+    IS("eval(\"new Error('x')\").stack.split('\\n').filter(l => l.includes('at eval ')).length", "1");
+    IS("eval('eval(\"new Error(1)\")').stack.split('\\n').filter(l => l.includes('at eval ')).length", "2");
+    IS("(0, eval)(\"new Error('x')\").stack.split('\\n').filter(l => l.includes('at eval ')).length", "1");
+    IS("new Function(\"return new Error('x')\")().stack.includes('at eval ')", "false");
+    IS("(() => { const old = Error.stackTraceLimit; const f = n => { Error.stackTraceLimit = n; return eval(\"new Error('x')\").stack.split('\\n').length - 1 }; const r = [f(1), f(2)]; Error.stackTraceLimit = old; return r.join() })()", "1,2");
+    IS("(() => { const old = Error.stackTraceLimit; Error.stackTraceLimit = 100; const down = n => eval(n ? 'down(n - 1)' : 'new Error(1)'); const lines = down(20).stack.split('\\n'); Error.stackTraceLimit = old; return [lines.filter(l => l.includes('at eval ')).length, lines.filter(l => l.includes('at down ')).length].join() })()", "21,21");
     IS("at(new Function(\"return new Error('x')\")().stack)", "at anonymous (<input>)");
     IS("(() => { try { new Function('a b') } catch (e) { return [at(e.stack), e.sourceURL].join() } })()", "at <parse> (<input>),test.js");
 }
@@ -584,6 +591,9 @@ static void gives_call_sites_every_method_of_v8(void)
         ",undefined,maker,,test.js,true,false,false,false,false,");
     IS("sites(function maker() { 'use strict'; return new Error('x') })[0].isToplevel()", "true");
     IS("(() => { const s = sites(() => eval('new Error(1)'))[0]; return [s.isEval(), s.isToplevel()].join() })()", "true,true");
+    IS("(() => { const s = sites(() => eval('new Error(1)'))[1]; return [s.getFunctionName(), s.getFileName(), s.getScriptNameOrSourceURL(), s.isNative(), s.isEval(), String(s)].join() })()",
+        "eval,[native code],[native code],true,false,eval (native)");
+    IS("(() => { const s = sites(() => (0, eval)('new Error(1)'))[1]; return [s.getFileName(), String(s)].join() })()", "[native code],eval (native)");
     IS("(() => { const s = sites(() => [1].map(() => new Error('x'))[0])[1]; return [s.isNative(), s.getScriptId(), s.isToplevel(), String(s)].join() })()", "true,0,true,map (native)");
     IS("/^maker \\(test\\.js:\\d+:\\d+\\)$/.test(String(sites(function maker() { return new Error('x') })[0]))", "true");
     IS("/^new Made \\(test\\.js:\\d+:\\d+\\)$/.test(String(sites(() => { function Made() { this.e = new Error('x') } return new Made().e })[0]))", "true");
