@@ -26,7 +26,9 @@ typedef struct J2Val {
     uint16_t note;
     /// What lies there after an operation in C that nobody has looked into. If the stack gets lower it was taken.
     bool is_loose;
-    uint8_t none[3];
+    /// Most likely the object of a walk through the names of an object. Only a hint: whoever lets go of it asks (j2_end_walk).
+    bool is_walk;
+    uint8_t none[2];
     /// The kinds that have been seen here, a bit for each, 0 if nobody knows.
     uint32_t seen;
     /// Not 0 if the value is in a register, or a constant. `kind` is only needed for J2_ANYTHING.
@@ -51,9 +53,19 @@ typedef struct J2Fact {
 #pragma clang diagnostic pop
 enum { J2_FACTS = 12, J2_MOST_PASSES = 14 };
 
+/// The name that a walk through the names of an object has given last. An object with the layout `shape` has it as a value of its own that lies `at` bytes behind its first one.
+/// 0 is no layout: then only C knows where the name leads. This holds as long as the walk in the place `record` goes on, which keeps the layout: behind it the address could be
+/// that of another one. `stamp` is that of the place.
+typedef struct J2Walk {
+    B2V name, shape, at;
+    int record;
+    uint32_t stamp;
+} J2Walk;
+
 typedef struct J2State {
     struct J2State *next;
     uint32_t block;
+    J2Walk walk;
     J2Fact facts[J2_FACTS];
     J2Val v[];
 } J2State;
@@ -470,6 +482,12 @@ static void j2_drop(J2 *j, const J2Val *v)
     const int32_t at = (int)offsetof(JSMallocBlockHeader, ref_count) - (int)offsetof(JSMallocBlockHeader, user_data);
     if (v->own != J2_OWNED || (v->tag != J2_ANYTHING && !j2_is_ref(v->tag)))
         return;
+    if (v->is_walk && v->tag == JS_TAG_OBJECT) {
+        j2_ask_alive(j, v->payload);
+        const B2V walk[] = { b2_address(b, j->ctx), v->payload };
+        b2_call(b, B2_I64, b2_address(b, j2_end_walk), 2, walk, false);
+        return;
+    }
     uint32_t next = b2_new_block(b, false), last = b2_new_block(b, true);
     if (v->tag == J2_ANYTHING) {
         uint32_t some = b2_new_block(b, false);

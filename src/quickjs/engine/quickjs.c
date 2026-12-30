@@ -516,6 +516,10 @@ struct JSRuntime {
     size_t malloc_gc_threshold;
     /// The size of the heap at which the young objects are looked at, SIZE_MAX before the first full collection.
     size_t young_threshold;
+    /// How far the heap grows from one small collection to the next, see js_set_young_step().
+    size_t young_step;
+    /// For how many collections of everything the small step rests, and how often it has not paid in a row, see js_judge_young().
+    uint8_t young_rest, young_failures;
     /// What only young garbage held, during a small collection: older objects, which it does not free by itself.
     struct list_head left_by_young;
     bool collects_young;
@@ -803,6 +807,8 @@ static inline JSMallocBlockHeader *js_rc(const void *p) {
 #ifndef JS_YOUNG_STEP
 #define JS_YOUNG_STEP   ((size_t)1 << 20)
 #endif
+/// The smallest step of a small heap.
+#define JS_YOUNG_LEAST_STEP ((size_t)128 << 10)
 
 // With QJS_ENABLE_REF_COUNT_SATURATION, counts that reach INT_MAX stay there.
 #ifdef QJS_ENABLE_REF_COUNT_SATURATION
@@ -1510,6 +1516,11 @@ typedef struct JSForInIterator {
     bool is_array;
     uint32_t array_length;
     uint32_t idx;
+    /// The second compiler makes no list of the names if the layout of the object is one (jit2/names.h): then this is the layout with which the walk began, counted, and
+    /// the object of the walk has no properties. `names` are those of the layout, `count` says how many there are. Otherwise `walked` is NULL and the other two say nothing.
+    uint32_t count;
+    JSShape *walked;
+    const struct JSShapeProperty *names;
 } JSForInIterator;
 
 typedef struct JSRegExp {
@@ -2448,7 +2459,8 @@ JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
     return js_dup(v);
 }
 
-static no_inline void js_collect_young(JSRuntime *rt);
+static no_inline bool js_collect_young(JSRuntime *rt);
+static void js_plan_young(JSRuntime *rt);
 
 /// The most room that forgotten layouts can ask for.
 #define JS_MOST_ROOM_FOR_LAYOUTS ((size_t)4 << 20)
@@ -2461,6 +2473,32 @@ static size_t js_room_after_collection(const JSRuntime *rt)
     if (layouts > JS_MOST_ROOM_FOR_LAYOUTS)
         layouts = JS_MOST_ROOM_FOR_LAYOUTS;
     return half > layouts ? half : layouts;
+}
+
+/// Two small collections fit into the room before the next one of everything, or a heap of less than 2 MB would only ever be
+/// walked as a whole, as one below twice JS_YOUNG_LEAST_STEP still is, and each time it would forget its layouts. Whoever sets a limit after a collection calls this and then js_plan_young().
+/// A runtime with a limit of memory keeps the large step: with the small one objects grow old sooner, and a program that makes and drops
+/// long lists may need a little more memory at its highest point.
+static void js_set_young_step(JSRuntime *rt)
+{
+    size_t used = rt->malloc_state.malloc_size, limit = rt->malloc_gc_threshold, step = limit > used ? (limit - used) / 2 : 0;
+
+    if (step < JS_YOUNG_LEAST_STEP)
+        step = JS_YOUNG_LEAST_STEP;
+    rt->young_step = step < JS_YOUNG_STEP && !rt->malloc_state.malloc_limit ? step : JS_YOUNG_STEP;
+}
+
+/// A small collection that came after less than JS_YOUNG_STEP has to find a quarter of garbage among what it looks at. Else that step rests
+/// for the next collections of everything: for 1, then 3, 7 and at most 15. Garbage that is old when it dies is not found by looking more often.
+static no_inline void js_judge_young(JSRuntime *rt, bool has_paid)
+{
+    if (rt->young_step == JS_YOUNG_STEP || rt->young_rest)
+        return;
+    rt->young_failures = has_paid ? 0 : rt->young_failures < 4 ? rt->young_failures + 1 : 4;
+    if (has_paid)
+        return;
+    rt->young_rest = 1 << rt->young_failures;
+    js_plan_young(rt);
 }
 
 /// A full collection that nobody has asked for by name. It is put off while something is being freed.
@@ -2478,6 +2516,8 @@ static no_inline void js_collect_all(JSRuntime *rt)
     JS_RunGC(rt);
     if (rt->malloc_gc_threshold != SIZE_MAX)
         rt->malloc_gc_threshold = rt->malloc_state.malloc_size + js_room_after_collection(rt);
+    js_set_young_step(rt);
+    js_plan_young(rt);
     if (unlikely(rt->collection_hook))
         rt->collection_hook(rt, true);
 }
@@ -2499,7 +2539,7 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
         if (rt->collection_waits)
             js_collect_all(rt);
         else if (rt->malloc_gc_threshold != SIZE_MAX)
-            js_collect_young(rt);
+            js_judge_young(rt, js_collect_young(rt));
     }
 }
 
@@ -3450,6 +3490,7 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
     js_arena_init(rt);
     rt->malloc_gc_threshold = 256 * 1024;
     rt->young_threshold = SIZE_MAX;
+    rt->young_step = JS_YOUNG_STEP;
 
     init_list_head(&rt->context_list);
     init_list_head(&rt->gc_obj_list);
@@ -9698,6 +9739,7 @@ static void js_for_in_iterator_finalizer(JSRuntime *rt, JSValueConst val)
     JSObject *p = JS_VALUE_GET_OBJ(val);
     JSForInIterator *it = p->u.for_in_iterator;
     JS_FreeValueRT(rt, it->obj);
+    js_free_shape_null(rt, it->walked);
     js_free_rt(rt, it);
 }
 
@@ -9707,6 +9749,8 @@ static void js_for_in_iterator_mark(JSRuntime *rt, JSValueConst val,
     JSObject *p = JS_VALUE_GET_OBJ(val);
     JSForInIterator *it = p->u.for_in_iterator;
     JS_MarkValue(rt, it->obj, mark_func);
+    if (it->walked)
+        mark_func(rt, &it->walked->header);
 }
 
 /// Takes an object that dies out of its list. list_del() would write into it as well.
@@ -10342,7 +10386,7 @@ static void js_plan_young(JSRuntime *rt)
     if (rt->collection_waits)
         rt->young_threshold = 0;
     else
-        rt->young_threshold = rt->malloc_gc_threshold == SIZE_MAX ? SIZE_MAX : rt->malloc_state.malloc_size + JS_YOUNG_STEP;
+        rt->young_threshold = rt->malloc_gc_threshold == SIZE_MAX ? SIZE_MAX : rt->malloc_state.malloc_size + (rt->young_rest ? JS_YOUNG_STEP : rt->young_step);
 }
 
 static void young_decref_child(JSRuntime *rt, JSGCObjectHeader *p)
@@ -10367,14 +10411,16 @@ static void young_incref_child2(JSRuntime *rt, JSGCObjectHeader *p)
 /// JS_RunGC(), but nobody asks older objects what they refer to: such a reference stays in the count, so what it leads to
 /// counts as held from outside. `gc_age` is the number of small collections that an object has survived, up to JS_GC_OLD,
 /// `gc_in_set` marks the objects that the running one looks at. At its end those that have become old stand before the others.
-static no_inline void js_collect_young(JSRuntime *rt)
+/// Says whether a quarter of them was garbage.
+static no_inline bool js_collect_young(JSRuntime *rt)
 {
     struct list_head *el, *el1, *first, set, younger;
     JSGCObjectHeader *p;
+    size_t looked = 0, kept = 0;
 
     js_note_change(rt);
     if (rt->gc_phase != JS_GC_PHASE_NONE)
-        return;
+        return true;
     init_list_head(&set);
     init_list_head(&younger);
     init_list_head(&rt->tmp_obj_list);
@@ -10385,6 +10431,7 @@ static no_inline void js_collect_young(JSRuntime *rt)
         if (JS_GC_AGE(p) >= JS_GC_OLD)
             break;
         JS_GC_IN_SET(p) = 1;
+        looked++;
         list_del(el);
         list_add(el, &set);
     }
@@ -10415,6 +10462,7 @@ static no_inline void js_collect_young(JSRuntime *rt)
         el1 = el->next;
         p = list_entry(el, JSGCObjectHeader, link);
         JS_GC_IN_SET(p) = 0;
+        kept++;
         if (++JS_GC_AGE(p) < JS_GC_OLD) {
             list_del(el);
             list_add_tail(el, &younger);
@@ -10431,6 +10479,7 @@ static no_inline void js_collect_young(JSRuntime *rt)
     }
     js_flush_block_caches(rt);
     js_plan_young(rt);
+    return (looked - kept) * 4 >= looked;
 }
 
 /// While something is being freed, which is when a finalizer asks, whoever lets go of it may still point to it. Then the collection waits.
@@ -10443,6 +10492,8 @@ void JS_RunGC(JSRuntime *rt)
         return;
     }
     rt->collection_waits = false;
+    if (rt->young_rest)
+        rt->young_rest--;
     rt->forgotten = 0;
     rt->forgets = true;
     js_drop_kept_shapes(rt);
@@ -21498,6 +21549,7 @@ static JSValue build_for_in_iterator(JSContext *ctx, JSValue obj)
     it->is_array = false;
     it->obj = obj;
     it->idx = 0;
+    it->walked = NULL;
     p = JS_VALUE_GET_OBJ(enum_obj);
     p->u.for_in_iterator = it;
 
@@ -21632,7 +21684,7 @@ static __exception int js_for_in_next(JSContext *ctx, JSValue *sp)
             prop = __JS_AtomFromUInt32(it->idx);
             it->idx++;
         } else {
-            JSShape *sh = p->shape;
+            JSShape *sh = it->walked ? it->walked : p->shape;
             JSShapeProperty *prs;
             if (it->idx >= sh->prop_count)
                 goto done;

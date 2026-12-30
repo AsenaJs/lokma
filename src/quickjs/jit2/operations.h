@@ -162,6 +162,10 @@ static void j2_general(J2 *j)
             j->v[i] = (J2Val){ .is_gone = true };
         for (int i = 0; i < pushes; i++)
             j2_found_in_frame(j, a - pops + i, false);
+        if (J2_B == T2H_for_in_start) {
+            j->v[a - 1].tag = JS_TAG_OBJECT;
+            j->v[a - 1].is_walk = true;
+        }
     }
     if (op == T2O_for_of_next || op == T2O_jdone || op == T2O_jndone) {
         j2_found_in_frame(j, a, false);
@@ -767,12 +771,53 @@ static B2V j2_ask_table(J2 *j, B2V object, B2V key, uint32_t look)
     return known;
 }
 
+/// What is known of a name that a walk has given, or NULL if the walk has ended or has given another one since.
+static const J2Walk *j2_walk_of(const J2 *j, B2V key)
+{
+    const J2Walk *walk = &j->now->walk;
+    return walk->name && walk->name == key && !j->v[walk->record].is_gone && j->v[walk->record].stamp == walk->stamp ? walk : NULL;
+}
+
+/// Asks that a text is a name, so that its address stands for it.
+static void j2_ask_is_name(J2 *j, B2V text)
+{
+    B2 *b = &j->b;
+    b2_guard(b, B2_I32, B2_EQ, b2_two(b, B2_AND, B2_I32, b2_load(b, B2_M32, text, T2_NAME_AT), b2_constant(b, T2_NAME)), b2_constant(b, T2_TEXT_NAME), j2_exit(j));
+}
+
+/// The short way for a name out of a walk: an object with the layout of the walk has it. The code goes on there, and behind j2_leave_walk() for every other object. Nobody has
+/// asked yet whether the text is a name (j2_name_at).
+static uint32_t j2_enter_walk(J2 *j, const J2Walk *walk, B2V object)
+{
+    B2 *b = &j->b;
+    const uint32_t same = b2_new_block(b, false), other = b2_new_block(b, true);
+    b2_branch(b, B2_I64, B2_EQ, b2_load(b, B2_M64, object, offsetof(JSObject, shape)), walk->shape, same, other);
+    b2_begin(b, same);
+#ifdef J2_ASKS
+    const J2Val *record = &j->v[walk->record];
+    j2_ask_walk(j, object, walk->name, record->payload ? record->payload : b2_load(b, B2_M64, B2_FRAME, j2_slot_at(j, walk->record)), walk->at);
+#endif
+    return other;
+}
+static void j2_leave_walk(J2 *j, uint32_t other, uint32_t next, B2V name)
+{
+    b2_jump(&j->b, next);
+    b2_begin(&j->b, other);
+    j2_ask_is_name(j, name);
+}
+
 /// A read of an object that has one of many shapes, or a read whose name only the program knows. The table is asked as the first JIT asks it. If it does not
 /// know, C looks where the value lies, and no script runs. An answer that only a script knows leaves.
 static J2Val j2_read_any(J2 *j, B2V object, B2V key, int d)
 {
     B2 *b = &j->b;
-    uint32_t sets[3], look = b2_new_block(b, true), next = b2_new_block(b, false), held = b2_new_block(b, false), own = b2_new_block(b, false);
+    const J2Walk *walk = j2_walk_of(j, key);
+    uint32_t sets[4], count = 3, look = b2_new_block(b, true), next = b2_new_block(b, false), held = b2_new_block(b, false), own = b2_new_block(b, false);
+    if (walk) {
+        const uint32_t other = j2_enter_walk(j, walk, object);
+        sets[count++] = j2_set_later(j, b2_two(b, B2_ADD, B2_I64, b2_load(b, B2_M64, object, offsetof(JSObject, prop)), walk->at));
+        j2_leave_walk(j, other, next, key);
+    }
     B2V known = j2_ask_table(j, object, key, look);
     B2V holder = b2_load(b, B2_M64, known, offsetof(T2Known, holder));
     B2V offset = b2_one(b, B2_ZEXT, B2_I64, b2_load(b, B2_M32, known, offsetof(T2Known, offset)));
@@ -790,7 +835,7 @@ static J2Val j2_read_any(J2 *j, B2V object, B2V key, int d)
     sets[2] = j2_set_later(j, place);
     b2_jump(b, next);
     b2_begin(b, next);
-    J2Val v = { .tag = J2_ANYTHING, .own = J2_HEAP, .home = J2_HERE, .base = j2_phi(j, B2_I64, 3, sets), .seen = j2_seen_behind(j, d) };
+    J2Val v = { .tag = J2_ANYTHING, .own = J2_HEAP, .home = J2_HERE, .base = j2_phi(j, B2_I64, count, sets), .seen = j2_seen_behind(j, d) };
     if (v.seen == J2_NEVER)
         v.seen = 0;
     if (J2_STEP < 2)
@@ -804,7 +849,13 @@ static J2Val j2_read_any(J2 *j, B2V object, B2V key, int d)
 static B2V j2_has_name(J2 *j, B2V object, B2V key, bool owns)
 {
     B2 *b = &j->b;
-    uint32_t sets[2], look = b2_new_block(b, true), next = b2_new_block(b, false);
+    const J2Walk *walk = j2_walk_of(j, key);
+    uint32_t sets[3], count = 2, look = b2_new_block(b, true), next = b2_new_block(b, false);
+    if (walk) {
+        const uint32_t other = j2_enter_walk(j, walk, object);
+        sets[count++] = j2_set_later(j, b2_constant(b, 1));
+        j2_leave_walk(j, other, next, key);
+    }
     B2V known = j2_ask_table(j, object, key, look), is_there = b2_two(b, B2_SHR, B2_I32, b2_two(b, B2_XOR, B2_I32, b2_load(b, B2_M32, known, offsetof(T2Known, atom)), b2_constant(b, T2_ABSENT)), b2_constant(b, 31));
     if (owns)
         is_there = b2_two(b, B2_AND, B2_I32, is_there, b2_emit(b, (B2Op){ .op = B2_SETC, .type = B2_I64, .cc = B2_EQ, .a = b2_load(b, B2_M64, known, offsetof(T2Known, holder)), .b = b2_constant(b, 0) }));
@@ -817,10 +868,11 @@ static B2V j2_has_name(J2 *j, B2V object, B2V key, bool owns)
     sets[1] = j2_set_later(j, b2_emit(b, (B2Op){ .op = B2_SETC, .type = B2_I32, .cc = owns ? B2_EQ : B2_NE, .a = whose, .b = b2_constant(b, owns) }));
     b2_jump(b, next);
     b2_begin(b, next);
-    return j2_phi(j, B2_I32, 2, sets);
+    return j2_phi(j, B2_I32, count, sets);
 }
 
-/// The address of the name that lies at `slot`, or 0 if it is none.
+/// The address of the name that lies at `slot`, or 0 if it is none. A text that a walk has given may be none, as the number of an element is: j2_read_any and j2_has_name ask
+/// where they need it.
 static B2V j2_name_at(J2 *j, int slot)
 {
     B2 *b = &j->b;
@@ -832,8 +884,8 @@ static B2V j2_name_at(J2 *j, int slot)
     B2V name = j2_payload(j, slot, kind);
     if (kind == JS_TAG_STRING && b2_is_constant(name))
         return T2_IS_NAME((void *)(uintptr_t)b2_value_of(b, name)) ? name : 0;
-    if (kind == JS_TAG_STRING)
-        b2_guard(b, B2_I32, B2_EQ, b2_two(b, B2_AND, B2_I32, b2_load(b, B2_M32, name, T2_NAME_AT), b2_constant(b, T2_NAME)), b2_constant(b, T2_TEXT_NAME), j2_exit(j));
+    if (kind == JS_TAG_STRING && !j2_walk_of(j, name))
+        j2_ask_is_name(j, name);
     return name;
 }
 
@@ -1848,6 +1900,45 @@ static bool j2_apply(J2 *j)
     return true;
 }
 
+/// `Object.keys(value).length`: the operation behind the length if the call at `w` has only met that function of the engine and its list goes nowhere else, or 0.
+static uint32_t j2_behind_length(const J2 *j, uint32_t w)
+{
+    const uint64_t *call = j->t->words + w * T2_WORDS, *length = call + T2_WORDS, *met = call - T2_WORDS;
+    const int from = J2_SLOT((int32_t)call[1]) - 2;
+    uint32_t at = w + 1;
+    if (!w || call[0] != T2O_call_method || (int32_t)(call[1] >> 32) != 1 || from < j->first_stack || met[0] != T2O_note_call || !j2_has_met(&j->code->mets[met[3] - 1], js_object_keys))
+        return 0;
+    if (at < j->word_count && !j->is_leader[at] && length[0] == T2O_note)
+        at++, length += T2_WORDS;
+    const bool is_length = at + 1 < j->word_count && !j->is_leader[at] && length[0] == T2O_length && J2_SLOT((int32_t)length[1]) == from && J2_SLOT((int32_t)length[2]) == from && length[2] >> 32 & T2_X_OWNS_A;
+    return is_length ? at + 1 : 0;
+}
+
+/// `Object.keys(value).length` for a plain object: its layout is asked how many names there are, and nobody makes the list. That way goes on behind the length. For everything else the
+/// call and the length follow as always.
+static void j2_count_names(J2 *j, uint32_t behind)
+{
+    B2 *b = &j->b;
+    const int first = J2_SLOT(J2_A), from = first - 2;
+    if (J2_STEP >= 1 || j2_want_kind(j, first - 1, JS_TAG_OBJECT) != JS_TAG_OBJECT)
+        return;
+    const B2V function = j2_payload(j, first - 1, JS_TAG_OBJECT);
+    const J2Val value = *j2_bring(j, first);
+    const uint32_t counted = b2_new_block(b, false), other = b2_new_block(b, true);
+    const B2V args[] = { j2_ctx(j), function, j2_bits_of(j, &value), j2_tag_of(j, &value) }, count = b2_call(b, B2_I64, b2_address(b, j2_count_listed), 4, args, true);
+    const int depth = j->depth;
+    J2State *state = j2_keep(j);
+    b2_branch(b, B2_I64, B2_GE, count, b2_constant(b, 0), counted, other);
+    b2_begin(b, counted);
+    j2_let_go_of_call(j, from, first + 1);
+    j2_give(j, from, j2_known(JS_TAG_INT, b2_one(b, B2_LOW, B2_I32, count), J2_FREE));
+    j2_goto(j, behind);
+    j->is_reachable = true;
+    j->depth = depth;
+    j2_go_back_to(j, state);
+    b2_begin(b, other);
+}
+
 /// A call. `wanted` is the function that was met here, or NULL. A function that nobody expects is entered directly as well if it has code of the second
 /// compiler and does not want more arguments than there are. For everything else there is the way through C.
 /// `function.call(object, ...)` goes straight to `function`, if it is one of a script: then everything that it is given lies one place further on. The way through C finds the places as
@@ -1869,6 +1960,8 @@ static void j2_call_function(J2 *j, bool is_method)
     }
     if (is_method && argc == 2 && j2_has_met(met, js_math_imul) && j2_multiply(j))
         return;
+    if (j2_behind_length(j, j->w))
+        j2_count_names(j, j2_behind_length(j, j->w));
     if (is_method && argc == 2 && j2_has_met(met, js_function_call) && j2_has_met(j2_met_at(j, 2), js_object_hasOwnProperty) && j2_has_own(j))
         return;
     if (is_method && argc == 2 && j2_has_met(met, js_function_apply) && j2_apply(j))
@@ -2197,6 +2290,75 @@ static bool j2_shuffle(J2 *j)
     return true;
 }
 
+/// The next name of `for (name in object)`. While the object has the layout with which the walk began, that is the next name of the layout, and it is still there. C does the
+/// rest: another kind of walk, or an object that has changed. The listing asks right behind this whether the walk has ended, and that way leaves from here.
+static bool j2_next_name(J2 *j)
+{
+    B2 *b = &j->b;
+    const int top = J2_SLOT(J2_A), record = top - 1;
+    const uint64_t *behind = j->word + T2_WORDS;
+    uint32_t at = j->w + 1;
+    if (at < j->word_count && !j->is_leader[at] && behind[0] == T2O_note)
+        at++, behind += T2_WORDS;
+    if (at >= j->word_count || j->is_leader[at] || behind[0] != T2O_jtrue || J2_SLOT((int32_t)behind[1]) != top + 1)
+        return false;
+    const uint32_t to = at + (int32_t)behind[2] / (8 * T2_WORDS);
+    if (j2_is_back(j, to) || j->v[record].is_gone || J2_STEP >= 1 || j2_want_kind(j, record, JS_TAG_OBJECT) != JS_TAG_OBJECT)
+        return false;
+    j->v[record].is_walk = true;
+    j2_settle(j);
+    j2_flush(j, record, true);
+    j2_ask_frame(j);
+    const uint32_t asks = b2_new_block(b, false), quick = b2_new_block(b, false), more = b2_new_block(b, false), slow = b2_new_block(b, true), named = b2_new_block(b, true), next = b2_new_block(b, false), ends = b2_new_block(b, false);
+    uint32_t names[2], shapes[2], places[2];
+    const B2V it = b2_load(b, B2_M64, j2_payload(j, record, JS_TAG_OBJECT), offsetof(JSObject, u.for_in_iterator));
+    const B2V walked = b2_load(b, B2_M64, it, offsetof(JSForInIterator, walked)), object = b2_load(b, B2_M64, it, offsetof(JSForInIterator, obj));
+    b2_branch(b, B2_I64, B2_NE, walked, b2_constant(b, 0), asks, slow);
+    b2_begin(b, asks);
+    b2_branch(b, B2_I64, B2_EQ, b2_load(b, B2_M64, object, offsetof(JSObject, shape)), walked, quick, slow);
+    b2_begin(b, quick);
+    const B2V index = b2_load(b, B2_M32, it, offsetof(JSForInIterator, idx));
+    b2_branch(b, B2_I32, B2_ULT, index, b2_load(b, B2_M32, it, offsetof(JSForInIterator, count)), more, ends);
+    b2_begin(b, more);
+    const B2V wide = b2_one(b, B2_ZEXT, B2_I64, index);
+    const B2V property = b2_two(b, B2_ADD, B2_I64, b2_load(b, B2_M64, it, offsetof(JSForInIterator, names)), b2_two(b, B2_SHL, B2_I64, wide, b2_constant(b, 3)));
+    const B2V atom = b2_one(b, B2_ZEXT, B2_I64, b2_load(b, B2_M32, property, offsetof(JSShapeProperty, atom)));
+    const B2V atoms = b2_load(b, B2_M64, b2_address(b, j->rt), offsetof(JSRuntime, atom_array));
+    const B2V text = b2_load(b, B2_M64, b2_two(b, B2_ADD, B2_I64, atoms, b2_two(b, B2_SHL, B2_I64, atom, b2_constant(b, 3))), 0);
+    b2_store(b, B2_M32, it, offsetof(JSForInIterator, idx), b2_two(b, B2_ADD, B2_I32, index, b2_constant(b, 1)));
+    j2_grow_count(j, text);
+    names[0] = j2_set_later(j, text);
+    shapes[0] = j2_set_later(j, walked);
+    places[0] = j2_set_later(j, b2_two(b, B2_SHL, B2_I64, wide, b2_constant(b, 4)));
+    b2_jump(b, next);
+    b2_begin(b, slow);
+    const B2V args[] = { j2_ctx(j), j2_sf(j), j2_place_of(j, top), b2_constant(b, J2_P) };
+    const B2V failed = b2_call(b, B2_I32, b2_address(b, j2_for_in_next), 4, args, false);
+    b2_guard(b, B2_I32, B2_EQ, failed, b2_constant(b, 0), j2_exit_thrown(j, J2_X));
+    b2_branch(b, B2_I32, B2_NE, b2_load(b, B2_M32, B2_FRAME, j2_slot_at(j, top + 1)), b2_constant(b, 0), ends, named);
+    b2_begin(b, named);
+    names[1] = j2_set_later(j, b2_load(b, B2_M64, B2_FRAME, j2_slot_at(j, top)));
+    shapes[1] = j2_set_later(j, b2_constant(b, 0));
+    places[1] = j2_set_later(j, b2_constant(b, 0));
+    b2_jump(b, next);
+    j2_effect(j);
+    const int depth = j->depth;
+    J2State *state = j2_keep(j);
+    b2_begin(b, ends);
+    j2_give(j, top, j2_number(j, JS_TAG_UNDEFINED, 0));
+    j2_goto(j, to);
+    j->is_reachable = true;
+    j->depth = depth;
+    j2_go_back_to(j, state);
+    b2_begin(b, next);
+    const B2V name = j2_phi(j, B2_I64, 2, names), shape = j2_phi(j, B2_I64, 2, shapes), place = j2_phi(j, B2_I64, 2, places);
+    j2_give(j, top, j2_known(JS_TAG_STRING, name, J2_OWNED));
+    j2_give(j, top + 1, j2_number(j, JS_TAG_BOOL, 0));
+    j->now->walk = (J2Walk){ .name = name, .shape = shape, .at = place, .record = record, .stamp = j->v[record].stamp };
+    return true;
+}
+static_assert(sizeof(JSShapeProperty) == 8 && sizeof(JSProperty) == 16 && sizeof(JSString *) == 8, "the steps of a walk");
+
 static bool j2_helper(J2 *j)
 {
     B2 *b = &j->b;
@@ -2207,6 +2369,7 @@ static bool j2_helper(J2 *j)
     case T2H_is_still_lent: case T2H_is_empty: case T2H_is_mark: case T2H_left: return true;
 #endif
     case T2H_shuffle: return j2_shuffle(j);
+    case T2H_for_in_next: return j2_next_name(j);
     case T2H_for_of_start: return *pc == OP_for_of_start && j2_begin_list(j);
     case T2H_iterator_close: return j2_close_list(j);
     case T2H_array_from: {
