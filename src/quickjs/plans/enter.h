@@ -55,6 +55,7 @@ enum { P_DESKS = 6, P_PATIENCE = 1000, P_LOOKS = 4, P_WAY_IN = 80, P_ASK = 40, P
 
 /// A clock that costs next to nothing, in parts of a quarter of a nanosecond or so. Only differences are used, and only to choose which functions keep plans: a clock that is slow, stands still or jumps can
 /// cost time, but it never makes an answer wrong. With a seed the clock is a row of numbers that belongs to it, some of them jumps, so that each choice can be had and had again.
+/// macOS has a clock of its own here: the one that js__hrtime_ns() asks counts whole microseconds there, and most functions take less.
 static inline int64_t p_ticks(JSPlanRoom *room)
 {
     if (unlikely(room->seed)) {
@@ -65,6 +66,8 @@ static inline int64_t p_ticks(JSPlanRoom *room)
     }
 #ifdef __x86_64__
     return (int64_t)__builtin_ia32_rdtsc();
+#elif defined(__APPLE__)
+    return (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) * 4;
 #else
     return (int64_t)js__hrtime_ns() * 4;
 #endif
