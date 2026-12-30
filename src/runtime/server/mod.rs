@@ -2298,9 +2298,6 @@ impl<const SSL: bool> NewServer<SSL> {
         &self,
         ctx: *mut ServerRequestContext<SSL, MUX>,
     ) {
-        self.vm()
-            .jsc_vm()
-            .request_ends(core::mem::size_of::<ServerRequestContext<SSL, MUX>>());
         // SAFETY: the pool is the VM's and outlives the server, and `ctx` is one of its slots.
         unsafe { (*self.request_pool_for::<MUX>()).put(ctx) };
     }

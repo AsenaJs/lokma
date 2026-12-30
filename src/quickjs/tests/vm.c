@@ -1901,36 +1901,6 @@ static void unowned_memory_is_external_until_a_collection(void)
     CHECK(JSC__VM__extraMemorySize(rt) == external);
 }
 
-/// What a request holds is external as long as it lasts, whatever is collected meanwhile, and gone when it ends. The next collection comes as if it were still there.
-static void a_request_is_external_until_it_ends(void)
-{
-    JSC__VM__runGC(rt, true);
-    size_t external = JSC__VM__extraMemorySize(rt), outside = lk_vm_heap_size(rt) - vm_used(rt), threshold = JS_GetGCThreshold(rt) - (4096 >> vm_runtime(rt)->patience);
-    CHECK(JSC__VM__heapSize(rt) == vm_used(rt));
-    lk_vm_request_begins(rt, 4096);
-    CHECK(JSC__VM__extraMemorySize(rt) == external + 4096 && lk_vm_heap_size(rt) - vm_used(rt) == outside + 4096);
-    CHECK(JSC__VM__heapSize(rt) == vm_used(rt) + 4096 && JS_GetGCThreshold(rt) == threshold);
-    lk_vm_request_ends(rt, 4096);
-    CHECK(JSC__VM__extraMemorySize(rt) == external && lk_vm_heap_size(rt) - vm_used(rt) == outside && JSC__VM__heapSize(rt) == vm_used(rt));
-    CHECK(JSC__VM__blockBytesAllocated(rt) == vm_used(rt) + 4096 && JS_GetGCThreshold(rt) == threshold);
-
-    lk_vm_request_begins(rt, 4096);
-    JSC__VM__runGC(rt, true);
-    CHECK(JSC__VM__extraMemorySize(rt) == external + 4096);
-    lk_vm_request_begins(rt, 1000);
-    lk_vm_request_ends(rt, 4096);
-    CHECK(JSC__VM__extraMemorySize(rt) == external + 1000 && JSC__VM__heapSize(rt) == vm_used(rt));
-    lk_vm_request_ends(rt, 1000);
-    CHECK(JSC__VM__extraMemorySize(rt) == external && JSC__VM__heapSize(rt) == vm_used(rt));
-
-    for (int i = 0; i < 1000000; i++) {
-        lk_vm_request_begins(rt, 496);
-        lk_vm_request_ends(rt, 496);
-    }
-    CHECK(JSC__VM__extraMemorySize(rt) == external && JSC__VM__heapSize(rt) == vm_used(rt));
-    JSC__VM__runGC(rt, true);
-}
-
 static void options_come_from_the_environment(void)
 {
     static const char *const none[] = { "PATH=/bin", "BUN_JSC_useJIT=0", "BUN_JSC_useGC=false", "BUN_JSC_maxPerThreadStackUsage=1048576" };
@@ -2006,7 +1976,6 @@ static const LkTest tests[] = {
     { "the heap size has the external memory once", the_heap_size_has_the_external_memory_once },
     { "a collection of the glue sets the step", a_collection_of_the_glue_sets_the_step },
     { "memory that no object holds is external until a collection", unowned_memory_is_external_until_a_collection },
-    { "a request is external until it ends", a_request_is_external_until_it_ends },
     { "the first cycle can be given a budget", the_first_cycle_can_be_given_a_budget },
     { "the translation of the JIT can be put off", the_translation_of_the_jit_can_be_put_off },
     { "the pool gives its memory back", the_pool_gives_its_memory_back },

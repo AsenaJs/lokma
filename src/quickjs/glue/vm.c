@@ -295,8 +295,6 @@ typedef struct VmRuntime {
     size_t allowance;
     size_t extra;
     size_t unowned;
-    /// What the open requests of the servers hold, and how much of `extra` belongs to requests that have ended.
-    size_t requests, ended;
     size_t threshold;
     JSValue kept_targets;
 } VmRuntime;
@@ -895,7 +893,6 @@ static void vm_begin_cycle(JSRuntime *rt, VmRuntime *vm)
     size_t room = js_room_after_collection(rt);
     vm->allowance = room > minimum ? room : minimum;
     vm->extra = 0;
-    vm->ended = 0;
     vm->unowned = 0;
     vm->small_collections = 0;
     vm->threshold = vm_option_keeps_garbage ? SIZE_MAX : vm->used_after_collection + vm->allowance;
@@ -1107,7 +1104,6 @@ static bool vm_collect_young(JSRuntime *rt, VmRuntime *vm)
         return false;
     vm->small_collections++;
     vm->extra = 0;
-    vm->ended = 0;
     return true;
 }
 
@@ -1152,23 +1148,6 @@ void JSC__VM__deprecatedReportExtraMemory(JSRuntime *rt, size_t size)
     vm_report_extra(rt, size);
 }
 
-/// The memory of a request that a server has begun to answer. It counts towards the next collection like all native memory, but for those who
-/// ask how much there is it is gone with the request, not with a collection: small heaps are collected seldom, and a million answered requests
-/// would look like a leak. The stock Bun leaves them to the collection.
-void lk_vm_request_begins(JSRuntime *rt, size_t size)
-{
-    vm_runtime_here(rt)->requests += size;
-    vm_report_extra(rt, size);
-}
-
-void lk_vm_request_ends(JSRuntime *rt, size_t size)
-{
-    VmRuntime *vm = vm_runtime_here(rt);
-    assert(vm->requests >= size);
-    vm->requests -= size;
-    vm->ended = vm->extra - vm->ended > size ? vm->ended + size : vm->extra;
-}
-
 void JSC__VM__reportExtraMemoryAllocated(JSRuntime *rt, LkValue owner, size_t size)
 {
     vm_report_extra(rt, size);
@@ -1204,8 +1183,7 @@ void JSC__VM__setStartupJITDeferralScale(JSRuntime *rt, double scale)
 
 size_t JSC__VM__heapSize(JSRuntime *rt)
 {
-    const VmRuntime *vm = vm_current_cycle(rt);
-    return vm_used(rt) + vm->extra - vm->ended;
+    return vm_used(rt) + vm_current_cycle(rt)->extra;
 }
 
 /// What the generated classes report for their living objects. Only those that can say something are asked: a server asks for its memory every few
@@ -1223,21 +1201,18 @@ static size_t vm_memory_of_instances(JSRuntime *rt)
 /// since the last collection.
 size_t JSC__VM__extraMemorySize(JSRuntime *rt)
 {
-    const VmRuntime *vm = vm_current_cycle(rt);
-    return rt->buffer_bytes[0] + rt->buffer_bytes[1] + vm_memory_of_instances(rt) + vm->unowned + vm->requests;
+    return rt->buffer_bytes[0] + rt->buffer_bytes[1] + vm_memory_of_instances(rt) + vm_current_cycle(rt)->unowned;
 }
 
 /// `heapSize` as Bun reports it to a program: it contains the external memory. Of the buffers `vm_used` has those that the engine's allocator holds.
 size_t lk_vm_heap_size(JSRuntime *rt)
 {
-    const VmRuntime *vm = vm_current_cycle(rt);
-    return vm_used(rt) + rt->buffer_bytes[1] + vm_memory_of_instances(rt) + vm->unowned + vm->requests;
+    return vm_used(rt) + rt->buffer_bytes[1] + vm_memory_of_instances(rt) + vm_current_cycle(rt)->unowned;
 }
 
-/// The garbage collection timer takes growth of this number for work, so the requests that have ended stay in it.
 size_t JSC__VM__blockBytesAllocated(JSRuntime *rt)
 {
-    return vm_used(rt) + vm_current_cycle(rt)->extra;
+    return JSC__VM__heapSize(rt);
 }
 
 size_t JSC__VM__heapCapacity(JSRuntime *rt)

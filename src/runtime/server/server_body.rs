@@ -2146,7 +2146,7 @@ impl<const SSL: bool> NewServer<SSL> {
 
         self.vm()
             .jsc_vm()
-            .request_begins(core::mem::size_of::<ServerRequestContext<SSL, MUX>>());
+            .deprecated_report_extra_memory(core::mem::size_of::<ServerRequestContext<SSL, MUX>>());
 
         let global = self.global_this();
         // HTTP/2 and HTTP/3 frame the body by END_STREAM or QUIC FIN, not Content-Length.
