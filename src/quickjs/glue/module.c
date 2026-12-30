@@ -6514,7 +6514,7 @@ static int module_list_twin(ModuleEntry **list, int count, const ModuleEntry *en
     return count + 1;
 }
 
-void lk_module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, bool keeps_required, JSValueConst waiting)
+static void module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, bool keeps_required, JSValueConst waiting, bool keeps_source)
 {
     ctx = module_file_ctx(ctx);
     ModuleState *state = module_state(ctx);
@@ -6537,6 +6537,8 @@ void lk_module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, 
         list_for_each_safe(el, next, &state->entries) {
             ModuleEntry *entry = list_entry(el, ModuleEntry, link);
             if (entry->key != atom)
+                continue;
+            if (keeps_source && entry->is_source && entry->has_source)
                 continue;
             has_entry = true;
             count = module_list_twin(gone, count, entry);
@@ -6569,11 +6571,16 @@ void lk_module_forget_required(JSContext *ctx, JSValueConst key)
     module_map_delete(ctx, module_require_map(ctx, module_state(ctx)), key);
 }
 
+void lk_module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, bool keeps_required, JSValueConst waiting)
+{
+    module_evict_graph(ctx, key, keeps_module, keeps_required, waiting, true);
+}
+
 void lk_module_evict_with_importers(JSContext *ctx, JSValueConst key)
 {
     ctx = module_file_ctx(ctx);
     if (isBunTest) {
-        lk_module_evict_graph(ctx, key, false, false, JS_UNDEFINED);
+        module_evict_graph(ctx, key, false, false, JS_UNDEFINED, false);
         return;
     }
     module_map_delete(ctx, module_require_map(ctx, module_state(ctx)), key);
@@ -6774,6 +6781,8 @@ JSModuleDef *lk_module_linked(JSContext *ctx, JSValueConst key, bool *is_stale)
         }
     }
     JS_FreeAtom(ctx, atom);
+    if (count == 1 && found->is_source && found->has_source)
+        count = 0;
     JSModuleDef *definition = count == 1 && found->definition && found->definition->status >= JS_MODULE_STATUS_LINKED
             && !module_is_ahead_of_factory(found->definition)
         ? found->definition
@@ -7045,6 +7054,20 @@ static bool module_has_required(JSContext *ctx, JSValueConst requirer, JSValueCo
     return false;
 }
 
+/// Whether `entry` is linked to the exports of `key`. A mock replaces those, not the module source of a file that has
+/// been loaded, so an importer of the source alone stays as it is.
+static bool module_entry_imports_exports_of(const ModuleEntry *entry, JSAtom key)
+{
+    if (!entry->definition || !entry->dependencies)
+        return false;
+    for (int i = 0; i < entry->definition->req_module_entries_count; i++) {
+        const ModuleEntry *dependency = entry->dependencies[i];
+        if (dependency && dependency->key == key && !(dependency->is_source && dependency->has_source))
+            return true;
+    }
+    return false;
+}
+
 /// Adds the keys of the modules that import or require the one under `imported` and that a test file has loaded. With
 /// `stays` those of the running test file are left out.
 static bool module_add_importers(JSContext *ctx, ModuleState *state, ModuleKeys *keys, JSAtom imported, bool stays)
@@ -7054,7 +7077,7 @@ static bool module_add_importers(JSContext *ctx, ModuleState *state, ModuleKeys 
     struct list_head *el;
     list_for_each(el, &state->entries) {
         const ModuleEntry *entry = list_entry(el, ModuleEntry, link);
-        if (succeeded && module_entry_imports_key(entry, imported))
+        if (succeeded && module_entry_imports_exports_of(entry, imported))
             succeeded = module_keys_add(ctx, &found, entry->key);
     }
     JSValue name = JS_AtomToString(ctx, imported);
@@ -7100,6 +7123,8 @@ void lk_module_evict_importers(JSContext *ctx, JSValueConst key, bool keeps_modu
         list_for_each_safe(el, next, &state->entries) {
             ModuleEntry *entry = list_entry(el, ModuleEntry, link);
             if (entry->key != gone.atoms[i])
+                continue;
+            if (entry->is_source && entry->has_source)
                 continue;
             has_entry = true;
             module_evict_or_wait(ctx, state, entry, i ? waiting : JS_UNDEFINED, false);

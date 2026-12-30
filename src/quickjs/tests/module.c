@@ -1468,6 +1468,21 @@ static void evicts_the_importers_too(void)
     js("old = undefined");
 }
 
+static void a_replaced_module_loses_its_module_source(void)
+{
+    reset();
+    isBunTest = true;
+    file("/app/add.wasm", ESM, "export default 1");
+    file("/app/first.js", ESM, "import source mod from './add.wasm'; export { mod }");
+    file("/app/second.js", ESM, "import source mod from './add.wasm'; export { mod }");
+    load("/app/first.js");
+    js("old = ns.mod");
+    evict_with_importers("/app/add.wasm");
+    load("/app/second.js");
+    CHECK(holds("error === undefined && ns.mod !== old && ns.mod.key === '/app/add.wasm'"));
+    js("old = undefined");
+}
+
 static void keeps_the_importers_outside_of_a_test(void)
 {
     reset();
@@ -4239,6 +4254,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "what else knows an old module", what_else_knows_an_old_module },
     { "who brings modules back keeps them", who_brings_modules_back_keeps_them },
     { "evicts the importers too", evicts_the_importers_too },
+    { "a replaced module loses its module source", a_replaced_module_loses_its_module_source },
     { "keeps the importers outside of a test", keeps_the_importers_outside_of_a_test },
     { "an import that throws is not run again", an_import_that_throws_is_not_run_again },
     { "a required import that has thrown is not run again", a_required_import_that_has_thrown_is_not_run_again },
