@@ -78,6 +78,16 @@ static const char joins[] = {
     , 0
 };
 
+static const char called_once[] = {
+#embed "jit/called-once.js"
+    , 0
+};
+
+static const char random_called_once[] = {
+#embed "jit/called-once-random.js"
+    , 0
+};
+
 static const char loops_and_closures[] = {
 #embed "jit/loops.js"
     , 0
@@ -287,6 +297,34 @@ static void a_live_binding_is_read_each_time(void)
 static void nothing_is_wrong_in_the_loops(void)
 {
     says_with_each_setting(loops_and_closures, "loops.js", "nothing wrong in the loops");
+}
+
+/// Whether the function that calls it runs in machine code.
+static JSValue calls_from_machine_code(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    return js_bool(ctx->rt->current_stack_frame->prev_frame->t2_code != NULL);
+}
+
+/// Called once by the interpreter, with all arguments or with more: the frame of a hot loop moves, so that machine code can go on in it.
+static void a_loop_that_is_called_once_leaves_the_interpreter(void)
+{
+    static const struct { const char *call; bool leaves; } calls[] = {
+        { "(function (n, o) { let last; for (let i = 0; i < n; i++) last = ask(); return last && o.a === 1; })(1000, { a: 1 })", true },
+        { "(function (n) { let last; for (let i = 0; i < n; i++) last = ask(); return last; })(1000, 2, 3)", true },
+        { "(function (n, o) { let last; const f = () => o; for (let i = 0; i < n; i++) last = ask(); o = 7; return last && f() === 7; })(1000, 1)", true },
+        { "(function (n) { let last; for (let i = 0; i < n; i++) last = ask(); return last; })(1000)", true },
+        { "(function (n) { let last; for (let i = 0; i < n; i++) last = ask(); return last; })(20)", false },
+    };
+    translate_after(40);
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "ask", JS_NewCFunction(ctx, calls_from_machine_code, "ask", 0));
+    for (size_t i = 0; i < countof(calls); i++)
+        CHECK(holds(calls[i].call) == calls[i].leaves);
+    JS_SetPropertyStr(ctx, global, "ask", JS_UNDEFINED);
+    JS_FreeValue(ctx, global);
+    says_with_each_setting(called_once, "called-once.js", "every frame moves whole");
+    same_with_each_setting(random_called_once, "called-once-random.js", 1, PROGRAMS);
+    translate_after(1);
 }
 
 /// The number is the digest of what `bun loops-random.js 1 200` of the stock Bun prints, without the newline at its end.
@@ -1985,6 +2023,7 @@ RUN_TESTS(
     { "nothing is wrong with the literals", nothing_is_wrong_with_the_literals },
     { "nothing is wrong with the properties", nothing_is_wrong_with_the_properties },
     { "nothing is wrong in the loops", nothing_is_wrong_in_the_loops },
+    { "a loop that is called once leaves the interpreter", a_loop_that_is_called_once_leaves_the_interpreter },
     { "closures see the variables of Bun", closures_see_the_variables_of_bun },
     { "a symbol is not its text", a_symbol_is_not_its_text },
     { "no condition goes wrong", no_condition_goes_wrong },
