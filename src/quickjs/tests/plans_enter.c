@@ -254,6 +254,8 @@ static void both_are_timed_on_probation(void)
     plans->wins = 1;
     js("f(5); undefined");
     CHECK(!plan->on_probation && plan->wins < 0 && plan->again == 8 && plans->first == plan);
+    CHECK(p_wins_of(100, 1000) == 1000 - 200 - P_DOOR && p_wins_of(10000, 20000) == 10000 - P_MARGIN - P_DOOR && p_wins_of(400, 900) < 0);
+    CHECK(p_wins_of(INT32_MAX, 5) == -P_MOST_PRICE && p_wins_of(5, INT32_MAX) == P_MOST_WIN && p_wins_of(INT32_MAX, INT32_MAX) < 0);
     CHECK(p_ticks_since(rt->plans, p_ticks(rt->plans) + 1000000000) == INT32_MAX);
     p_is_strict = false;
 }

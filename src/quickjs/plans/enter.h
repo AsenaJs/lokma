@@ -51,7 +51,7 @@ enum { P_SEEDS = 3, P_PAUSE = 60, P_MOST_TRIES = 24, P_MOST_SENT_BACK = 8 };
 #ifndef P_WAGE
 #define P_WAGE 1500
 #endif
-enum { P_DESKS = 6, P_PATIENCE = 1000, P_LOOKS = 4, P_WAY_IN = 80, P_ASK = 40, P_LINE = 5, P_MOST_PRICE = 50000, P_MOST_STEP = 300, P_DEPTH = 8 };
+enum { P_DESKS = 6, P_PATIENCE = 1000, P_LOOKS = 4, P_WAY_IN = 80, P_ASK = 40, P_LINE = 5, P_MOST_PRICE = 50000, P_MOST_STEP = 300, P_MOST_WIN = 1 << 24, P_DEPTH = 8 };
 
 /// A clock that costs next to nothing, in parts of a quarter of a nanosecond or so. Only differences are used, and only to choose which functions keep plans: a clock that is slow, stands still or jumps can
 /// cost time, but it never makes an answer wrong. With a seed the clock is a row of numbers that belongs to it, some of them jumps, so that each choice can be had and had again.
@@ -256,6 +256,13 @@ static P_SMALL JSValue p_look(JSContext *ctx, JSPlans *plans, JSValue function, 
     return answer;
 }
 
+/// What an answer of a plan saves. It has to win more than what the two times can be wrong by, and that grows with its own. Whoever was interrupted each time has INT32_MAX, which says nothing about a plan or a function: neither loses nor wins without limit.
+static P_SMALL int32_t p_wins_of(int32_t with, int32_t without)
+{
+    const int64_t wins = (int64_t)without - with - min_int(with, P_MARGIN) - P_DOOR;
+    return (int32_t)max_int64(min_int64(wins, P_MOST_WIN), -P_MOST_PRICE);
+}
+
 /// Runs a plan that fits and then the function, and hands out what the function says. The first time all other plans are shut, because a wrong plan inside of the function would make both wrong in
 /// the same way, and nothing is timed. False if there was no memory for the plan.
 static P_SMALL bool p_run_beside(JSContext *ctx, JSPlans *plans, PPlan *plan, JSValue function, JSValueConst this_obj, int argc, JSValueConst *argv, JSValue *ret)
@@ -292,7 +299,7 @@ static P_SMALL bool p_run_beside(JSContext *ctx, JSPlans *plans, PPlan *plan, JS
         if (plan->on_probation)
             break;
         plan->again = plan->hits + min_uint32(plan->hits, P_EACH);
-        plan->wins = p_is_strict ? plan->least_without - plan->least_with - min_int(plan->least_with, P_MARGIN) - P_DOOR : 1;
+        plan->wins = p_is_strict ? p_wins_of(plan->least_with, plan->least_without) : 1;
         if (plan->wins > 0) {
             plans->wins = p_is_strict ? plan->wins : 0;
             plans->fruitless = 0;
