@@ -115,6 +115,28 @@ export function* waysWithoutReference(
 const kindOfPage = 6;
 
 /**
+ * The branches (`B`, `BL`) in the code of a section that lead out of it, and the pages (`ADRP`), at whose places `known` has no
+ * reference. A short branch and `ADR` are left out: constants between the instructions of BoringSSL look like them.
+ */
+export function leavesWithoutReference(
+  code: Uint8Array,
+  start: number,
+  known: ReadonlySet<number>,
+): { offset: number; target: number }[] {
+  const found: { offset: number; target: number }[] = [];
+  const view = new DataView(code.buffer, code.byteOffset, code.byteLength);
+  for (let offset = 0; offset + 4 <= code.length; offset += 4) {
+    const word = view.getUint32(offset, true);
+    const isBranch = (word & 0x7c000000) >>> 0 === 0x14000000;
+    const target = isBranch ? targetIn(word, start + offset) : pageIn(word, start + offset);
+    if (target === undefined || known.has(offset)) continue;
+    if (isBranch && target >= start && target < start + code.length) continue;
+    found.push({ offset, target });
+  }
+  return found;
+}
+
+/**
  * As `methodsCalledIn` in `cut-text.ts`: the places in a table of virtual methods that the code may call, which are the
  * distances of all its loads of eight bytes if it calls a register at all.
  */

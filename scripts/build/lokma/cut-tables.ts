@@ -19,7 +19,7 @@ import { foldedSections } from "../trim/elf-objects.ts";
 import type { SectionGraph } from "../trim/graph.ts";
 import type { Link, Linker } from "../trim/linker.ts";
 import { Demangler } from "../trim/report.ts";
-import { Arm64, holdsLowBits, isForThreadLocal, lowBitsIn, pageIn, targetIn } from "./cut-arm64.ts";
+import { Arm64, holdsLowBits, isForThreadLocal, leavesWithoutReference, lowBitsIn, pageIn, targetIn } from "./cut-arm64.ts";
 import { plainName, readMachOTables } from "./cut-macho.ts";
 import { buildRules, type Rules } from "./cut-rules.ts";
 import { tablesOf } from "./link-inputs.ts";
@@ -496,7 +496,12 @@ class TableBuilder {
       const isMerged = (address: number) => this.#isMerged(address, sections[symbols.section(symbol)]!);
       const targetAt = (address: number) =>
         known >= 0 && this.#touches(known, address) ? known : this.nodeAt(address);
-      const isAbsent = candidates.length === 0 && symbols.isWeak(symbol);
+      /**
+       * A weak name that the link does not define. A library can have it all the same: then the linker made an entry of `.plt`, and
+       * `address` lies there. Otherwise a branch leads to the instruction behind it, and an address says nothing.
+       */
+      const isAbsent = (address: number | undefined) =>
+        candidates.length === 0 && symbols.isWeak(symbol) && (address === undefined || !isForeign(address));
       const add = (kind: Kind, value: number) => {
         const address = value - addend;
         if (this.#isInTable(address) || this.#isInTable(value)) return fail(insideOfTable);
@@ -525,7 +530,7 @@ class TableBuilder {
         const possible = new Set(own.length > 0 ? own : joined);
         const both = [...possible].filter(address => joined.includes(address));
         const [address] = both.length === 1 ? both : possible;
-        if (isAbsent) continue;
+        if (isAbsent(address === undefined ? undefined : address - addend)) continue;
         if (address === undefined || (possible.size > 1 && both.length !== 1))
           fail(`${hex(value)} fits ${possible.size} of ${candidates.map(hex)}, the other halves are ${[...(others ?? [])].map(hex)}`);
         else add(isPage(type) ? Kind.Page21 : Kind.Offset12, address);
@@ -556,9 +561,11 @@ class TableBuilder {
           break;
         }
         case Arm64.Relative32:
-        case Arm64.Plt32:
-          if (!isAbsent) add(Kind.Relative32, place + bytes.readInt32LE(base + offset));
+        case Arm64.Plt32: {
+          const value = place + bytes.readInt32LE(base + offset);
+          if (!isAbsent(value - addend)) add(Kind.Relative32, value);
           break;
+        }
         case Arm64.Call26:
         case Arm64.Jump26:
         case Arm64.Branch19:
@@ -575,7 +582,8 @@ class TableBuilder {
             [Arm64.Literal19]: Kind.Literal19,
           }[type];
           if (value === undefined) fail(`${hex(wordAt(offset))} is another instruction`);
-          else if (!isAbsent) add(kind, value);
+          else if (!isAbsent(value - addend)) add(kind, value);
+          else if (value !== place + 4 && value !== place) fail(`a weak name that is not there leads to ${hex(value)}`);
           break;
         }
         case Arm64.TablePage21:
@@ -691,6 +699,23 @@ class TableBuilder {
       const end = address[node - 1]! + size[node - 1]!;
       if (address[node]! - end >= alignment[node]!)
         this.failures.add(`${hex(address[node]! - end)} unknown bytes before ${this.#describe(node)}`);
+    }
+  }
+
+  /**
+   * Every branch of arm64 that leaves its section, and every page that an instruction names, needs a reference at its place: without
+   * one a cut leaves the old distance there, and nobody would see that it leads elsewhere. To be called when all objects are read.
+   */
+  checkCodeOfArm64(): void {
+    const { address, size, output, count } = this.#graph;
+    for (let node = 0; node < count; node++) {
+      const start = address[node]!;
+      const section = output[node] === ".text" ? this.#linked.at(start) : undefined;
+      if (section?.bytes === undefined) continue;
+      const known = new Set(this.references[node]!.filter(({ kind }) => kind !== Kind.Mark).map(({ offset }) => offset));
+      const base = start - section.address;
+      for (const { offset, target } of leavesWithoutReference(section.bytes.subarray(base, base + size[node]!), start, known))
+        this.failures.add(`${this.#describe(node)} + ${hex(offset)} leads to ${hex(target)}, and no object says so`);
     }
   }
 
@@ -954,6 +979,7 @@ function readElf({ executable, log }: Pick<Link, "executable" | "log">, graph: S
   }
   builder.readLinkerSections();
   builder.checkSections();
+  if (graph.isArm64) builder.checkCodeOfArm64();
   return { graph, linked, references: builder.references, failures: builder.failures };
 }
 

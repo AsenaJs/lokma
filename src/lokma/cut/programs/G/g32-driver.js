@@ -1,0 +1,11 @@
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const folder = mkdtempSync(join(tmpdir(), "g32-"));
+const editor = join(folder, "code");
+writeFileSync(editor, '#!/bin/sh\necho opened > "$SEEN"\n');
+chmodSync(editor, 0o755);
+const env = { ...process.env, PATH: `${folder}:${process.env.PATH}`, SEEN: join(folder, "seen") };
+const child = Bun.spawnSync(process.argv.slice(2), { env });
+console.log(child.exitCode, child.signalCode, child.stdout.toString(), child.stderr.toString().split("\n")[0]);
+rmSync(folder, { recursive: true });
