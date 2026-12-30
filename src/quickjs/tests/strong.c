@@ -293,6 +293,21 @@ static void a_symbol_of_its_own_can_be_held_weakly(void)
     JSC__WeakImpl__deallocate(cell);
 }
 
+static void a_weak_handle_sees_a_collected_symbol_that_was_a_key(void)
+{
+    size_t mark = lk_scope_open(runtime);
+    StrongWeak *cell = JSC__WeakImpl__allocate(js("globalThis.map = new WeakMap(); globalThis.kept = Symbol('key'); map.set(kept, { kept }); kept"));
+    lk_scope_close(runtime, mark);
+    collect();
+    CHECK(reads_back(cell, "read === kept && map.get(read).kept === kept"));
+    js("delete globalThis.kept");
+    CHECK(!is_gone(cell));
+    collect();
+    CHECK(is_gone(cell));
+    JSC__WeakImpl__deallocate(cell);
+    js("delete globalThis.map");
+}
+
 static void what_cannot_be_weak_is_kept(void)
 {
     static const char *const made[] = {
@@ -701,6 +716,7 @@ RUN_TESTS({ "keeps its value", keeps_its_value },
     { "a weak handle sees a collected cycle", a_weak_handle_sees_a_collected_cycle },
     { "weak handles share an object with each other and with javascript", weak_handles_share_an_object_with_each_other_and_with_javascript },
     { "a symbol of its own can be held weakly", a_symbol_of_its_own_can_be_held_weakly },
+    { "a weak handle sees a collected symbol that was a key", a_weak_handle_sees_a_collected_symbol_that_was_a_key },
     { "what cannot be weak is kept", what_cannot_be_weak_is_kept },
     { "a cleared weak handle is empty", a_cleared_weak_handle_is_empty },
     { "a finalizer runs from the queue", a_finalizer_runs_from_the_queue },
