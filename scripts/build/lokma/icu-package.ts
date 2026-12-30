@@ -216,6 +216,7 @@ function assembly(items: Packed[], dictionaryOffset: number): string {
       ),
     ]),
     ...data("lokma_icu_dictionary", 1, dictionaryOffset, dictionaryBytes),
+    ...(isMachO ? [".subsections_via_symbols"] : []),
     "",
   ].join("\n");
 }

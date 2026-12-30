@@ -127,6 +127,20 @@ describe.if(canLink)("the tables for a cut of a Mach-O executable", () => {
     });
   }
 
+  test("name the item that a distance in a table means, and not its neighbor", async () => {
+    const item = (name: string, text: string) => `.globl _${name}\n.private_extern _${name}\n_${name}: .ascii "${text}"\n`;
+    const items = ["first", "second", "third"];
+    const table = `.balign 4\n.globl _table\n.private_extern _table\n_table: .long 3\n${items.map(name => `.long _${name} - .\n`).join("")}`;
+    const data = `.section __TEXT,__const\n${items.map(name => item(name, name + "'s bytes")).join("")}${table}.subsections_via_symbols\n`;
+    const loads = files["one.c"]
+      .replace("extern int shared;", "extern int shared;\nextern const int table[];")
+      .replace("return functions", "return table[argc] + functions");
+    using dir = tempDir("cut-macho-distances", { ...files, "one.c": loads, "items.s": data });
+    const tables = (await link(String(dir), ["items.s"]))();
+    tables.failures.throwIfAny();
+    expect(targetsOf(tables, "table", Kind.Relative32)).toEqual(items);
+  });
+
   test("are refused when the executable does not have what an object says", async () => {
     using dir = tempDir("cut-macho-damaged", files);
     const read = await link(String(dir));

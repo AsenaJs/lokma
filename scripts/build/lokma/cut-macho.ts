@@ -587,9 +587,10 @@ class MachOTables {
           else this.#settled.add(place);
           return;
         }
-        const known = aim.start === undefined ? -1 : this.nodeAt(aim.start);
-        const target = known >= 0 && this.#touches(known, address) ? known : this.nodeAt(address);
-        if (target < 0) return fail(`no node at ${hex(address)}`);
+        const target = this.nodeAt(aim.start ?? address);
+        if (target < 0) return fail(`no node at ${hex(aim.start ?? address)}`);
+        if (!this.#touches(target, address))
+          return fail(`it leads to ${hex(address)}, outside of ${this.nodes[target]!.names[0]}, which it names`);
         const isInTable = this.nodes[target]!.output === ".got";
         if (isInTable && !isTable(entry.type)) return fail("it leads into the table of addresses itself");
         const reference: Reference = { offset, kind, target };
@@ -620,7 +621,7 @@ class MachOTables {
           if (targetNode === fromNode) {
             this.#settled.add(place);
             if (targetNode !== source) node.references.push({ offset, kind: Kind.Mark, target: targetNode });
-          } else if (fromNode === source && entry.bytes === 4) add(Kind.Relative32, aim.address, aim);
+          } else if (fromNode === source && entry.bytes === 4) add(Kind.Relative32, place + actual, aim);
           else fail("a distance that does not start in its own piece");
           continue;
         }
