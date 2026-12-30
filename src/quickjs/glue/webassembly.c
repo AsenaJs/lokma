@@ -1,5 +1,7 @@
 #include "../webassembly_memory.h"
 #include "../builtins.h"
+#include "promise.h"
+#include "../realm.h"
 
 /// What the engine's `WebAssembly` lacks of Bun's: `compileStreaming` and `instantiateStreaming`, `%AbstractModuleSource%`
 /// above `WebAssembly.Module`, the module of a `.wasm` file for `import source`, and a module that a structured clone
@@ -33,6 +35,11 @@ typedef struct WebAssemblyBytes {
 } WebAssemblyBytes;
 
 LkValue Zig__GlobalObject__getBodyStreamOrBytesForWasmStreaming(JSContext *ctx, LkValue response, WebAssemblyBytes *bytes);
+const void *Bun__Bindgen__DomContextNative__ofRealm(JSContext *ctx);
+const void *Bun__Bindgen__DomContextNative__current(JSContext *ctx);
+void Bun__Bindgen__DomContextNative__postTask(const void *context, void *task);
+void Bun__Bindgen__DomContextNative__postTaskAfterYield(const void *context, void *task);
+LkEventLoopTask *lk_event_loop_task_create(void (*run)(JSContext *ctx, void *data), void (*destroy)(void *data), void *data);
 
 void JSC__Wasm__StreamingCompiler__addBytes(WebAssemblyBytes *bytes, WebAssemblySlice slice)
 {
@@ -343,6 +350,119 @@ static bool web_assembly_add_abstract_source(JSContext *ctx, JSValueConst namesp
     JS_FreeValue(ctx, source);
     JS_FreeValue(ctx, above);
     return is_done;
+}
+
+/// A job of `compile` or `instantiate` on its way through the event loop.
+typedef struct WebAssemblyTask {
+    JSContext *ctx;
+    JSJobFunc *job;
+    JSValue async_context;
+    int argc;
+    JSValue argv[];
+} WebAssemblyTask;
+
+/// How many of these may be settled before the immediates of one turn of the event loop.
+enum { WEB_ASSEMBLY_BEFORE_IMMEDIATES = 64 };
+
+/// What this turn of the event loop has seen of them.
+typedef struct WebAssemblyTurn {
+    unsigned settled;
+    unsigned waiting;
+    bool has_run;
+    bool is_marked;
+} WebAssemblyTurn;
+
+static _Thread_local WebAssemblyTurn web_assembly_turn;
+
+static void web_assembly_start_turn(void *data)
+{
+    web_assembly_turn.settled = 0;
+    web_assembly_turn.has_run = false;
+    web_assembly_turn.is_marked = false;
+}
+
+static void web_assembly_came_around(JSContext *ctx, void *data)
+{
+    web_assembly_start_turn(data);
+}
+
+static void web_assembly_task_free(void *data)
+{
+    WebAssemblyTask *task = data;
+    web_assembly_turn.waiting--;
+    if (lk_thread_runtime) {
+        for (int i = 0; i < task->argc; i++)
+            JS_FreeValue(task->ctx, task->argv[i]);
+        JS_FreeValue(task->ctx, task->async_context);
+        JS_FreeContext(task->ctx);
+    }
+    free(task);
+}
+
+/// Whether nothing of these may run any more: the realm is retired, or the `Bun.ModuleGraph` of the frame is disposed.
+static bool web_assembly_is_over(JSContext *ctx, JSValueConst async_context)
+{
+    const LkModuleGraphHooks *graphs = lk_promise_module_graph_hooks(JS_GetRuntime(ctx));
+    return lk_realm_is_retired(ctx) || (graphs && graphs->is_stopped(ctx, lk_peek(async_context)));
+}
+
+static void web_assembly_task_run(JSContext *ctx, void *data)
+{
+    WebAssemblyTask *task = data;
+    JSRuntime *rt = JS_GetRuntime(task->ctx);
+    if (web_assembly_is_over(task->ctx, task->async_context))
+        return;
+    web_assembly_turn.has_run = true;
+    JSValue previous = JS_GetAsyncContext(rt);
+    JS_SetAsyncContext(rt, js_dup(task->async_context));
+    JSValue answer = task->job(task->ctx, task->argc, vc(task->argv));
+    if (JS_IsException(answer) && !JS_IsUncatchableError(rt->current_exception))
+        JS_FreeValue(task->ctx, JS_GetException(task->ctx));
+    JS_FreeValue(task->ctx, answer);
+    JS_SetAsyncContext(rt, previous);
+}
+
+/// The stock `bun` settles these promises from its event loop, after the microtasks and before an immediate that was
+/// queued first: the first of a turn is a task. Once one has run and none waits, the next ones are left to the engine,
+/// which settles them before the immediates anyway and without the price of a task. A task that a task posts runs in the
+/// same drain, so a loop that awaits `instantiate` would keep the timers and immediates waiting for good: past the count the
+/// tasks wait for them, until a task that was posted the same way says that they have had their turn. A task goes to the
+/// context of the running `Bun.ModuleGraph`, if it is one's. What a disposed graph asks for is taken and never run.
+bool lk_web_assembly_run_later(JSContext *ctx, JSJobFunc *job, int argc, JSValueConst *argv)
+{
+    JSValue async_context = JS_GetAsyncContext(JS_GetRuntime(ctx));
+    if (web_assembly_is_over(ctx, async_context)) {
+        JS_FreeValue(ctx, async_context);
+        return true;
+    }
+    WebAssemblyTurn *turn = &web_assembly_turn;
+    bool is_early = turn->settled < WEB_ASSEMBLY_BEFORE_IMMEDIATES;
+    turn->settled += is_early;
+    if (is_early && turn->has_run && !turn->waiting) {
+        JS_FreeValue(ctx, async_context);
+        return false;
+    }
+    WebAssemblyTask *task = malloc(sizeof(*task) + argc * sizeof(JSValue));
+    if (!task) {
+        JS_FreeValue(ctx, async_context);
+        return false;
+    }
+    *task = (WebAssemblyTask){ .ctx = JS_DupContext(ctx), .job = job, .async_context = async_context, .argc = argc };
+    for (int i = 0; i < argc; i++)
+        task->argv[i] = js_dup(argv[i]);
+    if (!turn->is_marked) {
+        turn->is_marked = true;
+        Bun__Bindgen__DomContextNative__postTaskAfterYield(Bun__Bindgen__DomContextNative__ofRealm(lk_realm_default(ctx)),
+            lk_event_loop_task_create(web_assembly_came_around, web_assembly_start_turn, NULL));
+    }
+    turn->waiting++;
+    const void *context = Bun__Bindgen__DomContextNative__current(lk_realm_default(ctx));
+    LkEventLoopTask *queued = lk_event_loop_task_create(web_assembly_task_run, web_assembly_task_free, task);
+    if (is_early)
+        Bun__Bindgen__DomContextNative__postTask(context, queued);
+    else
+        Bun__Bindgen__DomContextNative__postTaskAfterYield(context, queued);
+    return true;
 }
 
 static bool web_assembly_add_streaming(JSContext *ctx, JSValueConst namespace, const char *name, const char *original_name, int magic)
