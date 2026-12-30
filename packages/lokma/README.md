@@ -110,6 +110,15 @@ An [AsenaJS](https://github.com/AsenaJs) server with validation and a database, 
 | TypeScript's type checker | 32.1 ms | 4.5 ms |
 | a large zod schema | 7.5 ms | 0.8 ms |
 
+With [Hono](https://hono.dev) instead of AsenaJS, 30 December 2026, also on one processor of Linux x64, started as `lokma server.ts` and `bun server.ts`:
+
+| Requests a second with Hono | Lokma | Bun | |
+|---|---|---|---|
+| a short text | 244,200 | 354,200 | 69 % |
+| JSON out of the path and the query | 172,700 | 291,100 | 59 % |
+| a body validated with zod | 60,800 | 161,300 | 38 % |
+| a page in JSX, a table of 30 rows | 5,460 | 27,700 | 20 % |
+
 So a server that waits for others loses a little, and work inside of JavaScript is 7 to 9 times slower.
 
 ## Limits

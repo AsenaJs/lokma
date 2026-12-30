@@ -798,7 +798,22 @@ static void a_question_makes_no_price_smaller(void)
     p_calls_before = calls_before;
 }
 
-RUN_TESTS({ "a stop goes on", a_stop_goes_on }, { "a question of the host makes no price smaller", a_question_makes_no_price_smaller }, { "a wrong plan is caught", a_wrong_plan_is_caught }, { "each difference is one", each_difference_is_one }, { "simple values need no memory", simple_values_need_no_memory }, { "what is born is compared as a whole", what_is_born_is_compared_as_a_whole }, { "other calls get the function", other_calls_get_the_function },
+/// Most functions with plans take less than a microsecond, so a clock that moves in whole ones chooses by chance.
+static void the_clock_is_finer_than_a_call(void)
+{
+    JSPlanRoom room = { .seed = 0 };
+    int64_t least = INT64_MAX, before = p_ticks(&room);
+    for (int i = 0; i < 100000; i++) {
+        const int64_t now = p_ticks(&room);
+        if (now > before && now - before < least)
+            least = now - before;
+        before = now;
+    }
+    CHECK(least < 1000);
+}
+
+RUN_TESTS({ "the clock is finer than a call", the_clock_is_finer_than_a_call },
+    { "a stop goes on", a_stop_goes_on }, { "a question of the host makes no price smaller", a_question_makes_no_price_smaller }, { "a wrong plan is caught", a_wrong_plan_is_caught }, { "each difference is one", each_difference_is_one }, { "simple values need no memory", simple_values_need_no_memory }, { "what is born is compared as a whole", what_is_born_is_compared_as_a_whole }, { "other calls get the function", other_calls_get_the_function },
     { "moved surroundings mean probation", moved_surroundings_mean_probation }, { "a miss does not end the doubt", a_miss_does_not_end_the_doubt }, { "old plans are asked again", old_plans_are_asked_again }, { "plans have to be worth it", plans_have_to_be_worth_it }, { "both are timed on probation", both_are_timed_on_probation }, { "who answers comes to the front", who_answers_comes_to_the_front },
     { "who cannot pay waits", who_cannot_pay_waits }, { "what takes no time is left alone", what_takes_no_time_is_left_alone }, { "a seed chooses the same again", a_seed_chooses_the_same_again }, { "a recursion is timed once", a_recursion_is_timed_once }, { "a small runtime makes no plans", a_small_runtime_makes_no_plans },
 #ifdef LOKMA_JIT
