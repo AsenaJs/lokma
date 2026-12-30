@@ -130,6 +130,25 @@ static B2_CALLED no_inline JSValue j2_apply_list(JSContext *ctx, JSObject *f, ui
     return ret;
 }
 
+/// How long the list is that `Object.keys(value)` would give, or `values` or `entries` of an object without getters. -1 if that is to be found out in the usual way: for anything but a
+/// plain object, and for one with so many names that the host has to be asked in between (js_list_plain_object).
+static B2_CALLED no_inline int64_t j2_count_listed(const JSContext *ctx, const JSObject *f, uint64_t a, int64_t a_tag)
+{
+    const JSObject *p = (const JSObject *)(uintptr_t)a;
+    if (!J2_IS_ENGINE(f, js_object_keys) || a_tag != JS_TAG_OBJECT || p->class_id != JS_CLASS_OBJECT || p->is_exotic)
+        return -1;
+    JSShape *shape = p->shape;
+    const JSShapeProperty *prs = get_shape_prop(shape);
+    int count = 0;
+    if ((f->u.cfunc.magic != JS_ITERATOR_KIND_KEY && shape->has_other_kinds) || shape->prop_count >= 256)
+        return -1;
+    for (int i = 0; i < shape->prop_count; i++) {
+        const JSAtom atom = prs[i].atom;
+        count += atom != JS_ATOM_NULL && prs[i].flags & JS_PROP_ENUMERABLE && (__JS_AtomIsTaggedInt(atom) || ctx->rt->atom_array[atom]->atom_type == JS_ATOM_TYPE_STRING);
+    }
+    return count;
+}
+
 /// The functions that can answer: how many arguments they have to get, and whether they look at their `this`.
 static const struct J2Known {
     const void *function;

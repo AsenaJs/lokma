@@ -164,6 +164,14 @@ static bool j2_survey(J2 *j)
         if (j->levels[to] == 0xffff)
             return false;
     }
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t behind = j2_behind_length(j, i);
+        if (!behind)
+            continue;
+        j->is_leader[behind] = 1;
+        if (j->levels[behind] == 0xffff)
+            j->levels[behind] = J2_SLOT((int32_t)t->words[i * T2_WORDS + 1]) - 1 - j->first_stack;
+    }
     return at == j->code->native_size && j2_find_returns(j);
 }
 
@@ -349,6 +357,7 @@ static void j2_prologue(J2 *j)
     for (int i = 0; i < j->count; i++)
         j->v[i] = (J2Val){ .is_gone = true };
     memset(j->now->facts, 0, sizeof(j->now->facts));
+    j->now->walk = (J2Walk){ 0 };
     j->v[j2_this(j)] = (J2Val){ .tag = J2_ANYTHING, .own = J2_FOREVER, .home = J2_IN_FRAME, .stamp = ++j->stamp };
     for (int i = 0; i < j->args; i++) {
         J2Val v = { .tag = J2_ANYTHING, .own = J2_FOREVER, .home = J2_IN_ARGS, .at = i };

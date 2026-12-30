@@ -105,6 +105,12 @@ const X64 = {
 /** The dynamic relocation that writes the address of a symbol into an entry of the global offset table, on x64 and arm64. */
 const globalData = [6, 1025];
 
+/**
+ * A reference to the table of addresses that is not one for an entry: a cut would not know what its reader needs, and lets go what an
+ * entry leads to when no reader of the entry stays.
+ */
+const insideOfTable = "it leads into the table of addresses itself";
+
 /** The names that the linker can take for `name`: `--wrap` and versions of symbols give a name another definition. */
 const spellingsOf = (name: string) => [
   name,
@@ -357,6 +363,7 @@ class TableBuilder {
       const targetAt = (address: number) =>
         known >= 0 && this.#touches(known, address) ? known : this.nodeAt(address);
       const add = (kind: Kind, address: number, where = offset) => {
+        if (this.#isInTable(address)) return fail(insideOfTable);
         const target = targetAt(address);
         if (target >= 0) list.push({ offset: where, kind, target });
         else if (!this.#isUnmoved(address)) fail(`no section at ${hex(address)}`);
@@ -492,6 +499,7 @@ class TableBuilder {
       const isAbsent = candidates.length === 0 && symbols.isWeak(symbol);
       const add = (kind: Kind, value: number) => {
         const address = value - addend;
+        if (this.#isInTable(address) || this.#isInTable(value)) return fail(insideOfTable);
         let target = -1;
         if (matches(address)) target = targetAt(address);
         else if (isMerged(value)) target = this.nodeAt(value);
@@ -572,12 +580,20 @@ class TableBuilder {
         }
         case Arm64.TablePage21:
         case Arm64.TableLoad12: {
-          const isLoad = type === Arm64.TableLoad12;
           const page = pageIn(wordAt(offset), place);
           const key = keyOf({ symbol, addend });
-          if (isLoad) break;
-          const loads = entries.filter(entry => entry.type === Arm64.TableLoad12 && keyOf(entry) === key);
-          const places = new Set(loads.map(load => (page ?? 0) + (lowBitsIn(wordAt(load.offset)) ?? 0)));
+          const others = (wanted: number) => entries.filter(entry => entry.type === wanted && keyOf(entry) === key);
+          if (type === Arm64.TableLoad12) {
+            if (others(Arm64.TablePage21).length === 0) fail("no instruction here has the page of its entry of the table");
+            break;
+          }
+          const loads = others(Arm64.TableLoad12);
+          const lows = loads.map(load => lowBitsIn(wordAt(load.offset)));
+          if (lows.includes(undefined)) {
+            fail("another instruction stands where its entry of the table is loaded");
+            break;
+          }
+          const places = new Set(lows.map(low => (page ?? 0) + low!));
           const [entry] = places;
           if (page === undefined || entry === undefined || places.size > 1 || !this.#isInTable(entry)) {
             fail(`the entry of the table is not known, ${[...places].map(hex)}`);
@@ -712,6 +728,8 @@ class TableBuilder {
         if (!this.#mayMove(value)) continue;
         const known = this.#targetOfEntry.get(table.address + offset);
         const target = known ?? this.nodeAt(value);
+        if (known === undefined && table === this.#table)
+          this.failures.add(`${table.name} + ${hex(offset)} leads to ${hex(value)}, and no reader of this entry is known`);
         if (known !== undefined && !this.#touches(known, value))
           this.failures.add(`${table.name} + ${hex(offset)} leads to ${hex(value)}, and its readers mean ${this.#describe(known)}`);
         if (target < 0) this.failures.add(`${table.name} + ${hex(offset)}: no section at ${hex(value)}`);
