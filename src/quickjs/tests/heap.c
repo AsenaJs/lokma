@@ -296,8 +296,12 @@ static void give_room(size_t room)
     js_plan_young(rt);
 }
 
-static int all_collections;
-static void count_a_collection_of_everything(JSRuntime *of, bool is_after) { all_collections += is_after; }
+static int all_collections, planned_collections;
+static void count_a_collection_of_everything(JSRuntime *of, bool is_after)
+{
+    all_collections += is_after;
+    planned_collections += is_after && of->young_threshold == of->malloc_state.malloc_size + of->young_step;
+}
 
 /// A heap of less than 2 MB may grow by less than JS_YOUNG_STEP before everything is collected. Its small collections come first all the same.
 static void a_small_heap_has_small_collections(void)
@@ -325,6 +329,55 @@ static void a_small_heap_has_small_collections(void)
     JS_SetMemoryLimit(rt, 0);
     give_room((size_t)8 << 20);
     CHECK(rt->young_step == JS_YOUNG_STEP);
+    JS_SetGCThreshold(rt, threshold);
+    collect();
+}
+
+/// Nobody but the engine sets a limit or a step here: a heap of about 1 MB makes rings that die at once, fifteen times its own size of them. Were there only
+/// full collections, one would come after each half of the heap.
+static void the_engine_by_itself_collects_a_small_heap_in_small_steps(void)
+{
+    size_t threshold = JS_GetGCThreshold(rt), before, used;
+    js("globalThis.kept = []; for (let i = 0; i < 4000; i++) kept.push({ i, list: [i] }); undefined");
+    collect();
+    rt->young_rest = rt->young_failures = 0;
+    used = rt->malloc_state.malloc_size;
+    CHECK(used > (size_t)600 << 10 && used < (size_t)2 << 20);
+    JS_SetGCThreshold(rt, used);
+    rt->young_step = JS_YOUNG_STEP;
+    all_collections = planned_collections = 0;
+    JS_SetCollectionHook(rt, count_a_collection_of_everything);
+    js("cycle(0); undefined");
+    CHECK(all_collections == 1 && planned_collections == 1);
+    CHECK(rt->young_step < JS_YOUNG_STEP && rt->young_threshold < JS_GetGCThreshold(rt));
+    all_collections = 0;
+    before = rt->collections;
+    js("for (let i = 0; i < 40000; i++) cycle(i); undefined");
+    JS_SetCollectionHook(rt, NULL);
+    CHECK(all_collections <= 2 && rt->collections - before - all_collections >= 20);
+    CHECK(holds("kept.length === 4000 && kept.every((one, i) => one.i === i && one.list[0] === i)"));
+    js("delete globalThis.kept");
+    JS_SetGCThreshold(rt, threshold);
+    collect();
+}
+
+/// A small collection says whether a quarter of what it has looked at was garbage.
+static void a_quarter_of_garbage_pays(void)
+{
+    static const struct { int rings; bool pays; } cases[] = { { 0, false }, { 200, false }, { 300, true }, { 1000, true } };
+    size_t threshold = JS_GetGCThreshold(rt);
+    JS_SetGCThreshold(rt, (size_t)1 << 40);
+    for (size_t i = 0; i < countof(cases); i++) {
+        static char code[256];
+        js("globalThis.kept = []; undefined");
+        collect();
+        for (int j = 0; j < 3; j++)
+            js_collect_young(rt);
+        snprintf(code, sizeof code, "for (let i = 0; i < 1000; i++) { const one = {}; if (i < %d) one.one = one; else kept.push(one); } undefined", cases[i].rings);
+        js(code);
+        CHECK(js_collect_young(rt) == cases[i].pays);
+    }
+    js("delete globalThis.kept");
     JS_SetGCThreshold(rt, threshold);
     collect();
 }
@@ -411,6 +464,8 @@ RUN_TESTS({ "prepare", prepare },
     { "what is learned again does not fill the room", what_is_learned_again_does_not_fill_the_room },
 #endif
     { "a small heap has small collections", a_small_heap_has_small_collections },
+    { "the engine by itself collects a small heap in small steps", the_engine_by_itself_collects_a_small_heap_in_small_steps },
+    { "a quarter of garbage pays", a_quarter_of_garbage_pays },
     { "a small step that does not pay rests", a_small_step_that_does_not_pay_rests },
     { "the room follows the forgotten layouts", the_room_follows_the_forgotten_layouts },
     { "what hangs on a prototype is not forgotten", what_hangs_on_a_prototype_is_not_forgotten })

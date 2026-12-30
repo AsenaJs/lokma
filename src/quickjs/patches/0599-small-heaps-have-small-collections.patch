@@ -34,8 +34,8 @@
      return half > layouts ? half : layouts;
  }
  
-+/// Two small collections fit into the room before the next one of everything, or the small heap of a small program would only ever be
-+/// walked as a whole, and each time it would forget its layouts. Whoever sets a limit after a collection calls this and then js_plan_young().
++/// Two small collections fit into the room before the next one of everything, or a heap of less than 2 MB would only ever be
++/// walked as a whole, as one below twice JS_YOUNG_LEAST_STEP still is, and each time it would forget its layouts. Whoever sets a limit after a collection calls this and then js_plan_young().
 +/// A runtime with a limit of memory keeps the large step: with the small one objects grow old sooner, and a program that makes and drops
 +/// long lists may need a little more memory at its highest point.
 +static void js_set_young_step(JSRuntime *rt)
