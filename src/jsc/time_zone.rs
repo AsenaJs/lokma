@@ -101,7 +101,7 @@ fn find(name: &[u8]) -> Option<&'static Known> {
     if let Some(known) = known_in(&KNOWN.read(), &name) {
         return Some(known);
     }
-    let in_data: &[u8] = if rule.is_some() || UTC_NAMES.contains(&name.as_slice()) {
+    let in_data: &[u8] = if rule.is_some() || UTC_NAMES.contains(&name.as_slice()) || !crate::intl_format::reads_files() {
         b""
     } else if name.is_empty() {
         name_of_system_zone()
