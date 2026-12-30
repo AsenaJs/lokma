@@ -91,7 +91,10 @@ fn write(
     layout.placement.write_builtins(tables, &mut file, offset_of)?;
     layout.write_dynamic_tables(image, tables, &mut file)?;
     layout.write_headers(image, tables, &mut file)?;
-    layout.placement.check(image, tables, &Image::read(&file)?)?;
+    let result = Image::read(&file)?;
+    layout.placement.check(image, tables, &result)?;
+    let is_moved = |section: &[u8]| matches!(section, b".text" | b".rodata");
+    layout.placement.check_bytes(image, tables, &result, is_moved)?;
     Ok(file)
 }
 

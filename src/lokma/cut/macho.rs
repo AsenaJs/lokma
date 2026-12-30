@@ -938,7 +938,9 @@ impl<'c> Layout<'c> {
         if exports.transpose()?.unwrap_or_default() != self.new_exports(image, tables)? {
             return Err(Error::Damaged("the names in the new file are not those of the old one"));
         }
-        self.placement.check(image, tables, &result)
+        self.placement.check(image, tables, &result)?;
+        let is_kept = |section: &[u8]| self.placement.choice.is_none() || *section != *TRIM_TABLE;
+        self.placement.check_bytes(image, tables, &result, is_kept)
     }
 }
 
@@ -1331,6 +1333,27 @@ mod tests {
         tables.push(word(dynamic + 56)..word(dynamic + 56) + word(dynamic + 60) * 4);
         tables.sort_by_key(|table| table.start);
         tables
+    }
+
+    #[test]
+    fn a_part_with_other_bytes_is_no_result() {
+        let (file, tables) = runtime();
+        let image = MachO::read(&file).unwrap();
+        let layout = Layout::plan(&image, &tables, None, Order::Shuffled(5)).unwrap();
+        let mut new = layout.copy(&image, &tables).unwrap();
+        let offset_of = |address| layout.offset_of(address);
+        layout.placement.write_references(&image, &tables, &mut new, offset_of).unwrap();
+        let chains = layout.new_chains(&image, &tables, &new).unwrap();
+        layout.write_headers(&image, &tables, &chains, &mut new).unwrap();
+        assert_eq!(layout.check(&image, &tables, &chains, &new), Ok(()));
+        let (register_of_an_address, code, text) = ((0, 4), (1, 3), (5, 2));
+        for (section, inside) in [register_of_an_address, code, text] {
+            let address = layout.placement.addresses[section];
+            let mut other = new.clone();
+            other[layout.offset_of(address) + inside] ^= 1;
+            let checked = layout.check(&image, &tables, &chains, &other);
+            assert_eq!(checked, Err(Error::OtherBytes(address)));
+        }
     }
 
     #[test]

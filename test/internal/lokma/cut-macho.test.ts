@@ -57,15 +57,17 @@ async function run(cmd: string[], cwd: string) {
   expect({ stderr: exitCode === 0 ? "" : stderr, exitCode }).toEqual({ stderr: "", exitCode: 0 });
 }
 
-async function link(folder: string) {
+async function link(folder: string, more: string[] = []) {
+  const sources = ["one.c", "two.c", ...more];
+  const objects = sources.map(name => name.replace(/\.\w$/, ".o"));
   await Promise.all(
-    ["one", "two"].map(name =>
-      run([clang!, "--target=arm64-apple-macosx13.0", "-Oz", "-c", `${name}.c`, "-o", `${name}.o`], folder),
+    sources.map((name, index) =>
+      run([clang!, "--target=arm64-apple-macosx13.0", "-Oz", "-c", name, "-o", objects[index]!], folder),
     ),
   );
   const version = ["-platform_version", "macos", "13.0", "15.0"];
   const flags = ["-dead_strip", "-ignore_optimization_hints", "-adhoc_codesign", "-exported_symbols_list", "exported.txt"];
-  const inputs = ["one.o", "two.o", "library.tbd"];
+  const inputs = [...objects, "library.tbd"];
   await run([lld!, "-arch", "arm64", ...version, ...flags, "-map", "program.map", "-o", "program", ...inputs], folder);
   const [executable, map] = [join(folder, "program"), join(folder, "program.map")];
   return () => {
@@ -108,6 +110,21 @@ describe.if(canLink)("the tables for a cut of a Mach-O executable", () => {
     expect(graph.isRoot[nodeOf(tables, "main")]).toBe(1);
     expect(graph.isExported[nodeOf(tables, "plus")]).toBe(1);
   });
+
+  for (const [what, code, reason] of [
+    ["a call", ".inst 0x94000040\nret", /a way to 0x[0-9a-f]+ without a reference/],
+    ["a branch under a condition", ".inst 0x54000800\nret", /a way to 0x[0-9a-f]+ without a reference/],
+    ["a page", ".inst 0x90000000\nret", /a page without a reference/],
+    ["the place in a page", "adrp x0, _shared@PAGE\n.inst 0xb9400000\nret", /the place in a page without a reference/],
+  ] as const) {
+    test(`are refused when ${what} leads out of a function and no relocation says so`, async () => {
+      const hidden = `.text\n.globl _hidden\n.p2align 2\n_hidden:\n${code}\n.subsections_via_symbols\n`;
+      const calls = files["one.c"].replace("  marked();", "  marked(); hidden();").replace("int main", "void hidden(void);\nint main");
+      using dir = tempDir("cut-macho-hidden", { ...files, "one.c": calls, "three.s": hidden });
+      const tables = (await link(String(dir), ["three.s"]))();
+      expect(() => tables.failures.throwIfAny()).toThrow(reason);
+    });
+  }
 
   test("are refused when the executable does not have what an object says", async () => {
     using dir = tempDir("cut-macho-damaged", files);

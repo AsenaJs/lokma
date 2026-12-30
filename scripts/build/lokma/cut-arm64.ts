@@ -75,6 +75,45 @@ export function targetIn(word: number, place: number): number | undefined {
   return undefined;
 }
 
+/** ADR. */
+const isNearAddress = (word: number) => (word & 0x9f000000) >>> 0 === 0x10000000;
+/** A branch, a call, a return, or anything else behind which another way can lead. */
+const endsStraightCode = (word: number) => (word & 0x1c000000) >>> 0 === 0x14000000;
+/** It has a register that it reads where others have the one that they write. */
+const isStore = (word: number) =>
+  (word & 0x3bc00000) >>> 0 === 0x39000000 || (word & 0xffc00000) >>> 0 === 0x3d800000;
+
+/**
+ * The places in a piece of code at `start` that lead out of it, and at which `known` has no kind of a reference: such a
+ * place would lead beside its target as soon as one of the two moves. That is every branch and every load from a near
+ * address with a target outside, every ADRP, and every instruction that takes the page of one as its base, in the straight
+ * code behind it. ADR is left out: it stays in its piece, and text between code can look like one.
+ */
+export function* waysWithoutReference(
+  code: Buffer,
+  start: number,
+  known: ReadonlyMap<number, number>,
+): Generator<[offset: number, what: string]> {
+  /** The registers that have a page with a reference at the moment. */
+  const pages = new Set<number>();
+  for (let offset = 0; offset + 4 <= code.length; offset += 4) {
+    const word = code.readUInt32LE(offset);
+    const isPage = pageIn(word, start + offset) !== undefined;
+    const target = isPage || isNearAddress(word) ? undefined : targetIn(word, start + offset);
+    if (isPage && !known.has(offset)) yield [offset, "a page"];
+    if (target !== undefined && (target < start || target >= start + code.length) && !known.has(offset))
+      yield [offset, `a way to 0x${target.toString(16)}`];
+    if (lowBitsIn(word) !== undefined && pages.has((word >>> 5) & 31) && !known.has(offset))
+      yield [offset, "the place in a page"];
+    if (endsStraightCode(word)) pages.clear();
+    else if (isPage && known.get(offset) === kindOfPage) pages.add(word & 31);
+    else if (isPage || !isStore(word)) pages.delete(word & 31);
+  }
+}
+
+/** `Kind.Page21` in `cut-tables.ts`. */
+const kindOfPage = 6;
+
 /**
  * As `methodsCalledIn` in `cut-text.ts`: the places in a table of virtual methods that the code may call, which are the
  * distances of all its loads of eight bytes if it calls a register at all.

@@ -11,7 +11,7 @@ import type { SectionGraph } from "../trim/graph.ts";
 import { ArchiveCache, splitArchivePath } from "../trim/archive.ts";
 import { fixedName, readAt, stringAt } from "../trim/binary-reader.ts";
 import { LC_SEGMENT_64, MH_MAGIC_64 } from "../trim/macho-objects.ts";
-import { lowBitsIn, pageIn, targetIn } from "./cut-arm64.ts";
+import { lowBitsIn, pageIn, targetIn, waysWithoutReference } from "./cut-arm64.ts";
 import { Failures, Kind, type Reference } from "./cut-tables.ts";
 import type { ImageSection, MachOImage } from "./macho-image.ts";
 
@@ -41,6 +41,7 @@ const removedSections = /^__TEXT,__(eh_frame|unwind_info|gcc_except_tab)$/;
 /** Sections of an object that the linker reads and does not copy. */
 const unplacedSections = /^__(eh_frame|compact_unwind|gcc_except_tab|llvm_addrsig|cg_profile)$/;
 const marksSection = "__lokma_marks";
+const markBytes = 24;
 const literals = "__TEXT,__literals";
 const stubs = "__TEXT,__stubs";
 const stubBytes = 12;
@@ -291,6 +292,7 @@ class MachOTables {
   readonly #words = new Map<string, number[]>();
   readonly #nodeByStart = new Map<number, Node>();
   readonly #coveredPointers = new Set<number>();
+  #marksOfAbsentCode = 0;
   /** For every entry of a table of addresses that code loads, the node that the code means. */
   readonly #targetOfEntry = new Map<number, number>();
 
@@ -322,6 +324,9 @@ class MachOTables {
     for (const object of this.#objects) this.#readReferences(object);
     this.#readSectionsOfLinker();
     this.#checkPointers();
+    this.#checkCode();
+    this.#checkMarks();
+    this.#checkAlignment();
     this.#checkSections();
   }
 
@@ -366,7 +371,7 @@ class MachOTables {
         section.name === initOffsets ||
         tablesOfAddresses.includes(section.name);
       if (!isWhole) continue;
-      const node = this.#addNode(section.address, section.size, section.name === literals ? 16 : 8, section, "<internal>");
+      const node = this.#addNode(section.address, section.size, section.alignment, section, "<internal>");
       node.names.push(section.name);
       node.isRoot = true;
       if (section.name !== literals) continue;
@@ -747,14 +752,17 @@ class MachOTables {
   /** The records of `src/lokma/marks`: three words with a place in a function, the name it is marked with, and a number. */
   #readMarks(object: ObjectFile, section: ObjectSection): void {
     const fields = new Map([...relocationsOf(section)].map(entry => [entry.at, entry]));
-    for (let at = 0; at + 24 <= section.size; at += 24) {
+    for (let at = 0; at + markBytes <= section.size; at += markBytes) {
       const [place, name] = [fields.get(at), fields.get(at + 8)];
       if (place === undefined || name === undefined) {
         this.failures.add(`${object.path}: a mark without a place or a name`);
         continue;
       }
       const from = this.#aimOf(object, place, Number(section.bytes!.readBigInt64LE(at)));
-      if (from.address === undefined) continue;
+      if (from.address === undefined) {
+        this.#marksOfAbsentCode++;
+        continue;
+      }
       const inBytes = Number(section.bytes!.readBigInt64LE(at + 8));
       const aim = this.#aimOf(object, name, inBytes);
       const source = this.nodeAt(from.start ?? from.address);
@@ -822,6 +830,42 @@ class MachOTables {
       }
   }
 
+  /** The same for code. */
+  #checkCode(): void {
+    for (const node of this.nodes) {
+      if (node.output !== ".text") continue;
+      const known = new Map<number, number>();
+      for (const { offset, kind } of node.references) if (kind !== Kind.Mark) known.set(offset, kind);
+      const bytes = this.#image.bytesAt(node.address, node.size)!;
+      for (const [offset, what] of waysWithoutReference(bytes, node.address, known))
+        this.failures.add(`${node.names[0]} + ${hex(offset)} at ${hex(node.address + offset)}: ${what} without a reference`);
+    }
+  }
+
+  /** Every record of a mark is in the tables, or stands in a function that is not in the executable. */
+  #checkMarks(): void {
+    const records = this.#objects
+      .flatMap(({ sections }) => sections)
+      .filter(({ segment, name }) => segment === "__DWARF" && name === marksSection)
+      .reduce((sum, { size }) => sum + size / markBytes, 0);
+    const read = this.nodes.reduce((sum, { references }) => sum + references.filter(({ mark }) => mark).length, 0);
+    if (read + this.#marksOfAbsentCode !== records)
+      this.failures.add(`${records} marks in the objects, ${read} read and ${this.#marksOfAbsentCode} in code that is not there`);
+  }
+
+  /** Every piece keeps the alignment that its object gives it, as the linker takes it. */
+  #checkAlignment(): void {
+    for (const { path, sections, pieces } of this.#objects)
+      for (const { section, start, address, names } of pieces.flat()) {
+        if (address === undefined) continue;
+        const { alignment, address: first } = sections[section - 1]!;
+        const wanted = Math.min(alignment, lowestBit(start - first));
+        const node = this.nodes[this.nodeAt(address)]!;
+        if (node.alignment < wanted)
+          this.failures.add(`${path}: ${names[0]?.name} has an alignment of ${node.alignment}, and ${wanted} is asked for`);
+      }
+  }
+
   /** Nothing but padding may stand between two nodes of a section, and none may reach into the next. */
   #checkSections(): void {
     for (const section of this.#image.sections) {
@@ -835,6 +879,8 @@ class MachOTables {
       for (let at = this.#firstNodeFrom(section.address); at < this.nodes.length; at++) {
         const node = this.nodes[at]!;
         if (node.address >= section.address + section.size) break;
+        if (node.address % node.alignment !== 0)
+          this.failures.add(`${node.names[0]} at ${hex(node.address)} has no alignment of ${node.alignment}`);
         if (node.address < end) this.failures.add(`${node.names[0]} at ${hex(node.address)} lies in the node before it`);
         else if (node.address > end) checkGap(node.address);
         end = Math.max(end, node.address + node.size);

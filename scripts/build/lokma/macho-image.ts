@@ -24,6 +24,7 @@ export interface ImageSection {
   size: number;
   /** The bits that ELF has for these: 1 can be written, 2 is loaded, 4 is code. */
   flags: number;
+  alignment: number;
   /** `flags` of the section in the file: its type and attributes. */
   type: number;
   /** Nothing for a section of zeros that the file does not have. */
@@ -86,6 +87,7 @@ export class MachOImage {
         name: segment.name + "," + name,
         address: start,
         size,
+        alignment: 2 ** commands.readUInt32LE(section + 52),
         type,
         flags: loaded | (canBeWritten ? writable : 0) | (/^__(text|stubs)$/.test(name) ? executable : 0),
         bytes: zeroFill.includes(type & 0xff) ? undefined : segment.bytes.subarray(start - address, start - address + size),
