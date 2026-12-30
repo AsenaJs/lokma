@@ -2472,13 +2472,15 @@ static size_t js_room_after_collection(const JSRuntime *rt)
 
 /// Two small collections fit into the room before the next one of everything, or the small heap of a small program would only ever be
 /// walked as a whole, and each time it would forget its layouts. Whoever sets a limit after a collection calls this and then js_plan_young().
+/// A runtime with a limit of memory keeps the large step: with the small one objects grow old sooner, and a program that makes and drops
+/// long lists may need a little more memory at its highest point.
 static void js_set_young_step(JSRuntime *rt)
 {
     size_t used = rt->malloc_state.malloc_size, limit = rt->malloc_gc_threshold, step = limit > used ? (limit - used) / 2 : 0;
 
     if (step < JS_YOUNG_LEAST_STEP)
         step = JS_YOUNG_LEAST_STEP;
-    rt->young_step = step < JS_YOUNG_STEP ? step : JS_YOUNG_STEP;
+    rt->young_step = step < JS_YOUNG_STEP && !rt->malloc_state.malloc_limit ? step : JS_YOUNG_STEP;
 }
 
 /// A small collection that came after less than JS_YOUNG_STEP has to find a quarter of garbage among what it looks at. Else that step rests

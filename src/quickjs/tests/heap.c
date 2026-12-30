@@ -319,6 +319,10 @@ static void a_small_heap_has_small_collections(void)
 
     give_room((size_t)100 << 10);
     CHECK(rt->young_step == JS_YOUNG_LEAST_STEP);
+    JS_SetMemoryLimit(rt, (size_t)1 << 30);
+    give_room((size_t)100 << 10);
+    CHECK(rt->young_step == JS_YOUNG_STEP);
+    JS_SetMemoryLimit(rt, 0);
     give_room((size_t)8 << 20);
     CHECK(rt->young_step == JS_YOUNG_STEP);
     JS_SetGCThreshold(rt, threshold);
