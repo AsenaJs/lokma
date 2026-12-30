@@ -120,14 +120,14 @@ js_map_forEach	1	1	calls	each round calls the function of the script
 js_map_groupBy	1	0	iterator	as many steps as the iterator has
 js_map_iterator_next	1	1	once	deleted records, each is skipped once
 js_map_read	1	1	once	the records of the map that is written or read
-js_map_write	1	1	once	the records of the map that is written or read
+js_map_write	2	2	once	the records; the records of the map that is written or read
 js_set_isDisjointFrom	2	0	each iterator	the length that the script gives
 js_set_isSubsetOf	1	0	each	the length that the script gives
 js_set_isSupersetOf	1	0	iterator	as many steps as the iterator has
 js_set_intersection	2	0	each iterator	the length that the script gives
 js_set_difference	2	0	each iterator	the length that the script gives
-js_set_symmetricDifference	1	0	iterator	as many steps as the iterator has
-js_set_union	1	0	iterator	as many steps as the iterator has
+js_set_symmetricDifference	2	0	rounds iterator	the records of the set; as many steps as the iterator has
+js_set_union	2	0	rounds iterator	the records of the set; as many steps as the iterator has
 js_dispose_resources	2	2	calls	each round calls the function of the script; after a stop the ones that are left are only freed
 js_disposable_stack_clear	1	1	once	what was given to the stack
 js_disposable_stack_mark	1	1	once	what was given to the stack
@@ -180,7 +180,7 @@ js_finrec_find_token	1	1	once	the weak references to one object
 js_unwatch_target	1	1	once	the weak references to one object
 js_find_self_holders	3	3	short	a fixed number of holders
 js_is_self_held	2	2	short	a fixed number of holders
-js_ask_self_held	1	1	short	a fixed number of holders
+js_ask_self_held	2	2	short	a fixed number of holders; those that are let go
 js_forget_self_held	1	1	short	a fixed number of holders
 js_free_dead_weak_values	1	1	once	the weak references to one object
 reset_weak_ref	2	2	once	the weak references to one object
@@ -193,3 +193,14 @@ from_base64	2	0	letters	the letters of the text, unless the bytes belong to the 
 u8a_hex_encode	1	0	letters	the bytes
 u8a_hex_decode	1	0	letters	the letters of the text, unless the bytes belong to the script: they are written whole or not
 js_uint8array_to_base64	1	1	text	the length of the text
+map_hash_resize	1	1	once	the records, when their number has doubled; the table would be left half made
+js_map_finalizer	2	2	once	the records of a map that nobody holds any more
+js_map_mark	1	1	once	the records, for the collector
+js_array_buffer_finalizer	1	1	once	the views of a buffer that nobody holds any more
+JS_DetachArrayBuffer	1	1	once	the views of the buffer, which is detached once
+js_array_buffer_update_typed_arrays	1	1	once	the views of the buffer; all of them have to change, and js_count_steps counts them behind it
+js_atomics_notify	2	2	short	the threads that wait
+js_finrec_forget_token	1	1	once	the entries of a token that is dead
+js_finrec_finalizer	2	2	once	the entries of a registry that nobody holds any more
+js_finrec_mark	1	1	once	the entries, for the collector
+js_finrec_unregister	2	2	once	the entries of the token, which leave together; js_count_steps counts them behind it

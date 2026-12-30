@@ -178,6 +178,7 @@ static void stop_at_the_questions(void)
         { "set of a typed array", "new Int32Array(1 << 14).set(t)", 1 },
         { "normalize", "marks.normalize('NFC')", 5 },
         { "a class", "new RegExp('[' + '\\\\p{L}'.repeat(200) + ']', 'iv')", 20 },
+        { "resize under many views", "const b = new ArrayBuffer(8, { maxByteLength: 16 }), views = Array.from({ length: 2000 }, () => new Uint8Array(b)); for (let i = 0; i < 200; i++) { b.resize(16); b.resize(8) }", 15 },
         { "a list of the letters of a text", "[...'a'.repeat(1 << 20)]", 50 },
         { "a call of a BigInt", "(0, 1n << 200000n)()", 20 },
         { "an expression behind a parenthesis", "(0, eval)('(' + expression + ')')", 2 },
@@ -229,6 +230,27 @@ static int is_the_dense_question(JSContext *c, void *opaque)
     return ++questions == stop_at_question;
 }
 
+static char said[200];
+static int said_before_the_stop;
+
+/// What a script says, for a test that wants to know what it has done behind a stop.
+static JSValue say(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    const char *text = JS_ToCString(c, argv[0]);
+    size_t length = strlen(said);
+    snprintf(said + length, sizeof(said) - length, "%s ", text ? text : "?");
+    JS_FreeCString(c, text);
+    return JS_UNDEFINED;
+}
+
+static int is_the_heard_question(JSContext *c, void *opaque)
+{
+    bool is_wanted = is_the_dense_question(c, opaque);
+    if (is_wanted)
+        said_before_the_stop = strlen(said);
+    return is_wanted;
+}
+
 static JSContext *new_dense_context(int question)
 {
     JSContext *c = JS_NewContext(JS_NewRuntime());
@@ -268,26 +290,28 @@ static void stop_before_a_thrown_error(void)
     };
     for (int i = 0; i < countof(thrown); i++) {
         char source[500];
-        snprintf(source, sizeof(source), "globalThis.said = ''; const log = (text) => { said += text + ' ' }; %s", thrown[i].source);
+        snprintf(source, sizeof(source), "%s", thrown[i].source);
         for (int question = 1;; question++) {
             JSContext *c = new_dense_context(question), *ran;
             JSRuntime *r = JS_GetRuntime(c);
+            JSValue global = JS_GetGlobalObject(c);
+            JS_SetPropertyStr(c, global, "log", JS_NewCFunction(c, say, "log", 1));
+            JS_FreeValue(c, global);
+            JS_SetInterruptHandler(r, is_the_heard_question, NULL);
+            said[0] = 0;
+            said_before_the_stop = 0;
             JSValue result = JS_Eval(c, source, strlen(source), "thrown.js", JS_EVAL_TYPE_GLOBAL);
             while (!JS_HasException(c) && JS_ExecutePendingJob(r, &ran) > 0) {
             }
             JS_SetInterruptHandler(r, NULL, NULL);
             bool was_asked = questions >= question;
-            JSValue error = JS_GetException(c), global = JS_GetGlobalObject(c), said = JS_GetPropertyStr(c, global, "said");
-            const char *text = JS_ToCString(c, said);
-            bool is_whole = text && !strcmp(text, "cleaned thrown "), is_wrong = !text || (strstr(text, "thrown") && !is_whole);
+            JSValue error = JS_GetException(c);
+            bool goes_on = said_before_the_stop != strlen(said);
             checks++;
-            if (was_asked ? !JS_IsUncatchableError(error) || is_wrong : !is_whole) {
+            if (was_asked ? !JS_IsUncatchableError(error) || goes_on : strcmp(said, "cleaned thrown ") != 0) {
                 failures++;
-                printf("FAIL %s, stopped at question %d: %s%s\n", thrown[i].name, question, JS_IsUncatchableError(error) ? "" : "no stop came out, ", text ? text : "?");
+                printf("FAIL %s, stopped at question %d: %s%s%s\n", thrown[i].name, question, !was_asked || JS_IsUncatchableError(error) ? "" : "no stop came out, ", was_asked && goes_on ? "goes on behind the stop, " : "", said);
             }
-            JS_FreeCString(c, text);
-            JS_FreeValue(c, said);
-            JS_FreeValue(c, global);
             JS_FreeValue(c, error);
             JS_FreeValue(c, result);
             free_dense_context(c);

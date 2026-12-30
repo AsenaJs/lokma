@@ -11431,7 +11431,7 @@ static no_inline __exception int js_count_work(JSContext *ctx, uint64_t work)
 static inline void js_count_quietly(JSContext *ctx, uint32_t work)
 {
     if (unlikely(work >= 16) && ctx->interrupt_counter > 1)
-        ctx->interrupt_counter = max_int(1, ctx->interrupt_counter - min_int(work, JS_INTERRUPT_COUNTER_INIT));
+        ctx->interrupt_counter = max_int(0, ctx->interrupt_counter - min_int(work, JS_INTERRUPT_COUNTER_INIT));
 }
 
 static no_inline void js_count_steps_done(JSRuntime *rt, size_t steps)
@@ -11461,7 +11461,8 @@ static inline __exception int js_poll_round(JSContext *ctx, uint64_t round)
     return unlikely((round & 63) == 63 || ctx->interrupt_counter <= 0) ? js_poll_rounds(ctx, round) : 0;
 }
 
-/// The same for a loop over letters that does next to nothing with one: it asks after every 65536 of them.
+/// The same for a loop over letters that does next to nothing with one: it asks after every 65536 of them. `letter` has to go up by one, like the round
+/// of js_poll_round(): a place in a text, which can go up by two, may never be the one that asks.
 static inline __exception int js_poll_letter(JSContext *ctx, size_t letter)
 {
     return unlikely((letter & 0xffff) == 0xffff || ctx->interrupt_counter <= 0) ? js_count_work(ctx, js_steps_of_letters(0x10000)) : 0;
@@ -15813,12 +15814,13 @@ int JS_ToBool(JSContext *ctx, JSValueConst val)
 /* *pp points to pure ASCII or UTF-8, null terminated contents */
 static __exception int js_skip_spaces(JSContext *ctx, const char **pp)
 {
-    const uint8_t *p, *p_next, *p_start;
+    const uint8_t *p, *p_next;
     uint32_t c;
+    size_t spaces = 0;
 
-    p = p_start = (const uint8_t *)*pp;
+    p = (const uint8_t *)*pp;
     for (;;) {
-        if (js_poll_letter(ctx, p - p_start))
+        if (js_poll_letter(ctx, spaces++))
             return -1;
         c = *p++;
         if (c < 0x80) {
@@ -27002,7 +27004,7 @@ typedef struct JSParseState {
     /// Behind the `=` of the last comment `//# sourceURL=` that the parser has read, or NULL.
     const uint8_t *source_url;
     /// Behind this place in the source the host is asked also in the middle of a token (js_parse_goes_on).
-    const uint8_t *asks_at;
+    uintptr_t asks_at;
 } JSParseState;
 
 typedef struct JSOpCode {
@@ -28130,14 +28132,14 @@ static int js_utf8_surplus(const uint8_t *p, const uint8_t *end)
 
 static no_inline bool js_parse_asks(JSParseState *s, const uint8_t *p)
 {
-    s->asks_at = p + 0x10000;
+    s->asks_at = (uintptr_t)p + 0x10000;
     return js_count_work(s->ctx, js_steps_of_letters(0x10000)) == 0;
 }
 
 /// For the loops over the letters of one token, of spaces and of a comment, which can be as long as the source: false if the host wants a stop.
 static inline bool js_parse_goes_on(JSParseState *s, const uint8_t *p)
 {
-    return likely(p < s->asks_at) || js_parse_asks(s, p);
+    return likely((uintptr_t)p < s->asks_at) || js_parse_asks(s, p);
 }
 
 /// Whether the parser has to end without a result. There was no room for the code of the function that is being read: the rest of it would lie
@@ -31104,7 +31106,7 @@ static __exception int js_parse_seek_token(JSParseState *s, const JSParsePos *sp
     s->line_num = sp->line_num;
     s->col_num = sp->col_num;
     s->buf_ptr = sp->ptr;
-    s->asks_at = s->buf_ptr + 0x10000;
+    s->asks_at = (uintptr_t)s->buf_ptr + 0x10000;
     s->line_start = sp->line_start;
     s->eol = sp->eol;
     s->mark = sp->mark;
@@ -46060,7 +46062,7 @@ static void js_parse_init(JSContext *ctx, JSParseState *s,
     s->buf_end = s->buf_ptr + input_len;
     s->line_start = s->buf_ptr;
     s->mark = s->buf_ptr;
-    s->asks_at = s->buf_ptr + 0x10000;
+    s->asks_at = (uintptr_t)s->buf_ptr + 0x10000;
     s->eol = s->buf_ptr;
     s->token.val = ' ';
     s->token.line_num = 1;
@@ -56394,7 +56396,7 @@ static no_inline __attribute__((cold)) int js_long_indexof(JSContext *ctx, JSStr
         if (at < 0)
             return js_poll_work(ctx, (len1 - from) / 256) ? -2 : -1;
         if (at + len2 > len1)
-            break;
+            return js_poll_work(ctx, (at - from) / 256) ? -2 : -1;
         if (js_poll_work(ctx, 1 + (at - from) / 256 + len2 / 256) || js_poll_round(ctx, ++tries))
             return -2;
         if (!string_cmp(p1, p2, at + 1, 1, len2 - 1))
@@ -56427,7 +56429,7 @@ static JSValue js_string_isWellFormed(JSContext *ctx, JSValueConst this_val,
     JSValue str;
     JSValue ret;
     JSString *p;
-    uint32_t c, i, n;
+    uint32_t c, i, n, letter = 0;
 
     ret = JS_TRUE;
     str = JS_ToStringCheckObject(ctx, this_val);
@@ -56443,7 +56445,7 @@ static JSValue js_string_isWellFormed(JSContext *ctx, JSValueConst this_val,
         goto done; // by definition well-formed
 
     for (i = 0, n = p->len; i < n; i++) {
-        if (js_poll_letter(ctx, i)) {
+        if (js_poll_letter(ctx, letter++)) {
             JS_FreeValue(ctx, str);
             return JS_EXCEPTION;
         }
@@ -56471,7 +56473,7 @@ static JSValue js_string_toWellFormed(JSContext *ctx, JSValueConst this_val,
     JSValue str;
     JSValue ret;
     JSString *p;
-    uint32_t c, i, n;
+    uint32_t c, i, n, letter = 0;
 
     str = JS_ToStringCheckObject(ctx, this_val);
     if (JS_IsException(str))
@@ -56489,7 +56491,7 @@ static JSValue js_string_toWellFormed(JSContext *ctx, JSValueConst this_val,
 
     p = JS_VALUE_GET_STRING(ret);
     for (i = 0, n = p->len; i < n; i++) {
-        if (js_poll_letter(ctx, i)) {
+        if (js_poll_letter(ctx, letter++)) {
             JS_FreeValue(ctx, ret);
             return JS_EXCEPTION;
         }
@@ -57677,7 +57679,7 @@ static JSValue js_string_iterator_next(JSContext *ctx, JSValueConst this_val,
         return JS_UNDEFINED;
     }
 
-    if (unlikely(idx >= 0x10000) && js_poll_round(ctx, idx)) {
+    if (unlikely(idx >= 0x10000) && js_poll_round(ctx, idx / 2)) {
         *pdone = false;
         return JS_EXCEPTION;
     }
@@ -64669,6 +64671,7 @@ static JSValue js_set_symmetricDifference(JSContext *ctx, JSValueConst this_val,
     JSValue has, item, iter, keys, newset, next;
     JSValueConst setlike;
     struct list_head *el;
+    uint32_t round = 0;
     JSMapState *s, *t;
     JSMapRecord *mr;
     uint64_t size;
@@ -64692,6 +64695,8 @@ static JSValue js_set_symmetricDifference(JSContext *ctx, JSValueConst this_val,
     // can't clone this_val using js_map_constructor(),
     // test262 mandates we don't call the .add method
     list_for_each(el, &s->records) {
+        if (js_poll_round(ctx, round++))
+            goto exception;
         mr = list_entry(el, JSMapRecord, link);
         if (mr->empty)
             continue;
@@ -64755,6 +64760,7 @@ static JSValue js_set_union(JSContext *ctx, JSValueConst this_val,
     JSValue has, item, iter, keys, newset, next, rv;
     JSValueConst setlike;
     struct list_head *el;
+    uint32_t round = 0;
     JSMapState *s, *t;
     JSMapRecord *mr;
     uint64_t size;
@@ -64775,6 +64781,8 @@ static JSValue js_set_union(JSContext *ctx, JSValueConst this_val,
         goto exception;
     t = JS_GetOpaque(newset, JS_CLASS_SET);
     list_for_each(el, &s->records) {
+        if (js_poll_round(ctx, round++))
+            goto exception;
         mr = list_entry(el, JSMapRecord, link);
         if (mr->empty)
             continue;
@@ -70390,7 +70398,7 @@ static bool array_buffer_is_resizable(const JSArrayBuffer *abuf)
     return abuf->max_byte_length >= 0;
 }
 
-static void js_array_buffer_update_typed_arrays(JSArrayBuffer *abuf)
+static void js_array_buffer_update_typed_arrays(JSRuntime *rt, JSArrayBuffer *abuf)
 {
     uint32_t size_log2, size_elem;
     struct list_head *el;
@@ -70398,11 +70406,13 @@ static void js_array_buffer_update_typed_arrays(JSArrayBuffer *abuf)
     JSObject *p;
     uint8_t *data;
     int64_t len;
+    size_t count = 0;
 
     len = abuf->byte_length;
     data = abuf->data;
     list_for_each(el, &abuf->array_list) {
         ta = list_entry(el, JSTypedArray, link);
+        count++;
         p = ta->obj;
         if (p->class_id == JS_CLASS_DATAVIEW) {
             if (ta->track_rab && ta->offset < len)
@@ -70425,6 +70435,7 @@ static void js_array_buffer_update_typed_arrays(JSArrayBuffer *abuf)
             }
         }
     }
+    js_count_steps(rt, count / 4);
 }
 
 enum {
@@ -70515,7 +70526,7 @@ static JSValue js_array_buffer_transfer(JSContext *ctx, JSValueConst this_val,
     abuf->detached = true;
     abuf->realloc_func = NULL;
     abuf->opaque = NULL;
-    js_array_buffer_update_typed_arrays(abuf);
+    js_array_buffer_update_typed_arrays(ctx->rt, abuf);
     ret = js_array_buffer_constructor3(ctx, JS_UNDEFINED, new_len, pmax_len,
                                        JS_CLASS_ARRAY_BUFFER, bs,
                                        realloc_func, opaque,
@@ -70589,7 +70600,7 @@ static JSValue js_array_buffer_resize(JSContext *ctx, JSValueConst this_val,
         abuf->byte_length = len;
         abuf->data = data;
     }
-    js_array_buffer_update_typed_arrays(abuf);
+    js_array_buffer_update_typed_arrays(ctx->rt, abuf);
     return JS_UNDEFINED;
 }
 
@@ -74131,6 +74142,8 @@ typedef struct JSFinalizationRegistryData {
     JSValue cb;
 } JSFinalizationRegistryData;
 
+/// The newest reference to a target stands in front, so whoever takes many entries away begins with the newest one. In the other order each would be
+/// looked for behind all the others.
 static void delete_finrec_weakref(JSRuntime *rt, JSFinRecEntry *fre)
 {
     JSWeakRefRecord **pwr, *wr;
@@ -74223,7 +74236,7 @@ static void js_finrec_finalizer(JSRuntime *rt, JSValueConst val)
         struct list_head *el, *el1;
         /* first pass to remove the weak ref entries and avoid having them modified
            by freeing a held value. */
-        list_for_each_safe(el, el1, &frd->entries) {
+        list_for_each_prev_safe(el, el1, &frd->entries) {
             JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
             delete_finrec_weakref(rt, fre);
             js_finrec_drop_token(rt, fre);
@@ -74339,6 +74352,7 @@ static JSValue js_finrec_unregister(JSContext *ctx, JSValueConst this_val, int a
 
     struct list_head *el, *el1;
     struct list_head removed;
+    size_t count = 0;
     JSWeakRefRecord **pwr = js_finrec_find_token(frd, token);
     JSFinRecToken *shared;
 
@@ -74352,14 +74366,16 @@ static JSValue js_finrec_unregister(JSContext *ctx, JSValueConst this_val, int a
     // entry of this registry, which would otherwise unlink and free that
     // entry while we iterate.
     init_list_head(&removed);
-    list_for_each(el, &shared->entries) {
+    list_for_each_prev(el, &shared->entries) {
         JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, token_link);
         fre->token = NULL;
         list_del(&fre->link);
         delete_finrec_weakref(ctx->rt, fre);
-        list_add_tail(&fre->link, &removed);
+        list_add(&fre->link, &removed);
+        count++;
     }
     js_free_rt(ctx->rt, shared);
+    js_count_steps(ctx->rt, count);
     // Second pass: free them. Nothing else can reach 'removed'.
     list_for_each_safe(el, el1, &removed) {
         JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
