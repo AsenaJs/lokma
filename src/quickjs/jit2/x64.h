@@ -505,6 +505,12 @@ static void b2_write_op(B2 *b, uint32_t i, uint32_t next)
     case B2_MUL: case B2_MULO: {
         bool wide = op->type == B2_I64;
         to = b2_to(b, i, RAX);
+        if (op->op == B2_MUL && !b2_is_constant(op->a) && b2_is_constant(op->b) && b2_fits(b, op->b, wide, &r)) {
+            b2_rr(b, 0x69, wide, to, b2_in(b, op->a, RCX));
+            b2_word(b, b2_value_of(b, op->b));
+            b2_out(b, i, to);
+            break;
+        }
         int left = b2_in(b, op->a, RCX), right = b2_in(b, op->b, RDX);
         b2_move_register(b, RAX, left, wide);
         b2_rr(b, 0x0faf, wide, RAX, right);

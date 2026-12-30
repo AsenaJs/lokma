@@ -11,6 +11,7 @@
 #pragma clang attribute pop
 #include "run.h"
 #include "names.h"
+#include "answers.h"
 #pragma clang attribute push(__attribute__((minsize)), apply_to = function)
 #include "build.h"
 #include "operations.h"
@@ -21,6 +22,9 @@ static void j2_forget_names(JSRuntime *rt) {}
 static void j2_forget(JSRuntime *rt, T2Code *code, bool only_prototypes) {}
 static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves) { return JS_UNDEFINED; }
 static void j2_judge(T2Code *code) {}
+#ifdef LOKMA_PLANS
+static void j2_choose_entry(T2Code *code) {}
+#endif
 static void j2_looks_no_more(T2Code *code) {}
 static void *j2_entry_in_c(void) { return NULL; }
 static void j2_free_past(JSRuntime *rt, T2Code *code) {}

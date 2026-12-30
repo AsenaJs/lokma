@@ -56,6 +56,14 @@ function hasSecondCompiler(cfg: Config): boolean {
   return cfg.linux && cfg.abi !== "android" && cfg.x64;
 }
 
+/**
+ * Where a function that is called again and again with the same things in it answers from a plan of what it did before, unless `LOKMA_REHEARSE=0`
+ * forbids it (`src/quickjs/plans`). It needs neither of the two compilers. Elsewhere nobody has run it yet, so nothing of it is in the program.
+ */
+function hasPlans(cfg: Config): boolean {
+  return cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64);
+}
+
 function definesOf(cfg: Config): Record<string, string | number | true> {
   return {
     _GNU_SOURCE: true,
@@ -64,6 +72,7 @@ function definesOf(cfg: Config): Record<string, string | number | true> {
     ...(cfg.debug ? { BUN_DEBUG: 1 } : {}),
     ...(cfg.ffi ? {} : { BUN_DISABLE_FFI: 1 }),
     ...(hasJit(cfg) ? { LOKMA_JIT: true, T2_IS_ON: jitIsOnBySwitch(cfg) ? 0 : 1, J2_IS_ON: hasSecondCompiler(cfg) ? 1 : 0 } : {}),
+    ...(hasPlans(cfg) ? { LOKMA_PLANS: true, P_IS_ON: 1 } : {}),
     ...(cfg.windows ? { WIN32_LEAN_AND_MEAN: true, _WIN32_WINNT: 0x0601 } : {}),
   };
 }

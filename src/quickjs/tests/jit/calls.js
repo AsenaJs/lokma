@@ -109,9 +109,19 @@ const moved = { a: 1 }, seenFirst = often(proto, moved) === Object.prototype; Ob
 check("prototype that has just changed", [seenFirst, proto(moved) === Base, own(moved, "a"), own(moved, "m")].join(), "true,true,true,false");
 Object.setPrototypeOf(moved, { a: 2 }); delete moved.a;
 check("own property that has just gone", own(moved, "a") + "" + moved.a, "false2");
-const elsewhere = (globalThis.inAnotherRealm ?? (source => require("node:vm").runInNewContext(source)))("({ Object, Array, TypeError, item: { a: 1 }, list: [1], mark: Symbol.for('kind'), proto: o => Object.getPrototypeOf(o), own: (o, k) => Object.prototype.hasOwnProperty.call(o, k) })");
+const elsewhere = (globalThis.inAnotherRealm ?? (source => require("node:vm").runInNewContext(source)))("({ Object, Array, TypeError, ReferenceError, item: { a: 1 }, list: [1], mark: Symbol.for('kind'), proto: o => Object.getPrototypeOf(o), own: (o, k) => Object.prototype.hasOwnProperty.call(o, k), unborn: n => { if (n > 5) return x; let x = n, s = 0; for (let i = 0; i < 1; i++) s += x; return s; } })");
 check("another realm", [often(proto, elsewhere.item) === elsewhere.Object.prototype, often(elsewhere.proto, moved) === proto(moved), often(elsewhere.proto, []) === Array.prototype, often(own, elsewhere.item, "a"), often(own, elsewhere.item, "b"),
   often(elsewhere.own, { b: 1 }, "b"), often(own, elsewhere.Object.prototype, "hasOwnProperty"), often(same, elsewhere.mark, Symbol.for("kind")), often(same, elsewhere.Object, Object), often(isArray, elsewhere.list)].join(), "true,true,true,true,false,true,true,true,false,true");
+const J = Object.prototype.hasOwnProperty, short = (o, k) => J.call(o, k), theirs = elsewhere.Object.prototype.hasOwnProperty, shortTheirs = (o, k) => theirs.call(o, k);
+check("own under another name", [often(short, moved, "m"), often(short, { a: 1 }, "a"), often(short, Object.create({ a: 1 }), "a"), often(short, elsewhere.item, "a"), often(shortTheirs, { a: 1 }, "a"), often(shortTheirs, elsewhere.list, "0"), often(shortTheirs, elsewhere.item, "b")].join(), "false,true,false,true,true,true,false");
+check("own of nothing under another name", [short, shortTheirs].map(f => { try { f(null, "a"); } catch (error) { return (error instanceof TypeError) + "" + (error instanceof elsewhere.TypeError); } }).join(), "truefalse,falsetrue");
+const whose = work => { try { return work(); } catch (error) { return [error instanceof ReferenceError, error instanceof elsewhere.ReferenceError].join(); } };
+const unborn = n => { if (n > 5) return x; let x = n, s = 0; for (let i = 0; i < 1; i++) s += x; return s; }, far = [elsewhere.unborn, unborn];
+for (const [name, through] of [["call", (f, n) => f.call(null, n)], ["apply", (f, n) => f.apply(null, [n])]]) {
+  const before = far.map(f => whose(() => through(f, 9)));
+  for (let i = 0; i < 90; i++) for (const f of far) through(f, i % 5);
+  check("whose error it is behind " + name, far.map(f => whose(() => through(f, 9))).join("|"), before.join("|"));
+}
 check("an error of another realm", often(() => { try { elsewhere.proto(null); } catch (error) { return (error instanceof elsewhere.TypeError) + "" + (error instanceof TypeError); } }), "truefalse");
 check("a primitive on the left", [proto("a") === String.prototype, proto(1n) === BigInt.prototype, proto(true) === Boolean.prototype, proto(mark) === Symbol.prototype, own(5, "a"), own("abc", "length"), own(true, "a"), own(mark, "description"), same("a", {}), same(5, "5"), same(true, 1), same(mark, "bench"), same("bench", mark)].join(), "true,true,true,true,false,true,false,false,false,false,false,false,false");
 check("getPrototypeOf of something else", often(() => ({ getPrototypeOf: v => "mine" + v }).getPrototypeOf(1)) + often(() => outcome(() => Reflect.getPrototypeOf(1))), "mine1TypeError");

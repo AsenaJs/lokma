@@ -470,6 +470,8 @@ static void captures_a_stack_for_any_object(void)
     IS("(() => { const o = new TypeError('T'); o.stack; Error.captureStackTrace(o); return at(o.stack) })()", "at <anonymous> (test.js)");
     IS("(() => { const o = new TypeError('T'); Error.captureStackTrace(o, () => {}); return o.stack })()", "TypeError: T");
     IS("(() => { const o = {}; Error.captureStackTrace(o, () => {}); return o.stack })()", "Error");
+    IS("(() => { const cuts = f => { const o = {}; Error.captureStackTrace(o, f); return o.stack }, P = Function.prototype, seen = new Set(); for (let i = 0; i < 400; i++)"
+       " for (const f of [P.call, P.apply, Reflect.apply, Reflect.construct]) seen.add(cuts(f)).add(cuts.call(null, f)).add(cuts.apply(null, [f])).add(Reflect.apply(cuts, null, [f])); return [...seen].join() })()", "Error");
     IS("(() => { Error.stackTraceLimit = 0; const o = {}; Error.captureStackTrace(o); Error.stackTraceLimit = 10; return at(o.stack) })()", "at <anonymous> (test.js)");
     CHECK(js("Error.captureStackTrace(1)") == LK_EMPTY);
     CHECK(threw("TypeError") && holds("thrown.message === 'invalid_argument'"));

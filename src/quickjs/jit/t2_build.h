@@ -115,7 +115,6 @@ typedef struct T2Builder {
 #define T2_MAKES(builder)
 #endif
 
-static FILE *t2_log;
 static bool t2_translates_all;
 
 static bool t2_grow(T2Builder *t, void **array, uint32_t *size, uint32_t wanted, size_t item)
@@ -453,7 +452,7 @@ static bool t2_find_literal(T2Builder *t, int at)
             break;
         }
     }
-    if (!count || !t2_new_ic(t, JS_ATOM_NULL, t->code + at))
+    if (!count || !t2_new_ic(t, JS_ATOM_NULL, t->code + at + 1))
         return false;
     t->ics[t->ic_count - 1].way.offset = count;
     t->literals[last] |= 1;
@@ -859,6 +858,10 @@ static int t2_comparison(T2Builder *t, int next, const uint64_t ops[5], bool neg
 }
 #define COMPARISON(name, negated) t2_comparison(t, next, (const uint64_t[5]){ OP_WORD(j##name##_ss), OP_WORD(jn##name##_ss), OP_WORD(j##name##_si), OP_WORD(jn##name##_si), OP_WORD(name##_ss) }, negated, pc)
 
+/// Notes which function lies at `index`.
+static void t2_note_call(T2Builder *t, int index) { t2_emit(t, OP_WORD(note_call), STACK_AT(index), 0, 0, 0, (const void *)(uintptr_t)++t->met_count); }
+
+/// A call through `Function.prototype.call` or `apply` gets two notes: in front of the usual one stands that of the function that is meant.
 static void t2_call_op(T2Builder *t, uint64_t op, int argc, int below, const uint8_t *cur_pc)
 {
     int at = t->depth - argc - below;
@@ -867,8 +870,11 @@ static void t2_call_op(T2Builder *t, uint64_t op, int argc, int below, const uin
     for (int i = at; i < t->depth; i++)
         t2_place(t, i);
     t->has_calls |= op != OP_WORD(construct);
+    const JSAtom name = op == OP_WORD(call_method) ? t->stack[t->depth - argc - 1].name : JS_ATOM_NULL;
+    if (t->has_notes && ((name == JS_ATOM_call && argc) || (name == JS_ATOM_apply && argc == 2)))
+        t2_note_call(t, at);
     if (t->has_notes)
-        t2_emit(t, OP_WORD(note_call), STACK_AT(op == OP_WORD(construct) ? at : t->depth - argc - 1), 0, 0, 0, (const void *)(uintptr_t)++t->met_count);
+        t2_note_call(t, op == OP_WORD(construct) ? at : t->depth - argc - 1);
     t2_emit(t, op, STACK_AT(t->depth - argc), argc, STACK_AT(at), t2_exit_at(t, at), cur_pc);
     t->depth = at;
     t2_push_placed(t);
@@ -1512,7 +1518,7 @@ static int t2_instruction(T2Builder *t, int at)
             t2_push_placed(t);
             break;
         }
-        t2_emit(t, OP_WORD(new_object), 0, 0, STACK_AT(t->depth), t2_exit_at(t, t->depth), NULL);
+        t2_emit(t, OP_WORD(new_object), 0, 0, STACK_AT(t->depth), t2_exit_at(t, t->depth), pc + 1);
         t2_push_placed(t);
         break;
     case OP_object_from: {
@@ -1858,7 +1864,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     if (rt->t2_native_off || !rt->t2_code_size)
         return;
 #endif
-    if (!rt->t2_lookups && !(rt->t2_lookups = js_mallocz_rt(rt, sizeof(T2Known) * T2_LOOKUPS + sizeof(T2LookState))))
+    if (!rt->t2_lookups && !t2_make_table(rt))
         return;
     if (!t2_list(t))
         goto done;
@@ -1881,6 +1887,10 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     code->fits_small_frame = code->small_frame;
     code->only_looks = !b->parts && t2_may_only_look(b);
     code->has_calls = t->has_calls;
+#ifdef LOKMA_PLANS
+    code->asks_plans = p_will_ask(rt, b);
+    code->small_frame &= !code->asks_plans;
+#endif
     code->small_frame &= !code->only_looks;
     code->entries = js_malloc_rt(rt, sizeof(T2Entry) * (t->entries + 1));
     if (!code->entries) {

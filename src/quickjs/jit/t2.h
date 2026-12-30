@@ -10,7 +10,10 @@
 #define T2_WORDS 4
 #define T2_TAG(v) JS_VALUE_GET_TAG(v)
 #define T2_INT(v) JS_VALUE_GET_INT(v)
+/// The checker of the tests runs functions in the interpreter for a while.
+#ifndef T2_IS_BUILT
 #define T2_IS_BUILT 1
+#endif
 /// Places on the stack that the second form may use beyond what the bytecode needs.
 #define T2_ROOM 2
 /// Frames with up to so many places and no captured variable have a size that the compiler knows.
@@ -23,9 +26,17 @@
 
 typedef JSValue (T2_CC *T2Op)(T2_PARAMS);
 
-/// The size of the table that all places share.
-#define T2_LOOKUP_BITS 10
-#define T2_LOOKUPS (1 << T2_LOOKUP_BITS)
+/// The size of the table that all places share: it begins with the first one, and grows up to the last one when a program knows more (t2_grow_table).
+#ifndef T2_LOOKUPS
+#define T2_LOOKUPS 1024
+#endif
+#ifndef T2_MOST_LOOKUPS
+#define T2_MOST_LOOKUPS 8192
+#endif
+/// The table grows when so many entries have come back that had found their places taken, between two full collections, in parts of its size (t2_comes_back).
+#ifndef T2_CROWDED_PART
+#define T2_CROWDED_PART 8
+#endif
 
 /// `holder` is NULL for the object itself. For a write that adds a property `next_shape` is the shape that it leads to.
 typedef struct T2Way {
@@ -58,15 +69,17 @@ typedef struct T2IC {
 #define T2_HIDES_FORGIVEN 8
 
 /// Which function a call has met, a guess at the one that it meets most: the bytecode of one of a script, which the place holds until the next full collection, or for
-/// any other one the address of `t2_no_script`, or of `t2_is_imul` for `Math.imul`. That one is not held: an object that dies with the call must not live on because of a note. `others` counts all
+/// any other one the address of `t2_no_script`. That one is not held: an object that dies with the call must not live on because of a note. `others` counts all
 /// calls of another function since then and is kept when one of these takes the place, so that the compiler sees a call that meets several. A guess that is
 /// wrong costs an exit and no result.
 typedef struct T2Met {
     void *what;
     uint32_t times, others;
+    /// Which function of the engine has been met, or `t2_no_script` if there were several.
+    const void *engine;
 } T2Met;
-static char t2_no_script, t2_is_imul;
-static inline bool t2_is_script(const void *what) { return what && what != &t2_no_script && what != &t2_is_imul; }
+static char t2_no_script;
+static inline bool t2_is_script(const void *what) { return what && what != &t2_no_script; }
 
 /// What the table says about a shape and a name, for every place that sees it. The address of a name ends in three zeros, so the
 /// last bits of `key` tell what for: a read, a write, a definition, a property that waits for a function to be bound, a read that finds a
@@ -121,6 +134,10 @@ typedef struct T2Code {
     /// Whether a call asks t2_looks.h for the answer first. Such a function has no small frame for the calls, so that nobody else is asked.
     bool only_looks;
     bool fits_small_frame : 1;
+#ifdef LOKMA_PLANS
+    /// Its calls ask for a plan first, see ../plans.
+    bool asks_plans : 1;
+#endif
     bool is_worth_looking : 1;
     /// How many answers in a row were none for the table in front. From T2_FRONT_TRIES on that one is not asked, until there is one again.
     uint8_t look_behind;
@@ -216,6 +233,7 @@ typedef struct T2Watch {
 #endif
 
 static bool t2_enabled = T2_IS_ON;
+static FILE *t2_log;
 static uint32_t t2_calls_before = T2_CALLS_BEFORE;
 static uint32_t t2_runs_before = T2_RUNS_BEFORE;
 static bool t2_makes_second = true;
@@ -263,6 +281,9 @@ static void j2_forget(JSRuntime *rt, T2Code *code, bool only_prototypes);
 static void j2_forget_names(JSRuntime *rt);
 static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves);
 static void j2_judge(T2Code *code);
+#ifdef LOKMA_PLANS
+static void j2_choose_entry(T2Code *code);
+#endif
 static void j2_looks_no_more(T2Code *code);
 #ifdef J2_TALLY
 static const char *j2_say_frames(const JSStackFrame *sf);

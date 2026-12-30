@@ -59,7 +59,7 @@
     X(offsetof(T2Known, key)) \
     X(offsetof(T2Known, offset)) \
     X(offsetof(T2Known, atom)) \
-    X(T2_LOOKUPS) \
+    X(offsetof(JSRuntime, t2_lookup_mask)) \
     X(offsetof(JSContext, rt)) \
     X(offsetof(JSRuntime, t2_lookups)) \
     X(offsetof(JSShape, proto)) \

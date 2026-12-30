@@ -416,6 +416,16 @@ static void t2_read_switches(void);
 struct JSStackFrame;
 static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
 static void t2_forget(JSRuntime *rt, bool only_prototypes);
+#ifdef LOKMA_PLANS
+struct JSPlans;
+static void p_read_switch(void);
+static void p_forget_unused(JSRuntime *rt);
+static void p_wake(JSRuntime *rt);
+static void p_is_exchanged(JSRuntime *rt, const JSObject *p);
+static void p_close(JSRuntime *rt);
+static void p_free_all(JSRuntime *rt, struct JSPlans *plans);
+static void p_mark(JSRuntime *rt, const struct JSPlans *plans, JS_MarkFunc *mark);
+#endif
 static void t2_close(JSRuntime *rt);
 static void j2_close(JSRuntime *rt);
 static void j2_mark_kept(JSRuntime *rt, JSContext *ctx, JS_MarkFunc *mark_func);
@@ -464,6 +474,10 @@ struct JSRuntime {
     uint32_t *atom_hash;
     JSAtomStruct **atom_array;
     struct T2Known *t2_lookups;
+    /// The size of the table less one place, in bytes: machine code takes the place of a key with it. How often an entry has come back that had found its places taken,
+    /// since the table has this size or a full collection has emptied it. And what is kept beside the table (jit/t2_looks.h).
+    uint32_t t2_lookup_mask, t2_crowded;
+    struct T2LookState *t2_look_state;
     /// What the calls of watched functions have met (jit/t2.h). NULL as long as nobody is watched.
     struct T2Watch *t2_watch;
     /// How many bytes of machine code belong to second listings. They come back when a function goes, and then those are asked again that got none
@@ -660,6 +674,13 @@ struct JSRuntime {
     } copied_shapes[64];
     /// The machine code learns the step to the name that is being added, so its shape has to be found again.
     bool learns_step;
+#ifdef LOKMA_PLANS
+    /// Counts what everybody takes for granted: grows whenever the layout of a prototype or of a constructor of the engine changes, or arrays are not walked
+    /// or filled in the usual way any more. It says nothing about the values that lie there, and the elements of an array without holes are values.
+    uint64_t surroundings;
+    /// The plans of rehearsed calls (../plans), NULL before the first one.
+    struct JSPlanRoom *plans;
+#endif
     /// The size of the layouts that the last collection of everything has let go of although a program had learned them, see js_room_after_collection(). It is counted while `forgets` is set.
     size_t forgotten;
     bool forgets;
@@ -1348,6 +1369,11 @@ typedef struct JSFunctionBytecode {
     struct JSFunctionBytecode *second;
     /// Only a second listing has parts. Its names, variables, constants and its text are those of the first one and are not counted.
     struct JSParts *parts;
+#ifdef LOKMA_PLANS
+    /// The plans of its calls. They belong to it.
+    struct JSPlans *plans;
+    uint32_t plan_calls;
+#endif
 } JSFunctionBytecode;
 
 static inline int js_pc2line_len(const JSFunctionBytecode *b)
@@ -3439,6 +3465,9 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
     init_list_head(&rt->job_list);
     init_list_head(&rt->t2_codes);
     rt->t2_code_size = SIZE_MAX;
+#ifdef LOKMA_PLANS
+    p_read_switch();
+#endif
     t2_read_switches();
     rt->run_kind = t2_run_kind;
     rt->async_context = JS_UNDEFINED;
@@ -4061,9 +4090,14 @@ void JS_FreeRuntime(JSRuntime *rt)
 
     rt->in_free = true;
     js_forget_self_held(rt);
+#ifdef LOKMA_PLANS
+    p_close(rt);
+#endif
     t2_forget(rt, false);
     js_free_rt(rt, rt->t2_lookups);
     rt->t2_lookups = NULL;
+    js_free_rt(rt, rt->t2_look_state);
+    rt->t2_look_state = NULL;
     JS_FreeValueRT(rt, rt->current_exception);
     JS_FreeValueRT(rt, rt->exception_async_context);
     rt->exception_async_context = JS_UNDEFINED;
@@ -4122,6 +4156,9 @@ void JS_FreeRuntime(JSRuntime *rt)
 #endif
 
     assert(list_empty(&rt->gc_obj_list));
+#ifdef LOKMA_PLANS
+    js_free_rt(rt, rt->plans);
+#endif
     assert(rt->var_refs_held == 0);
 
     /* free the classes */
@@ -4414,6 +4451,19 @@ static inline void js_note_change(JSRuntime *rt)
 {
 #ifndef NDEBUG
     rt->host_has_changed = true;
+#endif
+}
+
+/// Whether an object is one whose layout everybody takes for granted (JSRuntime.surroundings). `String.prototype` and its like are none before some object has them as
+/// its prototype.
+static inline bool js_is_surrounding(const JSObject *p) { return p->is_prototype || (p->class_id == JS_CLASS_C_FUNCTION && p->is_constructor); }
+
+/// The layout of an object is about to change.
+static inline void js_tell_layout(JSRuntime *rt, const JSObject *p)
+{
+#ifdef LOKMA_PLANS
+    if (unlikely(js_is_surrounding(p)))
+        rt->surroundings++;
 #endif
 }
 
@@ -9053,6 +9103,9 @@ static void js_replace_c_function(JSRuntime *rt, JSValueConst object, JSCFunctio
     JSObject *p = JS_VALUE_GET_OBJ(object);
 
     t2_forget(rt, true);
+#ifdef LOKMA_PLANS
+    p_is_exchanged(rt, p);
+#endif
     p->u.cfunc.c_function.generic = func;
     p->u.cfunc.t2_answer = t2_answer_of(func, p->u.cfunc.magic);
 }
@@ -10078,6 +10131,10 @@ static inline __attribute__((always_inline)) void js_mark_children(JSRuntime *rt
             for(i = 0; i < b->cpool_count; i++) {
                 js_mark_value(rt, b->cpool[i], mark_func, asks_symbols);
             }
+#ifdef LOKMA_PLANS
+            if (b->plans)
+                p_mark(rt, b->plans, mark_func);
+#endif
             if (b->realm)
                 mark_func(rt, &b->realm->header);
         }
@@ -10390,6 +10447,9 @@ void JS_RunGC(JSRuntime *rt)
     rt->forgets = true;
     js_drop_kept_shapes(rt);
     rt->forgets = false;
+#ifdef LOKMA_PLANS
+    p_forget_unused(rt);
+#endif
     /* decrement the reference of the children of each object. mark =
        1 after this pass. */
     gc_decref(rt);
@@ -11398,6 +11458,16 @@ static int build_backtrace(JSContext *ctx, JSValueConst error_val,
     return -1;
 }
 
+static JSValue js_function_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+
+/// `Function.prototype.call` and `apply` only hand on to the function that is meant. A stack never shows them, so machine code can leave them out.
+static bool js_only_hands_on(JSValueConst function)
+{
+    const JSObject *p = JS_VALUE_GET_OBJ(function);
+    return JS_VALUE_GET_TAG(function) == JS_TAG_OBJECT && p->class_id == JS_CLASS_C_FUNCTION
+        && (p->u.cfunc.c_function.generic == js_function_call || (p->u.cfunc.c_function.generic_magic == js_function_apply && !p->u.cfunc.magic));
+}
+
 /* if filename != NULL, an additional level is added with the filename
    and line number information (used for parse error). */
 static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
@@ -11490,7 +11560,7 @@ static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
        function will be the first, but we also specify we want to skip the first one. */
     if (has_filter_func) {
         for (JSWalk at = walk; at.frame && i < stack_trace_limit; js_walk_next(&at)) {
-            if (js_same_value(ctx, at.function, filter_func)) {
+            if (js_same_value(ctx, at.function, filter_func) && !js_only_hands_on(filter_func)) {
                 walk = at;
                 break;
             }
@@ -11520,6 +11590,8 @@ static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
             backtrace_flags &= ~JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL;
             continue;
         }
+        if (js_only_hands_on(walk.function))
+            continue;
 
         b = walk.code;
         backtrace_barrier = b && b->backtrace_barrier;
@@ -12166,6 +12238,9 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
     if (unlikely(rt->stopped_host) && js_works_for_stopped_host(ctx))
         return 0;
     ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+#ifdef LOKMA_PLANS
+    p_wake(rt);
+#endif
     if (rt->interrupt_handler) {
         if (js_ask_host(ctx)) {
             JS_ThrowInterrupted(ctx);
@@ -12301,6 +12376,9 @@ static no_inline __attribute__((cold)) void js_check_std_array_iterator(JSContex
                    p == JS_VALUE_GET_OBJ(c->class_proto[JS_CLASS_OBJECT])) {
             c->std_array_iterator = false;
         }
+#ifdef LOKMA_PLANS
+        ctx->rt->surroundings += !c->std_array_iterator;
+#endif
     }
 }
 
@@ -13682,6 +13760,8 @@ retry:
                         desc->getter = JS_UNDEFINED;
                         desc->setter = JS_UNDEFINED;
                         desc->value = JS_GetPropertyUint32(ctx, JS_MKPTR(JS_TAG_OBJECT, p), idx);
+                        if (unlikely(JS_IsException(desc->value)))
+                            return -1;
                     } else if (flags_only) {
                         *pflags = JS_PROP_WRITABLE | JS_PROP_ENUMERABLE |
                             JS_PROP_CONFIGURABLE;
@@ -13791,6 +13871,8 @@ int JS_PreventExtensions(JSContext *ctx, JSValueConst obj)
             return false;
         }
     }
+    if (p->extensible)
+        js_tell_layout(ctx->rt, p);
     p->extensible = false;
     return true;
 }
@@ -13881,6 +13963,8 @@ JSAtom JS_ValueToAtom(JSContext *ctx, JSValueConst val)
     return JS_ValueToAtomInternal(ctx, val, /*flags*/0);
 }
 
+/// Reads an element that the list holds itself, or answers false. An element of a BigInt list is made new, and without memory that fails: then the answer is true and the value
+/// an exception, so whoever asks here has to look at both.
 static bool js_get_fast_array_element(JSContext *ctx, JSObject *p,
                                       uint32_t idx, JSValue *pval)
 {
@@ -14004,7 +14088,7 @@ static int JS_TryGetPropertyInt64(JSContext *ctx, JSValueConst obj, int64_t idx,
         /* fast path for array and typed array access */
         JSObject *p = JS_VALUE_GET_OBJ(obj);
         if (js_get_fast_array_element(ctx, p, idx, pval))
-            return true;
+            return unlikely(JS_IsException(*pval)) ? -1 : true;
     }
     val = JS_EXCEPTION;
     present = -1;
@@ -14138,6 +14222,7 @@ static JSProperty *add_property(JSContext *ctx,
     if (unlikely(p->is_prototype && rt->t2_uses_prototypes))
         t2_forget(rt, true);
     js_tell_change(rt, p);
+    js_tell_layout(rt, p);
     sh = p->shape;
     if (sh->is_hashed) {
         JSShapeProperty *last;
@@ -15335,6 +15420,7 @@ static int js_shape_prepare_update(JSContext *ctx, JSObject *p,
     if (unlikely(p->is_prototype && ctx->rt->t2_uses_prototypes))
         t2_forget(ctx->rt, true);
     js_tell_change(ctx->rt, p);
+    js_tell_layout(ctx->rt, p);
     sh = p->shape;
     if (sh->is_hashed || JS_REF_COUNT(sh) != 1) {
         if (JS_REF_COUNT(sh) != 1) {
@@ -16276,7 +16362,9 @@ bool JS_SetConstructorBit(JSContext *ctx, JSValueConst func_obj, bool val)
     if (JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)
         return false;
     p = JS_VALUE_GET_OBJ(func_obj);
+    js_tell_layout(ctx->rt, p);
     p->is_constructor = val;
+    js_tell_layout(ctx->rt, p);
     return true;
 }
 
@@ -20061,6 +20149,130 @@ static no_inline __exception int js_binary_arith_slow(JSContext *ctx, JSValue *s
     return -1;
 }
 
+/// So much room for characters does the last part of a rope get, and flat texts below JS_TEXT_GROWS_FROM are copied: that is as quick.
+enum { JS_ROPE_PART = 1024 - (int)sizeof(JSString) - 8, JS_TEXT_GROWS_FROM = 32 };
+
+/// Writes `count` characters behind a text that nobody else holds, if there is room.
+static bool js_put_behind(JSContext *ctx, JSString *p, const JSString *q, const uint8_t *digits, uint32_t count)
+{
+    const uint32_t length = p->len;
+    const int wide = p->is_wide_char;
+    if (JS_REF_COUNT(p) != 1 || p->atom_type || p->kind != JS_STRING_KIND_NORMAL || (q && q->is_wide_char != wide) || (!q && wide)
+        || js_malloc_usable_size(ctx, p) < sizeof(*p) + ((size_t)(length + count) << wide) + 1 - wide)
+        return false;
+    p->hash = 0;
+    if (wide) {
+        memcpy(str16(p) + length, str16((JSString *)q), (size_t)count << 1);
+    } else {
+        memcpy(str8(p) + length, q ? str8((JSString *)q) : digits, count);
+        str8(p)[length + count] = '\0';
+    }
+    p->len = length + count;
+    return true;
+}
+
+/// A copy of a text with others behind it and room for more. NULL if there is no memory, without an exception.
+static JSString *js_copy_with_room(JSContext *ctx, JSString *p, const JSString *q, const uint8_t *digits, uint32_t count, uint32_t room)
+{
+    assert(p->len + count <= room);
+    JSString *text = js_alloc_string_rt(ctx->rt, room, false);
+    if (!text)
+        return NULL;
+    memcpy(str8(text), str8(p), p->len);
+    memcpy(str8(text) + p->len, q ? str8((JSString *)q) : digits, count);
+    text->len = p->len + count;
+    str8(text)[text->len] = '\0';
+    return text;
+}
+
+/// `a + b` where a variable holds the only count of `a` and gets the sum at once, before anything else runs. Gives the text or rope that the variable gets, with a count of its own, or
+/// JS_UNDEFINED if this needs the way that all take; then nothing has changed.
+static no_inline JSValue js_grow_text(JSContext *ctx, JSValue a, JSValue b)
+{
+    char digits[16];
+    JSString *q = NULL;
+    uint32_t count;
+
+    if (JS_VALUE_GET_TAG(b) == JS_TAG_STRING) {
+        q = JS_VALUE_GET_STRING(b);
+        count = q->len;
+        if (count > JS_STRING_ROPE_SHORT_LEN)
+            return JS_UNDEFINED;
+    } else if (JS_VALUE_GET_TAG(b) == JS_TAG_INT) {
+        count = i32toa(digits, JS_VALUE_GET_INT(b));
+    } else {
+        return JS_UNDEFINED;
+    }
+    if (!tag_is_string(JS_VALUE_GET_TAG(a)) || JS_REF_COUNT(JS_VALUE_GET_PTR(a)) != 1)
+        return JS_UNDEFINED;
+    if (JS_VALUE_GET_TAG(a) == JS_TAG_STRING) {
+        JSString *p = JS_VALUE_GET_STRING(a);
+        const uint32_t length = p->len + count;
+        if (!count)
+            return js_dup(a);
+        if (p->len < JS_TEXT_GROWS_FROM || length > JS_STRING_ROPE_SHORT2_LEN)
+            return JS_UNDEFINED;
+        if (js_put_behind(ctx, p, q, (uint8_t *)digits, count))
+            return js_dup(a);
+        if (p->is_wide_char || (q && q->is_wide_char))
+            return JS_UNDEFINED;
+        JSString *text = js_copy_with_room(ctx, p, q, (uint8_t *)digits, count, length + length / 2);
+        return text ? JS_MKPTR(JS_TAG_STRING, text) : JS_UNDEFINED;
+    }
+    JSStringRope *rope = JS_VALUE_GET_STRING_ROPE(a);
+    if (!count)
+        return js_dup(a);
+    if (JS_VALUE_GET_TAG(rope->right) != JS_TAG_STRING || rope->len > JS_STRING_LEN_MAX - count)
+        return JS_UNDEFINED;
+    JSString *last = JS_VALUE_GET_STRING(rope->right);
+    if (!js_put_behind(ctx, last, q, (uint8_t *)digits, count)) {
+        if (last->len > JS_STRING_ROPE_SHORT_LEN || last->len + count > JS_ROPE_PART || last->is_wide_char || (q && q->is_wide_char))
+            return JS_UNDEFINED;
+        JSString *text = js_copy_with_room(ctx, last, q, (uint8_t *)digits, count, JS_ROPE_PART);
+        if (!text)
+            return JS_UNDEFINED;
+        JS_FreeValue(ctx, rope->right);
+        rope->right = JS_MKPTR(JS_TAG_STRING, text);
+    }
+    rope->len += count;
+    return js_dup(a);
+}
+
+/// The captured variable that gets the result of the operation that runs, or NULL. `cur_pc` stands behind that operation.
+static inline JSValue *js_captured_target(const JSStackFrame *sf)
+{
+    const uint8_t *pc = sf->cur_pc;
+    int index;
+
+    if (*pc == OP_dup)
+        pc++;
+    if (*pc >= OP_put_var_ref0 && *pc <= OP_set_var_ref3)
+        index = (*pc - OP_put_var_ref0) & 3;
+    else if (*pc == OP_put_var_ref || *pc == OP_set_var_ref || *pc == OP_put_var_ref_check)
+        index = get_u16(pc + 1);
+    else
+        return NULL;
+    return JS_VALUE_GET_OBJ(sf->cur_func)->u.func.var_refs[index]->pvalue;
+}
+
+_Static_assert(OP_set_var_ref0 == OP_put_var_ref0 + 4 && OP_set_var_ref3 == OP_put_var_ref0 + 7, "the short forms stand in a row");
+
+/// `a + b` where `a` is the text of a captured variable, the operation that runs holds it once more, and its sum goes there at once: as js_grow_text(). The count of the
+/// operation goes over if there is a sum. Whoever else has the text holds a count too, so there are more than two then.
+static inline JSValue js_grow_captured(JSContext *ctx, JSValue a, JSValue b)
+{
+    if (!tag_is_string(JS_VALUE_GET_TAG(a)) || JS_REF_COUNT(JS_VALUE_GET_PTR(a)) != 2 || (JS_VALUE_GET_TAG(a) == JS_TAG_STRING && JS_VALUE_GET_STRING(a)->len < JS_TEXT_GROWS_FROM))
+        return JS_UNDEFINED;
+    const JSValue *target = js_captured_target(ctx->rt->current_stack_frame);
+    if (!target || JS_VALUE_GET_TAG(*target) != JS_VALUE_GET_TAG(a) || JS_VALUE_GET_PTR(*target) != JS_VALUE_GET_PTR(a))
+        return JS_UNDEFINED;
+    JS_REF_COUNT_DEC(JS_VALUE_GET_PTR(a));
+    const JSValue sum = js_grow_text(ctx, a, b);
+    if (JS_IsUndefined(sum))
+        JS_REF_COUNT_INC(JS_VALUE_GET_PTR(a));
+    return sum;
+}
+
 static no_inline __exception int js_add_slow(JSContext *ctx, JSValue *sp)
 {
     JSValue op1, op2;
@@ -20114,6 +20326,12 @@ static no_inline __exception int js_add_slow(JSContext *ctx, JSValue *sp)
     }
 
     if (tag_is_string(tag1) || tag_is_string(tag2)) {
+        const JSValue sum = js_grow_captured(ctx, op1, op2);
+        if (!JS_IsUndefined(sum)) {
+            JS_FreeValue(ctx, op2);
+            sp[-2] = sum;
+            return 0;
+        }
         sp[-2] = JS_ConcatString(ctx, op1, op2);
         if (JS_IsException(sp[-2]))
             goto exception;
@@ -22797,6 +23015,14 @@ static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
 #define JS_CALL_FLAG_GENERATOR   (1 << 2)
 #define JS_CALL_FLAG_T2_FRAME    (1 << 3)
 
+#ifdef LOKMA_PLANS
+static bool p_asks(JSRuntime *rt, JSFunctionBytecode *b);
+static bool p_will_ask(JSRuntime *rt, JSFunctionBytecode *b);
+static void p_is_hot(JSRuntime *rt, JSFunctionBytecode *b, bool is_settled);
+static bool p_is_heavy(const JSFunctionBytecode *b);
+static bool p_answer(JSContext *caller, JSObject *function, JSValueConst this_obj, int argc, JSValueConst *argv, JSValue *ret);
+#endif
+
 #ifdef LOKMA_JIT
 #include "../jit/t2.h"
 #else
@@ -23039,6 +23265,36 @@ static bool needs_backtrace(JSValue exc)
 #define js_poll_jump(ctx, sf, pc) \
     (unlikely(--(ctx)->interrupt_counter <= 0) && ((sf)->cur_pc = (uint8_t *)(pc) + 1, js_counter_is_out(ctx)))
 
+/// Bytes of a frame with its arguments directly before its variables, as machine code wants them.
+static inline size_t js_joined_frame_size(const JSFunctionBytecode *b)
+{
+    return sizeof(JSValue) * (b->arg_count + b->var_count + b->stack_size + T2_ROOM) + sizeof(JSVarRef *) * b->var_ref_count;
+}
+
+/// Moves a running frame, whose arguments lie with the caller, into a block of js_joined_frame_size(). Variables and stack move over. The caller
+/// keeps its arguments and what it holds of them, the frame gets copies with counts of their own, as every call of machine code does. Whatever has
+/// captured an argument or a variable follows to the new place. Gives the top of the stack.
+static no_inline __attribute__((cold)) JSValue *js_join_frame(JSStackFrame *sf, const JSFunctionBytecode *b, JSValue *block, const JSValue *sp)
+{
+    const JSValue *args = sf->arg_buf, *vars = sf->var_buf;
+    JSValue *to = block + b->arg_count;
+    JSVarRef **refs = (JSVarRef **)(to + b->var_count + b->stack_size + T2_ROOM);
+
+    for (int i = 0; i < b->arg_count; i++)
+        block[i] = js_dup(args[i]);
+    memcpy(to, vars, (sp - vars) * sizeof(JSValue));
+    for (int i = 0; i < b->var_ref_count; i++) {
+        JSVarRef *ref = refs[i] = sf->var_refs[i];
+        if (ref)
+            ref->pvalue = ref->pvalue >= args && ref->pvalue < args + b->arg_count ? block + (ref->pvalue - args) : to + (ref->pvalue - vars);
+    }
+    sf->arg_buf = block;
+    sf->arg_count = b->arg_count;
+    sf->var_buf = to;
+    sf->var_refs = refs;
+    return to + (sp - vars);
+}
+
 /* argv[] is modified if (flags & JS_CALL_FLAG_COPY_ARGV) = 0. */
 static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                                JSValueConst this_obj, JSValueConst new_target,
@@ -23151,6 +23407,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 : t2_call(caller_ctx, p, this_obj, new_target, argc, (JSValue *)argv, flags, false);
     }
 
+#ifdef LOKMA_PLANS
+    if (unlikely(p_asks(rt, b)) && !(flags & JS_CALL_FLAG_CONSTRUCTOR) && p_answer(caller_ctx, p, this_obj, argc, argv, &ret_val))
+        return ret_val;
+#endif
     if (unlikely(argc < b->arg_count || (flags & JS_CALL_FLAG_COPY_ARGV))) {
         arg_allocated_size = b->arg_count;
     } else {
@@ -23214,8 +23474,18 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     if (T2_IS_BUILT && unlikely(++b->t2_loops == T2_LOOPS_BEFORE) && !b->t2)
         t2_translate(ctx, b);
  enter:
-    if (T2_IS_BUILT && b->t2_own && (b->arg_count == 0 || var_buf == arg_buf + b->arg_count)) {
+    if (T2_IS_BUILT && b->t2_own && (b->func_kind == JS_FUNC_NORMAL || b->arg_count == 0 || var_buf == arg_buf + b->arg_count)) {
         const void *code = t2_entry(b->t2_own, pc - b->byte_code_buf);
+        if (code && unlikely(b->arg_count != 0 && var_buf != arg_buf + b->arg_count)) {
+            if (likely(!js_check_stack_overflow(rt, js_joined_frame_size(b)))) {
+                sp = js_join_frame(sf, b, alloca(js_joined_frame_size(b)), sp);
+                local_buf = arg_buf = sf->arg_buf;
+                var_buf = sf->var_buf;
+                stack_buf = var_buf + b->var_count;
+            } else {
+                code = NULL;
+            }
+        }
         if (code) {
             sf->t2_code = b->t2_own;
             sf->closure_refs = var_refs;
@@ -25081,6 +25351,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                         JS_FreeValue(ctx, sp[-2]);
                         sp[-2] = val;
                         sp--;
+                        if (unlikely(JS_IsException(val)))
+                            goto exception;
                         BREAK;
                     }
                 }
@@ -25110,6 +25382,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     }
                     if (js_get_fast_array_element(ctx, p, idx, &val)) {
                         sp[-1] = val;
+                        if (unlikely(JS_IsException(val)))
+                            goto exception;
                         BREAK;
                     }
                 }
@@ -46036,6 +46310,10 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
     }
     if (b->second)
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b->second));
+#ifdef LOKMA_PLANS
+    if (b->plans)
+        p_free_all(rt, b->plans);
+#endif
 
     js_free_function_body(rt, b);
     if (b->realm)
@@ -73716,7 +73994,7 @@ static int js_TA_less(JSStableSort *s, JSValueConst a, JSValueConst b)
 
     argv[0] = psc->getfun(ctx, psc->values + JS_VALUE_GET_INT(a) * (size_t)psc->elt_size);
     argv[1] = psc->getfun(ctx, psc->values + JS_VALUE_GET_INT(b) * (size_t)psc->elt_size);
-    less = js_sort_answer(ctx, JS_Call(ctx, s->method, JS_UNDEFINED, 2, vc(argv)));
+    less = js_sort_answer(ctx, JS_IsException(argv[0]) || JS_IsException(argv[1]) ? JS_EXCEPTION : JS_Call(ctx, s->method, JS_UNDEFINED, 2, vc(argv)));
     JS_FreeValue(ctx, argv[0]);
     JS_FreeValue(ctx, argv[1]);
     return less;
@@ -77707,6 +77985,9 @@ uintptr_t js_std_cmd(int cmd, ...) {
 #undef free
 #undef realloc
 
+#ifdef LOKMA_PLANS
+#include "../plans/plans.h"
+#endif
 #ifdef LOKMA_JIT
 #include "../jit/t2_end.h"
 #endif
