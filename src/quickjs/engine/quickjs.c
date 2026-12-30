@@ -626,6 +626,7 @@ struct JSRuntime {
     void (*forget_json)(JSRuntime *rt);
     void *user_opaque;
     void *libc_opaque;
+    JSHostObjects host_objects;
     JSRuntimeFinalizerState *finalizers;
 #ifndef NDEBUG
     /// How many counts of captured variables the frames hold.
@@ -46042,6 +46043,7 @@ typedef enum BCTagEnum {
     BC_TAG_SET,
     BC_TAG_SYMBOL,
     BC_TAG_BLOCK_COUNTER,
+    BC_TAG_HOST_OBJECT,
 } BCTagEnum;
 
 #define BC_VERSION 36
@@ -46129,6 +46131,7 @@ static const char * const bc_tag_str[] = {
     "Set",
     "Symbol",
     "BlockCounter",
+    "HostObject",
 };
 
 static const char *bc_tag_name(uint8_t tag)
@@ -46222,8 +46225,10 @@ static int bc_put_atom(BCWriterState *s, JSAtom atom)
     if (__JS_AtomIsTaggedInt(atom)) {
         v = (__JS_AtomToUInt32(atom) << 1) | 1;
     } else {
-        if (bc_atom_to_idx(s, &v, atom))
+        if (bc_atom_to_idx(s, &v, atom)) {
+            dbuf_set_error(&s->dbuf);
             return -1;
+        }
         v <<= 1;
     }
     bc_put_leb128(s, v);
@@ -46672,6 +46677,31 @@ static int JS_WriteRegExp(BCWriterState *s, JSRegExp regexp)
 static int JS_WriteMap(BCWriterState *s, struct JSMapState *map_state);
 static int JS_WriteSet(BCWriterState *s, struct JSMapState *map_state);
 
+void JS_SetHostObjects(JSRuntime *rt, const JSHostObjects *hooks)
+{
+    rt->host_objects = hooks ? *hooks : (JSHostObjects){ 0 };
+}
+
+static int JS_WriteHostObject(BCWriterState *s, JSValueConst obj)
+{
+    JSRuntime *rt = s->ctx->rt;
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+
+    if (rt->host_objects.write(s->ctx, obj, &bytes, &size, rt->host_objects.opaque) < 0)
+        return -1;
+    if (size > INT32_MAX) {
+        js_free(s->ctx, bytes);
+        JS_ThrowRangeError(s->ctx, "the data of a host object is too large");
+        return -1;
+    }
+    bc_put_u8(s, BC_TAG_HOST_OBJECT);
+    bc_put_leb128(s, size);
+    dbuf_put(&s->dbuf, bytes, size);
+    js_free(s->ctx, bytes);
+    return 0;
+}
+
 static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
 {
     uint32_t tag;
@@ -46806,6 +46836,8 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
                     ret = 0;
                 } else if (is_typed_array(p->class_id)) {
                     ret = JS_WriteTypedArray(s, obj);
+                } else if (!s->allow_bytecode && s->ctx->rt->host_objects.write) {
+                    ret = JS_WriteHostObject(s, obj);
                 } else {
                     JS_ThrowTypeError(s->ctx, "unsupported object class");
                     ret = -1;
@@ -46875,7 +46907,8 @@ static int JS_WriteObjectAtoms(BCWriterState *s)
             JS_WriteString(s, p);
         }
     }
-    /* XXX: should check for OOM in above phase */
+    if (dbuf_error(&dbuf1) || dbuf_error(&s->dbuf))
+        goto fail;
 
     /* move the atoms at the start */
     /* XXX: could just append dbuf1 data, but it uses more memory if
@@ -46891,6 +46924,7 @@ static int JS_WriteObjectAtoms(BCWriterState *s)
     return 0;
  fail:
     dbuf_free(&dbuf1);
+    JS_ThrowOutOfMemory(s->ctx);
     return -1;
 }
 
@@ -48221,6 +48255,30 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
                 obj = JS_AtomToValue(s->ctx, atom);
             else
                 obj = JS_NewSymbolFromAtom(s->ctx, atom, p->atom_type);
+        }
+        break;
+    case BC_TAG_HOST_OBJECT:
+        {
+            uint32_t size;
+            int place = s->objects_count;
+            if (s->allow_bytecode || !ctx->rt->host_objects.read)
+                goto invalid_tag;
+            if (bc_get_leb128(s, &size))
+                return JS_EXCEPTION;
+            if (size > (size_t)(s->buf_end - s->ptr)) {
+                bc_read_error_end(s);
+                return JS_EXCEPTION;
+            }
+            if (BC_add_object_ref1(s, NULL))
+                return JS_EXCEPTION;
+            obj = ctx->rt->host_objects.read(ctx, s->ptr, size, ctx->rt->host_objects.opaque);
+            s->ptr += size;
+            if (!JS_IsException(obj) && !JS_IsObject(obj)) {
+                JS_FreeValue(ctx, obj);
+                return JS_ThrowTypeError(ctx, "a host object has to be an object");
+            }
+            if (!JS_IsException(obj) && s->allow_reference)
+                s->objects[place] = JS_VALUE_GET_OBJ(js_dup(obj));
         }
         break;
     case BC_TAG_BLOCK_COUNTER:
