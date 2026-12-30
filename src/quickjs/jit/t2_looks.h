@@ -843,6 +843,9 @@ static T2_SMALL void t2_stop_looking(JSRuntime *rt, T2Code *code)
 
     code->only_looks = false;
     code->small_frame = code->fits_small_frame;
+#ifdef LOKMA_PLANS
+    code->small_frame &= !code->asks_plans;
+#endif
     for (uint32_t slot = 0; code->has_answers && state->looks && slot < T2_LOOK_SLOTS;) {
         T2Answer **place = &state->looks->slots[slot];
         while (*place && (*place)->func->u.func.function_bytecode->t2 != code)

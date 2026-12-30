@@ -336,6 +336,12 @@ static void checker_look_around(JSContext *ctx, JSValueConst this_obj, int argc,
     }
     checker_area(ctx, sizeof(*ctx), ctx, CHECKER_CONTEXT);
     checker_area(rt, sizeof(*rt), rt, CHECKER_RUNTIME);
+#ifdef LOKMA_SHARES_NAMES
+    if (rt->shared_names) {
+        const JSString *last = rt->shared_names->str[JS_ATOM_END - 1];
+        checker_area(rt->shared_names, (const char *)last + js_own_name_size(last->len) - (const char *)rt->shared_names, NULL, CHECKER_FIXED);
+    }
+#endif
     checker_value(this_obj, CHECKER_TEXT);
     for (int i = 0; i < argc; i++)
         checker_value(argv[i], CHECKER_TEXT);
@@ -475,6 +481,10 @@ static bool checker_is_fixed(const CheckerArea *a, size_t off)
         return CHECKER_IS_AT(JSContext, rt) || CHECKER_IS_AT(JSContext, class_proto) || CHECKER_IS_AT(JSContext, array_ctor) || CHECKER_IS_AT(JSContext, regexp_shape) || CHECKER_IS_AT(JSContext, object_shape) || CHECKER_IS_AT(JSContext, array_shape) || CHECKER_IS_AT(JSContext, function_shape) || CHECKER_IS_AT(JSContext, global_obj) || CHECKER_IS_AT(JSContext, global_var_obj)
             || CHECKER_IS_AT(JSContext, interrupt_counter);
     case CHECKER_RUNTIME:
+#ifdef LOKMA_SHARES_NAMES
+        if (CHECKER_IS_AT(JSRuntime, shared_names))
+            return true;
+#endif
         return CHECKER_IS_AT(JSRuntime, class_array) || CHECKER_IS_AT(JSRuntime, class_count) || CHECKER_IS_AT(JSRuntime, atom_array) || CHECKER_IS_AT(JSRuntime, atom_size)
             || CHECKER_IS_AT(JSRuntime, atom_hash) || CHECKER_IS_AT(JSRuntime, atom_hash_size) || CHECKER_IS_AT(JSRuntime, current_stack_frame) || CHECKER_IS_AT(JSRuntime, stack_limit);
     default: return false;
@@ -579,6 +589,9 @@ static bool checker_keeps_house(uintptr_t pc)
 #endif
 #ifdef LOKMA_JIT
         t2_copies_whole, t2_learn_copy,
+#if J2_IS_BUILT && defined(J2_ASKS)
+        j2_ask_freed,
+#endif
 #endif
     };
     uintptr_t function = checker_function_of(pc);

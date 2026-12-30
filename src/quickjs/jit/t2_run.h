@@ -1765,6 +1765,9 @@ static inline __attribute__((always_inline)) int t2_enter_small(JSContext *ctx, 
 }
 static no_inline int t2_enter_function(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc) { return t2_enter_small(ctx, caller, argv, argc, false); }
 static no_inline int t2_enter_method(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc) { return t2_enter_small(ctx, caller, argv, argc, true); }
+#ifdef LOKMA_PLANS
+static no_inline int j2_call_from_first(JSContext *ctx, JSObject *p, JSValue *argv, int argc, bool is_method);
+#endif
 static no_inline int t2_enter_large(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc, bool is_method)
 {
     JSStackFrame sf;
@@ -1778,6 +1781,8 @@ static no_inline int t2_enter_large(JSContext *ctx, JSStackFrame *caller, JSValu
         t2_free_values(ctx, argv, argc);
         return t2_leave_call(ctx->rt, argv, is_method, planned);
     }
+    if (f->u.func.function_bytecode->t2->j2)
+        return j2_call_from_first(ctx, f, argv, argc, is_method);
 #endif
     JSValue ret = t2_enter_frame(ctx, caller, &sf, fp, argv, argc, is_method, false);
     return t2_leave_call(ctx->rt, argv, is_method, ret);
@@ -2207,7 +2212,11 @@ static inline __attribute__((always_inline)) int t2_call_at(JSContext *ctx, JSSt
         if (p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
             T2Code *code = p->u.func.function_bytecode->t2;
             if (likely(code != NULL) && likely(argc <= (int)code->head.arg_count) && likely(!js_check_stack_overflow(ctx->rt, (size_t)code->frame_bytes + T2_ENTRY_STACK))) {
+#ifdef LOKMA_PLANS
+                if (code->j2 && likely(!code->asks_plans))
+#else
                 if (code->j2)
+#endif
                     return j2_call_from_first(ctx, p, argv, argc, is_method);
                 ctx->interrupt_counter--;
                 if (unlikely(!code->small_frame))
