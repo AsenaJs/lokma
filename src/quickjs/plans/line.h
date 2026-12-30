@@ -349,7 +349,7 @@ static bool p_replay(JSContext *ctx, PPlan *plan, JSValue function, JSValueConst
     bool is_right = false;
 
     plan->is_playing = true;
-    if (plan->bears)
+    if (plan->bears && unlikely((ctx->rt->malloc_state.malloc_size > ctx->rt->malloc_gc_threshold || ctx->rt->malloc_state.malloc_size > ctx->rt->young_threshold)))
         js_trigger_gc(ctx->rt, 0);
     threshold = ctx->rt->malloc_gc_threshold;
 
