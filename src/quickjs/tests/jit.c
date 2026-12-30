@@ -141,13 +141,16 @@ static void show_error(JSContext *realm)
     JS_FreeValue(realm, error);
 }
 
-/// What a script prints, in a realm of its own, or NULL. `first` and `count` are its arguments.
+/// What a script prints, in a realm of its own, or NULL. `first` and `count` are its arguments. A build without optimization needs more of the stack than a runtime allows, only as long as
+/// the script runs.
 static char *seen_by(uint32_t calls, const char *script, const char *name, int kind, uint32_t first, int count)
 {
     char before[256];
     static const char after[] = "lines.join('\\n')", away[] = "globalThis.away = (() => { 'use strict'; return n => parseInt('1' + n); })()";
     char *seen = NULL;
+    const size_t stack = rt->stack_size;
     translate_after(calls);
+    JS_SetMaxStackSize(rt, 6 << 20);
     JSContext *realm = JS_NewContext(rt);
     snprintf(before, sizeof(before),
              "globalThis.lines = []; globalThis.process = { argv: ['', '', '%u', '%d'], env: {} };"
@@ -169,6 +172,7 @@ static char *seen_by(uint32_t calls, const char *script, const char *name, int k
     JS_FreeValue(realm, ran);
     JS_FreeContext(realm);
     JS_RunGC(rt);
+    JS_SetMaxStackSize(rt, stack);
     return seen;
 }
 
@@ -424,6 +428,7 @@ static void a_new_property_may_hide_one_of_the_prototype(void)
         { "delete proto.m; delete below.m", "m" },
         { "proto.m = 'other'", "m" },
     };
+    rt->keeps_shapes = true;
     js("globalThis.put = (o, k) => { 'use strict'; try { o[k] = 5 } catch { return 'refused' } return Object.keys(o).join() }; globalThis.named = o => { 'use strict'; try { o.m = 5 } catch { return 'refused' } return Object.keys(o).join() }; undefined");
     for (size_t i = 0; i < countof(changes); i++) {
         char text[400];
@@ -450,6 +455,7 @@ static void a_new_property_may_hide_one_of_the_prototype(void)
 /// again end the remembering, and a full collection forgives some of that.
 static void what_hides_a_name_is_not_remembered_at_any_price(void)
 {
+    rt->keeps_shapes = true;
     rt->t2_hides_lost = 0;
     js("globalThis.hiding = n => { const names = Array.from({ length: n }, (_, i) => 'h' + n + '_' + i); return (0, eval)(`(class { constructor() { ${names.map(m => `this.${m} = 1;`).join(' ')} } ${names.map(m => `${m}() {}`).join(' ')} })`) }; undefined");
     CHECK(JS_REF_COUNT(JS_VALUE_GET_OBJ(lk_decode(js("globalThis.single = new (hiding(30))()")))->shape) == 1);
@@ -805,7 +811,6 @@ static const char *const hot = "globalThis.add = (a, b) => a + b; let sum = 0; f
 
 static void functions_and_loops_are_translated(void)
 {
-    JS_SetMaxStackSize(rt, 6 << 20);
     CHECK(holds(hot));
     JSFunctionBytecode *add = JS_VALUE_GET_OBJ(lk_decode(js("add")))->u.func.function_bytecode;
     CHECK(add->t2 != NULL && t2_is_on(rt));
@@ -1055,6 +1060,7 @@ static void without_new_code(void)
     fflush(stdout);
     pid_t child = fork();
     if (child == 0) {
+        JS_SetMaxStackSize(rt, 6 << 20);
         rt->t2_region = NULL;
         if (prctl(SET_MDWE, REFUSE_EXEC_GAIN, 0, 0, 0))
             _exit(CANNOT);
@@ -1586,7 +1592,6 @@ static void an_unborn_variable_belongs_to_its_realm(void)
 /// All programs once more, each function with a second listing after a few calls. Two of the settings and fewer random programs: they had all of them above.
 static void nothing_is_wrong_in_place_of_a_call(void)
 {
-    JS_SetMaxStackSize(rt, 6 << 20);
     second_after(3);
     listings_made = 0;
     same_with_each_setting(inside, "inline.js", 0, 0);

@@ -455,6 +455,60 @@
     for (const o of out) s += Object.keys(o).join("") + (o.inherited ?? "") + o.f1 + o.f5;
     return s;
   },
+  "big-elements": () => {
+    const list = new BigInt64Array([2n ** 40n, -(2n ** 41n), 3n]), other = new BigUint64Array([2n ** 63n, 1n]), out = [];
+    for (let i = 0; i < 3; i++) out.push(list[i] === null, list[i] == null, list[i] === undefined, typeof list[i], list[i] ? 1 : 0, !list[i], list[i] === list[i], Object.is(list[i], list[i]), String(list[i]));
+    const box = { list, i: 0 };
+    out.push(box.list[0] ?? "none", box.list?.[1] ?? "none", other[0] === null, other[0], [list[0]].length, { a: list[0] }.a, `${list[1]}`, list[0] + 1n, list[0].toString(16), (x => typeof x)(list[0]), list.at(-2) === null, Reflect.get(list, 0) === null);
+    list[2]++; list[2] += list[0]; other[1] = other[0];
+    const { 0: first, ...rest } = list, [a, ...b] = list;
+    out.push(list[2], other[1], first, Object.keys(rest).length, rest[1], a, b.length, b[0]);
+    switch (list[0]) { case null: out.push("null"); break; case 2n ** 40n: out.push("right"); break; default: out.push("other"); }
+    return out.join();
+  },
+  "big-methods": () => {
+    const list = new BigInt64Array([2n ** 40n, -(2n ** 41n), 2n ** 42n]), all = Array.prototype, out = [], say = x => { out.push(typeof x); return x; };
+    out.push(all.map.call(list, say), all.filter.call(list, x => x !== null), all.reduce.call(list, (x, y) => typeof x + typeof y), all.reduceRight.call(list, (x, y) => typeof x + typeof y));
+    all.forEach.call(list, say);
+    out.push(all.some.call(list, x => typeof x !== "bigint"), all.every.call(list, x => typeof x === "bigint"), all.find.call(list, x => typeof x !== "bigint"), all.findIndex.call(list, x => typeof x !== "bigint"), all.findLast.call(list, x => typeof x !== "bigint"));
+    out.push(all.slice.call(list, 1), all.concat.call([], [...list]), all.join.call(list, "+"), all.includes.call(list, undefined), all.indexOf.call(list, 2n ** 42n), all.lastIndexOf.call(list, 2n ** 40n), all.at.call(list, 1));
+    out.push(all.flatMap.call(list, x => [typeof x]), all.toSorted.call(list), all.toReversed.call(list), all.with.call(list, 0, 1n), all.toSpliced.call(list, 0, 1), all.flat.call(list), all.toString.call(list), all.toLocaleString.call(list));
+    const spread = [], held = Object.assign([], { length: 1 });
+    spread.push(...list); held[Symbol.isConcatSpreadable] = true;
+    out.push(spread, Array.from(list), Array.from(list, say), Array.of(...list), (function () { return arguments.length + typeof arguments[2]; }).apply(null, list), Reflect.apply((...x) => x.length + typeof x[1], null, list));
+    const plain = { length: 3, 0: 1, 1: 2, 2: 3 };
+    all.copyWithin.call(plain, 0, 1); all.fill.call(list, 5n, 2); all.reverse.call(list);
+    return out.concat(list).join(";");
+  },
+  "big-lists": () => {
+    const list = new BigInt64Array([2n ** 42n, -(2n ** 41n), 2n ** 40n]), wide = new BigUint64Array([2n ** 63n, 2n ** 62n]), out = [], say = x => { out.push(typeof x); return x; };
+    out.push(list.map(say), list.filter(x => x !== null && x !== undefined), list.reduce((x, y) => typeof x + typeof y), list.reduceRight((x, y) => typeof x + typeof y));
+    list.forEach(say);
+    out.push(list.some(x => typeof x !== "bigint"), list.every(x => typeof x === "bigint"), list.find(x => typeof x !== "bigint"), list.findIndex(x => typeof x !== "bigint"), list.findLast(x => typeof x !== "bigint"), list.findLastIndex(x => typeof x !== "bigint"));
+    out.push(list.join("+"), list.toString(), list.toLocaleString(), list.slice(1), list.subarray(1), list.with(0, 1n), list.toReversed(), list.toSorted(), list.toSorted((x, y) => typeof x !== typeof y ? 7 : x < y ? -1 : 1), list.includes(undefined), list.indexOf(2n ** 40n), list.at(0));
+    list.sort((x, y) => { if (typeof x !== "bigint" || typeof y !== "bigint") out.push("no number"); return x < y ? -1 : x > y ? 1 : 0; });
+    out.push(BigInt64Array.from(list), BigInt64Array.from(list, say), new BigUint64Array(list), new BigInt64Array([...list]), BigInt64Array.of(...list), wide);
+    const view = new DataView(list.buffer);
+    out.push(view.getBigInt64(0, true), view.getBigUint64(0, true), Atomics.load(list, 0), Atomics.add(list, 0, 1n), Atomics.exchange(list, 1, 9n), Atomics.compareExchange(list, 1, 9n, 2n ** 50n), BigInt.asIntN(64, wide[0]), BigInt.asUintN(64, list[0]));
+    return out.concat(...[list]).join(";");
+  },
+  "big-turns": () => {
+    const list = new BigInt64Array([2n ** 40n, -(2n ** 41n), 2n ** 42n]), out = [];
+    for (const x of list) out.push(typeof x, x === null);
+    for (const [i, x] of list.entries()) out.push(i, typeof x);
+    for (const x of list.values()) out.push(x);
+    for (const i in list) out.push(i, list[i] === null);
+    for (const x of Array.prototype.entries.call(list)) out.push(x[1] === undefined);
+    out.push(list.values().map(x => typeof x).toArray(), [...list.values().take(2)], list.values().toArray(), new Set(list).size, new Map(list.entries()).get(1), Math.min(...[...list].map(Number)), Object.groupBy(list, x => typeof x).bigint.length);
+    return out.join();
+  },
+  "big-descriptions": () => {
+    const list = new BigInt64Array([2n ** 40n, -(2n ** 41n)]), out = [], kind = Object.getOwnPropertyDescriptor(list, 0);
+    out.push(typeof kind.value, "value" in kind, typeof Object.getOwnPropertyDescriptors(list)[1].value, typeof Reflect.getOwnPropertyDescriptor(list, "1").value, Object.values(list).map(x => typeof x), Object.entries(list).map(x => typeof x[1]), typeof Object.assign({}, list)[1], typeof { ...list }[0], Object.fromEntries(Object.entries(list))[1]);
+    out.push(JSON.stringify(list, (name, value) => typeof value === "bigint" ? value + "n" : value), typeof Object.create(list)[0], Object.hasOwn(list, 0), Object.isFrozen(list), typeof new Proxy(list, {})[1]);
+    out.push(typeof Object.getOwnPropertyDescriptor(new Proxy(list, {}), 0).value, Reflect.defineProperty(list, 0, { value: 2n ** 40n, writable: true, enumerable: true, configurable: true }), Reflect.set(list, 1, 2n ** 45n), list[1], Reflect.defineProperty(list, 0, { value: 7n }), list[0]);
+    return out.join();
+  },
   "inherited": () => {
     function Animal(name) { this.name = name; }
     Animal.prototype.speak = function () { return this.name + this.sound; };
