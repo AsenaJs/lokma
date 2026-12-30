@@ -148,17 +148,27 @@ interface Jump {
   at: number;
   table: number;
   base: number;
-  entryBytes: 1 | 2;
+  /** One or two bytes count instructions, four count bytes and have a sign. */
+  entryBytes: 1 | 2 | 4;
   /** The number of the register with the index. */
   index: string;
   /** Where the index is still that of the table. */
   indexAt: number;
 }
 
+/** For the load of an entry, what stands in it and how its instructions look. */
+const tableForms: Record<string, { entryBytes: Jump["entryBytes"]; pattern: RegExp; scale: string | undefined }> = {
+  ldrb: { entryBytes: 1, pattern: /^\[x(\d+), x(\d+)\]$/, scale: "lsl #2" },
+  ldrh: { entryBytes: 2, pattern: /^\[x(\d+), x(\d+), lsl #1\]$/, scale: "lsl #2" },
+  ldrsw: { entryBytes: 4, pattern: /^\[x(\d+), x(\d+), lsl #2\]$/, scale: undefined },
+};
+
 /**
  * A jump through a table of distances, which are counted in instructions from a place in the code:
  *
  *     adrp x9, table; add x9, x9, #low; adr x10, base; ldrb w11, [x9, x8]; add x10, x10, x11, lsl #2; br x10
+ *
+ * Or in bytes, with `ldrsw x11, [x9, x8, lsl #2]; add x10, x10, x11`, in a function whose length the compiler does not know.
  */
 function readJump(instructions: Instruction[], at: number): Jump | undefined {
   let position = at;
@@ -176,13 +186,14 @@ function readJump(instructions: Instruction[], at: number): Jump | undefined {
   };
   const target = registerOf(instructions[at]!.operands[0]);
   const sum = definition(target);
-  if (sum?.mnemonic !== "add" || registerOf(sum.operands[0]) !== target || sum.operands[3] !== "lsl #2") return undefined;
+  if (sum?.mnemonic !== "add" || registerOf(sum.operands[0]) !== target) return undefined;
   const behindSum = position;
   const load = definition(registerOf(sum.operands[2]));
-  const entryBytes = load?.mnemonic === "ldrb" ? 1 : load?.mnemonic === "ldrh" ? 2 : undefined;
-  const pattern = entryBytes === 2 ? /^\[x(\d+), x(\d+), lsl #1\]$/ : /^\[x(\d+), x(\d+)\]$/;
+  const form = tableForms[load?.mnemonic ?? ""];
+  if (form === undefined || sum.operands[3] !== form.scale) return undefined;
+  const { entryBytes, pattern } = form;
   const [, tableRegister, index] = pattern.exec(load?.operands[1] ?? "") ?? [];
-  if (entryBytes === undefined || index === undefined) return undefined;
+  if (index === undefined) return undefined;
   const indexAt = position;
   const low = definition(tableRegister);
   const lowBits = numberIn(low?.operands[2]);
@@ -238,7 +249,7 @@ function followIndex(
 }
 
 /**
- * As `armsIn` in `cut-text.ts`, for arm64. `entryAt` reads one or two bytes of the executable as a number, and gives undefined
+ * As `armsIn` in `cut-text.ts`, for arm64. `entryAt` reads one, two or four bytes of the executable as a number, and gives undefined
  * behind the end of the section that has the table: a function without a question for the largest tag has one entry for
  * each, and what follows them can only add tags to an arm.
  */
@@ -246,7 +257,7 @@ export function armsInArm64(
   listing: string,
   start: number,
   end: number,
-  entryAt: (address: number, bytes: 1 | 2) => number | undefined,
+  entryAt: (address: number, bytes: Jump["entryBytes"]) => number | undefined,
 ): ((address: number) => number[] | undefined) | undefined {
   const instructions = read(listing);
   const jumps = instructions.flatMap(({ mnemonic }, at) => (mnemonic === "br" ? [at] : []));
@@ -257,7 +268,7 @@ export function armsInArm64(
   const readEntries = (count: number) => {
     for (let index = 0; index < count; index++) {
       const entry = entryAt(jump.table + index * jump.entryBytes, jump.entryBytes);
-      const target = entry === undefined ? end : jump.base + entry * 4;
+      const target = entry === undefined ? end : jump.base + (jump.entryBytes === 4 ? entry | 0 : entry * 4);
       if (target >= end) break;
       entries.push(target);
     }
