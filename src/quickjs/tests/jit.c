@@ -1914,6 +1914,22 @@ static void a_borrowed_question_is_answered(void)
 #endif
 }
 
+/// `call` and `apply` are in no stack: not for a function that is interpreted, not from machine code, and not for `captureStackTrace`, which finds nothing to cut at them. `Reflect.apply` stays.
+static void call_and_apply_are_not_in_the_stack(void)
+{
+    js("globalThis.tells = function tells() { return new Error('here').stack; }; globalThis.cuts = function cuts(f) { const o = {}; Error.captureStackTrace(o, f); return o.stack; };"
+       "globalThis.names = text => text.split('\\n').map(line => /at (\\w+)/.exec(line)?.[1]).filter(Boolean).slice(0, 2).join();"
+       "globalThis.byCall = function byCall() { return tells.call(null); }; globalThis.byApply = function byApply() { return tells.apply(null, []); }; globalThis.byReflect = function byReflect() { return Reflect.apply(tells, null, []); };"
+       "globalThis.cutsCall = function cutsCall() { return cuts.call(null, Function.prototype.call); }; globalThis.cutsApply = function cutsApply() { return cuts.apply(null, [Function.prototype.apply]); }; 0");
+    for (int i = 0; i < 2; i++) {
+        CHECK(holds("names(byCall()) === 'tells,byCall' && names(byApply()) === 'tells,byApply' && names(byReflect()) === 'tells,apply'"));
+        CHECK(holds("names(cutsCall()) === 'cuts,cutsCall' && names(cutsApply()) === 'cuts,cutsApply'"));
+        CHECK(holds("(() => { try { [].reduce.call([]); } catch (e) { return names(e.stack).startsWith('reduce'); } })()"));
+        js("for (let i = 0; i < 3000; i++) { byCall(); byApply(); byReflect(); cutsCall(); cutsApply(); } 0");
+    }
+    js("for (const name of ['tells', 'cuts', 'names', 'byCall', 'byApply', 'byReflect', 'cutsCall', 'cutsApply']) delete globalThis[name]; undefined");
+}
+
 /// Each turn of a loop and each call takes one from the counter of interrupts. With an odd number of calls in a turn the counter is at its end at a call each time, and never at the end of a
 /// turn, where a loop gets its code. Inside of a loop that takes one as well it moves by a few steps only.
 static void a_loop_with_calls_gets_code_of_its_own(void)
@@ -2078,6 +2094,7 @@ RUN_TESTS(
     { "every bit is right", every_bit_is_right },
     { "the engine answers directly", the_engine_answers_directly },
     { "a borrowed question is answered", a_borrowed_question_is_answered },
+    { "call and apply are not in the stack", call_and_apply_are_not_in_the_stack },
     { "a loop with calls gets code of its own", a_loop_with_calls_gets_code_of_its_own },
     { "a live binding is read each time", a_live_binding_is_read_each_time },
     { "variables hold what they get", variables_hold_what_they_get },
