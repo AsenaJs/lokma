@@ -1082,7 +1082,7 @@ go_on:
     return (B2Pair){ ret.u.uint64, ret.tag };
 }
 
-#ifdef J2_TALLY
+#if defined(J2_TALLY) && defined(__x86_64__)
 __attribute__((used)) _Thread_local void *volatile j2_entered;
 __attribute__((used)) _Thread_local volatile uint64_t j2_changed;
 /// Enters code and looks whether it brings back the registers that belong to the caller.
@@ -1125,7 +1125,7 @@ static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     }
     if (!moves)
         JS_REF_COUNT_INC(p);
-#ifdef J2_TALLY
+#if defined(J2_TALLY) && defined(__x86_64__)
     const JSStackFrame *current = rt->current_stack_frame;
     const uint64_t exits = rt->j2->exits;
     const J2Code *code = b->t2->j2;
@@ -1147,7 +1147,7 @@ static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
         abort();
     }
 #endif
-#ifdef J2_TALLY
+#if defined(J2_TALLY) && defined(__x86_64__)
     if (rt->current_stack_frame != current) {
         char name[128];
         fprintf(stderr, "jit2: %s:%d with %d operations came back and left another frame, framed %d, exits in between %d, result tag %d, exits %u, stack%s\n", JS_AtomGetStrRT(rt, name, sizeof(name), b->func_name), b->line_num, (int)b->t2->word_count / 4, framed, (int)(rt->j2->exits - exits), T2_TAG(ret), code->exits_taken, j2_say_frames(rt->current_stack_frame));
