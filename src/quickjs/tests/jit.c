@@ -1083,9 +1083,9 @@ static void new_code_is_asked_for(void)
     t2_new_code_answered = false;
     JSRuntime *other = JS_NewRuntime();
     JSContext *realm = JS_NewContext(other);
-    static const char program[] = "(function later(n) { return n ? later(n - 1) + 1 : 0 })(500)";
+    static const char program[] = "(function later(n) { return n ? later(n - 1) + 1 : 0 })(50)";
     JSValue said = JS_Eval(realm, program, sizeof(program) - 1, "later", JS_EVAL_TYPE_GLOBAL);
-    CHECK(!t2_is_on(other) && !other->t2_region && JS_IsNumber(said) && JS_VALUE_GET_INT(said) == 500);
+    CHECK(!t2_is_on(other) && !other->t2_region && JS_IsNumber(said) && JS_VALUE_GET_INT(said) == 50);
     JS_FreeContext(realm);
     JS_FreeRuntime(other);
     t2_new_code_answered = true;

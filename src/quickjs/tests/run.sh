@@ -21,7 +21,7 @@ case $(uname -s) in
     suffix=.exe
     common="$common -D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_WARNINGS"
     ;;
-  Darwin) libraries="$libraries -Wl,-U,_lk_web_assembly_run_later" ;;
+  Darwin) libraries="$libraries -Wl,-undefined,dynamic_lookup" ;;
 esac
 sources=$here/../..
 fast="-O0 -g1 -fsanitize=address"
