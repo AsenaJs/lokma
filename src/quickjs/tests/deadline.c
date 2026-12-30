@@ -73,6 +73,18 @@ static JSValue begin(JSContext *c, JSValueConst self, int argc, JSValueConst *ar
     return JS_UNDEFINED;
 }
 
+/// `structuredClone()` of a host that has only the engine.
+static JSValue copy_by_bytes(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    size_t size;
+    uint8_t *bytes = JS_WriteObject(c, &size, argv[0], JS_WRITE_OBJ_REFERENCE);
+    if (!bytes)
+        return JS_EXCEPTION;
+    JSValue copy = JS_ReadObject(c, bytes, size, JS_READ_OBJ_REFERENCE);
+    js_free(c, bytes);
+    return copy;
+}
+
 static void run_one(int index)
 {
     Outcome *outcome = &outcomes[index];
@@ -84,6 +96,7 @@ static void run_one(int index)
     wanted = 1e18;
     JSValue global = JS_GetGlobalObject(c);
     JS_SetPropertyStr(c, global, "begin", JS_NewCFunction(c, begin, "begin", 0));
+    JS_SetPropertyStr(c, global, "clone", JS_NewCFunction(c, copy_by_bytes, "clone", 1));
     JS_FreeValue(c, global);
     JSValue all = JS_Eval(c, programs, strlen(programs), "programs.js", JS_EVAL_TYPE_GLOBAL);
     JSValue function = JS_GetPropertyStr(c, all, outcome->name);
@@ -124,6 +137,9 @@ static int read_names(void)
     int fits = 0;
     JSRuntime *r = JS_NewRuntime();
     JSContext *c = JS_NewContext(r);
+    JSValue global = JS_GetGlobalObject(c);
+    JS_SetPropertyStr(c, global, "clone", JS_NewCFunction(c, copy_by_bytes, "clone", 1));
+    JS_FreeValue(c, global);
     JSValue all = JS_Eval(c, programs, strlen(programs), "programs.js", JS_EVAL_TYPE_GLOBAL);
     JSPropertyEnum *names = NULL;
     uint32_t count = 0;
@@ -178,6 +194,8 @@ static void stop_at_the_questions(void)
         { "set of a typed array", "new Int32Array(1 << 14).set(t)", 1 },
         { "normalize", "marks.normalize('NFC')", 5 },
         { "a class", "new RegExp('[' + '\\\\p{L}'.repeat(200) + ']', 'iv')", 20 },
+        { "unregister of a token that nobody has", "{ const token = {}, a = Array.from({ length: 1 << 12 }, () => new WeakRef(token)), r = new FinalizationRegistry(isNaN); for (let i = 0; i < 400; i++) r.unregister(token) }", 15 },
+        { "a long text behind (?<=", "new RegExp('(?<=' + 'a'.repeat(1 << 13) + ')b')", 20 },
         { "resize under many views", "const b = new ArrayBuffer(8, { maxByteLength: 16 }), views = Array.from({ length: 2000 }, () => new Uint8Array(b)); for (let i = 0; i < 200; i++) { b.resize(16); b.resize(8) }", 15 },
         { "a list of the letters of a text", "[...'a'.repeat(1 << 20)]", 50 },
         { "a call of an object with a long name", "({ [Symbol.toStringTag]: '\\u0101'.repeat(1 << 18) })()", 1 },
@@ -352,6 +370,41 @@ static void a_context_is_made_whole(void)
     }
     JS_FreeContext(c);
     JS_FreeRuntime(r);
+}
+
+/// Whoever refers weakly to an object leaves its list without a search, however many there are. One statement lets go of 100,000 of them here, and a
+/// host could not stop it: in square time each of these takes seconds.
+static void weak_references_leave_without_a_search(void)
+{
+#ifndef FORCE_GC_AT_MALLOC
+    static const struct { const char *name, *before, *after; } weak[] = {
+        { "WeakRef", "var a = Array.from({ length: 100000 }, () => new WeakRef(o))", "a.length = 0; o" },
+        { "WeakMap", "var a = Array.from({ length: 100000 }, () => new WeakMap([[o, 1]]))", "a.length = 0; o" },
+        { "WeakSet", "var a = Array.from({ length: 100000 }, () => new WeakSet([o]))", "a.length = 0; o" },
+        { "delete of a WeakMap", "var a = Array.from({ length: 100000 }, () => new WeakMap([[o, 1]]))", "a.every((map) => map.delete(o)) && a.every((map) => !map.has(o))" },
+        { "unregister", "var a = new FinalizationRegistry(isNaN); for (let i = 0; i < 100000; i++) a.register(o, i, i % 2 ? t : u)", "a.unregister(t) && !a.unregister(t) && a.unregister(u)" },
+        { "FinalizationRegistry", "var a = new FinalizationRegistry(isNaN); for (let i = 0; i < 100000; i++) a.register(o, i)", "a = 0; o" },
+        { "the object itself", "var a = Array.from({ length: 100000 }, (_, i) => i % 2 ? new WeakRef(o) : new WeakMap([[o, 1]]))", "o = 0; a[1].deref() === undefined" },
+        { "an object that is everything", "var f = new FinalizationRegistry(isNaN), g = new FinalizationRegistry(isNaN), a = Array.from({ length: 100000 }, (_, i) => (i % 3 || f.register(o, i, o), i % 5 || g.register(o, i, i % 2 ? o : t), i % 2 ? new WeakRef(o) : new WeakMap([[o, 1]])))", "g.unregister(t); g.register(t, 1, o); o = 0; a[1].deref() === undefined && g.unregister(t) === false" },
+    };
+    for (int i = 0; i < countof(weak); i++) {
+        JSRuntime *r = JS_NewRuntime();
+        JSContext *c = JS_NewContext(r);
+        JS_FreeValue(c, JS_Eval(c, "var o = {}, t = {}, u = {}", 26, "weak.js", JS_EVAL_TYPE_GLOBAL));
+        JS_FreeValue(c, JS_Eval(c, weak[i].before, strlen(weak[i].before), "weak.js", JS_EVAL_TYPE_GLOBAL));
+        double from = processor_time();
+        JSValue result = JS_Eval(c, weak[i].after, strlen(weak[i].after), "weak.js", JS_EVAL_TYPE_GLOBAL);
+        double taken = processor_time() - from;
+        checks++;
+        if (!JS_ToBool(c, result) || JS_HasException(c) || taken > 1000) {
+            failures++;
+            printf("FAIL %s: %.0f ms\n", weak[i].name, taken);
+        }
+        JS_FreeValue(c, result);
+        JS_FreeContext(c);
+        JS_FreeRuntime(r);
+    }
+#endif
 }
 
 static bool is_stop_wanted;
@@ -659,6 +712,7 @@ int main(void)
         stop_where_errors_are_kept();
         a_context_is_made_whole();
         a_stop_comes_again();
+        weak_references_leave_without_a_search();
     }
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

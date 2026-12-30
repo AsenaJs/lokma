@@ -49,7 +49,7 @@ static void strong_weak_clear(StrongWeak *weak)
         weak->notice = NULL;
     }
     if (weak->is_watching)
-        js_unwatch_target(lk_decode(weak->value), &weak->direct);
+        js_unwatch_target(&weak->direct);
     if (weak->record)
         map_delete_record(weak->runtime->rt, &weak->map, weak->record);
     if (weak->holds) {
@@ -262,9 +262,8 @@ LkValue *lk_strong_values(JSRuntime *rt, size_t *count)
 static void strong_weak_watch(StrongWeak *weak, JSValueConst target)
 {
     JSRuntime *rt = weak->runtime->rt;
-    JSMapRecord *record = js_mallocz_rt(rt, sizeof(*record));
-    JSWeakRefRecord *reference = js_malloc_rt(rt, sizeof(*reference));
-    if (!record || !reference)
+    JSMapRecord *record = js_mallocz_rt(rt, sizeof(JSWeakMapRecord));
+    if (!record)
         abort();
     weak->map.is_weak = true;
     weak->map.hash_table = &weak->record;
@@ -277,6 +276,7 @@ static void strong_weak_watch(StrongWeak *weak, JSValueConst target)
     record->value = JS_UNDEFINED;
     list_add_tail(&record->link, &weak->map.records);
     weak->record = record;
+    JSWeakRefRecord *reference = js_weak_ref_of(record);
     reference->kind = JS_WEAK_REF_KIND_MAP;
     reference->u.map_record = record;
     insert_weakref_record(target, reference);

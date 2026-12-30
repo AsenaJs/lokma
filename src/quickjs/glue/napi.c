@@ -679,10 +679,9 @@ static void napi_watch_start(JSContext *ctx, NapiWatch *watch, JSValueConst targ
 {
     JSRuntime *rt = ctx->rt;
     NapiState *state = napi_state_with_classes(rt);
-    JSMapRecord *record = js_mallocz_rt(rt, sizeof(*record));
-    JSWeakRefRecord *reference = js_malloc_rt(rt, sizeof(*reference));
+    JSMapRecord *record = js_mallocz_rt(rt, sizeof(JSWeakMapRecord));
     JSValue notice = lk_instance_create(ctx, state->notice_class, JS_NULL, watch);
-    if (!record || !reference || JS_IsException(notice))
+    if (!record || JS_IsException(notice))
         abort();
     watch->notice = lk_instance_of(notice, state->notice_class);
     watch->collected = collected;
@@ -697,6 +696,7 @@ static void napi_watch_start(JSContext *ctx, NapiWatch *watch, JSValueConst targ
     record->value = notice;
     list_add_tail(&record->link, &watch->map.records);
     watch->record = record;
+    JSWeakRefRecord *reference = js_weak_ref_of(record);
     reference->kind = JS_WEAK_REF_KIND_MAP;
     reference->u.map_record = record;
     insert_weakref_record(target, reference);

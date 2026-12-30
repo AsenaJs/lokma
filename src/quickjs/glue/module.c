@@ -2135,19 +2135,11 @@ static JSValue module_weak_create(JSContext *ctx, JSValueConst target)
     if (JS_IsException(reference))
         return reference;
     JSWeakRefData *data = js_malloc(ctx, sizeof(*data));
-    JSWeakRefRecord *record = js_malloc(ctx, sizeof(*record));
-    if (!data || !record) {
-        js_free(ctx, data);
-        js_free(ctx, record);
+    if (!data) {
         JS_FreeValue(ctx, reference);
         return JS_EXCEPTION;
     }
-    data->target = target;
-    data->obj = reference;
-    record->kind = JS_WEAK_REF_KIND_WEAK_REF;
-    record->u.weak_ref_data = data;
-    insert_weakref_record(target, record);
-    JS_SetOpaqueInternal(reference, data);
+    js_weak_ref_begin(data, target, reference);
     return reference;
 }
 

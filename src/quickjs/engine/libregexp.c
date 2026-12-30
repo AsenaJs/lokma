@@ -2507,6 +2507,8 @@ static int re_parse_alternative(REParseState *s, bool is_backward_dir)
                speed is not really critical here) */
             end = s->byte_code.size;
             term_size = end - term_start;
+            if (re_poll(s, (end - start) / 256))
+                return -1;
             if (dbuf_claim(&s->byte_code, term_size))
                 return re_parse_out_of_memory(s);
             memmove(s->byte_code.buf + start + term_size,

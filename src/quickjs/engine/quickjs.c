@@ -923,9 +923,13 @@ typedef enum {
     JS_WEAK_REF_KIND_HOST,
 } JSWeakRefKindEnum;
 
+/// One of the weak references of an object or a symbol, in the list that begins at its `first_weak_ref`. It lies in whoever refers, and leaves the list
+/// without a search (js_take_weak_ref): a script can make as many references to one object as it likes.
 typedef struct JSWeakRefRecord {
     JSWeakRefKindEnum kind;
     struct JSWeakRefRecord *next_weak_ref;
+    /// The pointer in the list that points here, of the one before or `first_weak_ref`.
+    struct JSWeakRefRecord **weak_link;
     union {
         struct JSMapRecord *map_record;
         struct JSWeakRefData *weak_ref_data;
@@ -948,6 +952,17 @@ typedef struct JSMapRecord {
     JSValue key;
     JSValue value;
 } JSMapRecord;
+
+/// The record of a weak map or set.
+typedef struct JSWeakMapRecord {
+    JSMapRecord record;
+    JSWeakRefRecord weak;
+} JSWeakMapRecord;
+
+static inline JSWeakRefRecord *js_weak_ref_of(JSMapRecord *mr)
+{
+    return &container_of(mr, JSWeakMapRecord, record)->weak;
+}
 
 typedef struct JSMapState {
     bool is_weak; /* true if WeakSet/WeakMap */
@@ -47282,6 +47297,8 @@ static int JS_WriteRegExp(BCWriterState *s, JSRegExp regexp)
 static int JS_WriteMap(BCWriterState *s, struct JSMapState *map_state);
 static int JS_WriteSet(BCWriterState *s, struct JSMapState *map_state);
 
+/// The host is asked while the values of a script are written or read, also for each hole of a list. A program is written and read whole: a context
+/// that is being made reads parts of itself.
 static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
 {
     uint32_t tag;
@@ -47290,6 +47307,9 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
         JS_ThrowStackOverflow(s->ctx);
         return -1;
     }
+
+    if (!s->allow_bytecode && js_poll_interrupts(s->ctx))
+        return -1;
 
     tag = JS_VALUE_GET_NORM_TAG(obj);
     switch(tag) {
@@ -48709,6 +48729,9 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
 
     if (js_check_stack_overflow(ctx->rt, 0))
         return JS_ThrowStackOverflow(ctx);
+
+    if (!s->allow_bytecode && js_poll_interrupts(ctx))
+        return JS_EXCEPTION;
 
     if (bc_get_u8(s, &tag))
         return JS_EXCEPTION;
@@ -63643,6 +63666,13 @@ static void map_unlink_record(JSMapState *s, JSMapRecord *mr)
     *pmr = mr->hash_next;
 }
 
+static inline void js_take_weak_ref(JSWeakRefRecord *wr)
+{
+    *wr->weak_link = wr->next_weak_ref;
+    if (wr->next_weak_ref)
+        wr->next_weak_ref->weak_link = wr->weak_link;
+}
+
 static JSWeakRefRecord **get_first_weak_ref(JSValueConst key)
 {
         switch (JS_VALUE_GET_TAG(key)) {
@@ -63670,7 +63700,7 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
 {
     JSMapRecord *mr;
 
-    mr = js_malloc(ctx, sizeof(*mr));
+    mr = js_malloc(ctx, s->is_weak ? sizeof(JSWeakMapRecord) : sizeof(*mr));
     if (!mr)
         return NULL;
     mr->ref_count = 1;
@@ -63678,11 +63708,7 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
     mr->empty = false;
     mr->hash = h;
     if (s->is_weak) {
-        JSWeakRefRecord *wr = js_malloc(ctx, sizeof(*wr));
-        if (!wr) {
-            js_free(ctx, mr);
-            return NULL;
-        }
+        JSWeakRefRecord *wr = js_weak_ref_of(mr);
         wr->kind = JS_WEAK_REF_KIND_MAP;
         wr->u.map_record = mr;
         insert_weakref_record(key, wr);
@@ -63701,33 +63727,13 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
     return mr;
 }
 
-/* Remove the weak reference from the object weak
-   reference list. we don't use a doubly linked list to
-   save space, assuming a given object has few weak
-       references to it */
-static void delete_map_weak_ref(JSRuntime *rt, JSMapRecord *mr)
-{
-    JSWeakRefRecord **pwr, *wr;
-
-    pwr = get_first_weak_ref(mr->key);
-    for(;;) {
-        wr = *pwr;
-        assert(wr != NULL);
-        if (wr->kind == JS_WEAK_REF_KIND_MAP && wr->u.map_record == mr)
-            break;
-        pwr = &wr->next_weak_ref;
-    }
-    *pwr = wr->next_weak_ref;
-    js_free_rt(rt, wr);
-}
-
 static void map_delete_record(JSRuntime *rt, JSMapState *s, JSMapRecord *mr)
 {
     if (mr->empty)
         return;
     map_unlink_record(s, mr);
     if (s->is_weak) {
-        delete_map_weak_ref(rt, mr);
+        js_take_weak_ref(js_weak_ref_of(mr));
     } else {
         JS_FreeValueRT(rt, mr->key);
     }
@@ -64063,7 +64069,7 @@ static void js_map_finalizer(JSRuntime *rt, JSValueConst val)
             list_for_each(el, &s->records) {
                 mr = list_entry(el, JSMapRecord, link);
                 if (!mr->empty)
-                    delete_map_weak_ref(rt, mr);
+                    js_take_weak_ref(js_weak_ref_of(mr));
             }
         }
         list_for_each_safe(el, el1, &s->records) {
@@ -74131,9 +74137,21 @@ bool JS_IsSameValueZero(JSContext *ctx, JSValueConst op1, JSValueConst op2)
 typedef struct JSWeakRefData {
     JSValueConst target;
     JSValue obj;
+    JSWeakRefRecord weak;
 } JSWeakRefData;
 
 static JSWeakRefData js_weakref_sentinel;
+
+/// Makes `obj` a `WeakRef` to `target`.
+static void js_weak_ref_begin(JSWeakRefData *wrd, JSValueConst target, JSValue obj)
+{
+    wrd->target = target;
+    wrd->obj = obj;
+    wrd->weak.kind = JS_WEAK_REF_KIND_WEAK_REF;
+    wrd->weak.u.weak_ref_data = wrd;
+    insert_weakref_record(target, &wrd->weak);
+    JS_SetOpaqueInternal(obj, wrd);
+}
 
 static void js_weakref_finalizer(JSRuntime *rt, JSValueConst val)
 {
@@ -74141,20 +74159,8 @@ static void js_weakref_finalizer(JSRuntime *rt, JSValueConst val)
     if (!wrd || wrd == &js_weakref_sentinel)
         return;
 
-    /* Delete weak ref */
-    JSWeakRefRecord **pwr, *wr;
-
-    pwr = get_first_weak_ref(wrd->target);
-    for(;;) {
-        wr = *pwr;
-        assert(wr != NULL);
-        if (wr->kind == JS_WEAK_REF_KIND_WEAK_REF && wr->u.weak_ref_data == wrd)
-            break;
-        pwr = &wr->next_weak_ref;
-    }
-    *pwr = wr->next_weak_ref;
+    js_take_weak_ref(&wrd->weak);
     js_free_rt(rt, wrd);
-    js_free_rt(rt, wr);
 }
 
 static JSValue js_weakref_constructor(JSContext *ctx, JSValueConst new_target,
@@ -74174,19 +74180,7 @@ static JSValue js_weakref_constructor(JSContext *ctx, JSValueConst new_target,
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
-    JSWeakRefRecord *wr = js_malloc(ctx, sizeof(*wr));
-    if (!wr) {
-        JS_FreeValue(ctx, obj);
-        js_free(ctx, wrd);
-        return JS_EXCEPTION;
-    }
-    wrd->target = arg;
-    wrd->obj = obj;
-    wr->kind = JS_WEAK_REF_KIND_WEAK_REF;
-    wr->u.weak_ref_data = wrd;
-    insert_weakref_record(arg, wr);
-
-    JS_SetOpaqueInternal(obj, wrd);
+    js_weak_ref_begin(wrd, arg, obj);
     return obj;
 }
 
@@ -74211,6 +74205,7 @@ static const JSClassShortDef js_weakref_class_def[] = {
 
 typedef struct JSFinRecEntry {
     struct list_head link;
+    JSWeakRefRecord weak;
     JSValueConst target;
     JSValue held_val;
     /// By which it can be unregistered, NULL without a token or when the token is dead. `token_link` is in its list then.
@@ -74235,31 +74230,18 @@ typedef struct JSFinalizationRegistryData {
     JSValue cb;
 } JSFinalizationRegistryData;
 
-/// The newest reference to a target stands in front, so whoever takes many entries away begins with the newest one. In the other order each would be
-/// looked for behind all the others.
-static void delete_finrec_weakref(JSRuntime *rt, JSFinRecEntry *fre)
-{
-    JSWeakRefRecord **pwr, *wr;
-
-    pwr = get_first_weak_ref(fre->target);
-    for(;;) {
-        wr = *pwr;
-        assert(wr != NULL);
-        if (wr->kind == JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY && wr->u.fin_rec_entry == fre)
-            break;
-        pwr = &wr->next_weak_ref;
-    }
-    *pwr = wr->next_weak_ref;
-    js_free_rt(rt, wr);
-}
-
 /// Where the entries of `frd` with this token hang in the list of its weak references, or NULL.
 static JSWeakRefRecord **js_finrec_find_token(const JSFinalizationRegistryData *frd, JSValueConst token)
 {
-    for (JSWeakRefRecord **pwr = get_first_weak_ref(token); *pwr; pwr = &(*pwr)->next_weak_ref)
-        if ((*pwr)->kind == JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN && (*pwr)->u.fin_rec_token->registry == frd)
-            return pwr;
-    return NULL;
+    JSWeakRefRecord **pwr = get_first_weak_ref(token);
+    size_t passed = 0;
+
+    while (*pwr && ((*pwr)->kind != JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN || (*pwr)->u.fin_rec_token->registry != frd)) {
+        pwr = &(*pwr)->next_weak_ref;
+        passed++;
+    }
+    js_count_steps(frd->ctx->rt, passed / 8);
+    return *pwr ? pwr : NULL;
 }
 
 /// Gives the entry its token. The record goes to the front of the list, so that the next one with this token finds it at once. False without memory.
@@ -74270,7 +74252,7 @@ static bool js_finrec_set_token(JSContext *ctx, JSFinalizationRegistryData *frd,
 
     if (pwr) {
         shared = (*pwr)->u.fin_rec_token;
-        *pwr = shared->weak.next_weak_ref;
+        js_take_weak_ref(&shared->weak);
     } else {
         shared = js_malloc(ctx, sizeof(*shared));
         if (!shared)
@@ -74297,9 +74279,7 @@ static void js_finrec_drop_token(JSRuntime *rt, JSFinRecEntry *fre)
     list_del(&fre->token_link);
     if (!list_empty(&shared->entries))
         return;
-    JSWeakRefRecord **pwr = js_finrec_find_token(shared->registry, shared->value);
-    assert(pwr && *pwr == &shared->weak);
-    *pwr = shared->weak.next_weak_ref;
+    js_take_weak_ref(&shared->weak);
     js_free_rt(rt, shared);
 }
 
@@ -74329,9 +74309,9 @@ static void js_finrec_finalizer(JSRuntime *rt, JSValueConst val)
         struct list_head *el, *el1;
         /* first pass to remove the weak ref entries and avoid having them modified
            by freeing a held value. */
-        list_for_each_prev_safe(el, el1, &frd->entries) {
+        list_for_each_safe(el, el1, &frd->entries) {
             JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
-            delete_finrec_weakref(rt, fre);
+            js_take_weak_ref(&fre->weak);
             js_finrec_drop_token(rt, fre);
         }
         /* second pass to actually free all objects. */
@@ -74410,14 +74390,8 @@ static JSValue js_finrec_register(JSContext *ctx, JSValueConst this_val,
     JSFinRecEntry *fre = js_malloc(ctx, sizeof(*fre));
     if (!fre)
         return JS_EXCEPTION;
-    JSWeakRefRecord *wr = js_malloc(ctx, sizeof(*wr));
-    if (!wr) {
-        js_free(ctx, fre);
-        return JS_EXCEPTION;
-    }
     fre->token = NULL;
     if (!JS_IsUndefined(token) && !js_finrec_set_token(ctx, frd, fre, token)) {
-        js_free(ctx, wr);
         js_free(ctx, fre);
         return JS_EXCEPTION;
     }
@@ -74426,9 +74400,9 @@ static JSValue js_finrec_register(JSContext *ctx, JSValueConst this_val,
     fre->target = target;
     fre->held_val = js_dup(held_val);
     list_add_tail(&fre->link, &frd->entries);
-    wr->kind = JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY;
-    wr->u.fin_rec_entry = fre;
-    insert_weakref_record(target, wr);
+    fre->weak.kind = JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY;
+    fre->weak.u.fin_rec_entry = fre;
+    insert_weakref_record(target, &fre->weak);
 
     return JS_UNDEFINED;
 }
@@ -74452,19 +74426,19 @@ static JSValue js_finrec_unregister(JSContext *ctx, JSValueConst this_val, int a
     if (!pwr)
         return JS_FALSE;
     shared = (*pwr)->u.fin_rec_token;
-    *pwr = shared->weak.next_weak_ref;
+    js_take_weak_ref(&shared->weak);
 
     // First pass: unlink the matching entries and drop their weak
     // references. Freeing a held value can free the target of another
     // entry of this registry, which would otherwise unlink and free that
     // entry while we iterate.
     init_list_head(&removed);
-    list_for_each_prev(el, &shared->entries) {
+    list_for_each(el, &shared->entries) {
         JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, token_link);
         fre->token = NULL;
         list_del(&fre->link);
-        delete_finrec_weakref(ctx->rt, fre);
-        list_add(&fre->link, &removed);
+        js_take_weak_ref(&fre->weak);
+        list_add_tail(&fre->link, &removed);
         count++;
     }
     js_free_rt(ctx->rt, shared);
@@ -74541,12 +74515,9 @@ static inline void js_watch_target(JSValueConst target, JSWeakRefRecord *wr, boo
     insert_weakref_record(target, wr);
 }
 
-static inline void js_unwatch_target(JSValueConst target, JSWeakRefRecord *wr)
+static inline void js_unwatch_target(JSWeakRefRecord *wr)
 {
-    JSWeakRefRecord **pwr = get_first_weak_ref(target);
-    while (*pwr != wr)
-        pwr = &(*pwr)->next_weak_ref;
-    *pwr = wr->next_weak_ref;
+    js_take_weak_ref(wr);
     *wr->u.is_watching = false;
 }
 
@@ -74606,7 +74577,7 @@ enum { JS_SELF_HOLDERS = 64 };
 static void js_drop_self_held(JSRuntime *rt, JSSelfHeld *entry)
 {
     if (entry->is_watching)
-        js_unwatch_target(JS_MKPTR(JS_TAG_OBJECT, entry->object), &entry->weak);
+        js_unwatch_target(&entry->weak);
     list_del(&entry->link);
     rt->self_held_count--;
     js_free_rt(rt, entry);
@@ -74741,7 +74712,6 @@ static void js_free_dead_weak_values(JSRuntime *rt)
         } else {
             js_finrec_free(rt, wr->u.fin_rec_entry);
         }
-        js_free_rt(rt, wr);
     }
     rt->frees_dead_weak_values = false;
 }
@@ -74760,20 +74730,19 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
     while ((wr = *pwr) != NULL) {
         if (wr->kind == JS_WEAK_REF_KIND_HOST) {
             *wr->u.is_watching = false;
-            *pwr = wr->next_weak_ref;
+            js_take_weak_ref(wr);
             continue;
         }
         if (wr->kind == JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN) {
-            *pwr = wr->next_weak_ref;
+            js_take_weak_ref(wr);
             js_finrec_forget_token(rt, wr->u.fin_rec_token);
             continue;
         }
         if (wr->kind == JS_WEAK_REF_KIND_WEAK_REF) {
-            *pwr = wr->next_weak_ref;
+            js_take_weak_ref(wr);
             wrd = wr->u.weak_ref_data;
             JS_SetOpaqueInternal(wrd->obj, &js_weakref_sentinel);
             js_free_rt(rt, wrd);
-            js_free_rt(rt, wr);
             continue;
         }
         pwr = &wr->next_weak_ref;
@@ -74872,6 +74841,9 @@ static void insert_weakref_record(JSValueConst target,
     JSWeakRefRecord **pwr = get_first_weak_ref(target);
     /* Add the weak reference */
     wr->next_weak_ref = *pwr;
+    if (*pwr)
+        (*pwr)->weak_link = &wr->next_weak_ref;
+    wr->weak_link = pwr;
     *pwr = wr;
 }
 
@@ -75619,9 +75591,8 @@ static size_t b64_skip_ws(JSContext *ctx, const char *src, size_t len, size_t in
    last_chunk: B64_LAST_LOOSE, B64_LAST_STRICT, or B64_LAST_STOP_BEFORE_PARTIAL
    *p_read: set to number of input characters consumed
    *p_err: set to 1 on error, 0 on success
-   ctx: whom to ask whether to go on, a stop is an error too. NULL if dst
-   belongs to the script: it is written whole or not
    Returns: number of bytes written to dst */
+/// `ctx`: whom to ask whether to go on, a stop is an error too. NULL if `dst` belongs to the script: it is written whole or not.
 static size_t from_base64(JSContext *ctx, const char *src, size_t src_len,
                           uint8_t *dst, size_t max_len,
                           const char *flags, int last_chunk,
@@ -75806,8 +75777,8 @@ static __exception int u8a_hex_encode(JSContext *ctx, const uint8_t *src, size_t
 }
 
 /* Decode hex string to bytes.
-   Returns bytes written. Sets *p_read to chars consumed, *p_err on error.
-   ctx as for from_base64. */
+   Returns bytes written. Sets *p_read to chars consumed, *p_err on error. */
+/// `ctx` as for from_base64().
 static size_t u8a_hex_decode(JSContext *ctx, const char *src, size_t src_len,
                              uint8_t *dst, size_t max_len,
                              size_t *p_read, int *p_err)

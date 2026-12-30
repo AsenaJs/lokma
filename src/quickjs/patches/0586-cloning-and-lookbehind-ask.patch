@@ -1,0 +1,68 @@
+diff --git a/libregexp.c b/libregexp.c
+index 86e5130..4171405 100644
+--- a/libregexp.c
++++ b/libregexp.c
+@@ -2507,6 +2507,8 @@ static int re_parse_alternative(REParseState *s, bool is_backward_dir)
+                speed is not really critical here) */
+             end = s->byte_code.size;
+             term_size = end - term_start;
++            if (re_poll(s, (end - start) / 256))
++                return -1;
+             if (dbuf_claim(&s->byte_code, term_size))
+                 return re_parse_out_of_memory(s);
+             memmove(s->byte_code.buf + start + term_size,
+diff --git a/quickjs.c b/quickjs.c
+index d345ad3..558f719 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -47297,6 +47297,8 @@ static int JS_WriteRegExp(BCWriterState *s, JSRegExp regexp)
+ static int JS_WriteMap(BCWriterState *s, struct JSMapState *map_state);
+ static int JS_WriteSet(BCWriterState *s, struct JSMapState *map_state);
+ 
++/// The host is asked while the values of a script are written or read, also for each hole of a list. A program is written and read whole: a context
++/// that is being made reads parts of itself.
+ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
+ {
+     uint32_t tag;
+@@ -47306,6 +47308,9 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
+         return -1;
+     }
+ 
++    if (!s->allow_bytecode && js_poll_interrupts(s->ctx))
++        return -1;
++
+     tag = JS_VALUE_GET_NORM_TAG(obj);
+     switch(tag) {
+     case JS_TAG_NULL:
+@@ -48725,6 +48730,9 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
+     if (js_check_stack_overflow(ctx->rt, 0))
+         return JS_ThrowStackOverflow(ctx);
+ 
++    if (!s->allow_bytecode && js_poll_interrupts(ctx))
++        return JS_EXCEPTION;
++
+     if (bc_get_u8(s, &tag))
+         return JS_EXCEPTION;
+ 
+@@ -75583,9 +75591,8 @@ static size_t b64_skip_ws(JSContext *ctx, const char *src, size_t len, size_t in
+    last_chunk: B64_LAST_LOOSE, B64_LAST_STRICT, or B64_LAST_STOP_BEFORE_PARTIAL
+    *p_read: set to number of input characters consumed
+    *p_err: set to 1 on error, 0 on success
+-   ctx: whom to ask whether to go on, a stop is an error too. NULL if dst
+-   belongs to the script: it is written whole or not
+    Returns: number of bytes written to dst */
++/// `ctx`: whom to ask whether to go on, a stop is an error too. NULL if `dst` belongs to the script: it is written whole or not.
+ static size_t from_base64(JSContext *ctx, const char *src, size_t src_len,
+                           uint8_t *dst, size_t max_len,
+                           const char *flags, int last_chunk,
+@@ -75770,8 +75777,8 @@ static __exception int u8a_hex_encode(JSContext *ctx, const uint8_t *src, size_t
+ }
+ 
+ /* Decode hex string to bytes.
+-   Returns bytes written. Sets *p_read to chars consumed, *p_err on error.
+-   ctx as for from_base64. */
++   Returns bytes written. Sets *p_read to chars consumed, *p_err on error. */
++/// `ctx` as for from_base64().
+ static size_t u8a_hex_decode(JSContext *ctx, const char *src, size_t src_len,
+                              uint8_t *dst, size_t max_len,
+                              size_t *p_read, int *p_err)
