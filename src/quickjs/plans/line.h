@@ -71,7 +71,7 @@ typedef struct PPlan {
     const PPassport *passports;
     const PLine *lines, *settled;
     const uint16_t *sources;
-    /// What counts for the limit: the block, and the texts and the layouts that nobody else may hold any more.
+    /// What it needs if no other plan holds the same: the block, and the texts, the code and the layouts that nobody else may hold any more.
     size_t bytes;
     /// `most_values`: how many values the largest birth has.
     uint16_t line_count, settled_count, slot_count, held_count, passport_count, source_count, most_values, argc;
@@ -104,9 +104,19 @@ typedef struct JSPlans {
     uint32_t answers, misses;
 } JSPlans;
 
+/// A text, a layout or the code of a function that at least one plan holds, and what it takes in memory together with this. Many plans hold the same ones, and each counts once.
+typedef struct PShared {
+    struct PShared *next;
+    const void *what;
+    size_t bytes;
+    uint32_t holders;
+} PShared;
+
 /// What a runtime has.
 typedef struct JSPlanRoom {
     struct list_head all;
+    PShared *shared[256];
+    /// What counts for the limit: the blocks of all plans, and what they hold.
     size_t bytes;
     uint32_t collections;
     /// Meanwhile no function asks for a plan. For the first comparison of a plan, and for a rehearsal.
@@ -411,14 +421,102 @@ ends:
     plan->is_playing = false;
     return is_right;
 }
-static P_SMALL void p_free_plan(JSRuntime *rt, PPlan *plan)
+/// The characters of a text, or of what a symbol is called, or the code of a function with its constants and the functions in it, that a plan would keep in memory. A plan holds texts of the program and of its data, and nobody knows whether anybody else still does.
+static P_SMALL size_t p_text_bytes(JSValueConst v)
 {
-    rt->plans->bytes -= plan->bytes;
+    if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING_ROPE)
+        return (size_t)JS_VALUE_GET_STRING_ROPE(v)->len << JS_VALUE_GET_STRING_ROPE(v)->is_wide_char;
+    if (JS_VALUE_GET_TAG(v) == JS_TAG_FUNCTION_BYTECODE) {
+        const JSFunctionBytecode *b = JS_VALUE_GET_PTR(v);
+        size_t bytes = (size_t)b->byte_code_len + (b->source ? b->source_len : 0);
+        for (int i = 0; i < b->cpool_count; i++)
+            bytes += p_text_bytes(b->cpool[i]);
+        return bytes;
+    }
+    if (JS_VALUE_GET_TAG(v) != JS_TAG_STRING && JS_VALUE_GET_TAG(v) != JS_TAG_SYMBOL)
+        return 0;
+    const JSString *p = JS_VALUE_GET_STRING(v);
+    if (p->kind == JS_STRING_KIND_SLICE)
+        p = ((const JSStringSlice *)(p + 1))->parent;
+    return (size_t)p->len << p->is_wide_char;
+}
+/// The same for a layout and its names.
+static P_SMALL size_t p_layout_bytes(JSRuntime *rt, JSShape *sh)
+{
+    size_t bytes = get_shape_size(sh->prop_hash_mask + 1, sh->prop_size);
+
+    for (int i = 0; i < sh->prop_count; i++) {
+        const JSAtom name = get_shape_prop(sh)[i].atom;
+        if (!__JS_AtomIsTaggedInt(name) && name >= JS_ATOM_END)
+            bytes += p_text_bytes(JS_MKPTR(JS_TAG_STRING, rt->atom_array[name]));
+    }
+    return bytes;
+}
+
+/// What place `i` of a plan holds, first its values and then its layouts, if it counts for the limit. `bytes` gets what it takes.
+static P_SMALL const void *p_counted(JSRuntime *rt, const PPlan *plan, int i, size_t *bytes)
+{
+    JSShape *shape = i < plan->held_count ? NULL : plan->passports[i - plan->held_count].shape;
+
+    *bytes = shape ? p_layout_bytes(rt, shape) : p_text_bytes(plan->held[i]);
+    if (*bytes)
+        *bytes += sizeof(PShared);
+    return !*bytes ? NULL : shape ? shape : JS_VALUE_GET_PTR(plan->held[i]);
+}
+/// Counts what the first `count` places of a new plan hold. Says how many it has done, fewer without memory.
+static P_SMALL int p_share(JSRuntime *rt, const PPlan *plan, int count)
+{
+    for (int i = 0; i < count; i++) {
+        size_t bytes;
+        const void *what = p_counted(rt, plan, i, &bytes);
+        PShared **at = &rt->plans->shared[(uintptr_t)what >> 4 & 255];
+        if (!what)
+            continue;
+        while (*at && (*at)->what != what)
+            at = &(*at)->next;
+        if (!*at) {
+            *at = js_malloc_rt(rt, sizeof(PShared));
+            if (!*at)
+                return i;
+            **at = (PShared){ NULL, what, bytes, 0 };
+            rt->plans->bytes += bytes;
+        }
+        (*at)->holders++;
+    }
+    return count;
+}
+/// The same for a plan that goes, before it lets go of anything.
+static P_SMALL void p_unshare(JSRuntime *rt, const PPlan *plan, int count)
+{
+    for (int i = 0; i < count; i++) {
+        const void *what = i < plan->held_count ? JS_VALUE_GET_PTR(plan->held[i]) : plan->passports[i - plan->held_count].shape;
+        PShared **at = &rt->plans->shared[(uintptr_t)what >> 4 & 255], *shared;
+        while (*at && (*at)->what != what)
+            at = &(*at)->next;
+        shared = *at;
+        if (!shared || (i < plan->held_count && !JS_VALUE_HAS_REF_COUNT(plan->held[i])) || --shared->holders)
+            continue;
+        *at = shared->next;
+        rt->plans->bytes -= shared->bytes;
+        js_free_rt(rt, shared);
+    }
+}
+
+/// How large the block of a plan is.
+static size_t p_block_bytes(const PPlan *plan) { return (const char *)(plan->sources + plan->source_count) - (const char *)plan; }
+static P_SMALL void p_free_block(JSRuntime *rt, PPlan *plan)
+{
+    rt->plans->bytes -= p_block_bytes(plan);
     for (int i = 0; i < plan->held_count; i++)
         JS_FreeValueRT(rt, plan->held[i]);
     for (int i = 0; i < plan->passport_count; i++)
         js_free_shape(rt, plan->passports[i].shape);
     js_free_rt(rt, plan);
+}
+static P_SMALL void p_free_plan(JSRuntime *rt, PPlan *plan)
+{
+    p_unshare(rt, plan, plan->held_count + plan->passport_count);
+    p_free_block(rt, plan);
 }
 
 /// Takes the plans of a function out of its list and puts them in front of `gone`, or only those that have answered nothing since the last collection. A plan that is at work stays.
@@ -518,37 +616,32 @@ static P_SMALL size_t p_most_bytes(const JSRuntime *rt)
     return limit && limit / P_SHARE < P_MOST_BYTES ? limit / P_SHARE : P_MOST_BYTES;
 }
 
-/// Makes room for a plan, and some more, so that not each new one has to look at all others. Those that have answered least go first. False if it is larger than all the room.
-static P_SMALL bool p_make_room(JSRuntime *rt, size_t bytes)
+/// Makes room after a new plan was counted, and some more, so that not each new one has to look at all others. Those that have answered least go first. False if there is still too little. What a plan
+/// holds may stay because of another one, so nobody knows what is won before it is gone.
+static P_SMALL bool p_make_room(JSRuntime *rt)
 {
     const size_t most = p_most_bytes(rt), enough = most - most / 16;
 
-    if (bytes > most)
-        return false;
-    if (rt->plans->bytes + bytes <= most)
+    if (rt->plans->bytes <= most)
         return true;
-    for (uint64_t least = 0; least <= UINT32_MAX && rt->plans->bytes + bytes > enough; least = least * 2 + 1) {
-        struct list_head *el;
-        PPlan *gone = NULL;
-        size_t left = rt->plans->bytes;
-        list_for_each(el, &rt->plans->all) {
+    for (uint64_t least = 0; least <= UINT32_MAX && rt->plans->bytes > enough; least = least * 2 + 1) {
+        for (struct list_head *el = rt->plans->all.next; el != &rt->plans->all && rt->plans->bytes > enough;) {
             JSPlans *plans = list_entry(el, JSPlans, link);
-            for (PPlan **place = &plans->first; *place && left + bytes > enough;) {
-                PPlan *plan = *place;
-                if (plan->is_playing || plan->hits > least) {
-                    place = &plan->next;
-                    continue;
-                }
-                *place = plan->next;
-                plan->next = gone;
-                gone = plan;
-                left -= plan->bytes;
-                plans->count--;
+            PPlan **place = &plans->first, *plan;
+            while (*place && ((*place)->is_playing || (*place)->hits > least))
+                place = &(*place)->next;
+            plan = *place;
+            if (!plan) {
+                el = el->next;
+                continue;
             }
+            *place = plan->next;
+            plans->count--;
+            p_free_plan(rt, plan);
+            el = rt->plans->all.next;
         }
-        p_free_plans(rt, gone);
     }
-    return rt->plans->bytes + bytes <= most;
+    return rt->plans->bytes <= most;
 }
 
 /// From now on a function may have plans.
@@ -568,52 +661,22 @@ static P_SMALL void p_open_plans(JSRuntime *rt, JSFunctionBytecode *b)
     list_add_tail(&plans->link, &rt->plans->all);
     b->plans = plans;
 }
-/// The characters of a text, or of what a symbol is called, or the code of a function with its constants and the functions in it, that a plan would keep in memory. A plan holds texts of the program and of its data, and nobody knows whether anybody else still does.
-static P_SMALL size_t p_text_bytes(JSValueConst v)
-{
-    if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING_ROPE)
-        return (size_t)JS_VALUE_GET_STRING_ROPE(v)->len << JS_VALUE_GET_STRING_ROPE(v)->is_wide_char;
-    if (JS_VALUE_GET_TAG(v) == JS_TAG_FUNCTION_BYTECODE) {
-        const JSFunctionBytecode *b = JS_VALUE_GET_PTR(v);
-        size_t bytes = (size_t)b->byte_code_len + (b->source ? b->source_len : 0);
-        for (int i = 0; i < b->cpool_count; i++)
-            bytes += p_text_bytes(b->cpool[i]);
-        return bytes;
-    }
-    if (JS_VALUE_GET_TAG(v) != JS_TAG_STRING && JS_VALUE_GET_TAG(v) != JS_TAG_SYMBOL)
-        return 0;
-    const JSString *p = JS_VALUE_GET_STRING(v);
-    if (p->kind == JS_STRING_KIND_SLICE)
-        p = ((const JSStringSlice *)(p + 1))->parent;
-    return (size_t)p->len << p->is_wide_char;
-}
-/// The same for a layout and its names.
-static P_SMALL size_t p_layout_bytes(JSRuntime *rt, JSShape *sh)
-{
-    size_t bytes = get_shape_size(sh->prop_hash_mask + 1, sh->prop_size);
-
-    for (int i = 0; i < sh->prop_count; i++) {
-        const JSAtom name = get_shape_prop(sh)[i].atom;
-        if (!__JS_AtomIsTaggedInt(name) && name >= JS_ATOM_END)
-            bytes += p_text_bytes(JS_MKPTR(JS_TAG_STRING, rt->atom_array[name]));
-    }
-    return bytes;
-}
-
 /// Makes a plan of what was written down. The plan counts what it holds, and `held` and `passports` stay with the caller. NULL without memory.
 static P_SMALL PPlan *p_new_plan(JSRuntime *rt, int argc, int slot_count, const JSValue *held, int held_count, const PPassport *passports, int passport_count, const PLine *lines, int line_count, const PLine *settled, int settled_count, const uint16_t *sources, int source_count)
 {
     const size_t block = sizeof(PPlan) + held_count * sizeof(JSValue) + passport_count * sizeof(PPassport) + (line_count + settled_count) * sizeof(PLine) + source_count * sizeof(uint16_t);
+    const PPlan asked = { .held = held, .passports = passports, .held_count = held_count, .passport_count = passport_count };
     size_t bytes = block;
     int most_values = 0;
-    for (int i = 0; i < held_count; i++)
-        bytes += p_text_bytes(held[i]);
-    for (int i = 0; i < passport_count; i++)
-        bytes += p_layout_bytes(rt, passports[i].shape);
+    for (int i = 0; i < held_count + passport_count; i++) {
+        size_t own;
+        p_counted(rt, &asked, i, &own);
+        bytes += own;
+    }
     for (int i = 0; i < line_count; i++)
         if (lines[i].op == P_BEAR_OBJECT || lines[i].op == P_BEAR_LIST)
             most_values = max_int(most_values, p_values_of(&lines[i], passports));
-    PPlan *plan = p_make_room(rt, bytes) ? js_malloc_rt(rt, block) : NULL;
+    PPlan *plan = bytes <= p_most_bytes(rt) ? js_malloc_rt(rt, block) : NULL;
 
     if (!plan)
         return NULL;
@@ -637,7 +700,12 @@ static P_SMALL PPlan *p_new_plan(JSRuntime *rt, int argc, int slot_count, const 
         plan->bears |= lines[i].op == P_BEAR_OBJECT || lines[i].op == P_BEAR_LIST;
         plan->owns |= plan->bears || lines[i].op == P_COMPUTE;
     }
-    rt->plans->bytes += bytes;
-    return plan;
+    rt->plans->bytes += block;
+    const int shared = p_share(rt, plan, held_count + passport_count);
+    if (shared == held_count + passport_count && p_make_room(rt))
+        return plan;
+    p_unshare(rt, plan, shared);
+    p_free_block(rt, plan);
+    return NULL;
 }
 #endif

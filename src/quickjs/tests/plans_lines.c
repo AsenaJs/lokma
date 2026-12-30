@@ -226,6 +226,7 @@ static void layouts_of_births_count(void)
 {
     begin();
     const PPassport like[] = { passport_of("o"), passport_of("({ first: 1, second: 2 })") };
+    p_let_go(rt, plans);
     const size_t before = rt->plans->bytes;
     PPlan *made = plan_of_births();
     const size_t block = sizeof(PPlan) + sizeof(JSValue) + 2 * sizeof(PPassport) + sizeof(births) + sizeof(birth_sources);
@@ -413,6 +414,82 @@ static void texts_count(void)
     rt->malloc_gc_threshold = threshold;
 }
 
+/// Puts one plan away as if it had been forgotten.
+static void let_go_of(PPlan *made)
+{
+    PPlan **place = &plans->first;
+    while (*place != made)
+        place = &(*place)->next;
+    *place = made->next;
+    plans->count--;
+    p_free_plan(rt, made);
+}
+static int shared_count(void)
+{
+    int count = 0;
+    for (size_t i = 0; i < countof(rt->plans->shared); i++)
+        for (PShared *at = rt->plans->shared[i]; at; at = at->next)
+            count++;
+    return count;
+}
+/// What several plans hold counts once, as long as one of them is there, and whichever goes first.
+static void what_plans_share_counts_once(void)
+{
+    static const PLine lines[] = { { P_PASS, 1, 2, 0, 0 }, { P_TEXT, 1, 2, 0, 0 }, { P_GIVE, 0, 2, 0, 0 } };
+    begin();
+    p_let_go(rt, plans);
+    const size_t threshold = rt->malloc_gc_threshold;
+    rt->malloc_gc_threshold = SIZE_MAX;
+    JSValue held[] = { value_of("'s'.repeat(100000)"), JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, object_of("new Function('/*' + 'x'.repeat(50000) + '*/ return 1;')")->u.func.function_bytecode), JS_NewInt32(ctx, 7), function };
+    const PPassport like[] = { passport_of("o"), passport_of("o"), passport_of("({ alone: 1 })") };
+    const size_t memory = rt->malloc_state.malloc_size;
+    CHECK(rt->plans->bytes == 0 && shared_count() == 0);
+    for (int first_goes = 0; first_goes < 2; first_goes++) {
+        PPlan *one = plan(held, 4, like, 2, lines, countof(lines), NULL, 0);
+        const size_t alone = rt->plans->bytes;
+        CHECK(alone >= 150000 && alone <= one->bytes && shared_count() == 3);
+        PPlan *two = plan(held, 4, like, 3, lines, countof(lines), NULL, 0);
+        CHECK(two->bytes > 150000 && rt->plans->bytes < alone + 2000 && shared_count() == 4);
+        let_go_of(first_goes ? one : two);
+        CHECK(shared_count() == (first_goes ? 4 : 3));
+        CHECK(first_goes ? rt->plans->bytes > alone && rt->plans->bytes < alone + 2000 : rt->plans->bytes == alone);
+        let_go_of(first_goes ? two : one);
+        CHECK(rt->plans->bytes == 0 && shared_count() == 0);
+        CHECK(rt->malloc_state.malloc_size == memory);
+    }
+    for (int i = 0; i < 60; i++)
+        plan(held, 4, like, 3, lines, countof(lines), NULL, 0);
+    CHECK(plans->count == 60 && rt->plans->bytes < 200000);
+    p_let_go(rt, plans);
+    CHECK(rt->plans->bytes == 0 && rt->malloc_state.malloc_size == memory);
+    rt->malloc_gc_threshold = threshold;
+}
+/// A plan that finds no memory for its count leaves nothing of itself.
+static void counting_can_fail(void)
+{
+    static const PLine lines[] = { { P_GIVE, 0, 2, 0, 0 } };
+    begin();
+    p_let_go(rt, plans);
+    JSValue held[] = { value_of("'one text'"), value_of("'another text'") };
+    const PPassport like[] = { passport_of("o"), passport_of("({ alone: 1 })") };
+    PPlan *there = plan(held, 1, like, 1, lines, 1, NULL, 0);
+    const size_t bytes = rt->plans->bytes, limit = rt->malloc_state.malloc_limit, memory = rt->malloc_state.malloc_size;
+    int failed = 0;
+    PPlan *made = NULL;
+    for (size_t room = 0; room < 4000 && !made; room += 8) {
+        rt->malloc_state.malloc_limit = memory + room;
+        const size_t most = p_most_bytes(rt);
+        made = p_new_plan(rt, 1, 8, held, 2, like, 2, lines, 1, NULL, 0, NULL, 0);
+        rt->malloc_state.malloc_limit = limit;
+        CHECK(made || (rt->plans->bytes == bytes && shared_count() == 2 && rt->malloc_state.malloc_size == memory));
+        failed += !made && most > bytes;
+    }
+    CHECK(failed > 0 && made);
+    if (made)
+        p_free_plan(rt, made);
+    CHECK(rt->plans->bytes == bytes && rt->malloc_state.malloc_size == memory && plans->first == there);
+}
+
 /// The code and the source of a function that a plan calls count as well: nobody else may have it any more.
 static void code_counts(void)
 {
@@ -467,4 +544,4 @@ static void there_is_a_limit(void)
 RUN_TESTS({ "a passport knows layout, class and flags", a_passport_knows_layout_class_and_flags }, { "a passport forgets nothing", a_passport_forgets_nothing }, { "each question knows its values", each_question_knows_its_values }, { "a list is its elements", a_list_is_its_elements },
     { "what is computed is let go", what_is_computed_is_let_go }, { "what is born is new", what_is_born_is_new }, { "layouts of births count", layouts_of_births_count }, { "a birth can fail", a_birth_can_fail }, { "births let others collect", births_let_others_collect },
     { "how lists are walked is settled", how_lists_are_walked_is_settled }, { "prototypes are settled", prototypes_are_settled }, { "who holds a plan", who_holds_a_plan },
-    { "a ring through a plan is made", a_ring_through_a_plan_is_found }, { "a ring through a plan is found", the_ring_is_gone }, { "a plan is the last to hold its function", a_plan_is_the_last_to_hold_its_function }, { "texts count", texts_count }, { "code counts", code_counts }, { "there is a limit", there_is_a_limit })
+    { "a ring through a plan is made", a_ring_through_a_plan_is_found }, { "a ring through a plan is found", the_ring_is_gone }, { "a plan is the last to hold its function", a_plan_is_the_last_to_hold_its_function }, { "texts count", texts_count }, { "what plans share counts once", what_plans_share_counts_once }, { "counting can fail", counting_can_fail }, { "code counts", code_counts }, { "there is a limit", there_is_a_limit })

@@ -1256,6 +1256,28 @@ const bare = {
         for (const x of [[1], ...all]) hot(f, x);
         return [f([]), f([1, , 2]), f(new Proxy([], {})), f(new Proxy({}, {})) !== "list", f(new (class L extends Array {})()), f(Array.prototype), f(Object.create(Array.prototype)) !== "list", f(new Uint8Array(1)) !== "list", f((function () { return arguments; })()) !== "list"];
     },
+    N_another_engine_function() {
+        const f = (o, l) => [l.map(o.g), o.m.call(l, x => x > 1), o.k(l)], id = x => x, o = { g: id, m: Array.prototype.filter, k: Object.keys };
+        hot(f, o, [1, 2]);
+        const out = [f(o, [1, 2])];
+        o.m = Array.prototype.map;
+        out.push(f(o, [1, 2]));
+        o.k = Object.values;
+        out.push(f(o, [3, 4]));
+        const g = o => [o.k(o)], q = { k: Object.keys, a: 1 };
+        hot(g, q);
+        q.k = Object.getPrototypeOf;
+        return [...out, g(q)[0] === Object.prototype];
+    },
+    N_join_asks_the_text_between() {
+        let asked = 0;
+        const f = (l, by) => [l.join(by)], by = { toString() { asked++; return "-"; } };
+        hot(f, ["a"], by);
+        const before = asked;
+        f(["a"], by);
+        f([], by);
+        return [asked - before, always(f, ["a"], Symbol.iterator), always(f, [], Symbol.iterator)];
+    },
     N_above() {
         class A {}
         class B extends A {}
@@ -1325,6 +1347,10 @@ const bare = {
         Object.defineProperty(slow, 1, { get: () => "got", configurable: true });
         const out = [one(2), two(3), three(4, 5), f(Object.freeze([3, 4])), f(Object.freeze([3])), f([3, 4]), f(slow), (l => [...l])(slow)];
         hot(f, slow);
+        const long = Object.defineProperty([1, 2, 3], 1, { enumerable: false }), ends = l => [l.length, l[0]];
+        hot(ends, long);
+        long.length = 7;
+        out.push(ends(long));
         slow.length = 1;
         return [...out, f(slow), f(Object.freeze([1, , 3]))];
     },
@@ -1369,7 +1395,7 @@ const bare = {
 };
 
 /// Programs of `bare` in which no plan has to answer: what they show is that nothing is made in a plan that writes, or that knows itself.
-const may_be_silent = ["throws_", "E7", "F5", "C7_copy_of_getter"];
+const may_be_silent = ["throws_", "N_join_asks", "E7", "F5", "C7_copy_of_getter"];
 const run = (name, f, isBare) => {
     const before = answers();
     let text;
