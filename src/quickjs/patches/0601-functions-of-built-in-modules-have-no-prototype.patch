@@ -1,0 +1,16 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -22839,9 +22839,10 @@ static JSValue js_closure(JSContext *ctx, JSValue bfunc,
+            creating cycles for every javascript function. The prototype
+            object is created on the fly when first accessed */
+         JS_SetConstructorBit(ctx, func_obj, true);
+-        if (JS_DefineAutoInitProperty(ctx, func_obj, JS_ATOM_prototype,
+-                                      JS_AUTOINIT_ID_PROTOTYPE, NULL,
+-                                      JS_PROP_WRITABLE) < 0)
++        if (!b->is_builtin
++            && JS_DefineAutoInitProperty(ctx, func_obj, JS_ATOM_prototype,
++                                         JS_AUTOINIT_ID_PROTOTYPE, NULL,
++                                         JS_PROP_WRITABLE) < 0)
+             goto fail;
+     }
+     return func_obj;

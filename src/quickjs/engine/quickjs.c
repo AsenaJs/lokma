@@ -22839,9 +22839,10 @@ static JSValue js_closure(JSContext *ctx, JSValue bfunc,
            creating cycles for every javascript function. The prototype
            object is created on the fly when first accessed */
         JS_SetConstructorBit(ctx, func_obj, true);
-        if (JS_DefineAutoInitProperty(ctx, func_obj, JS_ATOM_prototype,
-                                      JS_AUTOINIT_ID_PROTOTYPE, NULL,
-                                      JS_PROP_WRITABLE) < 0)
+        if (!b->is_builtin
+            && JS_DefineAutoInitProperty(ctx, func_obj, JS_ATOM_prototype,
+                                         JS_AUTOINIT_ID_PROTOTYPE, NULL,
+                                         JS_PROP_WRITABLE) < 0)
             goto fail;
     }
     return func_obj;
@@ -53328,13 +53329,16 @@ static JSValue js_array_constructor(JSContext *ctx, JSValueConst new_target,
     JSValue obj;
     int i;
 
-    if (argc == 1 && JS_VALUE_GET_TAG(argv[0]) == JS_TAG_INT && JS_VALUE_GET_INT(argv[0]) >= 0
-        && (JS_IsUndefined(new_target) || (JS_VALUE_GET_TAG(new_target) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(ctx->array_ctor) == JS_TAG_OBJECT
-                                           && JS_VALUE_GET_OBJ(new_target) == JS_VALUE_GET_OBJ(ctx->array_ctor)))) {
-        obj = JS_NewArray(ctx);
-        if (!JS_IsException(obj))
-            JS_VALUE_GET_OBJ(obj)->prop[0].u.value = js_dup(argv[0]);
-        return obj;
+    if (JS_IsUndefined(new_target) || (JS_VALUE_GET_TAG(new_target) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(ctx->array_ctor) == JS_TAG_OBJECT
+                                       && JS_VALUE_GET_OBJ(new_target) == JS_VALUE_GET_OBJ(ctx->array_ctor))) {
+        if (argc != 1 || !JS_IsNumber(argv[0]))
+            return js_create_array(ctx, argc, argv);
+        if (JS_VALUE_GET_TAG(argv[0]) == JS_TAG_INT && JS_VALUE_GET_INT(argv[0]) >= 0) {
+            obj = JS_NewArray(ctx);
+            if (!JS_IsException(obj))
+                JS_VALUE_GET_OBJ(obj)->prop[0].u.value = js_dup(argv[0]);
+            return obj;
+        }
     }
     obj = js_create_from_ctor(ctx, new_target, JS_CLASS_ARRAY);
     if (JS_IsException(obj))
@@ -53352,7 +53356,7 @@ static JSValue js_array_constructor(JSContext *ctx, JSValueConst new_target,
             goto fail;
     } else {
         for(i = 0; i < argc; i++) {
-            if (JS_SetPropertyUint32(ctx, obj, i, js_dup(argv[i])) < 0)
+            if (JS_CreateDataPropertyUint32(ctx, obj, i, js_dup(argv[i]), JS_PROP_THROW) < 0)
                 goto fail;
         }
     }

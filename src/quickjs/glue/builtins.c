@@ -751,21 +751,6 @@ static bool builtins_unlock_prototype(JSContext *ctx, JSObject *object)
     return !js_update_property_flags(ctx, object, &shape, shape->flags | JS_PROP_CONFIGURABLE);
 }
 
-/// A function of src/js has no own `prototype` in JavaScriptCore until one is given to it. Removes the one that the
-/// engine gives to every function.
-static bool builtins_remove_prototype(JSContext *ctx, JSValueConst function)
-{
-    JSObject *object = JS_VALUE_GET_OBJ(function);
-    if (object->class_id != JS_CLASS_BYTECODE_FUNCTION || object->u.func.function_bytecode->source)
-        return true;
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, object, JS_ATOM_prototype);
-    if (!shape || (shape->flags & JS_PROP_C_W_E) != JS_PROP_WRITABLE)
-        return true;
-    return builtins_unlock_prototype(ctx, object)
-        && JS_DeleteProperty(ctx, function, JS_ATOM_prototype, JS_PROP_THROW) >= 0;
-}
-
 static JSValue builtins_make_class(JSContext *ctx, JSValueConst target, JSValueConst name, JSValueConst base)
 {
     JSValue inherited = JS_UNDEFINED;
@@ -814,8 +799,6 @@ static JSValue builtins_toClass(JSContext *ctx, JSValueConst this_value, int arg
 /// `fn.prototype = value`
 static JSValue builtins_assignPrototype(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
-    if (JS_IsObject(argv[0]) && !builtins_remove_prototype(ctx, argv[0]))
-        return JS_EXCEPTION;
     if (JS_SetPropertyInternal(ctx, argv[0], JS_ATOM_prototype, js_dup(argv[1]), JS_PROP_THROW) < 0)
         return JS_EXCEPTION;
     return js_dup(argv[1]);
@@ -826,8 +809,7 @@ static JSValue builtins_definePrototype(JSContext *ctx, JSValueConst this_value,
 {
     if (!JS_IsObject(argv[0]))
         return JS_ThrowTypeErrorNotAnObject(ctx);
-    if (!builtins_remove_prototype(ctx, argv[0])
-        || JS_DefinePropertyDesc(ctx, argv[0], JS_ATOM_prototype, argv[1], JS_PROP_THROW) < 0)
+    if (JS_DefinePropertyDesc(ctx, argv[0], JS_ATOM_prototype, argv[1], JS_PROP_THROW) < 0)
         return JS_EXCEPTION;
     return js_dup(argv[0]);
 }

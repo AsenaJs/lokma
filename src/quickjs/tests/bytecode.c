@@ -99,6 +99,17 @@ static void a_builtin_defines_properties_by_the_own_keys_of_its_literal(void)
     js("delete globalThis.call");
 }
 
+static void a_function_of_a_builtin_has_no_prototype_of_its_own(void)
+{
+    CHECK(through_bytecode(source, JS_WRITE_OBJ_STRIP_DEBUG, JS_READ_OBJ_BUILTIN) == LK_UNDEFINED);
+    CHECK(holds("!('prototype' in made.plain) && Object.getOwnPropertyNames(made.plain).join() === 'length,name'"));
+    CHECK(holds("Object.getPrototypeOf(new made.plain()) === Object.prototype && new made.named().field === 1 && made.generator().next().done"));
+    CHECK(holds("Object.defineProperties(made.plain, Object.getOwnPropertyDescriptors(class { })).prototype.constructor !== made.plain"));
+    CHECK(through_bytecode(source, JS_WRITE_OBJ_STRIP_DEBUG, 0) == LK_UNDEFINED);
+    CHECK(holds("made.plain.prototype.constructor === made.plain"));
+    js("delete globalThis.made");
+}
+
 static void a_native_function_still_looks_native(void)
 {
     CHECK(holds("String(Array.fromAsync) === 'function fromAsync() { [native code] }'"));
@@ -129,6 +140,7 @@ static void a_property_without_a_name_is_refused(void)
 RUN_TESTS({ "a stripped class does not look native", a_stripped_class_does_not_look_native },
     { "source that is there is printed", source_that_is_there_is_printed },
     { "a builtin looks native in every mode", a_builtin_looks_native_in_every_mode },
+    { "a function of a builtin has no prototype of its own", a_function_of_a_builtin_has_no_prototype_of_its_own },
     { "a native function still looks native", a_native_function_still_looks_native },
     { "a builtin defines properties by the own keys of its literal", a_builtin_defines_properties_by_the_own_keys_of_its_literal },
     { "a property without a name is refused", a_property_without_a_name_is_refused })

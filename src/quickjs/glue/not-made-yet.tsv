@@ -12,7 +12,6 @@ test_runner.c	test_runner_peek_own	makes	1
 value.c	value_own_data	makes	1
 bindgen.c	bindgen_copy_own_properties	trusts	1	a template of the bindings, getters only
 builtins.c	builtins_arrayPush	trusts	2	the length of a list
-builtins.c	builtins_remove_prototype	trusts	1	flags only, deletes by the general way
 builtins.c	builtins_unlock_prototype	trusts	1	flags only
 collections.c	JSC__JSArray__isIteratedUnobservably	trusts	1	whether it is there
 collections.c	JSC__JSArray__lengthenWithHoles	trusts	1	the length of a list
