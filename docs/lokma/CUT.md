@@ -8,14 +8,14 @@ lokma build --compile --sealed app.ts --outfile app
 
 | Linux x64, measured on 30 December 2026, bytes | `--sealed --no-cut` | `--sealed` | Time of the build | Its memory |
 |---|---|---|---|---|
-| `console.log("hello")` | 17,056,624 | 3,336,720 | 0.08 s instead of 0.04 | 129 MB instead of 83 |
-| A small server with `Bun.serve` and `fetch` | 18,511,280 | 7,768,592 | 0.11 s instead of 0.04 | 136 MB instead of 83 |
-| A small server with AsenaJS, which loads files by a computed name | 30,064,368 | 24,631,824 | 0.49 s instead of 0.11 | |
-| The same with `--only-named-modules` | 19,916,208 | 12,904,976 | 0.35 s instead of 0.11 | |
+| `console.log("hello")` | 17,028,016 | 3,332,624 | 0.08 s instead of 0.04 | 129 MB instead of 83 |
+| A small server with `Bun.serve` and `fetch` | 18,482,672 | 7,768,592 | 0.11 s instead of 0.04 | 136 MB instead of 83 |
+| A small server with AsenaJS, which loads files by a computed name | 30,052,144 | 24,627,728 | 0.49 s instead of 0.11 | |
+| The same with `--only-named-modules` | 19,875,248 | 12,904,976 | 0.35 s instead of 0.11 | |
 
 Bun makes 161,147,408 bytes of the first one with `bun build --compile`.
 
-The first one grew by 32,768 bytes in the work on 0.1.3, 1 %. That is code of the engine that every program has: the rehearsed calls and the second compiler, which make programs faster, and the small collections, which keep their memory small. The link of Linux x64 fails when this program has more than 3,336,720 bytes with `--sealed` (`scripts/build/lokma/sealed-programs.ts`).
+The first one grew by 28,672 bytes in the work on 0.1.3, 0.9 %. That is code of the engine that every program has: the rehearsed calls and the second compiler, which make programs faster, and the small collections, which keep their memory small. The link of Linux x64 fails when this program has more than 3,332,624 bytes with `--sealed` (`scripts/build/lokma/sealed-programs.ts`).
 
 ## What goes
 

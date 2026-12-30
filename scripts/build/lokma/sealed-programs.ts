@@ -58,11 +58,11 @@ listener.stop(true);
 
 /**
  * The most bytes of hello, plain and with `--sealed`. The plain one has some room above what it had on Linux x64 on 30 December
- * 2026, 17,056,624 bytes. The sealed one has none, so that every growth is seen. Whoever raises a number says in the commit what
+ * 2026, 17,028,016 bytes. The sealed one has none, so that every growth is seen. Whoever raises a number says in the commit what
  * the bytes are for.
  */
 const mostBytes: Record<string, { plain: number; sealed: number }> = {
-  "linux-x64": { plain: 17_500_000, sealed: 3_336_720 },
+  "linux-x64": { plain: 17_500_000, sealed: 3_332_624 },
 };
 
 const [given] = process.argv.slice(2);
