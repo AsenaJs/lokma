@@ -133,7 +133,7 @@ static P_SMALL bool p_fill_once(PDesk *d, const PLine *line) { return p_runs(d->
 /// The answer that a line has to have for the replay to go on. 0xff if there is none.
 static P_SMALL uint8_t p_ask_once(PDesk *d, PLine line, const JSValue *s)
 {
-    for (line.k = 0; line.k <= P_SYMBOL; line.k++)
+    for (line.k = 0; line.k <= P_SYMBOL && !d->ctx->rt->plans->is_stopped; line.k++)
         if (p_runs(d->ctx, (PHeld){ d->held, d->passports }, line, (JSValue *)s))
             return line.k;
     return 0xff;
@@ -261,7 +261,7 @@ static P_SMALL PTicket door_text(PDesk *d, PName name)
 static P_SMALL PTicket p_keep(PDesk *d, JSValue v)
 {
     if (JS_IsException(v)) {
-        JS_FreeValue(d->ctx, JS_GetException(d->ctx));
+        p_drop_exception(d->ctx);
         door_refuse(d, P_WHY("an exception"));
     }
     if (JS_VALUE_HAS_REF_COUNT(v)) {
@@ -672,7 +672,7 @@ static P_SMALL PTicket door_replace(PDesk *d, PTicket function, PTicket text, PT
     memcpy(&ctx->legacy_input, &found, sizeof(found));
     ctx->legacy_start = start;
     JS_FreeValue(ctx, given[0]);
-    if (has_found) {
+    if (has_found && !JS_IsException(v)) {
         JS_FreeValue(ctx, v);
         door_refuse(d, P_WHY("something was found"));
     }
@@ -760,7 +760,7 @@ static P_SMALL PName door_name(PDesk *d, PTicket t)
     p_need_room_to_hold(d);
     JSAtom name = JS_ValueToAtom(d->ctx, known->v);
     if (name == JS_ATOM_NULL) {
-        JS_FreeValue(d->ctx, JS_GetException(d->ctx));
+        p_drop_exception(d->ctx);
         door_refuse(d, P_WHY("no memory"));
     }
     if (!__JS_AtomIsTaggedInt(name)) {
@@ -847,7 +847,7 @@ static P_SMALL int p_model(PDesk *d, const PPaper *paper)
     }
     JS_FreeValue(ctx, one);
     if (!is_there)
-        JS_FreeValue(ctx, JS_GetException(ctx));
+        p_drop_exception(ctx);
     door_refuse(d, P_WHY("a layout of its own"));
 }
 

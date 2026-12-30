@@ -136,6 +136,8 @@ typedef struct JSPlanRoom {
     /// What counts for the limit: the blocks of all plans, and what they hold.
     size_t bytes;
     uint32_t collections;
+    /// The host has said stop inside of a plan or of a rehearsal. The exception is still there, and the call that has asked for an answer ends with it.
+    bool is_stopped;
     /// Meanwhile no function asks for a plan. For the first comparison of a plan, and for a rehearsal.
     bool is_shut;
     /// The function that runs itself the next time that it is called.
@@ -214,6 +216,16 @@ static inline bool p_is_simple(JSValueConst v)
     return kind == P_STRING || kind == P_NUMBER || kind == P_BOOL || kind == P_UNDEFINED || kind == P_NULL;
 }
 
+/// Drops an exception: the function runs, and meets it itself. Only a stop goes on (JSPlanRoom.is_stopped), because the host may say it a single time. Whoever drops an exception here does it with
+/// this, and then does nothing more that could throw.
+static P_SMALL void p_drop_exception(JSContext *ctx)
+{
+    if (JS_IsUncatchableError(ctx->rt->current_exception))
+        ctx->rt->plans->is_stopped = true;
+    else
+        JS_FreeValue(ctx, JS_GetException(ctx));
+}
+
 static bool p_is_unary(int op) { return op == OP_neg || op == OP_plus || op == OP_inc || op == OP_dec || op == OP_not; }
 
 /// Runs an operation of the engine that finds its operands on a stack and leaves the result in place of the first one.
@@ -233,7 +245,7 @@ static no_inline JSValue p_operate(JSContext *ctx, int op, JSValueConst a, JSVal
     }
     if (likely(!failed))
         return two[0];
-    JS_FreeValue(ctx, JS_GetException(ctx));
+    p_drop_exception(ctx);
     return JS_EXCEPTION;
 }
 
@@ -424,7 +436,7 @@ static bool p_play(JSContext *ctx, PHeld held, const uint16_t *sources, const PL
             s[line->to] = p_bear(ctx, held, line, sources + line->b, s, births);
             if (likely(!JS_IsException(s[line->to])))
                 continue;
-            JS_FreeValue(ctx, JS_GetException(ctx));
+            p_drop_exception(ctx);
             goto ends;
         case P_DROP:
             JS_FreeValue(ctx, s[line->a]);

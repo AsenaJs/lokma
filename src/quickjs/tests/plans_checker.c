@@ -40,10 +40,17 @@ static const char needs[] = "const hot = function (f, ...args) { for (let i = 0;
     "hot((a, b) => ({ x: a, y: b }), 1, 2); hot(a => [a, 5], 1); hot(o => ({ p: o.q, r: [o.z, 7] }), { q: 2, z: 3 }); hot(o => { const { q, ...r } = o; return [r, q]; }, { q: 2, z: 3, n: 4 });"
     "hot(l => l[3] === undefined && l[4], ['x']); hot(o => o.g, silent); hot((k, o) => k in o, 'x', { a: 1 }); hot((o, t) => o instanceof t, new A(), A); hot(f => f.name, () => 1); hot((o, k) => o[k], { q: 1 }, 'q');";
 
+/// Functions that look for a name up to `Object.prototype` and walk a list as well. To walk one excuses a lot (checker_asks_walking), but not that nobody has asked for the layout there.
+static const char walks[] = "const hot = function (f, ...args) { for (let i = 0; i < 7 + (arguments.length > 0); i++) f(...args); }; Object.prototype.up = 1;"
+    "hot((o, l) => { let n = o.up; for (const x of l) n += x; return n; }, { a: 1 }, [1, 2]); hot((o, l) => { let n = o.up; for (const x of l) n += x; return [n, o.a]; }, { a: 1 }, [1, 2]);"
+    "hot((o, l) => [o.down, ...l], { a: 1 }, [1, 2]); hot(l => [...l, l.up], [1]); hot((o, l) => l.map(x => x + o.up), { a: 1 }, [1]); hot((o, l) => { for (const [i, x] of l.entries()) return [i, x, o.up]; }, { a: 1 }, [1]);";
+
 #ifndef MOST_CHECKS
 #define MOST_CHECKS 700
 #endif
-static bool is_on, is_busy, has_plants;
+static bool is_on, is_busy, has_plants, forgets_prototypes;
+/// How often the question for the layout of `Object.prototype` was forgotten on purpose, and how often somebody has seen it.
+static int forgotten_prototypes, seen_prototypes;
 static int planted[P_GIVE], noticed[P_GIVE];
 /// Births that were made in a wrong way on purpose, and how many of them the comparison of probation has seen: two values exchanged, another layout, a list without its last element.
 enum { WRONG_VALUES, WRONG_LAYOUT, WRONG_COUNT, WRONG_BIRTHS };
@@ -241,6 +248,15 @@ static void plan_made(void *in, void *function, const void *this_obj, int argc, 
         noticed[was.op] += checker_run(in, function, q.this_obj, argc, argv, plan_holds, &q, given) != 0;
         *line = was;
     }
+    for (int i = 0; i < q.plan->settled_count && forgets_prototypes; i++) {
+        PLine *line = (PLine *)&q.plan->settled[i], was = *line;
+        if (was.op != P_PASS || !p_is_same(q.plan->held[was.a], q.ctx->class_proto[JS_CLASS_OBJECT]))
+            continue;
+        *line = (PLine){ P_SAME, 1, was.a, was.a, 0 };
+        forgotten_prototypes++;
+        seen_prototypes += checker_run(in, function, q.this_obj, argc, argv, plan_holds, &q, given) != 0;
+        *line = was;
+    }
     JS_FreeValue(q.ctx, given);
     p_free_plan(rt, q.plan);
     checker_is_planted = false;
@@ -276,7 +292,7 @@ static void look_beside(const char *name, const char *source, int parts)
     while (realm_count)
         lk_context_destroy(realms[--realm_count]);
     lk_context_destroy(of);
-    CHECK(checker_checks >= 10);
+    CHECK(checker_checks >= (forgets_prototypes ? 5 : 10));
     CHECK(checker_found == 0);
     CHECK(checker_lost == 0);
     for (int i = 0; i < checker_kept; i++)
@@ -298,6 +314,11 @@ static void what_is_forgotten_is_found(void)
     has_plants = true;
     look_beside("needs", needs, 1);
     has_plants = false;
+    forgets_prototypes = true;
+    look_beside("walks", walks, 1);
+    forgets_prototypes = false;
+    printf("     a forgotten Object.prototype beside a walk: found %d of %d\n", seen_prototypes, forgotten_prototypes);
+    CHECK(forgotten_prototypes >= 5 && seen_prototypes == forgotten_prototypes);
     static const PLineOp ops[] = { P_PASS, P_COUNT, P_GETTER };
     static const char *const names[] = { "passport", "count of a list", "getter" };
     for (size_t i = 0; i < countof(ops); i++) {

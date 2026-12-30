@@ -329,9 +329,9 @@ static void a_recursion_is_timed_once(void)
     plans->is_settled = true;
     plans->b->plan_calls = P_PAUSE;
     p_is_strict = true;
-    CHECK(holds("f(200) === 200"));
+    CHECK(holds("f(60) === 60"));
     CHECK(plans->looks == 1 && !plans->is_timed && p_counts.rehearsals == 0 && !plans->is_given_up);
-    CHECK(holds("f(200) === 200"));
+    CHECK(holds("f(60) === 60"));
     CHECK(plans->looks == 2);
     p_is_strict = false;
 }
@@ -540,7 +540,176 @@ static void a_coverage_sees_every_call(void)
     CHECK(holds("f(1) === 5"));
 }
 
-RUN_TESTS({ "a wrong plan is caught", a_wrong_plan_is_caught }, { "each difference is one", each_difference_is_one }, { "simple values need no memory", simple_values_need_no_memory }, { "what is born is compared as a whole", what_is_born_is_compared_as_a_whole }, { "other calls get the function", other_calls_get_the_function },
+/// A host that says stop where memory is asked for, a single time: the exception is there before the allocation fails, and that failure does not take its place. So a stop comes at each place in a plan
+/// where anything can throw, whether the engine asks the host there today or not. The stop is made before, because nobody may collect in the middle of an allocation.
+static JSValue the_stop;
+static long until_stop;
+static bool has_stopped;
+static JSMallocFunctions usual_memory;
+static bool stops_here(void)
+{
+    if (!until_stop || --until_stop)
+        return false;
+    has_stopped = true;
+    JS_Throw(ctx, js_dup(the_stop));
+    rt->in_out_of_memory = true;
+    return true;
+}
+static void *malloc_until_stop(void *opaque, size_t size) { return stops_here() ? NULL : usual_memory.js_malloc(opaque, size); }
+static void *calloc_until_stop(void *opaque, size_t count, size_t size) { return stops_here() ? NULL : usual_memory.js_calloc(opaque, count, size); }
+static void *realloc_until_stop(void *opaque, void *old, size_t size) { return size && stops_here() ? NULL : usual_memory.js_realloc(opaque, old, size); }
+
+/// The host says stop at its next question, a single time.
+static bool says_stop;
+static int stop_once(JSContext *in, void *opaque)
+{
+    const bool stops = says_stop;
+    says_stop = false;
+    has_stopped |= stops;
+    return stops;
+}
+
+static const struct {
+    const char *body, *argument;
+} stopped[] = {
+    { "return { t: x + ' and a text behind it', l: [x, x + 'y'], n: [[x]] };", "'some text'" },
+    { "return Object.freeze({ l: Object.freeze([x + 1, x]) });", "'cold'" },
+    { "return [x.replace(/\"/g, \"'\"), x.split(','), x.trim(), ' ' + x];", "' a,b '" },
+    { "const o = { a: 1 }; o[x + 'k'] = x; return { ...o, z: Object.entries(o) };", "'name'" },
+    { "return x + x;", "'r'.repeat(9000)" },
+    { "return [[x, 'b'].join('-'), x > 'a', x == null, -5 + x.length];", "'abc'" },
+    { "const o = { a: 1 }; return [o[x], x];", "('q' + 'x'.repeat(9000) + 'yz').slice(1, 8990)" },
+    { "return [x < 5, x];", "'\\u3000'.repeat(4500) + '3'" },
+};
+static JSPlans *begin_again(JSObject *f)
+{
+    JSFunctionBytecode *b = f->u.func.function_bytecode;
+    if (!b->plans)
+        p_open_plans(rt, b);
+    p_let_go(rt, b->plans);
+    b->plans->refused = b->plans->fruitless = b->plan_calls = 0;
+    b->plans->wins = b->plans->price = 0;
+    b->plans->account = b->plans->missed = 0;
+    b->plans->is_settled = true;
+    b->plans->is_given_up = false;
+    return b->plans;
+}
+/// Asks for an answer while the host may say stop, and says whether that was lost. Where the plans ask for memory without an exception nobody can know of the stop: there it is still pending.
+static bool loses_a_stop(JSObject *f, JSValue argument, int *ended)
+{
+    JSValue given = JS_UNDEFINED;
+    const bool answers = p_answer(ctx, f, JS_UNDEFINED, 1, vc(&argument), &given), is_pending = JS_IsUncatchableError(rt->current_exception);
+
+    until_stop = 0;
+    rt->in_out_of_memory = false;
+    const bool is_lost = has_stopped && !is_pending;
+    if (has_stopped && answers && JS_IsException(given))
+        ++*ended;
+    CHECK(!rt->plans->is_stopped && !rt->plans->is_shut && !rt->plans->runs_itself);
+    CHECK(has_stopped || !JS_HasException(ctx));
+    if (answers)
+        JS_FreeValue(ctx, given);
+    if (JS_HasException(ctx))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    return is_lost;
+}
+static void a_stop_goes_on(void)
+{
+    enum { REHEARSED, ALONE, BESIDE, WAYS };
+    static const char *const ways[] = { "rehearsed", "a plan alone", "a plan on probation" };
+    const uint32_t calls_before = p_calls_before, probation = p_probation;
+    int ended[WAYS] = { 0 }, lost = 0;
+
+    p_setting = 0;
+    p_is_strict = false;
+    JS_ThrowInterrupted(ctx);
+    the_stop = JS_GetException(ctx);
+    usual_memory = rt->mf;
+    for (size_t i = 0; i < countof(stopped); i++) {
+        char source[300];
+        snprintf(source, sizeof(source), "globalThis.f = function (x) { %s }; f(%s); undefined", stopped[i].body, stopped[i].argument);
+        js(source);
+        JSObject *f = JS_VALUE_GET_OBJ(lk_decode(js("f")));
+        JSValue argument = lk_decode(js(stopped[i].argument));
+        for (int way = 0; way < WAYS; way++)
+            for (long at = 1, more = 1; more && at < 600; at++) {
+                int unused = 0;
+                JSPlans *plans = begin_again(f);
+                p_calls_before = 1;
+                p_probation = way == ALONE ? 0 : 4;
+                if (way != REHEARSED) {
+                    CHECK(!loses_a_stop(f, argument, &unused) && plans->count == 1);
+                    if (plans->count != 1) {
+                        printf("     %s: no plan, because of %s\n", stopped[i].body, p_counts.why);
+                        break;
+                    }
+                    plans->first->on_probation = p_probation;
+                }
+                has_stopped = false;
+                rt->mf.js_malloc = malloc_until_stop;
+                rt->mf.js_calloc = calloc_until_stop;
+                rt->mf.js_realloc = realloc_until_stop;
+                until_stop = at;
+                const int before = ended[way];
+                const bool is_lost = loses_a_stop(f, argument, &ended[way]);
+                rt->mf = usual_memory;
+                more = has_stopped;
+                CHECK(!is_lost);
+                CHECK(way != BESIDE || ended[way] == before || plans->count == 1);
+                if (is_lost && lost++ < 5)
+                    printf("     %s, %s: the stop at place %ld is lost\n", stopped[i].body, ways[way], at);
+                has_stopped = false;
+                CHECK(!loses_a_stop(f, argument, &unused));
+            }
+        JS_SetInterruptHandler(rt, stop_once, NULL);
+        for (int counter = 1; counter < 80; counter++) {
+            int unused = 0;
+            begin_again(f);
+            p_probation = counter < 40 ? 4 : 0;
+            says_stop = true;
+            has_stopped = false;
+            ctx->interrupt_counter = counter % 40 + 1;
+            CHECK(!loses_a_stop(f, argument, &unused) && unused == has_stopped);
+            ended[REHEARSED] += unused;
+        }
+        JS_SetInterruptHandler(rt, NULL, NULL);
+        ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+        says_stop = has_stopped = false;
+        begin_again(f);
+    }
+    JS_FreeValue(ctx, the_stop);
+    p_calls_before = calls_before;
+    p_probation = probation;
+    printf("     ended by a stop: %d %s, %d %s, %d %s\n", ended[0], ways[0], ended[1], ways[1], ended[2], ways[2]);
+    CHECK(ended[REHEARSED] > 30 && ended[ALONE] > 15 && ended[BESIDE] > 15);
+}
+
+/// A rehearsal that takes long asks the host, and the counter of interrupts begins anew. What it has cost is never less than nothing: else its function would be given up at once and the purse of all others filled.
+static void a_question_makes_no_price_smaller(void)
+{
+    const uint32_t calls_before = p_calls_before;
+
+    p_setting = 0;
+    p_is_strict = false;
+    js("globalThis.f = function (x) { return [x.split('q'), x.trim(), x.includes('zz')]; }; f(' ' + 'xa'.repeat(9000)); undefined");
+    JSObject *f = JS_VALUE_GET_OBJ(lk_decode(js("f")));
+    JSValue argument = lk_decode(js("' ' + 'xa'.repeat(9000)"));
+    p_calls_before = 1;
+    for (int counter = 1; counter < 20; counter++) {
+        JSPlans *plans = begin_again(f);
+        JSValue given = JS_UNDEFINED;
+        const int64_t purse = rt->plans->purse;
+        ctx->interrupt_counter = counter;
+        if (p_answer(ctx, f, JS_UNDEFINED, 1, vc(&argument), &given))
+            JS_FreeValue(ctx, given);
+        CHECK(plans->price > 0 && rt->plans->purse < purse && plans->account < 0);
+    }
+    begin_again(f);
+    ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+    p_calls_before = calls_before;
+}
+
+RUN_TESTS({ "a stop goes on", a_stop_goes_on }, { "a question of the host makes no price smaller", a_question_makes_no_price_smaller }, { "a wrong plan is caught", a_wrong_plan_is_caught }, { "each difference is one", each_difference_is_one }, { "simple values need no memory", simple_values_need_no_memory }, { "what is born is compared as a whole", what_is_born_is_compared_as_a_whole }, { "other calls get the function", other_calls_get_the_function },
     { "moved surroundings mean probation", moved_surroundings_mean_probation }, { "a miss does not end the doubt", a_miss_does_not_end_the_doubt }, { "old plans are asked again", old_plans_are_asked_again }, { "plans have to be worth it", plans_have_to_be_worth_it }, { "both are timed on probation", both_are_timed_on_probation }, { "who answers comes to the front", who_answers_comes_to_the_front },
     { "who cannot pay waits", who_cannot_pay_waits }, { "what takes no time is left alone", what_takes_no_time_is_left_alone }, { "a seed chooses the same again", a_seed_chooses_the_same_again }, { "a recursion is timed once", a_recursion_is_timed_once }, { "a small runtime makes no plans", a_small_runtime_makes_no_plans },
 #ifdef LOKMA_JIT

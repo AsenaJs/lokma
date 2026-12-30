@@ -370,10 +370,11 @@ static uintptr_t checker_list_flags(const JSContext *ctx)
     return (uintptr_t)ctx + i;
 }
 /// How something that `list.entries()` gives is walked: js_check_std_array_iterator() hears of each change to these names in these prototypes, of `Array.prototype` only the first one, or to what is above them, and lets
-/// a flag fall. Only for an answer that has asked for this flag.
+/// a flag fall. Only for
+/// an answer that has asked for this flag. `Object.prototype` is none of them, although the flag hears of it too: everything that is looked for ends there, and an answer has to ask for it.
 static bool checker_asks_walking(JSContext *ctx, const CheckerArea *a, size_t off)
 {
-    static const int classes[] = { JS_CLASS_ARRAY, JS_CLASS_ARRAY_ITERATOR, JS_CLASS_ITERATOR, JS_CLASS_OBJECT };
+    static const int classes[] = { JS_CLASS_ARRAY, JS_CLASS_ARRAY_ITERATOR, JS_CLASS_ITERATOR };
     static const JSAtom names[] = { JS_ATOM_Symbol_iterator, JS_ATOM_next, JS_ATOM_return };
 
     if (!checker_was_compared(checker_list_flags(ctx)))

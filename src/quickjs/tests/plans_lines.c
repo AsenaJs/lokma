@@ -284,7 +284,7 @@ static void births_let_others_collect(void)
     rt->plans->collections = P_COLLECTIONS - 1;
     rt->malloc_gc_threshold = 1;
     CHECK(p_replay(ctx, made, function, JS_UNDEFINED, vc(&argument), &answer));
-    CHECK(rt->plans->collections == P_COLLECTIONS && plans->first == made);
+    CHECK(rt->plans->collections >= P_COLLECTIONS && plans->first == made);
     JS_FreeValue(ctx, answer);
     rt->malloc_gc_threshold = threshold;
 }

@@ -26,7 +26,7 @@ enum { P_SEEDS = 3, P_PAUSE = 60, P_MOST_TRIES = 24, P_MOST_SENT_BACK = 8 };
 /// at each end of the counter of interrupts, about 1/1000 of the time that scripts take, and one part in P_SHARE_OF_WINS of all that is won.
 ///
 /// P_LOOKS calls are timed before the first rehearsal, and who takes less than P_LEAST ticks is not worth one. A plan costs P_DOOR ticks more than its lines, and P_ASK with P_LINE for each line where it has no answer. A call without any answer costs P_WAY_IN besides.
-/// A rehearsal is timed once, so it is never booked with more than P_MOST_PRICE and P_MOST_STEP for each step: an interruption by the system would take the money of all others.
+/// A rehearsal is timed once, so it is never booked with more than P_MOST_PRICE and P_MOST_STEP for each step: an interruption by the system would take the money of all others. The steps are what the counter of interrupts says, and when it began anew meanwhile, because the host was asked, none are counted.
 #ifndef P_LEAST
 #define P_LEAST 300
 #endif
@@ -126,10 +126,10 @@ static P_SMALL bool p_is_alike_here(JSContext *ctx, PPairs *pairs, JSValueConst 
     }
     if (kind != P_STRING)
         return js_same_value(ctx, a, b);
-    JSValue x = JS_ToString(ctx, a), y = JS_ToString(ctx, b);
-    bool is_same = !JS_IsException(x) && !JS_IsException(y) && !js_string_compare(JS_VALUE_GET_STRING(x), JS_VALUE_GET_STRING(y));
-    if (JS_IsException(x) || JS_IsException(y))
-        JS_FreeValue(ctx, JS_GetException(ctx));
+    JSValue x = JS_ToString(ctx, a), y = JS_IsException(x) ? x : JS_ToString(ctx, b);
+    bool is_same = !JS_IsException(y) && !js_string_compare(JS_VALUE_GET_STRING(x), JS_VALUE_GET_STRING(y));
+    if (JS_IsException(y))
+        p_drop_exception(ctx);
     JS_FreeValue(ctx, x);
     JS_FreeValue(ctx, y);
     return is_same;
@@ -174,6 +174,16 @@ static P_SMALL bool p_is_alike(JSContext *ctx, JSValueConst a, JSValueConst b)
         is_same = JS_REF_COUNT(pairs->of[i].a) == pairs->of[i].seen && JS_REF_COUNT(pairs->of[i].b) == pairs->of[i].seen;
     js_free_rt(ctx->rt, pairs);
     return is_same;
+}
+
+/// Whether the host has said stop where an answer was looked for. Then the call ends with it, and `ret` says so.
+static bool p_is_stopped(JSPlanRoom *room, JSValue *ret)
+{
+    if (likely(!room->is_stopped))
+        return false;
+    room->is_stopped = false;
+    *ret = JS_EXCEPTION;
+    return true;
 }
 
 /// Opens or closes the way that leads the calls of a function here. When it is closed a call costs what it does without plans.
@@ -267,7 +277,7 @@ static P_SMALL int32_t p_wins_of(int32_t with, int32_t without)
 }
 
 /// Runs a plan that fits and then the function, and hands out what the function says. The first time all other plans are shut, because a wrong plan inside of the function would make both wrong in
-/// the same way, and nothing is timed. False if there was no memory for the plan.
+/// the same way, and nothing is timed. False if there was no memory for the plan. A stop of the host says nothing about the plan.
 static P_SMALL bool p_run_beside(JSContext *ctx, JSPlans *plans, PPlan *plan, JSValue function, JSValueConst this_obj, int argc, JSValueConst *argv, JSValue *ret)
 {
     JSRuntime *rt = ctx->rt;
@@ -279,14 +289,18 @@ static P_SMALL bool p_run_beside(JSContext *ctx, JSPlans *plans, PPlan *plan, JS
     int32_t with, without;
 
     if (!p_replay(ctx, plan, function, this_obj, argv, &answer))
-        return false;
+        return p_is_stopped(room, ret);
     with = p_ticks_since(room, began);
     js_dup(JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b));
     room->is_shut = is_first || was_shut;
     *ret = p_run_past(ctx, b, function, this_obj, argc, argv, &without);
     room->is_shut = was_shut;
     P_COUNT_ONE(compared);
-    if (!p_is_alike(ctx, answer, *ret)) {
+    const bool is_alike = p_is_alike(ctx, answer, *ret), is_stopped = JS_IsException(*ret) && JS_IsUncatchableError(rt->current_exception);
+    if (room->is_stopped) {
+        JS_FreeValue(ctx, *ret);
+        p_is_stopped(room, ret);
+    } else if (!is_alike && !is_stopped) {
         P_COUNT_ONE(differ);
         p_give_up(rt, plans);
     }
@@ -365,7 +379,7 @@ static P_SMALL bool p_try(JSContext *caller, JSObject *function, JSValueConst th
     const int before = caller->interrupt_counter;
     const int64_t began = p_ticks(rt->plans);
     PPlan *plan = p_rehearse(caller, self, this_obj, argc, argv, &why);
-    plans->price = min_int(p_ticks_since(rt->plans, began), P_MOST_PRICE + P_MOST_STEP * (before - caller->interrupt_counter));
+    plans->price = min_int(p_ticks_since(rt->plans, began), P_MOST_PRICE + P_MOST_STEP * max_int(0, before - caller->interrupt_counter));
     rt->plans->is_shut = false;
     plans->account -= plans->price;
     plans->missed = 0;
@@ -374,7 +388,7 @@ static P_SMALL bool p_try(JSContext *caller, JSObject *function, JSValueConst th
     P_COUNT_ONE(rehearsals);
     P_SAY_WHY(why);
     if (!plan)
-        return false;
+        return p_is_stopped(rt->plans, ret);
     P_COUNT_ONE(plans);
     plan->next = plans->first;
     plans->first = plan;
@@ -439,6 +453,8 @@ static no_inline bool p_answer(JSContext *caller, JSObject *function, JSValueCon
         if (plan->argc != argc || js_check_stack_overflow(rt, p_stack_of(plan)))
             continue;
         if (!p_replay(caller, plan, self, this_obj, argv, ret)) {
+            if (unlikely(p_is_stopped(room, ret)))
+                return true;
             walked += P_ASK + P_LINE * plan->failed_at;
             continue;
         }

@@ -1456,6 +1456,11 @@ const bare = {
         out.push(f(far), f(objects)[0] === o, f(new Set([{}]))[0] === o, f(objects) === f(objects), f(objects)[0] === f(objects)[0]);
         return out;
     },
+    N_what_is_decided_by_a_member() {
+        const f = s => { const r = []; for (const x of s) r.push(typeof x, x ? "yes" : "no", x === 1, x == null); return r; }, g = s => [...s].map(x => x.a), h = (s, o) => { for (const k of s) return [o[k]]; }, t = (s, x) => { for (const k of s) return [x.includes(k)]; };
+        hot(f, new Set([1, "a"])), hot(g, new Set([{ a: 1 }])), hot(h, new Set(["a"]), { a: 1, b: 2 }), hot(t, new Set(["a"]), "cat");
+        return [f(new Set([0, "a"])), f(new Set(["", 1])), f(new Set([null, {}])), g(new Set([{ a: 2 }])), g(new Set([{ b: 2, a: 3 }])), g(new Set(["text"])), h(new Set(["b"]), { a: 1, b: 2 }), t(new Set(["z"]), "cat")];
+    },
     N_sets_walked_in_another_way() {
         return apart(() => {
         const f = s => [...s], first = s => { for (const x of s) return [x]; }, s = new Set([1, 2]), steps = Object.getPrototypeOf(s.values()), { next } = steps, usual = Set.prototype[Symbol.iterator], out = [];
