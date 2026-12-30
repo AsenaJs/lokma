@@ -318,6 +318,9 @@ static void checked_bytecode(const JSFunctionBytecode *b)
 /// argument is not seen here, only on probation and by the units.
 static bool checked_is_name(JSValueConst v) { return JS_VALUE_GET_TAG(v) == JS_TAG_STRING && JS_VALUE_GET_STRING(v)->atom_type; }
 
+/// Where the table of all layouts lay before the function ran: it can grow meanwhile.
+static const void *checked_old_table;
+static size_t checked_old_table_bytes;
 /// Walks over everything that is there.
 static void checked_look_around(JSContext *ctx, JSValueConst this_obj, int argc, JSValueConst *argv)
 {
@@ -328,6 +331,7 @@ static void checked_look_around(JSContext *ctx, JSValueConst this_obj, int argc,
     checked_area(rt->atom_array, rt->atom_size * sizeof(void *), NULL, CHECKED_FIXED);
     checked_area(rt->atom_hash, rt->atom_hash_size * sizeof(uint32_t), NULL, CHECKED_FIXED);
     checked_area(rt->shape_hash, rt->shape_hash_size * sizeof(JSShape *), NULL, CHECKED_TABLE);
+    checked_area(checked_old_table, checked_old_table_bytes, NULL, CHECKED_TABLE);
     for (int i = 0; i < rt->atom_size; i++)
         if (!atom_is_free(rt->atom_array[i]))
             checked_value(JS_MKPTR(JS_TAG_STRING, rt->atom_array[i]), CHECKED_FIXED);
@@ -605,7 +609,7 @@ static bool checked_keeps_house(uintptr_t pc)
 {
     static const void *const house[] = {
         js_malloc_rt, js_calloc_rt, js_malloc_slow, js_free_rt, js_realloc_rt, js_arena_malloc, js_arena_calloc, js_arena_free, js_arena_realloc, js_trigger_gc,
-        JS_FreeValueRT, js_free_value_rt, js_dup, free_zero_refcount, arena_malloc_large, js_arena_usable_size, list_add_tail, __list_add, list_del, list_add, list_empty, js_free_value_slow, js_free_first, js_count_growth, arena_calloc_large, js_new_shape_nohash, js_open_var_ref, resize_shape_hash,
+        JS_FreeValueRT, js_free_value_rt, js_dup, free_zero_refcount, arena_malloc_large, js_arena_usable_size, list_add_tail, __list_add, list_del, list_add, list_empty, js_free_value_slow, js_free_first, js_count_growth, arena_calloc_large, js_new_shape_nohash, js_open_var_ref,
 #ifdef LOKMA_PLANS
         p_asks, p_answer, p_open_plans, p_begin, p_pause, p_has_room,
 #endif
@@ -771,6 +775,8 @@ static CHECKED_QUIET void checked_run(JSContext *ctx, JSObject *f, JSValueConst 
     ctx->interrupt_counter = INT32_MAX;
     checked_listener = rt->free_hook;
     rt->free_hook = checked_listener ? checked_on_free : NULL;
+    checked_old_table = rt->shape_hash;
+    checked_old_table_bytes = rt->shape_hash_size * sizeof(JSShape *);
     checked_phase = CHECKED_RUNS;
     JSValue real = JS_CallInternal(ctx, JS_MKPTR(JS_TAG_OBJECT, f), this_obj, JS_UNDEFINED, argc, (JSValueConst *)argv, JS_CALL_FLAG_COPY_ARGV);
     checked_phase = CHECKED_REST;
