@@ -1757,15 +1757,23 @@ static no_inline int t2_far_get_var(JSContext *ctx, JSStackFrame *sf, JSValue *t
     *to = v;
     return 0;
 }
+/// Something with a place of its own could not be born, because there is no memory for it. Only now the frame says where it is: as long as there is memory nobody asks behind a birth, and
+/// the unwinding does.
+static no_inline __attribute__((cold)) int t2_not_born(JSContext *ctx, const uint8_t *pc)
+{
+    ctx->rt->current_stack_frame->cur_pc = (uint8_t *)pc;
+    return 1;
+}
 /// The general way of `at[key]`.
 static inline __attribute__((always_inline)) int t2_element_of(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *key, JSValue *to, uint32_t x, const uint8_t *pc)
 {
     JSValue object = x & T2_X_OWNS_A ? *at : js_dup(*at), v;
-    if (T2_TAG(object) != JS_TAG_OBJECT || T2_TAG(*key) != JS_TAG_INT || !js_get_fast_array_element(ctx, JS_VALUE_GET_OBJ(object), T2_INT(*key), &v))
+    const bool is_there = T2_TAG(object) == JS_TAG_OBJECT && T2_TAG(*key) == JS_TAG_INT && js_get_fast_array_element(ctx, JS_VALUE_GET_OBJ(object), T2_INT(*key), &v);
+    if (!is_there)
         v = t2_element_slow(ctx, sf, object, *key, x, pc);
     JS_FreeValue(ctx, object);
     if (unlikely(JS_IsException(v)))
-        return 1;
+        return is_there ? t2_not_born(ctx, pc) : 1;
     *to = v;
     return 0;
 }
@@ -2398,8 +2406,9 @@ static no_inline int t2_far_construct(JSContext *ctx, JSStackFrame *sf, JSValue 
     argv[-2] = v;
     return JS_IsException(v);
 }
-static no_inline int t2_far_object(JSContext *ctx, JSValue *to)
+static no_inline int t2_far_object(JSContext *ctx, JSStackFrame *sf, JSValue *to, const uint8_t *pc)
 {
+    sf->cur_pc = (uint8_t *)pc;
     JSValue v = JS_NewObject(ctx);
     if (unlikely(JS_IsException(v)))
         return 1;
@@ -2412,10 +2421,10 @@ static no_inline int t2_far_literal(JSContext *ctx, JSValue *to, T2IC *ic)
 {
     JSShape *shape = ic->way.shape;
     if (!shape || unlikely(shape->proto != JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT])))
-        return t2_far_object(ctx, to);
+        return t2_far_object(ctx, ctx->rt->current_stack_frame, to, ic->pc);
     JSValue v = JS_NewObjectFromShape(ctx, js_dup_shape(shape), JS_CLASS_OBJECT, NULL);
     if (unlikely(JS_IsException(v)))
-        return 1;
+        return t2_not_born(ctx, ic->pc);
     JSProperty *pr = JS_VALUE_GET_OBJ(v)->prop;
     for (int i = 0; i < shape->prop_count; i++)
         pr[i].u.value = JS_UNDEFINED;
@@ -2438,7 +2447,7 @@ static no_inline int t2_far_object_from(JSContext *ctx, const JSValue *values, J
         }
     }
     if (unlikely(JS_IsException(v)))
-        return 1;
+        return t2_not_born(ctx, ic->pc);
     *to = v;
     return 0;
 }

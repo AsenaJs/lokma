@@ -1,0 +1,56 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -13700,6 +13700,8 @@ retry:
+                         desc->getter = JS_UNDEFINED;
+                         desc->setter = JS_UNDEFINED;
+                         desc->value = JS_GetPropertyUint32(ctx, JS_MKPTR(JS_TAG_OBJECT, p), idx);
++                        if (unlikely(JS_IsException(desc->value)))
++                            return -1;
+                     } else if (flags_only) {
+                         *pflags = JS_PROP_WRITABLE | JS_PROP_ENUMERABLE |
+                             JS_PROP_CONFIGURABLE;
+@@ -13899,6 +13901,8 @@ JSAtom JS_ValueToAtom(JSContext *ctx, JS
+     return JS_ValueToAtomInternal(ctx, val, /*flags*/0);
+ }
+ 
++/// Reads an element that the list holds itself, or answers false. An element of a BigInt list is made new, and without memory that fails: then the answer is true and the value
++/// an exception, so whoever asks here has to look at both.
+ static bool js_get_fast_array_element(JSContext *ctx, JSObject *p,
+                                       uint32_t idx, JSValue *pval)
+ {
+@@ -14022,7 +14026,7 @@ static int JS_TryGetPropertyInt64(JSCont
+         /* fast path for array and typed array access */
+         JSObject *p = JS_VALUE_GET_OBJ(obj);
+         if (js_get_fast_array_element(ctx, p, idx, pval))
+-            return true;
++            return unlikely(JS_IsException(*pval)) ? -1 : true;
+     }
+     val = JS_EXCEPTION;
+     present = -1;
+@@ -25269,6 +25273,8 @@ static JSValue JS_CallInternal(JSContext
+                         JS_FreeValue(ctx, sp[-2]);
+                         sp[-2] = val;
+                         sp--;
++                        if (unlikely(JS_IsException(val)))
++                            goto exception;
+                         BREAK;
+                     }
+                 }
+@@ -25298,6 +25304,8 @@ static JSValue JS_CallInternal(JSContext
+                     }
+                     if (js_get_fast_array_element(ctx, p, idx, &val)) {
+                         sp[-1] = val;
++                        if (unlikely(JS_IsException(val)))
++                            goto exception;
+                         BREAK;
+                     }
+                 }
+@@ -73904,7 +73912,7 @@ static int js_TA_less(JSStableSort *s, J
+ 
+     argv[0] = psc->getfun(ctx, psc->values + JS_VALUE_GET_INT(a) * (size_t)psc->elt_size);
+     argv[1] = psc->getfun(ctx, psc->values + JS_VALUE_GET_INT(b) * (size_t)psc->elt_size);
+-    less = js_sort_answer(ctx, JS_Call(ctx, s->method, JS_UNDEFINED, 2, vc(argv)));
++    less = js_sort_answer(ctx, JS_IsException(argv[0]) || JS_IsException(argv[1]) ? JS_EXCEPTION : JS_Call(ctx, s->method, JS_UNDEFINED, 2, vc(argv)));
+     JS_FreeValue(ctx, argv[0]);
+     JS_FreeValue(ctx, argv[1]);
+     return less;
