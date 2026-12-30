@@ -188,6 +188,7 @@ static void sha256(const void *data, size_t len, uint8_t out[32]) {
 #define CPU_TYPE_X86_64 0x01000007u
 
 #define LC_REQ_DYLD 0x80000000u
+#define LC_SYMTAB 0x2u
 #define LC_SEGMENT_64 0x19u
 #define LC_CODE_SIGNATURE 0x1du
 #define LC_MAIN (0x28u | LC_REQ_DYLD)
@@ -235,6 +236,15 @@ typedef struct {
   uint32_t dataoff;
   uint32_t datasize;
 } linkedit_data_command;
+
+typedef struct {
+  uint32_t cmd;
+  uint32_t cmdsize;
+  uint32_t symoff;
+  uint32_t nsyms;
+  uint32_t stroff;
+  uint32_t strsize;
+} symtab_command;
 
 /* ────────────────────────────────────────────────────────────────────────
  * Code signature structures (subset of <Security/CSCommon.h> /
@@ -726,6 +736,7 @@ int main(int argc, char **argv) {
   linkedit_data_command *lc_codesig = NULL;
   segment_command_64 *seg_linkedit = NULL;
   segment_command_64 *seg_text = NULL;
+  symtab_command *lc_symtab = NULL;
 
   uint8_t *p = data + sizeof(mach_header_64);
   uint8_t *cmds_end = p + mh->sizeofcmds;
@@ -737,6 +748,8 @@ int main(int argc, char **argv) {
       lc_main = (entry_point_command *)p;
     } else if (lc->cmd == LC_CODE_SIGNATURE && lc->cmdsize >= sizeof(linkedit_data_command)) {
       lc_codesig = (linkedit_data_command *)p;
+    } else if (lc->cmd == LC_SYMTAB && lc->cmdsize >= sizeof(symtab_command)) {
+      lc_symtab = (symtab_command *)p;
     } else if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(segment_command_64)) {
       segment_command_64 *seg = (segment_command_64 *)p;
       if (strncmp(seg->segname, "__LINKEDIT", 16) == 0) seg_linkedit = seg;
@@ -772,10 +785,15 @@ int main(int argc, char **argv) {
       seg_linkedit = (segment_command_64 *)(grown + ((uint8_t *)seg_linkedit - data));
       seg_text = (segment_command_64 *)(grown + ((uint8_t *)seg_text - data));
       mh = (mach_header_64 *)grown;
-      free(data);
+      uint8_t *old = data;
       data = grown;
       dataoff += moved;
       lc_codesig->dataoff = (uint32_t)dataoff;
+      if (lc_symtab == NULL) die("no LC_SYMTAB, whose names the tables are the end of");
+      lc_symtab = (symtab_command *)(grown + ((uint8_t *)lc_symtab - old));
+      if (lc_symtab->stroff > dataoff - moved) die("the names of the symbols are not the last table");
+      lc_symtab->strsize = (uint32_t)(dataoff - lc_symtab->stroff);
+      free(old);
     }
 
     char *ents_xml = NULL;

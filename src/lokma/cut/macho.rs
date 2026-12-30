@@ -140,19 +140,23 @@ pub(crate) fn start_of_signature(file: &[u8]) -> Option<usize> {
 }
 
 /// Moves the end of a Mach-O executable to where its tables begin, with an empty signature there for whoever signs it
-/// again. Gives the new length, behind which nothing is needed any more, or nothing if the file has no tables.
+/// again. The tables are the end of the table of names (`scripts/build/shims/macho-postlink.c`), which gets shorter. Gives
+/// the new length, behind which nothing is needed any more, or nothing if the file has no tables.
 pub fn take_tables_out(file: &mut [u8]) -> Option<usize> {
     let tables = place_of_tables(file);
     let signature = find_command(file, |kind, _| kind == command::SIGNATURE)?;
     let linkedit = find_command(file, |kind, at| {
         kind == command::SEGMENT && name_at(file, at + 8) == Ok(LINKEDIT)
     })?;
+    let symbols = find_command(file, |kind, _| kind == command::SYMBOLS)?;
     let start = tables.start.next_multiple_of(SIGNATURE_ALIGNMENT);
+    let names = start.checked_sub(u32_at(file, symbols + 16).ok()? as usize)?;
     let offset = u64_at(file, linkedit + 40).ok()?;
     let size = ((start + EMPTY_SIGNATURE_BYTES) as u64).checked_sub(offset)?;
     if tables.is_empty() || start + EMPTY_SIGNATURE_BYTES > tables.end {
         return None;
     }
+    put(file, symbols + 20, u32::try_from(names).ok()?.to_le_bytes());
     put(file, signature + 8, u32::try_from(start).ok()?.to_le_bytes());
     put(file, signature + 12, (EMPTY_SIGNATURE_BYTES as u32).to_le_bytes());
     put(file, linkedit + 32, align_up(size, PAGE).to_le_bytes());
@@ -333,7 +337,7 @@ struct Chains {
     imports: Vec<(u64, u64)>,
     /// The kind of the entries: 2 has addresses, 6 has distances from the header.
     format: u16,
-    /// The entries for names, and the names, as they stand in the file.
+    /// The entries for names, and the names, as they stand in the file, without the padding behind the last one.
     imported: Vec<u8>,
     names: Vec<u8>,
     count: u32,
@@ -365,6 +369,9 @@ impl Chains {
             count,
             ..Self::default()
         };
+        while chains.names.ends_with(&[0, 0]) {
+            chains.names.pop();
+        }
         let segment_count = word(starts)?;
         if segment_count > segments.len() {
             return Err(unknown);
@@ -740,7 +747,8 @@ impl<'c> Layout<'c> {
     }
 
     /// Writes the load commands, and behind the segments the tables of the linker: chains, exports, symbols and room for a
-    /// signature.
+    /// signature. Each of them ends where the next one starts, with its padding inside of it: Apple's tools sign no file
+    /// again that has bytes in `__LINKEDIT` which belong to nothing.
     fn write_headers(
         &self,
         image: &MachO,
@@ -751,14 +759,13 @@ impl<'c> Layout<'c> {
         let old = &image.data;
         let linkedit = self.segments.last().map_or(0, |segment| segment.offset);
         let mut tail = chains.write(file, &self.segments, image.base)?;
-        let chains_bytes = tail.len();
         tail.resize(tail.len().next_multiple_of(8), 0);
+        let chains_bytes = tail.len();
         let exports_at = tail.len();
         tail.extend_from_slice(&write_exports(&self.new_exports(image, tables)?));
-        let exports_bytes = tail.len() - exports_at;
         tail.resize(tail.len().next_multiple_of(8), 0);
+        let exports_bytes = tail.len() - exports_at;
         let symbols = self.new_symbols(image, tables, &mut tail)?;
-        tail.resize(tail.len().next_multiple_of(SIGNATURE_ALIGNMENT), 0);
         let signature_at = tail.len();
         tail.resize(signature_at + EMPTY_SIGNATURE_BYTES, 0);
 
@@ -905,9 +912,9 @@ impl<'c> Layout<'c> {
             tail.extend_from_slice(&number.to_le_bytes());
         }
         new.names_at = tail.len();
-        new_names.resize(new_names.len().next_multiple_of(8), 0);
-        new.names_bytes = new_names.len() as u32;
         tail.extend_from_slice(&new_names);
+        tail.resize(tail.len().next_multiple_of(SIGNATURE_ALIGNMENT), 0);
+        new.names_bytes = (tail.len() - new.names_at) as u32;
         Ok(new)
     }
 
@@ -1310,6 +1317,41 @@ mod tests {
         assert_eq!(&image.data[at..at + 17], b"a text of 16 byte");
     }
 
+    /// Where the tables in `__LINKEDIT` begin and end, in their order.
+    fn tables_in_linkedit(file: &[u8]) -> Vec<Range<usize>> {
+        let of = |kind| find_command(file, |found, _| found == kind).unwrap();
+        let word = |at| u32_at(file, at).unwrap() as usize;
+        let mut tables: Vec<_> = [command::CHAINS, command::EXPORTS, command::SIGNATURE]
+            .map(of)
+            .map(|at| word(at + 8)..word(at + 8) + word(at + 12))
+            .into();
+        let (symbols, dynamic) = (of(command::SYMBOLS), of(command::DYNAMIC_SYMBOLS));
+        tables.push(word(symbols + 8)..word(symbols + 8) + word(symbols + 12) * SYMBOL_BYTES);
+        tables.push(word(symbols + 16)..word(symbols + 16) + word(symbols + 20));
+        tables.push(word(dynamic + 56)..word(dynamic + 56) + word(dynamic + 60) * 4);
+        tables.sort_by_key(|table| table.start);
+        tables
+    }
+
+    #[test]
+    fn every_byte_of_linkedit_belongs_to_a_table() {
+        let (file, tables) = runtime();
+        let results = [
+            compact(&file, &tables, Order::AsLinked).unwrap(),
+            compact(&file, &tables, Order::Shuffled(3)).unwrap(),
+            without_second_function(),
+        ];
+        for result in results {
+            let image = MachO::read(&result).unwrap();
+            let mut end = image.segments.last().unwrap().offset as usize;
+            for table in tables_in_linkedit(&result) {
+                assert_eq!(table.start, end);
+                end = table.end;
+            }
+            assert_eq!(end, result.len());
+        }
+    }
+
     #[test]
     fn a_damaged_runtime_gives_a_result_or_an_error() {
         let (file, tables) = runtime();
@@ -1347,6 +1389,8 @@ mod tests {
         assert_eq!(place_of_tables(&whole).len(), 0);
         let signature = start_of_signature(&whole).unwrap();
         assert!(signature >= start && signature - start <= 16 && whole.len() == signature + 16);
+        let names = tables_in_linkedit(&whole).into_iter().rev().nth(1).unwrap();
+        assert_eq!(names.end, signature);
         MachO::read(&whole).unwrap();
     }
 }
