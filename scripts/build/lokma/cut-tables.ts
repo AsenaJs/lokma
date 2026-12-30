@@ -243,6 +243,8 @@ class TableBuilder {
   readonly #isRead: Uint8Array;
   /** The places of the objects that need no reference. */
   readonly settled = new SettledPlaces();
+  /** How often the address of a name said which section it is in, and the names that this section does not have. */
+  readonly foundByAddress = { count: 0, others: new Map<string, number>() };
 
   constructor(graph: SectionGraph, linked: Linked, folded: Map<string, string>) {
     this.#graph = graph;
@@ -384,7 +386,7 @@ class TableBuilder {
           ? candidates.includes(address) || this.#linked.at(address)?.name === ".plt"
           : this.#linked.at(address)?.name === ".plt" || this.#isUnmoved(address);
       const targetAt = (address: number) =>
-        known >= 0 && this.#touches(known, address) ? known : this.nodeAt(address);
+        known >= 0 && this.#touches(known, address) ? known : this.#nodeOfName(symbols.name(symbol), address);
       const add = (kind: Kind, address: number, where = offset) => {
         if (this.#isInTable(address)) return fail(insideOfTable);
         const target = targetAt(address);
@@ -520,7 +522,7 @@ class TableBuilder {
         isForeign(address) || (candidates.length > 0 ? candidates.includes(address) : this.#isUnmoved(address));
       const isMerged = (address: number) => this.#isMerged(address, sections[symbols.section(symbol)]!);
       const targetAt = (address: number) =>
-        known >= 0 && this.#touches(known, address) ? known : this.nodeAt(address);
+        known >= 0 && this.#touches(known, address) ? known : this.#nodeOfName(symbols.name(symbol), address);
       /**
        * A weak name that the link does not define. A library can have it all the same: then the linker made an entry of `.plt`, and
        * `address` lies there. Otherwise a branch leads to the instruction behind it, and an address says nothing.
@@ -702,6 +704,24 @@ class TableBuilder {
       writable.some(({ address: start }) => start <= address) &&
       writable.some(({ address: start, size }) => address <= start + size)
     );
+  }
+
+  /**
+   * The section at the address of a name from another object. Only a name at the end of its own section could stand for the next one
+   * that way, so those whose section does not have the name are counted.
+   */
+  #nodeOfName(name: string, address: number): number {
+    const node = this.nodeAt(address);
+    this.foundByAddress.count++;
+    if (node >= 0 && !spellingsOf(name).some(spelling => this.#graph.names[node]!.includes(spelling)))
+      this.foundByAddress.others.set(name, node);
+    return node;
+  }
+
+  describeOthers(): string {
+    const { count, others } = this.foundByAddress;
+    const some = [...others].slice(0, maxListedFailures).map(([name, node]) => `${name} in ${this.#describe(node)}`);
+    return `${count} targets found by the address of their name, ${others.size} names not in the section there${some.map(line => "\n  " + line).join("")}`;
   }
 
   #touches(node: number, address: number): boolean {
@@ -1071,6 +1091,7 @@ function readElf(
     }
   }
   console.log(`places that need no reference: ${builder.settled}`);
+  console.log(builder.describeOthers());
   builder.readLinkerSections();
   builder.checkSections();
   if (graph.isArm64) builder.checkCodeOfArm64();
