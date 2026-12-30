@@ -955,6 +955,31 @@ static void without_new_code(void)
 }
 #endif
 
+#ifdef __APPLE__
+/// The question before the first machine code: a wrong answer and an instruction that does not exist are a no, and the handlers of the program
+/// are there again afterwards. Where the system runs only signed code, the interpreter does all of it.
+static void new_code_is_asked_for(void)
+{
+    static const uint32_t old[2][2] = { { 0x52800540, 0xd65f03c0 }, { 0x52800540, 0xd65f03c0 } };
+    static const uint32_t none[2][2] = { { 0, 0 }, { 0, 0 } };
+    struct sigaction mine = { .sa_handler = SIG_IGN }, before, now;
+    sigaction(SIGILL, &mine, &before);
+    CHECK(!t2_only_signed_code_runs() && t2_new_code_runs());
+    CHECK(t2_code_answers(t2_asking_code) && !t2_code_answers(old) && !t2_code_answers(none) && t2_code_answers(t2_asking_code));
+    sigaction(SIGILL, &before, &now);
+    CHECK(now.sa_handler == SIG_IGN);
+    t2_new_code_answered = false;
+    JSRuntime *other = JS_NewRuntime();
+    JSContext *realm = JS_NewContext(other);
+    static const char program[] = "(function later(n) { return n ? later(n - 1) + 1 : 0 })(500)";
+    JSValue said = JS_Eval(realm, program, sizeof(program) - 1, "later", JS_EVAL_TYPE_GLOBAL);
+    CHECK(!t2_is_on(other) && !other->t2_region && JS_IsNumber(said) && JS_VALUE_GET_INT(said) == 500);
+    JS_FreeContext(realm);
+    JS_FreeRuntime(other);
+    t2_new_code_answered = true;
+}
+#endif
+
 static int stop(JSContext *realm, void *opaque)
 {
     return 1;
@@ -1868,6 +1893,9 @@ RUN_TESTS(
     { "no room for one is no reason for all", no_room_for_one_is_no_reason_for_all },
     { "code out of reach calls the same functions", code_out_of_reach_calls_the_same_functions },
     { "only the files of a system know it", only_the_files_of_a_system_know_it },
+#ifdef __APPLE__
+    { "new code is asked for", new_code_is_asked_for },
+#endif
 #ifdef __linux__
     { "without new code", without_new_code },
 #endif
