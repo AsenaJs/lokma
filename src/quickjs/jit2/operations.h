@@ -750,14 +750,14 @@ static void j2_give_read(J2 *j, int d, J2Val v, bool owns, int a)
 static B2V j2_ask_table(J2 *j, B2V object, B2V key, uint32_t look)
 {
     B2 *b = &j->b;
-    enum { SHIFT = 27 - T2_LOOKUP_BITS };
     uint32_t ask = b2_new_block(b, false), found = b2_new_block(b, false);
     B2V shape = b2_load(b, B2_M64, object, offsetof(JSObject, shape));
     B2V part = b2_two(b, B2_MUL, B2_I32, b2_one(b, B2_LOW, B2_I32, shape), b2_constant(b, 0x9e3779b1u));
     B2V other = b2_is_constant(key) ? b2_constant(b, (uint32_t)b2_value_of(b, key) * 0x2545f491u) : b2_two(b, B2_MUL, B2_I32, b2_one(b, B2_LOW, B2_I32, key), b2_constant(b, 0x2545f491u));
-    B2V hash = b2_two(b, B2_SHR, B2_I32, b2_two(b, B2_ADD, B2_I32, part, other), b2_constant(b, SHIFT));
-    B2V at = b2_one(b, B2_ZEXT, B2_I64, b2_two(b, B2_AND, B2_I32, hash, b2_constant(b, (T2_LOOKUPS - 1) * 32)));
-    B2V known = b2_two(b, B2_ADD, B2_I64, at, b2_address(b, j->rt->t2_lookups));
+    B2V hash = b2_two(b, B2_SHR, B2_I32, b2_two(b, B2_ADD, B2_I32, part, other), b2_constant(b, T2_LOOKUP_SHIFT));
+    B2V rt = b2_address(b, j->rt), mask = b2_load(b, B2_M32, rt, offsetof(JSRuntime, t2_lookup_mask));
+    B2V at = b2_one(b, B2_ZEXT, B2_I64, b2_two(b, B2_AND, B2_I32, hash, mask));
+    B2V known = b2_two(b, B2_ADD, B2_I64, at, b2_load(b, B2_M64, rt, offsetof(JSRuntime, t2_lookups)));
     b2_branch(b, B2_I64, B2_EQ, b2_load(b, B2_M64, known, offsetof(T2Known, shape)), shape, ask, look);
     b2_begin(b, ask);
     b2_branch(b, B2_I64, B2_EQ, b2_load(b, B2_M64, known, offsetof(T2Known, key)), key, found, look);

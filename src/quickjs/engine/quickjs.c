@@ -464,6 +464,10 @@ struct JSRuntime {
     uint32_t *atom_hash;
     JSAtomStruct **atom_array;
     struct T2Known *t2_lookups;
+    /// The size of the table less one place, in bytes: machine code takes the place of a key with it. How often an entry has come back that had found its places taken,
+    /// since the table has this size or a full collection has emptied it. And what is kept beside the table (jit/t2_looks.h).
+    uint32_t t2_lookup_mask, t2_crowded;
+    struct T2LookState *t2_look_state;
     /// What the calls of watched functions have met (jit/t2.h). NULL as long as nobody is watched.
     struct T2Watch *t2_watch;
     /// How many bytes of machine code belong to second listings. They come back when a function goes, and then those are asked again that got none
@@ -3984,6 +3988,8 @@ void JS_FreeRuntime(JSRuntime *rt)
     t2_forget(rt, false);
     js_free_rt(rt, rt->t2_lookups);
     rt->t2_lookups = NULL;
+    js_free_rt(rt, rt->t2_look_state);
+    rt->t2_look_state = NULL;
     JS_FreeValueRT(rt, rt->current_exception);
     JS_FreeValueRT(rt, rt->exception_async_context);
     rt->exception_async_context = JS_UNDEFINED;

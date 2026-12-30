@@ -495,12 +495,17 @@ static inline bool t2_can_be_name(JSValueConst key)
     return T2_TAG(key) == JS_TAG_SYMBOL || (T2_TAG(key) == JS_TAG_STRING && T2_IS_NAME(JS_VALUE_GET_PTR(key)));
 }
 
-/// Where the table has room for what a name leads to in a shape.
+/// The bits of the hash that say the place, for every size of the table. A larger one takes more of them, so the two entries that lie side by side never meet
+/// others when the table grows.
+enum { T2_LOOKUP_SHIFT = 14 };
+
+/// Where the table has room for what a name leads to in a shape. An address into the table is good until its holder asks the table again
+/// or calls something that learns, lets go or collects: t2_look() and t2_learn() replace the table when it grows, before they give an address or take one, and a full collection when it shrinks.
 static inline T2Known *t2_known(const JSRuntime *rt, const JSShape *shape, const void *key)
 {
     uint32_t h = (uint32_t)(uintptr_t)shape * 0x9e3779b1u + (uint32_t)(uintptr_t)key * 0x2545f491u;
     _Static_assert(sizeof(T2Known) == 32, "the place in the table is counted in bytes");
-    return (T2Known *)((char *)rt->t2_lookups + (h >> (27 - T2_LOOKUP_BITS) & (T2_LOOKUPS - 1) * 32));
+    return (T2Known *)((char *)rt->t2_lookups + (h >> T2_LOOKUP_SHIFT & rt->t2_lookup_mask));
 }
 
 static inline bool t2_is_known(const T2Known *known, const JSShape *shape, const void *key)
@@ -514,35 +519,154 @@ static inline T2Known *t2_beside(const JSRuntime *rt, const T2Known *known)
     return &rt->t2_lookups[(known - rt->t2_lookups) ^ 1];
 }
 
-/// What the table says, or NULL. An entry that lies at the second place changes with the first one at each fourth time, so that the
-/// machine code finds what is asked for most.
-static const T2Known *t2_look(JSRuntime *rt, const JSShape *shape, const void *key)
-{
-    T2Known *known = t2_known(rt, shape, key), *beside;
+/// How many places the table has.
+static inline uint32_t t2_places(const JSRuntime *rt) { return rt->t2_lookup_mask / sizeof(T2Known) + 1; }
 
-    if (likely(t2_is_known(known, shape, key)))
-        return known;
-    beside = t2_beside(rt, known);
+/// Behind the places of the table: a bit for each one whose entry goes when a prototype changes. So a change costs what hangs on it and not the size of the table.
+static inline uint64_t *t2_dependent(const JSRuntime *rt) { return (uint64_t *)&rt->t2_lookups[t2_places(rt)]; }
+
+/// Writes a place of the table. What stood there is not let go of.
+static void t2_put_known(JSRuntime *rt, T2Known *known, T2Known value)
+{
+    const uint32_t i = known - rt->t2_lookups;
+    uint64_t *word = &t2_dependent(rt)[i / 64];
+    *word = (*word & ~(1ull << i % 64)) | (uint64_t)(value.holder != NULL) << i % 64;
+    *known = value;
+}
+
+#ifdef J2_ASKS
+/// Asks the whole table: each entry lies where it is looked for, and each bit belongs to an entry that hangs on a prototype.
+static no_inline void t2_ask_table(const JSRuntime *rt)
+{
+    for (uint32_t i = 0; rt->t2_lookups && i < t2_places(rt); i++) {
+        const T2Known *known = &rt->t2_lookups[i];
+        const bool depends = t2_dependent(rt)[i / 64] >> i % 64 & 1;
+        if (depends != (known->holder != NULL) || (known->holder && !known->shape) || (known->shape && known->shape != known->key && (t2_known(rt, known->shape, known->key) - rt->t2_lookups | 1) != (i | 1))) {
+            fprintf(stderr, "jit2 asks: the place %u of %u in the table is wrong: shape %p, holder %p, bit %d\n", i, t2_places(rt), (void *)known->shape, (void *)known->holder, depends);
+            abort();
+        }
+    }
+}
+#endif
+
+/// Behind those: for each two places that lie side by side a sign of somebody who has found them taken. It is made of the names of the layout and not of its address, so a layout
+/// that dies and is built again has the same one.
+static inline uint32_t *t2_turned_away(const JSRuntime *rt) { return (uint32_t *)&t2_dependent(rt)[t2_places(rt) / 64]; }
+
+static inline uint32_t t2_sign_of(const JSRuntime *rt, const JSShape *shape, const void *key, uint32_t atom)
+{
+    const uint32_t name = atom == JS_ATOM_NULL ? (uint32_t)(uintptr_t)key : rt->atom_array[atom]->hash * 8 + ((uintptr_t)key & 7);
+    return (shape->hash * 0x9e3779b1u + name * 0x2545f491u) & ~255u;
+}
+
+static T2Known *t2_new_table(JSRuntime *rt, uint32_t places) { return js_mallocz_rt(rt, places * sizeof(T2Known) + places / 8 + places / 2 * sizeof(uint32_t)); }
+
+/// Gives the table another size. All entries go over: into a larger one they always fit, a smaller one is only made of an empty one. Without memory it stays as it is.
+static no_inline bool t2_resize_table(JSRuntime *rt, uint32_t places)
+{
+    const uint32_t before = t2_places(rt);
+    T2Known *old = rt->t2_lookups, *made = t2_new_table(rt, places);
+
+    if (!made)
+        return false;
+    rt->t2_lookups = made;
+    rt->t2_lookup_mask = (places - 1) * sizeof(T2Known);
+    for (uint32_t i = 0; i < before; i++) {
+        if (!old[i].shape)
+            continue;
+        T2Known *known = t2_known(rt, old[i].shape, old[i].key);
+        if (known->shape)
+            known = t2_beside(rt, known);
+        assert(!known->shape && places > before);
+        t2_put_known(rt, known, old[i]);
+    }
+    if (unlikely(t2_log))
+        fprintf(t2_log, "table\t%u\n", places);
+#ifdef J2_ASKS
+    t2_ask_table(rt);
+    for (uint32_t i = 0; i < before; i++)
+        old[i].holder = (void *)8;
+#endif
+    js_free_rt(rt, old);
+    return true;
+}
+
+/// `sign` has found the places at `known` taken. Whether that has happened to it before, more than 64 to 128 crowded questions ago: only then a larger table helps. A program that makes ever
+/// new layouts, objects with names that are data, asks for each one a few times in a row and never again, and a larger table would only hold more dead ones. If not, `other` is remembered
+/// when it is time for another one. The last byte of what is kept says when that was. `-DT2_RESIZES_OFTEN` is for tests: everybody counts, and each full collection gives back what has grown.
+static bool t2_comes_back(JSRuntime *rt, const T2Known *known, uint32_t sign, uint32_t other)
+{
+    uint32_t *turned_away = &t2_turned_away(rt)[(known - rt->t2_lookups) / 2];
+    const uint32_t now = rt->t2_misses / 64;
+#ifdef T2_RESIZES_OFTEN
+    return true;
+#endif
+    if ((*turned_away ^ sign) < 256)
+        return (uint8_t)(now - *turned_away) > 1;
+    if (!*turned_away || rt->t2_misses % 4 == 0)
+        *turned_away = other | (uint8_t)now;
+    return false;
+}
+
+/// An entry has met another one at its place again. If that comes often between two full collections the table gets twice the size. True if there is another table now.
+static inline bool t2_grow_table(JSRuntime *rt)
+{
+    if (t2_places(rt) >= T2_MOST_LOOKUPS || ++rt->t2_crowded < t2_places(rt) / T2_CROWDED_PART)
+        return false;
+    rt->t2_crowded = 0;
+    return t2_resize_table(rt, 2 * t2_places(rt));
+}
+
+/// A full collection has emptied the table. If nobody has learned anything since the last one the runtime is idle, and what the table has grown is given back.
+static void t2_shrink_table(JSRuntime *rt, bool is_idle)
+{
+#ifdef T2_RESIZES_OFTEN
+    is_idle = true;
+#endif
+    rt->t2_crowded = 0;
+    if (is_idle && t2_places(rt) > T2_LOOKUPS)
+        t2_resize_table(rt, T2_LOOKUPS);
+}
+
+/// An entry is not at its first place, where machine code looks. If it is at the second one the two change at each fourth time, so that the machine code finds what
+/// is asked for most, and that counts as if there had been no room: where both are asked for all the time only a larger table helps.
+static no_inline const T2Known *t2_look_beside(JSRuntime *rt, T2Known *known, const JSShape *shape, const void *key)
+{
+    T2Known *beside = t2_beside(rt, known);
+
     if (!t2_is_known(beside, shape, key))
         return NULL;
     if (++rt->t2_misses % 4)
         return beside;
+    if (known->shape && t2_comes_back(rt, known, t2_sign_of(rt, shape, key, beside->atom & ~T2_ABSENT), t2_sign_of(rt, known->shape, known->key, known->atom & ~T2_ABSENT)) && t2_grow_table(rt)) {
+        known = t2_known(rt, shape, key);
+        return t2_is_known(known, shape, key) ? known : t2_beside(rt, known);
+    }
     T2Known other = *known;
-    *known = *beside;
-    *beside = other;
+    t2_put_known(rt, known, *beside);
+    t2_put_known(rt, beside, other);
     return known;
 }
 
-static void t2_empty_known(JSRuntime *rt, T2Known *known)
+/// What the table says, or NULL.
+static inline const T2Known *t2_look(JSRuntime *rt, const JSShape *shape, const void *key)
+{
+    T2Known *known = t2_known(rt, shape, key);
+    return likely(t2_is_known(known, shape, key)) ? known : t2_look_beside(rt, known, shape, key);
+}
+
+/// Puts `value` in the place of an entry and then lets go of that one. What dies by it may come back to the table, so nobody looks at `known` after that.
+static void t2_replace_known(JSRuntime *rt, T2Known *known, T2Known value)
 {
     T2Known old = *known;
 
-    *known = (T2Known){ 0 };
+    t2_put_known(rt, known, value);
     JS_FreeAtomRT(rt, old.atom & ~T2_ABSENT);
     js_free_shape_null(rt, old.shape);
     if ((uintptr_t)old.key & (T2_WRITE | T2_DEFINE))
         js_free_shape_null(rt, old.holder);
 }
+static void t2_empty_known(JSRuntime *rt, T2Known *known) { t2_replace_known(rt, known, (T2Known){ 0 }); }
 
 static bool t2_close_looks(JSRuntime *rt, bool gives_back);
 static void t2_open_looks(JSRuntime *rt);
@@ -573,9 +697,21 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
     else if (rt->t2_hides)
         rt->t2_hides_lost++;
     rt->t2_hides = false;
-    for (int i = 0; rt->t2_lookups && i < T2_LOOKUPS; i++)
-        if (rt->t2_lookups[i].shape && (!only_prototypes || rt->t2_lookups[i].holder))
+#ifdef J2_ASKS
+    t2_ask_table(rt);
+#endif
+    bool is_idle = true;
+    for (uint32_t i = 0; rt->t2_lookups && !only_prototypes && i < t2_places(rt); i++) {
+        if (rt->t2_lookups[i].shape) {
             t2_empty_known(rt, &rt->t2_lookups[i]);
+            is_idle = false;
+        }
+    }
+    if (rt->t2_lookups && !only_prototypes)
+        t2_shrink_table(rt, is_idle);
+    for (uint32_t i = 0; rt->t2_lookups && only_prototypes && i < t2_places(rt) / 64; i++)
+        while (t2_dependent(rt)[i])
+            t2_empty_known(rt, &rt->t2_lookups[i * 64 + ctz64(t2_dependent(rt)[i])]);
     j2_forget_names(rt);
     init_list_head(&done);
     while (!list_empty(&rt->t2_codes)) {
@@ -667,6 +803,11 @@ static bool t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uin
     atom &= ~T2_ABSENT;
     if (atom != JS_ATOM_NULL && rt->atom_array[atom]->len > T2_LONGEST_NAME)
         return false;
+    if (known->shape && t2_beside(rt, known)->shape) {
+        const uint32_t sign = t2_sign_of(rt, shape, key, atom);
+        if (t2_comes_back(rt, known, sign, sign) && t2_grow_table(rt))
+            known = t2_known(rt, shape, key);
+    }
     if (known->shape) {
         known = t2_beside(rt, known);
         if (known->shape && !(is_step && ((JSShape *)holder)->prop_count > T2_NAMES_FREE) && ++rt->t2_misses % 4)
@@ -679,10 +820,9 @@ static bool t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uin
         JS_REF_COUNT_INC(holder);
     if (!__JS_AtomIsConst(atom))
         JS_REF_COUNT_INC(rt->atom_array[atom]);
-    t2_empty_known(rt, known);
     if (holder)
         rt->t2_uses_prototypes = true;
-    *known = (T2Known){ .shape = shape, .holder = holder, .key = key, .offset = offset, .atom = atom | is_absent };
+    t2_replace_known(rt, known, (T2Known){ .shape = shape, .holder = holder, .key = key, .offset = offset, .atom = atom | is_absent });
     return true;
 }
 
@@ -2911,9 +3051,10 @@ static const JSValue *t2_prototype_of(JSContext *ctx, JSObject *type, T2IC *ic)
     bool is_absent;
 
     if (known && known->offset >> 16 == type->class_id) {
+        offset = known->offset;
         if (t2_wants_way(ic))
-            t2_place_way(ctx->rt, ic, type->shape, known->holder, NULL, known->offset);
-        return (JSValue *)((char *)type->prop + (known->offset & 0xffff));
+            t2_place_way(ctx->rt, ic, type->shape, known->holder, NULL, offset);
+        return (JSValue *)((char *)type->prop + (offset & 0xffff));
     }
     if (type->is_exotic || type->class_id == JS_CLASS_BOUND_FUNCTION || !JS_IsFunction(ctx, JS_MKPTR(JS_TAG_OBJECT, type)))
         return NULL;

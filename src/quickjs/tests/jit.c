@@ -603,7 +603,7 @@ static void a_full_table_learns_a_copy(void)
     for (int turn = 0; rt->t2_lookups && turn < 8; turn++) {
         bool assigns = turn >= 4;
         t2_forget(rt, false);
-        for (int i = 0; i < T2_LOOKUPS; i++) {
+        for (uint32_t i = 0; i < t2_places(rt); i++) {
             if (!rt->t2_lookups[i].shape) {
                 JS_REF_COUNT_INC(from);
                 rt->t2_lookups[i] = (T2Known){ .shape = from, .key = from };
@@ -616,6 +616,71 @@ static void a_full_table_learns_a_copy(void)
     }
     t2_forget(rt, false);
     js("delete globalThis.config; delete globalThis.kept");
+}
+
+static uint32_t taken_places(bool that_depend)
+{
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < t2_places(rt); i++)
+        count += rt->t2_lookups[i].shape && (!that_depend || rt->t2_lookups[i].holder);
+    return count;
+}
+
+/// Without memory the table stays as it is. With it, it has twice the places, and each entry is found again with the same answer. When a prototype changes exactly those
+/// that hang on one go.
+static void a_table_that_grows_loses_nothing(void)
+{
+    js("globalThis.Kind = class { m() { return 1 } }; globalThis.many = []; for (let i = 0; i < 700; i++) { const o = i & 1 ? new Kind : {}; o['f' + i] = i; o.a = i; many.push(o) } globalThis.read = o => o.a; globalThis.ask = o => o.m; undefined");
+    t2_forget(rt, false);
+    CHECK(holds("(() => { let sum = 0; for (let i = 0; i < 3; i++) for (const o of many) { sum += read(o); ask(o) } return sum === 3 * 699 * 350 })()"));
+    const uint32_t places = t2_places(rt), taken = taken_places(false), dependent = taken_places(true);
+    CHECK(taken > 200 && dependent > 50 && dependent < taken && places < T2_MOST_LOOKUPS);
+    T2Known *old = rt->t2_lookups, *copy = malloc(places * sizeof(T2Known));
+    memcpy(copy, old, places * sizeof(T2Known));
+
+    rt->t2_crowded = places;
+    JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + 1024);
+    CHECK(!t2_grow_table(rt) && rt->t2_lookups == old && t2_places(rt) == places && taken_places(false) == taken);
+    JS_SetMemoryLimit(rt, 0);
+    CHECK(!t2_grow_table(rt));
+    rt->t2_crowded = places;
+    CHECK(t2_grow_table(rt) && t2_places(rt) == 2 * places && taken_places(false) == taken && taken_places(true) == dependent);
+    for (uint32_t i = 0; i < places; i++) {
+        const T2Known *known = copy[i].shape ? t2_look(rt, copy[i].shape, copy[i].key) : NULL;
+        CHECK(!copy[i].shape || (known && known->holder == copy[i].holder && known->offset == copy[i].offset && known->atom == copy[i].atom));
+    }
+    free(copy);
+    t2_forget(rt, true);
+    CHECK(taken_places(true) == 0 && taken_places(false) == taken - dependent);
+    CHECK(holds("(() => { Kind.prototype.m = 7; for (let i = 0; i < 3; i++) for (const o of many) if (ask(o) !== (o instanceof Kind ? 7 : undefined) || read(o) !== many.indexOf(o)) return false; return true })()"));
+    js("for (const name of ['Kind', 'many', 'read', 'ask']) delete globalThis[name]; 0");
+}
+
+/// A program that knows more than the first table holds makes it grow by itself, also while its own machine code runs. One that knows little never does, nor one that makes ever new layouts
+/// and never comes back for them. What it
+/// has grown goes back when nothing was learned between two full collections.
+static void a_table_grows_only_for_who_needs_it(void)
+{
+    js("globalThis.few = [{ a: 1 }, { b: 0, a: 1 }, { c: 0, a: 1 }]; globalThis.read = o => o.a; undefined");
+    t2_forget(rt, false);
+    const uint32_t places = t2_places(rt);
+    CHECK(holds("(() => { let sum = 0; for (let i = 0; i < 20000; i++) sum += read(few[i % 3]); return sum === 20000 })()"));
+    CHECK(t2_places(rt) == places);
+    js("for (let i = 0; i < 30000; i++) { const o = {}; o['new' + i] = i; o.b = o.c = o.a = 1; if (read(o) + read(o) + read(o) !== 3) throw 0; } undefined");
+    CHECK(t2_places(rt) == places);
+    if (places < T2_MOST_LOOKUPS)
+        CHECK(holds("(() => { const many = []; for (let i = 0; i < 6000; i++) { const o = {}; o['g' + i] = i; o.a = 1; many.push(o) } let sum = 0; for (let i = 0; i < 12; i++) for (const o of many) sum += read(o); return sum === 72000 })()") && t2_places(rt) > places);
+    t2_forget(rt, false);
+    const uint32_t grown = t2_places(rt);
+    CHECK(holds("read(few[0]) + read(few[1]) + read(few[2]) + read({ z: 1, a: 1 }) === 4"));
+    if (taken_places(false)) {
+        t2_forget(rt, false);
+        CHECK(t2_places(rt) == grown);
+    }
+    t2_forget(rt, false);
+    CHECK(t2_places(rt) == T2_LOOKUPS);
+    CHECK(holds("read(few[0]) + read(few[1]) + read(few[2]) === 3"));
+    js("delete globalThis.few; delete globalThis.read; 0");
 }
 
 static const JSShape *next_shape_of(const JSObject *proto)
@@ -1841,6 +1906,8 @@ static void who_has_gone_is_not_found(void)
 }
 
 RUN_TESTS(
+    { "a table that grows loses nothing", a_table_that_grows_loses_nothing },
+    { "a table grows only for who needs it", a_table_grows_only_for_who_needs_it },
     { "every loop can be stopped", every_loop_can_be_stopped },
     { "a loop is translated while it runs", a_loop_is_translated_while_it_runs },
     { "a frame says which code it runs", a_frame_says_which_code_it_runs },

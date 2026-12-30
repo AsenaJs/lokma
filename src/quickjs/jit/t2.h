@@ -23,9 +23,17 @@
 
 typedef JSValue (T2_CC *T2Op)(T2_PARAMS);
 
-/// The size of the table that all places share.
-#define T2_LOOKUP_BITS 10
-#define T2_LOOKUPS (1 << T2_LOOKUP_BITS)
+/// The size of the table that all places share: it begins with the first one, and grows up to the last one when a program knows more (t2_grow_table).
+#ifndef T2_LOOKUPS
+#define T2_LOOKUPS 1024
+#endif
+#ifndef T2_MOST_LOOKUPS
+#define T2_MOST_LOOKUPS 8192
+#endif
+/// The table grows when so many entries have come back that had found their places taken, between two full collections, in parts of its size (t2_comes_back).
+#ifndef T2_CROWDED_PART
+#define T2_CROWDED_PART 8
+#endif
 
 /// `holder` is NULL for the object itself. For a write that adds a property `next_shape` is the shape that it leads to.
 typedef struct T2Way {
@@ -216,6 +224,7 @@ typedef struct T2Watch {
 #endif
 
 static bool t2_enabled = T2_IS_ON;
+static FILE *t2_log;
 static uint32_t t2_calls_before = T2_CALLS_BEFORE;
 static uint32_t t2_runs_before = T2_RUNS_BEFORE;
 static bool t2_makes_second = true;

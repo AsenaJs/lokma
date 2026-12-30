@@ -36,6 +36,7 @@ jit/t2_run.h	t2_learn	2	reads, own
 jit/t2_run.h	t2_get_named	1	key
 jit/t2_run.h	t2_bind_late	1	key
 jit/t2_run.h	t2_enter_answer	1	reads, key
+jit/t2_run.h	t2_sign_of	1	reads
 glue/bindgen.c	bindgen_property_key	1	reads
 glue/collections.c	collections_atom_index	1	reads
 glue/heap_snapshot.c	heap_snapshot_walk_strings	1	reads
