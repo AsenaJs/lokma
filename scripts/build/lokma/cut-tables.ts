@@ -20,7 +20,7 @@ import { foldedSections } from "../trim/elf-objects.ts";
 import type { SectionGraph } from "../trim/graph.ts";
 import type { Link, Linker } from "../trim/linker.ts";
 import { Demangler } from "../trim/report.ts";
-import { Arm64, holdsLowBits, isForThreadLocal, leavesWithoutReference, lowBitsIn, pageIn, targetIn } from "./cut-arm64.ts";
+import { Arm64, holdsLowBits, isForThreadLocal, lowBitsIn, pageIn, targetIn, waysWithoutReference } from "./cut-arm64.ts";
 import { plainName, readMachOTables } from "./cut-macho.ts";
 import { buildRules, type Rules } from "./cut-rules.ts";
 import { distancesIn } from "./cut-text.ts";
@@ -715,11 +715,13 @@ class TableBuilder {
       const start = address[node]!;
       const section = codeSections.has(output[node]!) ? this.#linked.at(start) : undefined;
       if (section?.bytes === undefined) continue;
-      const known = new Set(this.references[node]!.filter(({ kind }) => kind !== Kind.Mark).map(({ offset }) => offset));
+      const known = new Map(
+        this.references[node]!.filter(({ kind }) => kind !== Kind.Mark).map(({ offset, kind }) => [offset, kind] as const),
+      );
       const base = start - section.address;
-      for (const { offset, target } of leavesWithoutReference(section.bytes.subarray(base, base + size[node]!), start, known))
-        if (!this.#isInSameWhole(node, target))
-          this.failures.add(`${this.#describe(node)} + ${hex(offset)} leads to ${hex(target)}, and no object says so`);
+      const code = section.bytes.subarray(base, base + size[node]!);
+      for (const [offset, what] of waysWithoutReference(code, start, known))
+        this.failures.add(`${this.#describe(node)} + ${hex(offset)} has ${what}, and no object says so`);
     }
   }
 
@@ -771,7 +773,7 @@ class TableBuilder {
     const section = this.#linked.at(address);
     if (section?.bytes === undefined) return false;
     const at = address - section.address;
-    const start = section.bytes.lastIndexOf(0xc3, at) + 1;
+    const start = Math.max(section.bytes.lastIndexOf(0xc3, at), section.bytes.lastIndexOf(0, at)) + 1;
     const end = section.bytes.indexOf(0, at);
     return section.bytes.toString("latin1", start, end).includes("CRYPTOGAMS by <");
   }

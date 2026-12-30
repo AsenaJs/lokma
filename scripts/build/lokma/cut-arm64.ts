@@ -82,6 +82,8 @@ const endsStraightCode = (word: number) => (word & 0x1c000000) >>> 0 === 0x14000
 /** It has a register that it reads where others have the one that they write. */
 const isStore = (word: number) =>
   (word & 0x3bc00000) >>> 0 === 0x39000000 || (word & 0xffc00000) >>> 0 === 0x3d800000;
+/** It writes a second register too. */
+const isLoadOfTwo = (word: number) => (word & 0x3e400000) >>> 0 === 0x28400000;
 
 /**
  * The places in a piece of code at `start` that lead out of it, and at which `known` has no kind of a reference: such a
@@ -105,6 +107,7 @@ export function* waysWithoutReference(
       yield [offset, `a way to 0x${target.toString(16)}`];
     if (lowBitsIn(word) !== undefined && pages.has((word >>> 5) & 31) && !known.has(offset))
       yield [offset, "the place in a page"];
+    if (isLoadOfTwo(word)) pages.delete((word >>> 10) & 31);
     if (endsStraightCode(word)) pages.clear();
     else if (isPage && known.get(offset) === kindOfPage) pages.add(word & 31);
     else if (isPage || !isStore(word)) pages.delete(word & 31);
@@ -113,28 +116,6 @@ export function* waysWithoutReference(
 
 /** `Kind.Page21` in `cut-tables.ts`. */
 const kindOfPage = 6;
-
-/**
- * The branches (`B`, `BL`) in the code of a section that lead out of it, and the pages (`ADRP`), at whose places `known` has no
- * reference. A short branch and `ADR` are left out: constants between the instructions of BoringSSL look like them.
- */
-export function leavesWithoutReference(
-  code: Uint8Array,
-  start: number,
-  known: ReadonlySet<number>,
-): { offset: number; target: number }[] {
-  const found: { offset: number; target: number }[] = [];
-  const view = new DataView(code.buffer, code.byteOffset, code.byteLength);
-  for (let offset = 0; offset + 4 <= code.length; offset += 4) {
-    const word = view.getUint32(offset, true);
-    const isBranch = (word & 0x7c000000) >>> 0 === 0x14000000;
-    const target = isBranch ? targetIn(word, start + offset) : pageIn(word, start + offset);
-    if (target === undefined || known.has(offset)) continue;
-    if (isBranch && target >= start && target < start + code.length) continue;
-    found.push({ offset, target });
-  }
-  return found;
-}
 
 /**
  * As `methodsCalledIn` in `cut-text.ts`: the places in a table of virtual methods that the code may call, which are the
