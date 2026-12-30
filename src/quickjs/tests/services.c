@@ -408,6 +408,7 @@ static void goes_by_its_own_zone_and_not_by_a_file_of_the_system(void)
     CHECK(false_file && fwrite(bytes, 1, length, false_file) == length && !fclose(false_file));
     setenv("TZDIR", folder, 1);
     CHECK(uses_zone("Own/Zone") && holds("new Date(0).getTimezoneOffset() === -120"));
+    CHECK(uses_zone("right/Own/Zone") && uses_zone("posix/Own/Zone") && !uses_zone("right/Nowhere/City"));
     CHECK(uses_zone(""));
     zone("Own/Zone");
     atomic_store(&services_own_zone, NULL);

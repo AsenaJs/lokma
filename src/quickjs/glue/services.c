@@ -413,7 +413,8 @@ bool JSGlobalObject__setTimeZone(JSContext *ctx, const EncodedSlice *time_zone)
         memcpy(name, "UTC", 4);
     else if (time_zone->len && !services_zone_name(*time_zone, name))
         return false;
-    if (*name && !Bun__isTimeZoneName(name, strlen(name)) && !services_zone_exists(name))
+    const char *bare = !strncmp(name, "posix/", 6) || !strncmp(name, "right/", 6) ? name + 6 : name;
+    if (*name && !Bun__isTimeZoneName(bare, strlen(bare)) && !services_zone_exists(name))
         return false;
     pthread_mutex_lock(&services_zone_lock);
     if (!is_known) {

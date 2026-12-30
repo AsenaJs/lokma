@@ -61,6 +61,40 @@ describe.skipIf(!isLinux)("the zones that the program carries go before the file
     expect(result).toEqual({ out: expected[zone], code: 0, err: "" });
   });
 
+  test.skipIf(!process.versions.jit)("a path that only ends in zoneinfo is a file like any other", async () => {
+    using folder = tempDir("own-time-zones", {
+      "program.js": `console.log(new Date(0).getTimezoneOffset())`,
+      "myzoneinfo/Europe/Berlin": falseZoneFile(),
+    });
+    const result = await outputOf(
+      [bunExe(), join(String(folder), "program.js")],
+      join(String(folder), "myzoneinfo/Europe/Berlin"),
+    );
+    expect(result).toEqual({ out: "-300", code: 0, err: "" });
+  });
+
+  test("posix/ and right/ name the zone that follows them", async () => {
+    using folder = tempDir("own-time-zones", {
+      "program.js": `console.log(new Date(0).getTimezoneOffset(), Temporal.Now.timeZoneId(), new Intl.DateTimeFormat().resolvedOptions().timeZone)`,
+    });
+    const program = [bunExe(), join(String(folder), "program.js")];
+    for (const timeZone of ["right/Asia/Tokyo", "posix/Asia/Tokyo", "/nowhere/zoneinfo/right/Asia/Tokyo"]) {
+      expect(await outputOf(program, timeZone)).toEqual({ out: "-540 Asia/Tokyo Asia/Tokyo", code: 0, err: "" });
+    }
+  });
+
+  test("UTC is UTC whatever a folder in TZDIR says", async () => {
+    using folder = tempDir("own-time-zones", {
+      "program.js": `console.log(new Date(0).getTimezoneOffset())`,
+      "Etc/UTC": falseZoneFile(),
+    });
+    await using proc = Bun.spawn([bunExe(), join(String(folder), "program.js")], {
+      env: { ...bunEnv, TZ: "Etc/UTC", TZDIR: String(folder) },
+      stdout: "pipe",
+    });
+    expect((await proc.stdout.text()).trim()).toBe("0");
+  });
+
   test.skipIf(!canMount).each(zones)("another /usr/share/zoneinfo/%s", async zone => {
     using folder = tempDir("own-time-zones", { "program.js": program, ...files });
     const result = await outputOf(

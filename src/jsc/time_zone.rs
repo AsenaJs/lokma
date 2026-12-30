@@ -96,7 +96,7 @@ fn find(name: &[u8]) -> Option<&'static Known> {
     let carried = if name.is_empty() {
         own_zones::carried(name_of_system_zone())
     } else if is_path {
-        name_in_path(&name).and_then(|name| own_zones::carried(without_variant(name)))
+        name_in_path(&name).and_then(own_zones::carried)
     } else if rule.is_some() || UTC_NAMES.contains(&name.as_slice()) {
         None
     } else {
@@ -157,17 +157,23 @@ fn of_process() -> Option<&'static Known> {
     known.or_else(|| find(b"utc"))
 }
 
+/// If `TZ` asks for UTC by one of its names, which no file of the system then says otherwise.
+fn is_spelling_of_utc(value: &[u8]) -> bool {
+    let name = without_variant(value.strip_prefix(b":").unwrap_or(value));
+    SPELLINGS_OF_UTC.contains(&name) || UTC_NAMES.iter().any(|utc| name.eq_ignore_ascii_case(utc))
+}
+
 /// `posix/` and `right/` name the same zone as what follows them, which the stock Bun takes them for.
-fn without_variant(name: &[u8]) -> &[u8] {
+pub fn without_variant(name: &[u8]) -> &[u8] {
     name.strip_prefix(b"posix/")
         .or_else(|| name.strip_prefix(b"right/"))
         .unwrap_or(name)
 }
 
 /// The part of the path of a zone file that is the name of the zone, `None` for a path that leads elsewhere.
-pub(crate) fn name_in_path(path: &[u8]) -> Option<&[u8]> {
-    const FOLDER_NAME: &[u8] = b"zoneinfo/";
-    strings::index_of(path, FOLDER_NAME).map(|at| &path[at + FOLDER_NAME.len()..])
+pub fn name_in_path(path: &[u8]) -> Option<&[u8]> {
+    const FOLDER_NAME: &[u8] = b"/zoneinfo/";
+    strings::index_of(path, FOLDER_NAME).map(|at| without_variant(&path[at + FOLDER_NAME.len()..]))
 }
 
 /// The name of the zone that the system is set to: the one in the target of the link `/etc/localtime`, or the one that a file
@@ -213,6 +219,10 @@ pub(crate) fn id_of_process() -> u32 {
 }
 
 pub(crate) fn carried_zone_of_process() -> Option<&'static Zone> {
+    static UTC: Zone = Zone::UTC;
+    if bun_core::getenv_z(bun_core::zstr!("TZ")).is_some_and(is_spelling_of_utc) {
+        return Some(&UTC);
+    }
     of_process()
         .filter(|known| known.is_carried)
         .map(|known| &known.zone)
