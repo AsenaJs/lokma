@@ -45,7 +45,7 @@ import {
   takenIn,
   takersIn,
 } from "./cut-text.ts";
-import type { Linked, Reference } from "./cut-tables.ts";
+import type { LinkedBytes, Reference } from "./cut-tables.ts";
 
 /**
  * What a function reads only if something else has brought it. The printer of warnings asks first: without `process.stderr`,
@@ -315,7 +315,7 @@ function shapeOf(label: string, size: number): TableShape | undefined {
 
 export interface RuleInput {
   graph: SectionGraph;
-  linked: Linked;
+  linked: LinkedBytes;
   references: Reference[][];
   executable: string;
   /** `lokma_builtin_texts.c` of the build. */
@@ -330,7 +330,7 @@ export interface RuleInput {
 
 class RuleBuilder {
   readonly #graph: SectionGraph;
-  readonly #linked: Linked;
+  readonly #linked: LinkedBytes;
   readonly #references: Reference[][];
   readonly #label: string[];
   readonly #demangled: string[];
@@ -1114,7 +1114,7 @@ function allOf(word: string): string[] {
 /** For the address of a reference, the tags of the arms that lead to it. Undefined: code outside of the arms does. */
 function armsOf(
   { disassembler, executable, graph }: RuleInput,
-  linked: Linked,
+  linked: LinkedBytes,
   start: number,
   size: number,
 ): ((address: number) => number[] | undefined) | undefined {
