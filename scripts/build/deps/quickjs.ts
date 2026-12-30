@@ -61,7 +61,7 @@ function hasSecondCompiler(cfg: Config): boolean {
  * forbids it (`src/quickjs/plans`). It needs neither of the two compilers. Elsewhere nobody has run it yet, so nothing of it is in the program.
  */
 function hasPlans(cfg: Config): boolean {
-  return cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64);
+  return (cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64)) || (cfg.darwin && cfg.arm64);
 }
 
 function definesOf(cfg: Config): Record<string, string | number | true> {

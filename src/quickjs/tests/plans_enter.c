@@ -551,6 +551,62 @@ static void a_plan_needs_its_room_on_the_stack(void)
     CHECK(holds("f(1) === 5"));
 }
 
+/// The body of a function out of an image is read at its first call, and until then nobody knows its variables. A rehearsal can come to such a function as long as it is only made. One that is called gets no plan.
+static void nobody_looks_into_a_body_that_was_not_read(void)
+{
+    static const char *const bodies[] = { "const g = () => x; return [x];", "const g = () => x; return [g()];" };
+    for (int i = 0; i < 2; i++) {
+        char source[200];
+        const char *why;
+        snprintf(source, sizeof(source), "globalThis.f = function (x) { %s }; undefined", bodies[i]);
+        js(source);
+        const JSValue f = lk_decode(js("f")), argument = js_int32(7);
+        const JSFunctionBytecode *b = JS_VALUE_GET_OBJ(f)->u.func.function_bytecode;
+        JSFunctionBytecode *inner = NULL;
+        for (int k = 0; k < b->cpool_count; k++)
+            if (JS_VALUE_GET_TAG(b->cpool[k]) == JS_TAG_FUNCTION_BYTECODE)
+                inner = JS_VALUE_GET_PTR(b->cpool[k]);
+        plan_that_gives("5", 0);
+        CHECK(inner && inner->closure_var_count == 1);
+        const JSFunctionBytecode was = *inner;
+        inner->byte_code_buf = (uint8_t *)js_unread_listing;
+        inner->closure_var = NULL;
+        PPlan *made = p_rehearse(ctx, f, JS_UNDEFINED, 1, vc(&argument), &why);
+        inner->byte_code_buf = was.byte_code_buf;
+        inner->closure_var = was.closure_var;
+        CHECK((made != NULL) == (i == 0));
+        if (made)
+            p_free_plan(rt, made);
+        made = p_rehearse(ctx, f, JS_UNDEFINED, 1, vc(&argument), &why);
+        CHECK(made != NULL);
+        if (made)
+            p_free_plan(rt, made);
+    }
+}
+
+/// A host can put another function of C into the object of one of the engine. It stays the same object, and that is all that a plan asks for.
+static void a_function_that_is_exchanged_has_no_plans(void)
+{
+    const uint32_t calls_before = p_calls_before, probation = p_probation;
+    js("globalThis.f = x => [Array.isArray(x, 0)]; undefined");
+    plan_that_gives("5", 0);
+    p_let_go(rt, JS_VALUE_GET_OBJ(lk_decode(js("f")))->u.func.function_bytecode->plans);
+    p_calls_before = 1;
+    p_probation = 0;
+    CHECK(holds("[f([]), f([]), f([]), f([])].join() === 'true,true,true,true'"));
+    CHECK(p_counts.answers >= 2);
+    const JSPlans *plans = JS_VALUE_GET_OBJ(lk_decode(js("f")))->u.func.function_bytecode->plans;
+    js_replace_c_function(rt, lk_decode(js("WeakRef.prototype.deref")), js_weakref_deref);
+    CHECK(plans->first != NULL);
+    js_replace_c_function(rt, lk_decode(js("Array.isArray")), (JSCFunction *)js_object_is);
+    CHECK(plans->first == NULL);
+    CHECK(holds("[f([]), f([]), f([])].join() === 'false,false,false'"));
+    js_replace_c_function(rt, lk_decode(js("Array.isArray")), js_array_isArray);
+    CHECK(holds("[f([]), f([]), f([])].join() === 'true,true,true'"));
+    p_calls_before = calls_before;
+    p_probation = probation;
+}
+
 /// While somebody counts which blocks run, every function runs.
 static void a_coverage_sees_every_call(void)
 {
@@ -738,4 +794,4 @@ RUN_TESTS({ "a stop goes on", a_stop_goes_on }, { "a question of the host makes 
     { "every way in asks", every_way_in_asks }, { "the heavy stay calls", the_heavy_stay_calls },
 #endif
     { "who gets no plan stops asking", who_gets_no_plan_stops_asking }, { "a plan needs its room on the stack", a_plan_needs_its_room_on_the_stack },
-    { "a coverage sees every call", a_coverage_sees_every_call })
+    { "a coverage sees every call", a_coverage_sees_every_call }, { "a function that is exchanged has no plans", a_function_that_is_exchanged_has_no_plans }, { "nobody looks into a body that was not read", nobody_looks_into_a_body_that_was_not_read })
