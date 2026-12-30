@@ -748,7 +748,7 @@ pub(crate) const BUILD_ONLY_PARAMS: &[ParamType] = concat_params!(
             "--trim                           (EXPERIMENTAL) Remove the Bun and Node.js APIs your code never calls from the executable. Requires --compile"
         ),
         parse_param!(
-            "--sealed                         (EXPERIMENTAL) The program loads no code from disk and builds none from text, so parts it does not use are removed. Implies --trim and --bytecode"
+            "--sealed                         The program loads no code from disk and builds none from text, so parts it does not use are removed. Implies --trim and --bytecode"
         ),
         parse_param!(
             "--no-cut                         With --sealed, which writes a runtime of its own for each program: take the whole runtime and only trim it"
