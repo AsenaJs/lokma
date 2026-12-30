@@ -4,6 +4,15 @@
 ///
 /// `../plans.c` gives `print`, `script` (runs a text as a script of its own), `realm` (the global object of another realm) and `answers` (how often a plan has answered).
 const ROUNDS = 12;
+/// The same for calls that throw: everything that came, in its order, each once.
+const always = function (f, ...args) {
+    const all = [];
+    for (let i = 0; i < ROUNDS + arguments.length * 0; i++) {
+        const r = JSON.stringify(said(() => f(...args)), exact) ?? "none";
+        if (!all.includes(r)) all.push(r);
+    }
+    return all;
+};
 /// It says `arguments`, and so it never gets a plan itself, which would call `f` no more.
 const hot = function (f, ...args) {
     for (let i = 0; i < ROUNDS + arguments.length * 0; i++) f(...args);
@@ -1048,6 +1057,25 @@ const bare = {
         hot(f, [[1, 2], [3]], 3);
         return [f([[1, 2], [3]], 3), f([[1, 2], [3]], 1), f([[1, 2], [3]], 9), f([[3], [3]], 3)];
     },
+    loop_left_inside_of_try() {
+        const f = (l, x) => { try { for (const v of l) { try { for (const w of v) { if (w === x) return [w, v]; } } catch { return "inner"; } } return [x]; } catch { return "outer"; } };
+        const g = (l, x) => { for (const v of l) switch (v) { case x: try { return [v]; } catch { return 0; } default: { const [a = v, b] = [x]; if (b) return b; } } return [l]; };
+        const h = (o, x) => [o.a, [1, (() => { try { for (const v of [x]) return v; } catch {} })()], o.b];
+        hot(f, [[1, 2], [3]], 3);
+        hot(g, [1, 2, 3], 2);
+        hot(h, { a: 1, b: 2 }, 5);
+        return [f([[1, 2], [3]], 3), f([[1, 2], [3]], 1), f([[1, 2], [3]], 9), f([5], 5), g([1, 2, 3], 2), g([1, 2, 3], 9), h({ a: 1, b: 2 }, 5)];
+    },
+    call_above() {
+        class A { constructor(v) { this.v = v; } get who() { return ["A", this.v]; } get() { return "A"; } }
+        class B extends A { get who() { return "B"; } get() { return "B"; } both() { return [super.get(), this.get()]; } names() { const k = "who"; return [super.who, super[k], this.who, super.nobody]; } }
+        const f = o => o.both(), g = o => o.names(), o = new B(1);
+        hot(f, o);
+        hot(g, o);
+        const out = [f(o), g(o), g(new B(2))];
+        A.prototype.get = () => "changed";
+        return [...out, f(o)];
+    },
     call_itself() {
         const f = n => (n ? { n, in: f(n - 1) } : null);
         hot(f, 3);
@@ -1067,6 +1095,35 @@ const bare = {
         }
         return out.every(Boolean);
     },
+    throws_not_there_yet() {
+        const f = x => { const r = [x]; if (x) r[1] = early; let early = 1; return r; }, g = x => { const read = () => early; const r = x ? read() : 0; let early = 1; return [r]; }, h = x => { const write = () => { early = 2; }; if (x) write(); let early = 1; return [early]; };
+        const make = () => { const inner = () => [late], out = always(inner); let late = 1; return [out, always(inner)]; };
+        return [always(f, 1), always(f, 0), always(g, 1), always(g, 0), always(h, 1), always(h, 0), make()];
+    },
+    throws_new_and_call() {
+        class K { constructor() { this.k = 1; } }
+        class S extends K { constructor(x) { if (x > 1) super(); if (x) super(); } }
+        class T extends K { constructor(x) { super(); return x; } }
+        const method = { m() { return 1; } }.m, arrow = () => 1, make = (c, x) => [new c(x)], call = c => [c()];
+        return [always(make, K), always(make, arrow), always(make, method), always(make, Math.max), always(make, S, 0), always(make, S, 1), always(make, S, 2), always(make, T, 5), always(make, T, undefined), always(make, T, [7]), always(call, K), always(call, arrow), always(call, undefined)];
+    },
+    throws_private() {
+        class P { #a = 1; #m() { return [this.#a]; } static read(o) { return [o.#a]; } static write(o) { o.#a = 2; return [1]; } static call(o) { return o.#m(); } static twice(o) { return new (class extends (class { constructor() { return o; } }) { #z = 1; z() { return [this.#z]; } })(); } }
+        const p = new P();
+        return [always(P.read, p), always(P.read, {}), always(P.read, 1), always(P.write, {}), always(P.call, p), always(P.call, {}), always(P.twice, {}).length];
+    },
+    throws_other() {
+        const strict = o => { "use strict"; const f = { a: 1 }; o.v = 1; return [f]; }, deep = (o, x) => [o.a.b, x], spread = l => [...l], of = l => { const r = []; for (const v of l) r[r.length] = v; return r; }, thrown = x => { const t = [x]; if (x) throw t; return t; }, inKey = (k, o) => [k in o], instance = (a, b) => [a instanceof b], add = (a, b) => [a + b];
+        return [always(strict, Object.freeze({})), always(deep, {}, 1), always(deep, { a: { b: 2 } }, 1), always(spread, 5), always(spread, null), always(of, {}), always(of, undefined), always(thrown, 1), always(thrown, 0), always(inKey, "a", 5), always(instance, {}, () => 1), always(instance, {}, {}), always(add, Symbol.iterator, 1), always(add, 1n, 1)];
+    },
+    call_with_fewer() {
+        const g = (a, b, c) => [a, b, c], f = (x, n) => (n === 1 ? g(x) : n === 2 ? g(x, 2) : n === 4 ? g(x, 2, 3, 4) : g());
+        hot(f, 7, 1);
+        hot(f, 7, 2);
+        hot(f, 7, 4);
+        hot(f, 7, 0);
+        return [f(7, 1), f(8, 2), f(9, 4), f(1, 0)];
+    },
     C12_past_the_end() {
         const l = [1, 2];
         function f(l) { return l[5]; }
@@ -1083,7 +1140,7 @@ const bare = {
 };
 
 /// Programs of `bare` in which no plan has to answer: what they show is that nothing is made in a plan that writes, or that knows itself.
-const may_be_silent = ["E7", "F5", "C7_copy_of_getter"];
+const may_be_silent = ["throws_", "E7", "F5", "C7_copy_of_getter"];
 const run = (name, f, isBare) => {
     const before = answers();
     let text;

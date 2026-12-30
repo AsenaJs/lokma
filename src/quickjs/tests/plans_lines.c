@@ -395,6 +395,16 @@ static void texts_count(void)
     rt->malloc_gc_threshold = threshold;
 }
 
+/// The code and the source of a function that a plan calls count as well: nobody else may have it any more.
+static void code_counts(void)
+{
+    static const PLine lines[] = { { P_CODE, 1, 2, 0, 0 }, { P_GIVE, 0, 2, 0, 0 } };
+    begin();
+    p_let_go(rt, plans);
+    JSValue code = JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, object_of("new Function('/*' + 'x'.repeat(300000) + '*/ return 1;')")->u.func.function_bytecode);
+    CHECK(plan(&code, 1, NULL, 0, lines, countof(lines), NULL, 0)->bytes >= 300000);
+}
+
 /// All plans together stay below their limit, and the one that has answered least goes first.
 static void there_is_a_limit(void)
 {
@@ -432,4 +442,4 @@ static void there_is_a_limit(void)
 RUN_TESTS({ "a passport knows layout, class and flags", a_passport_knows_layout_class_and_flags }, { "a passport forgets nothing", a_passport_forgets_nothing }, { "each question knows its values", each_question_knows_its_values }, { "a list is its elements", a_list_is_its_elements },
     { "what is computed is let go", what_is_computed_is_let_go }, { "what is born is new", what_is_born_is_new }, { "layouts of births count", layouts_of_births_count }, { "a birth can fail", a_birth_can_fail },
     { "how lists are walked is settled", how_lists_are_walked_is_settled }, { "prototypes are settled", prototypes_are_settled }, { "who holds a plan", who_holds_a_plan },
-    { "a ring through a plan is made", a_ring_through_a_plan_is_found }, { "a ring through a plan is found", the_ring_is_gone }, { "a plan is the last to hold its function", a_plan_is_the_last_to_hold_its_function }, { "texts count", texts_count }, { "there is a limit", there_is_a_limit })
+    { "a ring through a plan is made", a_ring_through_a_plan_is_found }, { "a ring through a plan is found", the_ring_is_gone }, { "a plan is the last to hold its function", a_plan_is_the_last_to_hold_its_function }, { "texts count", texts_count }, { "code counts", code_counts }, { "there is a limit", there_is_a_limit })
