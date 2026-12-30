@@ -222,10 +222,8 @@ static J2Val j2_copy(J2 *j, int slot)
 }
 
 /// Where the function is, for whoever asks while something else runs.
-static void j2_note_position(J2 *j)
-{
-    b2_store(&j->b, B2_M64, B2_FRAME, j->frame_at + offsetof(JSStackFrame, cur_pc), b2_constant(&j->b, J2_P));
-}
+static void j2_note_place(J2 *j, const uint8_t *pc) { b2_store(&j->b, B2_M64, B2_FRAME, j->frame_at + offsetof(JSStackFrame, cur_pc), b2_constant(&j->b, (int64_t)(uintptr_t)pc)); }
+static void j2_note_position(J2 *j) { j2_note_place(j, (const uint8_t *)(uintptr_t)J2_P); }
 
 /// The kinds that a value can have, as far as they were seen. 0 if nobody knows.
 static uint32_t j2_kinds_of(const J2 *j, int slot) { return j->v[slot].tag == J2_ANYTHING ? j->v[slot].seen : J2_KIND(j->v[slot].tag); }
@@ -1256,6 +1254,7 @@ static void j2_add_property(J2 *j, B2V object, JSShape *shape, JSShape *next, in
         b2_begin(b, thrown);
         if (owned >= 0)
             j2_let_go(j, owned);
+        j2_note_place(j, j2_ic(j)->pc);
         b2_finish(b, (B2Op){ .op = B2_EXIT, .d = j2_exit_thrown(j, J2_X) });
         j2_go_back_to(j, behind);
         b2_begin(b, goes_on);
@@ -2069,8 +2068,9 @@ static void j2_return(J2 *j, J2Val v, int from)
     j->is_reachable = false;
 }
 
-/// An object or a list out of the values from `from` on, which it takes over. `args` are what the function in C wants behind the realm.
-static void j2_born(J2 *j, const void *function, int from, int count, const B2V *args, int arg_count, int to)
+/// An object or a list out of the values from `from` on, which it takes over. `args` are what the function in C wants behind the realm. `pc` is the place of the birth, which only
+/// the rare way writes, where there was no memory for it.
+static void j2_born(J2 *j, const uint8_t *pc, const void *function, int from, int count, const B2V *args, int arg_count, int to)
 {
     B2 *b = &j->b;
     B2V all[4] = { j2_ctx(j) };
@@ -2084,7 +2084,12 @@ static void j2_born(J2 *j, const void *function, int from, int count, const B2V 
     B2V object = b2_call(b, B2_I64, b2_address(b, function), arg_count + 1, all, false), tag = b2_emit(b, (B2Op){ .op = B2_RESULT2, .type = B2_I64 });
     for (int i = from; i < from + count; i++)
         j->v[i] = (J2Val){ .is_gone = true };
-    b2_guard(b, B2_I64, B2_EQ, tag, b2_constant(b, JS_TAG_OBJECT), j2_exit_thrown(j, J2_X));
+    uint32_t thrown = b2_new_block(b, true), next = b2_new_block(b, false);
+    b2_branch(b, B2_I64, B2_NE, tag, b2_constant(b, JS_TAG_OBJECT), thrown, next);
+    b2_begin(b, thrown);
+    j2_note_place(j, pc);
+    b2_finish(b, (B2Op){ .op = B2_EXIT, .d = j2_exit_thrown(j, J2_X) });
+    b2_begin(b, next);
     j2_give(j, to, j2_known(JS_TAG_OBJECT, object, J2_OWNED));
 }
 
@@ -2207,7 +2212,7 @@ static bool j2_helper(J2 *j)
     case T2H_array_from: {
         const int count = get_u16(pc + 1);
         const B2V args[] = { j2_place_of(j, top - count), b2_constant(b, count) };
-        j2_born(j, j2_list_of, top - count, count, args, 2, top - count);
+        j2_born(j, pc + 3, j2_list_of, top - count, count, args, 2, top - count);
         return true;
     }
     case T2H_check_ctor:
@@ -2673,7 +2678,7 @@ static void j2_operation(J2 *j)
     case T2O_jninstanceof: j2_is_instance(j, true, true); break;
     case T2O_has_own: if (!j2_has_own(j)) j2_general(j); break;
     case T2O_prototype_of: if (!j2_prototype(j)) j2_general(j); break;
-    case T2O_new_object: j2_born(j, j2_new_object, 0, 0, NULL, 0, d); break;
+    case T2O_new_object: j2_born(j, (const uint8_t *)(uintptr_t)J2_P, j2_new_object, 0, 0, NULL, 0, d); break;
     case T2O_object_from: {
         T2IC *ic = j2_ic(j);
         if (!ic->way.shape || ic->way.shape->proto != JS_VALUE_GET_OBJ(j->ctx->class_proto[JS_CLASS_OBJECT]) || J2_STEP >= 1) {
@@ -2687,7 +2692,7 @@ static void j2_operation(J2 *j)
             b->exits[exit].place = (void *)(uintptr_t)(place + 1), b->exits[exit].asked = b2_constant(b, 0);
         b2_guard(b, B2_I64, B2_NE, shape, b2_constant(b, 0), exit);
         const B2V args[] = { b2_address(b, ic->way.shape), j2_place_of(j, a) };
-        j2_born(j, j2_object_of, a, ic->way.offset, args, 2, d);
+        j2_born(j, ic->pc, j2_object_of, a, ic->way.offset, args, 2, d);
         break;
     }
     case T2O_increment: {
