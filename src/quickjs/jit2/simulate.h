@@ -129,6 +129,8 @@ static void b2_leave_to_c(B2Machine *m, uintptr_t function)
     memcpy(&m->d[0], &said.fraction, 8);
 }
 
+B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t exit, char *frame);
+
 /// What b2_exit_thunk() does on arm64.
 static void b2_take_exit_simulated(B2Machine *m)
 {
