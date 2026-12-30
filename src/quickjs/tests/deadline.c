@@ -35,6 +35,8 @@ enum {
     LATE = 700,
     NEVER = 6000,
 #endif
+    /// All functions of the host together get a second behind a stop.
+    LATE_OF_HOST = LATE + 1300,
     WORKERS = 3,
 };
 
@@ -55,12 +57,46 @@ static double processor_time(void)
     return now.tv_sec * 1e3 + now.tv_nsec / 1e6;
 }
 
+/// Whether the host wants its stop until it has it, as a `timeout` of `node:vm` does, and not only once.
+static bool wants_on;
+
 static int is_late(JSContext *c, void *opaque)
 {
     if (processor_time() <= wanted)
         return false;
-    wanted = 1e18;
+    if (!wants_on)
+        wanted = 1e18;
     return true;
+}
+
+/// A function of the host that calls each of its arguments. It takes the stop that ends one, and goes on with the next.
+static JSValue tell(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    for (int i = 0; i < argc; i++) {
+        JSValue result = JS_Call(c, argv[i], JS_UNDEFINED, 0, NULL);
+        if (JS_IsException(result)) {
+            JSValue error = JS_GetException(c);
+            if (JS_IsUncatchableError(error))
+                js_host_takes_stop(JS_GetRuntime(c));
+            JS_FreeValue(c, error);
+        }
+        JS_FreeValue(c, result);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue as_own(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    JS_GetFunctionBytecode(argv[0])->is_builtin = true;
+    return JS_DupValue(c, argv[0]);
+}
+
+static void give_host(JSContext *c)
+{
+    JSValue global = JS_GetGlobalObject(c);
+    JS_SetPropertyStr(c, global, "tell", JS_NewCFunction(c, tell, "tell", 0));
+    JS_SetPropertyStr(c, global, "asOwn", JS_NewCFunction(c, as_own, "asOwn", 1));
+    JS_FreeValue(c, global);
 }
 
 static void run_one(int index)
@@ -72,6 +108,8 @@ static void run_one(int index)
     JS_SetMemoryLimit(r, (size_t)200 << 20);
     JS_SetInterruptHandler(r, is_late, NULL);
     wanted = 1e18;
+    wants_on = !strncmp(outcome->name, "host: ", 6);
+    give_host(c);
     JSValue all = JS_Eval(c, programs, strlen(programs), "programs.js", JS_EVAL_TYPE_GLOBAL);
     JSValue function = JS_GetPropertyStr(c, all, outcome->name);
     double begun = processor_time();
@@ -584,7 +622,7 @@ int main(void)
     }
     for (int i = 0; i < count; i++) {
         Outcome *o = &outcomes[i];
-        bool fine = o->has_ended && o->was_stopped && o->late < LATE;
+        bool fine = o->has_ended && o->was_stopped && o->late < (strncmp(o->name, "host: ", 6) ? LATE : LATE_OF_HOST);
         checks++;
         if (!fine) {
             failures++;
