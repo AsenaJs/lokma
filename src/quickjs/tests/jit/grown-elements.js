@@ -106,6 +106,8 @@ const walked = () => {
 
 const afterOthers = () => {
   const f = (m, o, i) => { let gone = [long + i]; gone[0] += "x"; gone = { t: long + i }; gone.t += "x"; gone = null; m[0] += 7; m[0] += i * 2; o.t += 7; return m[0] + o.t; };
+  const h = (o, i) => { let gone = { t: long + i }; gone.t += "x"; gone = null; o.t += 7; return o.t.length; }, p = { t: long + "p" };
+  for (let i = 0; i < 5; i++) is("a number behind an object that is gone", h(p, i), 52 + i);
   const m = [long + "m"], o = { t: long + "o" }; let model = "";
   for (let i = 0; i < 5; i++) { model += "7" + i * 2; is("numbers behind other objects", f(m, o, i), long + "m" + model + long + "o" + "7".repeat(i + 1)); }
 };
