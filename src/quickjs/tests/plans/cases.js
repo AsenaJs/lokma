@@ -774,6 +774,14 @@ const bare = {
         return [say({ m: 5 }, "k"), say({ m: 5 }, "a"), say({ a: 5 }, "k"), say({ m: 5 }, "7"), say({ m: 5 }, 7), say({ 2: 1, 1: 1 }, "k"), say({ "3000000000": 1, b: 1, "2999999999": 2 }, "k"),
             say({ [Symbol.iterator]: 1, m: 5 }, "k"), say({ m: 5 }, Symbol.iterator), say({ "1x": 1, "01": 2 }, "k"), f({ m: 1 }, "m")];
     },
+    E3_symbols_come_last() {
+        const f = o => ({ ...o, z: 1 }), g = o => ({ z: 1, ...o });
+        const o = { [Symbol.iterator]: 1, m: 5 };
+        hot(g, { m: 5 });
+        hot(f, o);
+        hot(g, o);
+        return [Reflect.ownKeys(f(o)).map(String).join(), Reflect.ownKeys(g(o)).map(String).join(), g({ m: 6 })];
+    },
     E3_name_of_the_prototype() {
         function f(k, v) { return { [k]: v, b: 1 }; }
         hot(f, "a", 1);

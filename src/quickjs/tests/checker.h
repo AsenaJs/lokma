@@ -487,6 +487,9 @@ static bool checker_keeps_house(uintptr_t pc)
 #ifdef LOKMA_PLANS
         p_asks, p_answer, p_open_plans,
 #endif
+#ifdef LOKMA_JIT
+        t2_copies_whole, t2_learn_copy,
+#endif
     };
     uintptr_t function = checker_function_of(pc);
     for (size_t i = 0; i < countof(house); i++)
