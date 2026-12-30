@@ -7,6 +7,7 @@
  * section a reference belongs when its address lies outside of it. Each one is computed and compared with the bytes that
  * the linker wrote, and one that differs fails the build.
  */
+import { spawnSync } from "node:child_process";
 import { closeSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { zstdCompressSync, constants } from "node:zlib";
@@ -19,9 +20,10 @@ import { foldedSections } from "../trim/elf-objects.ts";
 import type { SectionGraph } from "../trim/graph.ts";
 import type { Link, Linker } from "../trim/linker.ts";
 import { Demangler } from "../trim/report.ts";
-import { Arm64, holdsLowBits, isForThreadLocal, leavesWithoutReference, lowBitsIn, pageIn, targetIn } from "./cut-arm64.ts";
+import { Arm64, holdsLowBits, isForThreadLocal, lowBitsIn, pageIn, targetIn, waysWithoutReference } from "./cut-arm64.ts";
 import { plainName, readMachOTables } from "./cut-macho.ts";
 import { buildRules, type Rules } from "./cut-rules.ts";
+import { distancesIn } from "./cut-text.ts";
 import { tablesOf } from "./link-inputs.ts";
 import { MachOImage } from "./macho-image.ts";
 
@@ -30,6 +32,7 @@ const magic = "LOKMACUT";
 const trailerBytes = 32;
 const compressionLevel = 19;
 const maxListedFailures = 20;
+const codeSections = new Set([".init", ".text", ".fini", ".plt"]);
 
 /** How a place refers to its target. The numbers are those of `ReferenceKind` in `src/lokma/cut/tables.rs`. */
 export const Kind = {
@@ -710,13 +713,69 @@ class TableBuilder {
     const { address, size, output, count } = this.#graph;
     for (let node = 0; node < count; node++) {
       const start = address[node]!;
-      const section = output[node] === ".text" ? this.#linked.at(start) : undefined;
+      const section = codeSections.has(output[node]!) ? this.#linked.at(start) : undefined;
       if (section?.bytes === undefined) continue;
-      const known = new Set(this.references[node]!.filter(({ kind }) => kind !== Kind.Mark).map(({ offset }) => offset));
+      const known = new Map(
+        this.references[node]!.filter(({ kind }) => kind !== Kind.Mark).map(({ offset, kind }) => [offset, kind] as const),
+      );
       const base = start - section.address;
-      for (const { offset, target } of leavesWithoutReference(section.bytes.subarray(base, base + size[node]!), start, known))
-        this.failures.add(`${this.#describe(node)} + ${hex(offset)} leads to ${hex(target)}, and no object says so`);
+      const code = section.bytes.subarray(base, base + size[node]!);
+      for (const [offset, what] of waysWithoutReference(code, start, known))
+        this.failures.add(`${this.#describe(node)} + ${hex(offset)} has ${what}, and no object says so`);
     }
+  }
+
+  /**
+   * Whether `target` is in the same output section as `node`, and that section stays whole and in its order. `.init` and `.fini` are one
+   * function each, in pieces of several objects, which branch into each other.
+   */
+  #isInSameWhole(node: number, target: number): boolean {
+    const { output } = this.#graph;
+    const other = output[node] === ".text" ? -1 : this.nodeAt(target);
+    return other >= 0 && output[other] === output[node];
+  }
+
+  /**
+   * As `checkCodeOfArm64`, for x64, whose instructions have no fixed length: `disassembler` reads the finished file. The names that
+   * BoringSSL writes behind its assembly are read as jumps too, so a place inside of such a text does not count.
+   */
+  checkCodeOfX64(executable: string, disassembler: string): void {
+    const { address, size, output, count } = this.#graph;
+    const code = Array.from({ length: count }, (_, node) => node).filter(node => codeSections.has(output[node]!));
+    const pieces = 16;
+    for (let piece = 0; piece < pieces; piece++) {
+      const nodes = code.slice(Math.floor((code.length * piece) / pieces), Math.floor((code.length * (piece + 1)) / pieces));
+      if (nodes.length === 0) continue;
+      const last = nodes.at(-1)!;
+      const range = [`--start-address=${address[nodes[0]!]}`, `--stop-address=${address[last]! + size[last]! + 1}`];
+      const listing = spawnSync(disassembler, ["-d", "--no-show-raw-insn", "--no-leading-headers", ...range, executable], {
+        encoding: "latin1",
+        maxBuffer: 1 << 29,
+      });
+      if (listing.status !== 0) throw new BuildError(`${disassembler} failed`, { cause: listing.error ?? listing.stderr });
+      const known = new Set(
+        nodes.flatMap(node =>
+          this.references[node]!.flatMap(({ offset, kind }) => (kind === Kind.Mark ? [] : [address[node]! + offset])),
+        ),
+      );
+      for (const { address: place, end, target } of distancesIn(listing.stdout)) {
+        const node = this.nodeAt(place);
+        if (node < 0 || (target >= address[node]! && target < address[node]! + size[node]!)) continue;
+        let isKnown = false;
+        for (let at = place + 1; at < end && !isKnown; at++) isKnown = known.has(at);
+        if (!isKnown && !this.#isInText(place) && !this.#isInSameWhole(node, target))
+          this.failures.add(`${this.#describe(node)}, ${hex(place)} leads to ${hex(target)}, and no object says so`);
+      }
+    }
+  }
+
+  #isInText(address: number): boolean {
+    const section = this.#linked.at(address);
+    if (section?.bytes === undefined) return false;
+    const at = address - section.address;
+    const start = Math.max(section.bytes.lastIndexOf(0xc3, at), section.bytes.lastIndexOf(0, at)) + 1;
+    const end = section.bytes.indexOf(0, at);
+    return section.bytes.toString("latin1", start, end).includes("CRYPTOGAMS by <");
   }
 
   /** The two tables that the linker writes by itself: calls into libraries, and addresses that code reads. */
@@ -959,7 +1018,11 @@ interface ReadLink {
 
 const lists = ["lk_builtin_modules", "lk_builtin_functions", "lk_natives", "lk_native_modules"];
 
-function readElf({ executable, log }: Pick<Link, "executable" | "log">, graph: SectionGraph): ReadLink | undefined {
+function readElf(
+  { executable, log }: Pick<Link, "executable" | "log">,
+  graph: SectionGraph,
+  disassembler: string,
+): ReadLink | undefined {
   const elf = openElf(executable, "r");
   if (elf === undefined) return undefined;
   const linked = new Linked(elf, executable);
@@ -980,6 +1043,7 @@ function readElf({ executable, log }: Pick<Link, "executable" | "log">, graph: S
   builder.readLinkerSections();
   builder.checkSections();
   if (graph.isArm64) builder.checkCodeOfArm64();
+  else builder.checkCodeOfX64(executable, disassembler);
   return { graph, linked, references: builder.references, failures: builder.failures };
 }
 
@@ -998,13 +1062,15 @@ export function writeCutTables(
   graph: SectionGraph,
   { linker, demangler }: { linker: Pick<Linker, "output">; demangler: string | undefined },
 ): { rules: Rules; references: Reference[][] } | undefined {
-  const read = graph.format === "macho" ? readMachO(link, graph) : graph.format === "elf" ? readElf(link, graph) : undefined;
+  if (graph.format !== "macho" && graph.format !== "elf") return undefined;
+  if (demangler === undefined) throw new BuildError("the tables for a cut need llvm-cxxfilt");
+  const disassembler = demangler.replace(/llvm-cxxfilt(?=[^/]*$)/, "llvm-objdump");
+  const read = graph.format === "macho" ? readMachO(link, graph) : readElf(link, graph, disassembler);
   if (read === undefined) return undefined;
   read.failures.throwIfAny();
   const { linked, references } = read;
   graph = read.graph;
   const { executable } = link;
-  if (demangler === undefined) throw new BuildError("the tables for a cut need llvm-cxxfilt");
   const names = new Demangler(demangler);
   const rules = buildRules({
     graph,
@@ -1015,7 +1081,7 @@ export function writeCutTables(
     asked: resolve(import.meta.dirname, "../../../src/quickjs/glue/asked.tsv"),
     guards: resolve(import.meta.dirname, "../../../src/lokma/cut/conditions.txt"),
     demangle: list => names.demangle(list),
-    disassembler: demangler.replace(/llvm-cxxfilt(?=[^/]*$)/, "llvm-objdump"),
+    disassembler,
   });
   const parts = [encode(graph, references), encodeRules(rules)] as const;
   const packed = pack(parts);

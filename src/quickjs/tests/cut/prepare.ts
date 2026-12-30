@@ -7,17 +7,18 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   armsInArm64,
-  leavesWithoutReference,
   lowBitsIn,
   methodsCalledInArm64,
   pageIn,
   targetIn,
+  waysWithoutReference,
 } from "../../../../scripts/build/lokma/cut-arm64.ts";
 import { isRelease, silentFunctions, unwinder } from "../../../../scripts/build/lokma/cut-rules.ts";
 import { readBuiltins, type Piece } from "../../../../scripts/build/lokma/cut-pieces.ts";
 import {
   armsIn,
   classOfConstructor,
+  distancesIn,
   globalsIn,
   hasRegularExpression,
   identifiers,
@@ -292,11 +293,37 @@ for (const [words, places] of [
   [[0xd65f03c0], []],
 ] as const)
   assert.deepEqual([...methodsCalledInArm64(new Uint8Array(new Uint32Array(words).buffer))], [...places], `${words.map(word => word.toString(16))}`);
-const codeOf = (...words: number[]) => new Uint8Array(new Uint32Array(words).buffer);
-const planted = codeOf(0x14000001, 0x94000100, 0xd503201f, 0xb0000001, 0xb4000040);
-assert.deepEqual(leavesWithoutReference(planted, 0x1000, new Set([4, 12])), []);
-assert.deepEqual(leavesWithoutReference(planted, 0x1000, new Set([12])), [{ offset: 4, target: 0x1404 }], "a call that nobody knows");
-assert.deepEqual(leavesWithoutReference(planted, 0x1000, new Set([4])), [{ offset: 12, target: 0x2000 }], "a page that nobody knows");
+assert.deepEqual(
+  distancesIn(
+    "\n  1000:      \tcallq\t0x2000 <a>\n  1005:      \tmovq\t0x10(%rip), %rax # 0x3000 <b>\n  100c:      \tjne\t0x1010 <c+0x10>\n  100e:      \tmovl\t$0x2000, %eax\n  1013:      \tjmpq\t*%rax\n  1015:      \tretq",
+  ),
+  [
+    { address: 0x1000, target: 0x2000, end: 0x1005 },
+    { address: 0x1005, target: 0x3000, end: 0x100c },
+    { address: 0x100c, target: 0x1010, end: 0x100e },
+  ],
+);
+const codeOf = (...words: number[]) => Buffer.from(new Uint32Array(words).buffer);
+const planted = codeOf(0x14000001, 0x94000100, 0xd503201f, 0xb0000001, 0x91020c21, 0xb4000020, 0xb4000800);
+const knownKinds = new Map([
+  [4, 5],
+  [12, 6],
+  [16, 7],
+  [24, 8],
+]);
+assert.deepEqual([...waysWithoutReference(planted, 0x1000, knownKinds)], []);
+for (const [forgotten, what] of [
+  [4, "a way to 0x1404"],
+  [12, "a page"],
+  [16, "the place in a page"],
+  [24, "a way to 0x1118"],
+] as const)
+  assert.deepEqual(
+    [...waysWithoutReference(planted, 0x1000, new Map([...knownKinds].filter(([offset]) => offset !== forgotten)))],
+    [[forgotten, what]],
+  );
+const pageThenPair = codeOf(0x90feed09, 0xa940a66a, 0xf9400129);
+assert.deepEqual([...waysWithoutReference(pageThenPair, 0x31f5204, new Map([[0, 6]]))], [], "the pair writes the register of the page");
 assert.equal(pageIn(0xb0000001, 0x10004008), 0x10005000);
 assert.equal(pageIn(0xf0ffffe8, 0x10004008), 0x10003000);
 assert.equal(pageIn(0xd503201f, 0x10004008), undefined);
