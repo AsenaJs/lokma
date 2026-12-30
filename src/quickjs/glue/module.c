@@ -4285,7 +4285,7 @@ static ModuleEntry *module_entry_resolve(JSContext *ctx, ModuleState *state, JSV
         return NULL;
     JSAtom type = module_type_of(ctx, attributes);
     ModuleEntry *entry = type == JS_ATOM_NULL ? NULL : module_entry_get(ctx, state, key, type);
-    if (entry && entry->status == MODULE_NEW)
+    if (entry && path_length && (entry->status == MODULE_NEW || entry->status == MODULE_FETCHING))
         entry->path_length = path_length;
     JS_FreeAtom(ctx, type);
     JS_FreeAtom(ctx, key);
