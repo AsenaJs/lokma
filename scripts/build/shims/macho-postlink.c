@@ -188,6 +188,7 @@ static void sha256(const void *data, size_t len, uint8_t out[32]) {
 #define CPU_TYPE_X86_64 0x01000007u
 
 #define LC_REQ_DYLD 0x80000000u
+#define LC_SYMTAB 0x2u
 #define LC_SEGMENT_64 0x19u
 #define LC_CODE_SIGNATURE 0x1du
 #define LC_MAIN (0x28u | LC_REQ_DYLD)
@@ -235,6 +236,15 @@ typedef struct {
   uint32_t dataoff;
   uint32_t datasize;
 } linkedit_data_command;
+
+typedef struct {
+  uint32_t cmd;
+  uint32_t cmdsize;
+  uint32_t symoff;
+  uint32_t nsyms;
+  uint32_t stroff;
+  uint32_t strsize;
+} symtab_command;
 
 /* ────────────────────────────────────────────────────────────────────────
  * Code signature structures (subset of <Security/CSCommon.h> /
@@ -662,7 +672,7 @@ static char *read_file(const char *path, size_t *out_len) {
 
 static void usage(void) {
   fprintf(stderr,
-          "usage: macho-postlink <file> [--stack-size=0xNNN] [--entitlements=<plist>] [--identifier=<name>]\n"
+          "usage: macho-postlink <file> [--stack-size=0xNNN] [--entitlements=<plist>] [--identifier=<name>] [--tables=<file>]\n"
           "\n"
           "Patches LC_MAIN.stacksize and regenerates the ad-hoc code signature\n"
           "(embedding the entitlements plist) of a Mach-O executable, in place.\n");
@@ -673,6 +683,7 @@ int main(int argc, char **argv) {
   const char *file = NULL;
   const char *entitlements_path = NULL;
   const char *identifier = NULL;
+  const char *tables_path = NULL;
   uint64_t stack_size = 0;
   int have_stack_size = 0;
 
@@ -688,6 +699,8 @@ int main(int argc, char **argv) {
       have_stack_size = 1;
     } else if (strncmp(a, "--entitlements=", 15) == 0) {
       entitlements_path = a + 15;
+    } else if (strncmp(a, "--tables=", 9) == 0) {
+      tables_path = a + 9;
     } else if (strncmp(a, "--identifier=", 13) == 0) {
       identifier = a + 13;
     } else if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
@@ -706,6 +719,8 @@ int main(int argc, char **argv) {
 
   size_t size = 0;
   uint8_t *data = (uint8_t *)read_file(file, &size);
+  size_t tables_size = 0;
+  char *tables = tables_path != NULL ? read_file(tables_path, &tables_size) : NULL;
   if (size < sizeof(mach_header_64)) die("not a Mach-O file (too small)");
 
   mach_header_64 *mh = (mach_header_64 *)data;
@@ -721,6 +736,7 @@ int main(int argc, char **argv) {
   linkedit_data_command *lc_codesig = NULL;
   segment_command_64 *seg_linkedit = NULL;
   segment_command_64 *seg_text = NULL;
+  symtab_command *lc_symtab = NULL;
 
   uint8_t *p = data + sizeof(mach_header_64);
   uint8_t *cmds_end = p + mh->sizeofcmds;
@@ -732,6 +748,8 @@ int main(int argc, char **argv) {
       lc_main = (entry_point_command *)p;
     } else if (lc->cmd == LC_CODE_SIGNATURE && lc->cmdsize >= sizeof(linkedit_data_command)) {
       lc_codesig = (linkedit_data_command *)p;
+    } else if (lc->cmd == LC_SYMTAB && lc->cmdsize >= sizeof(symtab_command)) {
+      lc_symtab = (symtab_command *)p;
     } else if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(segment_command_64)) {
       segment_command_64 *seg = (segment_command_64 *)p;
       if (strncmp(seg->segname, "__LINKEDIT", 16) == 0) seg_linkedit = seg;
@@ -757,6 +775,26 @@ int main(int argc, char **argv) {
     if (dataoff + lc_codesig->datasize != size)
       die("code signature is not the last thing in the file — refusing to re-sign");
     if ((dataoff & 0xf) != 0) die("code signature offset is not 16-byte aligned");
+    if (tables != NULL) {
+      size_t moved = (tables_size + 0xf) & ~(size_t)0xf;
+      uint8_t *grown = (uint8_t *)calloc(1, (size_t)dataoff + moved);
+      if (grown == NULL) die("out of memory");
+      memcpy(grown, data, (size_t)dataoff);
+      memcpy(grown + dataoff + moved - tables_size, tables, tables_size);
+      lc_codesig = (linkedit_data_command *)(grown + ((uint8_t *)lc_codesig - data));
+      seg_linkedit = (segment_command_64 *)(grown + ((uint8_t *)seg_linkedit - data));
+      seg_text = (segment_command_64 *)(grown + ((uint8_t *)seg_text - data));
+      mh = (mach_header_64 *)grown;
+      uint8_t *old = data;
+      data = grown;
+      dataoff += moved;
+      lc_codesig->dataoff = (uint32_t)dataoff;
+      if (lc_symtab == NULL) die("no LC_SYMTAB, whose names the tables are the end of");
+      lc_symtab = (symtab_command *)(grown + ((uint8_t *)lc_symtab - old));
+      if (lc_symtab->stroff > dataoff - moved) die("the names of the symbols are not the last table");
+      lc_symtab->strsize = (uint32_t)(dataoff - lc_symtab->stroff);
+      free(old);
+    }
 
     char *ents_xml = NULL;
     size_t ents_xml_len = 0;
@@ -821,6 +859,7 @@ int main(int argc, char **argv) {
     die("no LC_CODE_SIGNATURE to embed entitlements into — link with -Wl,-adhoc_codesign");
   }
 
+  free(tables);
   free(data);
   return 0;
 }

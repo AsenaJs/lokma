@@ -84,7 +84,7 @@ $ lokma server.ts
 
 The build leaves out what the program cannot reach. When it can get code that the build has not seen (`eval`, `new Function`, an `import()` of a computed name), more stays: 29 MB for the same program with one `new Function`. A program that names a language for `Intl`, or takes one from a variable, carries all languages, 9.5 MB more. `--no-trim` keeps everything.
 
-On macOS nothing is left out yet: a compiled program there is as large as the whole runtime, 63 MB.
+On macOS `console.log("hello")` has 25 MB, and 3.3 MB with `--sealed`.
 
 `--sealed` promises that no code arrives that the build has not seen. Then the parts for such code go too, also when a library in your program holds an `eval` that it never uses.
 
@@ -110,6 +110,15 @@ An [AsenaJS](https://github.com/AsenaJs) server with validation and a database, 
 | TypeScript's type checker | 32.1 ms | 4.5 ms |
 | a large zod schema | 7.5 ms | 0.8 ms |
 
+With [Hono](https://hono.dev) instead of AsenaJS, 30 December 2026, also on one processor of Linux x64, started as `lokma server.ts` and `bun server.ts`:
+
+| Requests a second with Hono | Lokma | Bun | |
+|---|---|---|---|
+| a short text | 244,200 | 354,200 | 69 % |
+| JSON out of the path and the query | 172,700 | 291,100 | 59 % |
+| a body validated with zod | 60,800 | 161,300 | 38 % |
+| a page in JSX, a table of 30 rows | 5,460 | 27,700 | 20 % |
+
 So a server that waits for others loses a little, and work inside of JavaScript is 7 to 9 times slower.
 
 ## Limits
@@ -122,7 +131,7 @@ So a server that waits for others loses a little, and work inside of JavaScript 
 - Objects with some hundred properties that are copied property by property, or filled several in turn, are slow. Use a `Map`, or `{ ...object }` for a copy.
 
 **Not there yet:**
-- The JIT is off on macOS, because it has run on virtual Macs only so far. `LOKMA_JIT=40` turns it on. On Linux it is on.
+- On macOS the JIT is on, but it has run on virtual Macs only so far. `LOKMA_JIT=0` turns it off. If that helps with a fault, please report it.
 - `lokma build --compile` makes programs for the system that it runs on, `--target` of another one is refused.
 - A compiled program that starts itself with `fork(__filename, ["child"])` starts again and again, as with Bun 1.5.0: the child finds a path in `process.argv[2]`. Write `fork(process.argv[1], ["child"])`. `fork()` of another file does the same when that file is not in the program.
 - A compiled program does not read a `bunfig.toml` that lies beside it, unless it was built with `--compile-autoload-bunfig`.

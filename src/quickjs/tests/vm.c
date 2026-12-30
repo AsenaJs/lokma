@@ -2,6 +2,12 @@
 #include "../glue/strong.c"
 #include "../glue/vm.c"
 
+LkValue Lokma__throwForPart(JSContext *ctx, const char *part, const char *keep)
+{
+    (void)JS_ThrowTypeError(ctx, "%s %s", part, keep);
+    return LK_EMPTY;
+}
+
 #include <pthread.h>
 #include <sys/stat.h>
 
@@ -1485,6 +1491,18 @@ static void the_first_request_of_the_timer_brings_a_full_one(void)
 #endif
 }
 
+/// The engine gives a small heap a small step. A collection of the glue gives the heap 8 MB of room, and with it the large step, for the very next small one.
+static void a_collection_of_the_glue_sets_the_step(void)
+{
+    vm_collect(rt);
+    js_collect_all(rt);
+    CHECK(rt->young_step < JS_YOUNG_STEP);
+    rt->young_rest = 0;
+    vm_collect(rt);
+    CHECK(vm_runtime(rt)->allowance >= 2 * JS_YOUNG_STEP && rt->young_step == JS_YOUNG_STEP);
+    CHECK(rt->young_threshold == vm_runtime(rt)->used_after_collection + JS_YOUNG_STEP);
+}
+
 static void native_memory_counts(void)
 {
     JSC__VM__runGC(rt, true);
@@ -1962,6 +1980,7 @@ static const LkTest tests[] = {
     { "the first request of the timer brings a full one", the_first_request_of_the_timer_brings_a_full_one },
     { "native memory counts", native_memory_counts },
     { "the heap size has the external memory once", the_heap_size_has_the_external_memory_once },
+    { "a collection of the glue sets the step", a_collection_of_the_glue_sets_the_step },
     { "memory that no object holds is external until a collection", unowned_memory_is_external_until_a_collection },
     { "the first cycle can be given a budget", the_first_cycle_can_be_given_a_budget },
     { "the translation of the JIT can be put off", the_translation_of_the_jit_can_be_put_off },

@@ -134,12 +134,18 @@ impl MachoFile {
     }
 
     pub fn over(data: FileBytes) -> Result<Box<MachoFile>, MachoError> {
-        Ok(Box::new(MachoFile {
+        let mut file = Box::new(MachoFile {
             header: read_macho_header(&data)?,
             data,
             segment: bun_core::ffi::zeroed(),
             section: bun_core::ffi::zeroed(),
-        }))
+        });
+        if file.should_sign()
+            && let Some(length) = lokma_cut::take_tables_out(&mut file.data)
+        {
+            file.data.resize(length);
+        }
+        Ok(file)
     }
 
     /// Writes the payload, behind its length. `code`: where it holds compiled code. The pages that do are a segment of

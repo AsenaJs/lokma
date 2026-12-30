@@ -9,6 +9,7 @@ pub mod collections;
 pub mod diagnostics;
 pub mod hir;
 pub mod inference;
+pub mod lokma_left_out;
 pub mod optimization;
 pub mod reactive_scopes;
 pub mod ssa;

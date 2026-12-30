@@ -75,10 +75,9 @@ impl Names {
 
 fn text_at(names: &[u8], at: u32) -> Result<&[u8], Error> {
     let rest = names.get(at as usize..).ok_or(Error::NotAnExecutable)?;
-    rest.split(|&byte| byte == 0)
-        .next()
-        .filter(|name| name.len() < rest.len())
-        .ok_or(Error::NotAnExecutable)
+    core::ffi::CStr::from_bytes_until_nul(rest)
+        .map(core::ffi::CStr::to_bytes)
+        .map_err(|_| Error::NotAnExecutable)
 }
 
 /// The hash of a name in `.gnu.hash`.

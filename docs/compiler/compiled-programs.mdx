@@ -49,7 +49,9 @@ The proof doesn't see a `Function` that is taken from the `constructor` of a val
 bun build --compile --sealed ./server.ts
 ```
 
-With `--sealed` you promise that the program loads no code from disk and builds none from text. The build reads from the bytecode of your program which built-in modules, globals and properties of `Bun` it uses, and removes the parts of the runtime that none of them leads to, such as SQLite, sockets or `Bun.build`. It needs no ahead-of-time compiler. `--sealed` implies `--trim` and `--bytecode`, and the program does not read `bunfig.toml` at the start unless you pass `--compile-autoload-bunfig`.
+With `--sealed` you promise that the program loads no code from disk and builds none from text. The build reads from the bytecode of your program which built-in modules, globals and properties of `Bun` it uses, and removes the parts of the runtime that none of them leads to, such as SQLite, sockets or `Bun.build`. It needs no ahead-of-time compiler. `--sealed` implies `--trim` and `--bytecode`, and the program does not read `bunfig.toml` at the start unless you pass `--compile-autoload-bunfig`. Then a `preload` in that file can load any file from disk, which breaks the promise: `--sealed --no-cut` then leaves out no more than `--trim`.
+
+If the program would follow a setting of the `bunfig.toml` in the folder of the build or of an entry point, such as `preload`, `smol`, `port` of `[serve]`, `depth` of `[console]` or `noOrphans` of `[run]`, the build prints a warning that names it. At run time the program says nothing: the file in the folder that it is started in may belong to somebody else.
 
 The executable holds the text of your modules, as every compiled program does: `String(f)` gives the source of a function, which frameworks like Elysia read. `--aot --no-compile-function-source` leaves the text out.
 
@@ -59,15 +61,22 @@ The build prints one line: what it left out, and what it kept because of an acce
 sealed: left out Sqlite, Sql, Valkey, ...; kept because of an access that could not be read: all of Bun (used as a whole or with a computed name)
 ```
 
-| In the program                                                  | What stays                                                        |
-| --------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `Bun[name]`, `Bun` passed on                                    | Every part that a property of `Bun` leads to                      |
-| `require(name)`, `process.getBuiltinModule(name)`               | Every part that a built-in module or a property of `Bun` leads to |
-| `globalThis[name]`, `globalThis` passed on                      | All of them                                                       |
-| `node:vm`, `node:module`, `node:repl`, or a module it can't see | Every part that a built-in module or a property of `Bun` leads to |
-| `import(name)`                                                  | Nothing: it names a file that is part of the program              |
+| In the program                                                    | What stays                                                        |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `Bun[name]`, `Bun` passed on                                      | Every part that a property of `Bun` leads to                      |
+| `import(name)`, `require(name)`, `process.getBuiltinModule(name)` | Every part that a built-in module or a property of `Bun` leads to |
+| `globalThis[name]`, `globalThis` passed on                        | All of them                                                       |
+| `node:vm`, `node:module`, `node:repl`, or a module it can't see   | Every part that a built-in module or a property of `Bun` leads to |
 
 Code that reaches a removed part anyway, such as a string passed to `eval`, gets an `Error` with the code `ERR_FEATURE_REMOVED` that names the part.
+
+### Only modules that the program names: `--only-named-modules`
+
+A computed name can be `node:zlib` as well as a file, so `import(name)` and `require(name)` keep every built-in module. In a program that computes only the names of files, `--only-named-modules` leaves out those that it doesn't name. It requires `--sealed`. If such a name is one of theirs after all, the program gets the error above.
+
+```bash terminal icon="terminal"
+bun build --compile --sealed --only-named-modules ./server.ts
+```
 
 ## Keep a part that the build doesn't see: `--keep`
 

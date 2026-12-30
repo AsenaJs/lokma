@@ -10,6 +10,12 @@ Lokma is Bun with [quickjs-ng](https://github.com/quickjs-ng/quickjs) in place o
 | [PHASES.md](PHASES.md) | The road on one page, and how far it is |
 | [LOSSES.md](LOSSES.md) | What is given up because of the engine, and what only has to be wired up |
 
+## Using it
+
+| Document | What it answers |
+|---|---|
+| [CUT.md](CUT.md) | What `lokma build --compile --sealed` leaves out, what its messages say, and how to keep a part |
+
 ## Working on the code
 
 | Document | What it answers |

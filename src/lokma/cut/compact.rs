@@ -4,16 +4,14 @@
 //! place, `.rodata` and the sections behind it follow, then the code, then the data that can be written, which keeps its
 //! addresses. Sections that are not loaded (symbols, comments, the tables themselves) and unwind tables stay behind.
 
-use bun_sort::SortByNumber as _;
 use core::ops::Range;
-use std::collections::BTreeMap;
 
 use crate::dynamic::DynamicTables;
 use crate::elf::{self, Image, ProgramHeader, SectionHeader, put, u16_at, u32_at, u64_at};
-use crate::rules::{Kept, Rules, flag};
-use crate::{Error, Reference, ReferenceKind, Tables};
+use crate::placement::{Choice, Placement, stub_bytes};
+use crate::rules::{Kept, Rules};
+use crate::{Error, Tables, macho};
 
-const PAGE: u64 = 4096;
 const LINE: u64 = 64;
 /// How many bytes a new runtime may have beside twice those of the old one: more than padding between sections takes.
 const SPARE_BYTES: u64 = 64 << 20;
@@ -28,15 +26,12 @@ const DYNAMIC_FINI: u64 = 13;
 const DYNAMIC_ENTRY_BYTES: usize = 16;
 const SYMBOL_BYTES: usize = 24;
 const RELOCATION_BYTES: usize = 24;
-const RELATIVE: u32 = 8;
-const INDIRECT_RELATIVE: u32 = 37;
+/// The relocations with an address as their value, `R_X86_64_RELATIVE` and `R_X86_64_IRELATIVE`.
+const RELATIVE: [u32; 2] = [8, 37];
+/// `R_AARCH64_RELATIVE` and `R_AARCH64_IRELATIVE`.
+const RELATIVE_OF_ARM64: [u32; 2] = [1027, 1032];
 const THREAD_LOCAL: u8 = 6;
-const STUB_BYTES: usize = 10;
 const ADDED_ALIGNMENT: u64 = 16;
-/// `LkBuiltin` in `src/quickjs/builtins.h`.
-pub(crate) const LENGTH_IN_ROW: usize = 12;
-pub(crate) const TEXT_IN_ROW: usize = 16;
-const IS_PARTIAL_IN_ROW: usize = 37;
 
 /// The order in which the sections of `.rodata` and of `.text` follow each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +47,9 @@ pub enum Order {
 /// Reads every reference of the result once more, through its headers, and compares where it leads with where the old one
 /// led. One that differs is an error, and there is no result.
 pub fn compact(runtime: &[u8], tables: &Tables, order: Order) -> Result<Vec<u8>, Error> {
+    if macho::is_mach_o(runtime) {
+        return macho::write(runtime, tables, None, order);
+    }
     write(&Image::read(runtime)?, tables, None, order)
 }
 
@@ -59,7 +57,8 @@ pub fn compact(runtime: &[u8], tables: &Tables, order: Order) -> Result<Vec<u8>,
 /// [`Kept::texts`] gives them: bytecode, or the texts themselves where the runtime has texts.
 ///
 /// In the place of what is left out stands one of the functions of `src/quickjs/glue/cut.c`: what a program can name
-/// throws an error, what releases a value does nothing, and everything else ends the process with a message. The result is
+/// throws an error, the few functions that only answer whether a part is there do nothing, and everything else ends the
+/// process with a message. The result is
 /// checked as in [`compact`].
 pub fn cut(
     runtime: &[u8],
@@ -73,6 +72,9 @@ pub fn cut(
         return Err(Error::MalformedTables);
     }
     let choice = Choice { rules, kept, texts };
+    if macho::is_mach_o(runtime) {
+        return macho::write(runtime, tables, Some(choice), order);
+    }
     write(&Image::read(runtime)?, tables, Some(choice), order)
 }
 
@@ -84,68 +86,16 @@ fn write(
 ) -> Result<Vec<u8>, Error> {
     let layout = Layout::plan(image, tables, choice, order)?;
     let mut file = layout.copy(image, tables)?;
-    layout.write_references(image, tables, &mut file)?;
-    layout.write_builtins(tables, &mut file)?;
+    let offset_of = |address| layout.offset_of(address);
+    layout.placement.write_references(image, tables, &mut file, offset_of)?;
+    layout.placement.write_builtins(tables, &mut file, offset_of)?;
     layout.write_dynamic_tables(image, tables, &mut file)?;
     layout.write_headers(image, tables, &mut file)?;
-    layout.check(image, tables, &file)?;
+    let result = Image::read(&file)?;
+    layout.placement.check(image, tables, &result)?;
+    let is_moved = |section: &[u8]| matches!(section, b".text" | b".rodata");
+    layout.placement.check_bytes(image, tables, &result, is_moved)?;
     Ok(file)
-}
-
-/// What stays of the runtime in one program.
-#[derive(Clone, Copy)]
-struct Choice<'a> {
-    rules: &'a Rules,
-    kept: &'a Kept,
-    texts: &'a [Vec<u8>],
-}
-
-/// Where a reference leads in the new file.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Aim {
-    /// To the same place in its target.
-    Target,
-    /// To what stands in the place of its target.
-    Stub(u64),
-    Nothing,
-}
-
-/// The functions that are left out and that something still needs.
-#[derive(Default)]
-struct Wanted {
-    /// Those whose addresses are stored or compared.
-    addresses: Vec<usize>,
-    calls: Vec<usize>,
-}
-
-/// A piece of code in the place of functions that are left out.
-struct Stub {
-    /// It throws an error, because a program can name the function. The others end the process.
-    throws: bool,
-    /// Where in the new data the name stands that it says.
-    name: usize,
-    /// The function whose address it is.
-    address_of: Option<usize>,
-    /// The functions whose calls lead to it.
-    called: Vec<usize>,
-}
-
-/// Adds a text with a zero behind it, and gives where it starts.
-fn add_text(data: &mut Vec<u8>, text: &[u8]) -> usize {
-    let start = data.len();
-    data.extend_from_slice(text);
-    data.push(0);
-    start
-}
-
-/// The row of a built-in module, and where its new text stands. Without a length it is the word that would keep the module.
-struct NewText {
-    table: usize,
-    /// Where the row starts in the section of the table.
-    row: usize,
-    address: u64,
-    length: u32,
-    is_partial: bool,
 }
 
 pub(crate) fn align_up(value: u64, alignment: u64) -> u64 {
@@ -230,25 +180,12 @@ struct Block {
 }
 
 struct Layout<'c> {
-    choice: Option<Choice<'c>>,
+    placement: Placement<'c>,
     segments: Segments,
-    /// The new address of each section of the tables.
-    addresses: Vec<u64>,
     /// `.rodata`, `.text`, and every other section of their segments that does not keep its address.
     blocks: Vec<Block>,
     /// The tables in front of `.rodata`, where a cut writes them anew.
     dynamic: Option<DynamicTables>,
-    /// The address of the stub that a section has for itself.
-    stubs: Vec<Option<u64>>,
-    /// The address of the stub for a call of a section. The sections of one part share it.
-    calls: Vec<Option<u64>>,
-    /// What is new in `.rodata`: the texts of built-in modules, and the names that errors say.
-    data: Vec<u8>,
-    data_start: u64,
-    /// What is new in `.text`.
-    stub_code: Vec<u8>,
-    stub_start: u64,
-    texts: Vec<NewText>,
     read_only_end: u64,
     code: Range<u64>,
     code_offset: u64,
@@ -271,19 +208,7 @@ impl<'c> Layout<'c> {
             .ok_or(Error::Missing("section .text"))?;
         segments.check_sections(image, data, text)?;
         let mut layout = Self {
-            choice,
-            stubs: vec![None; tables.sections.len()],
-            calls: vec![None; tables.sections.len()],
-            data: Vec::new(),
-            data_start: 0,
-            stub_code: Vec::new(),
-            stub_start: 0,
-            texts: Vec::new(),
-            addresses: tables
-                .sections
-                .iter()
-                .map(|section| section.address)
-                .collect(),
+            placement: Placement::new(tables, choice),
             blocks: Vec::new(),
             dynamic: None,
             read_only_end: 0,
@@ -300,12 +225,12 @@ impl<'c> Layout<'c> {
         let is_behind_data = |section: &&SectionHeader| {
             section.address > data.address && *section.name != *b".eh_frame"
         };
-        if layout.choice.is_some() {
+        if layout.placement.choice.is_some() {
             let is_left_out = |address| {
                 let section = tables.section_at(address);
                 section.is_some_and(|section| {
                     let is_code = *tables.outputs[tables.sections[section].output as usize] == *b".text";
-                    is_code && !layout.stays(section)
+                    is_code && !layout.placement.stays(section)
                 })
             };
             layout.dynamic = DynamicTables::plan(image, is_left_out)?;
@@ -321,25 +246,27 @@ impl<'c> Layout<'c> {
                 }
             }
         }
-        let wanted = layout.wanted_stubs(image, tables);
-        let stubs = layout.collect_data(tables, &wanted);
-        (layout.data_start, layout.read_only_end) = layout.place(
+        layout.placement.check_data(image, tables)?;
+        let wanted = layout.placement.wanted_stubs(image, tables);
+        let stubs = layout.placement.collect_data(tables, &wanted);
+        (layout.placement.data_start, layout.read_only_end) = layout.place(
             image,
             tables,
             order,
             data,
             layout.end_of_front(image, data),
-            layout.data.len() as u64,
+            layout.placement.data.len() as u64,
             &read_only,
             is_behind_data,
         );
         let base = read_only.address;
         layout.code_offset = align_up(layout.read_only_end - base, LINE);
-        let start = base + layout.code_offset + PAGE;
+        let page = image.page();
+        let start = base + layout.code_offset + page;
         let is_not_text = |section: &&SectionHeader| section.address != text.address;
-        let stub_bytes = (stubs.len() * STUB_BYTES) as u64;
+        let stub_bytes = (stubs.len() * stub_bytes(image.is_arm64)) as u64;
         let end;
-        (layout.stub_start, end) = layout.place(
+        (layout.placement.stub_start, end) = layout.place(
             image,
             tables,
             order,
@@ -350,7 +277,7 @@ impl<'c> Layout<'c> {
             is_not_text,
         );
         layout.code = start..end;
-        layout.write_stubs(&stubs)?;
+        layout.placement.write_stubs(image.is_arm64, &stubs)?;
         let is_cut_off = tables.sections.iter().any(|section| {
             let part = section.address..section.address + section.size;
             layout.blocks.iter().any(|Block { old, .. }| {
@@ -361,20 +288,20 @@ impl<'c> Layout<'c> {
         if is_cut_off {
             return Err(Error::MalformedTables);
         }
-        let room = writable.address / PAGE * PAGE;
-        if align_up(end, PAGE) > room {
+        let room = writable.address / page * page;
+        if align_up(end, page) > room {
             return Err(Error::NoRoom(end - room));
         }
         let code_end = layout.code_offset + (end - start);
         layout.writable_offset =
-            code_end + (writable.address % PAGE + PAGE - code_end % PAGE) % PAGE;
+            code_end + (writable.address % page + page - code_end % page) % page;
         Ok(layout)
     }
 
     /// Where `.rodata` starts. A cut runtime does not have the table in front of it, whose only reader trims a runtime by the
     /// addresses of the old one.
     fn end_of_front(&self, image: &Image<'_>, data: &SectionHeader) -> u64 {
-        if self.choice.is_none() {
+        if self.placement.choice.is_none() {
             return data.address;
         }
         if let Some(dynamic) = &self.dynamic {
@@ -385,152 +312,6 @@ impl<'c> Layout<'c> {
         });
         let end = front.map(|section| section.address + section.size).max();
         end.map_or(data.address, |end| align_up(end, LINE))
-    }
-
-    /// Whether a section is in the new file. What can be written always is, but what only that refers to is not.
-    fn stays(&self, section: usize) -> bool {
-        self.choice.is_none_or(|choice| choice.kept.lives[section])
-    }
-
-    /// Where a reference leads that stands in `source`. `is_call`: it is the target of a call or a jump.
-    fn aim(&self, tables: &Tables, source: usize, reference: &Reference, is_call: bool) -> Aim {
-        let target = reference.target as usize;
-        let Some(choice) = self.choice.filter(|choice| !choice.kept.lives[target]) else {
-            return Aim::Target;
-        };
-        let rules = choice.rules;
-        let at = |section: usize| Aim::Stub(self.addresses[section]);
-        let is_code = *tables.outputs[tables.sections[target].output as usize] == *b".text";
-        if rules.has_flag(source, flag::ZEROED) || !self.stays(source) {
-            Aim::Nothing
-        } else if !is_code {
-            at(rules.stubs.data)
-        } else if rules.has_flag(target, flag::RELEASE) {
-            at(rules.stubs.nothing)
-        } else if is_call {
-            Aim::Stub(self.calls[target].unwrap_or(0))
-        } else {
-            Aim::Stub(self.stubs[target].unwrap_or(0))
-        }
-    }
-
-    /// The functions that are left out and that something still needs: an address that is stored or compared has a stub of its
-    /// own, and the calls of one part share one.
-    fn wanted_stubs(&self, image: &Image<'_>, tables: &Tables) -> Wanted {
-        let mut wanted = Wanted::default();
-        for (source, start) in self.sources(image, tables) {
-            for reference in tables.references_of(source) {
-                let is_call = is_call(image.data, start, reference);
-                if self.aim(tables, source, reference, is_call) == Aim::Stub(0) {
-                    let list = match is_call {
-                        true => &mut wanted.calls,
-                        false => &mut wanted.addresses,
-                    };
-                    list.push(reference.target as usize);
-                }
-            }
-        }
-        for list in [&mut wanted.addresses, &mut wanted.calls] {
-            list.sort_numbers();
-            list.dedup();
-        }
-        wanted
-    }
-
-    /// Fills `data`. Gives for each stub what it is for, and where in `data` the name stands that its error says.
-    fn collect_data(&mut self, tables: &Tables, wanted: &Wanted) -> Vec<Stub> {
-        let Some(choice) = self.choice else {
-            return Vec::new();
-        };
-        for (&(index, _), text) in choice.kept.texts.iter().zip(choice.texts) {
-            let builtin = &choice.rules.builtins[index];
-            self.texts.push(NewText {
-                table: builtin.table,
-                row: choice.rules.row_of(tables, builtin),
-                address: self.data.len() as u64,
-                length: text.len() as u32,
-                is_partial: choice.kept.is_partial(choice.rules, builtin),
-            });
-            self.data.extend_from_slice(text);
-            self.data.push(0);
-        }
-        for builtin in &choice.rules.builtins {
-            let word = choice.rules.word_to_keep(builtin.node);
-            let Some(word) = word.filter(|_| !choice.kept.has_node(builtin.node)) else {
-                continue;
-            };
-            self.texts.push(NewText {
-                table: builtin.table,
-                row: choice.rules.row_of(tables, builtin),
-                address: add_text(&mut self.data, word) as u64,
-                length: 0,
-                is_partial: false,
-            });
-        }
-        let mut stubs = Vec::new();
-        let mut parts: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
-        let mut part_of = |data: &mut Vec<u8>, target| {
-            let part = choice.rules.part_of(choice.kept, target);
-            *parts.entry(part).or_insert_with_key(|part| add_text(data, part))
-        };
-        for &target in &wanted.addresses {
-            let (throws, name) = match choice.rules.name_of(target) {
-                Some(name) => (true, add_text(&mut self.data, name)),
-                None => (false, part_of(&mut self.data, target)),
-            };
-            stubs.push(Stub {
-                throws,
-                name,
-                address_of: Some(target),
-                called: Vec::new(),
-            });
-        }
-        let mut calls: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for &target in &wanted.calls {
-            let name = part_of(&mut self.data, target);
-            calls.entry(name).or_default().push(target);
-        }
-        stubs.extend(calls.into_iter().map(|(name, called)| Stub {
-            throws: false,
-            name,
-            address_of: None,
-            called,
-        }));
-        stubs
-    }
-
-    /// `mov edx, <name>` in front of a jump to the function that throws, or `mov edi, <name>` in front of one to the function
-    /// that ends the process.
-    fn write_stubs(&mut self, stubs: &[Stub]) -> Result<(), Error> {
-        let Some(choice) = self.choice else {
-            return Ok(());
-        };
-        for stub in stubs {
-            let start = self.stub_start + self.stub_code.len() as u64;
-            if let Some(target) = stub.address_of {
-                self.stubs[target] = Some(start);
-            }
-            for &target in &stub.called {
-                self.calls[target] = Some(start);
-            }
-            let name = self.data_start + stub.name as u64;
-            let name = i32::try_from(name).map_err(|_| Error::OutOfReach(start))?;
-            let (load, aim) = match stub.throws {
-                true => (0xBA, choice.rules.stubs.throw),
-                false => (0xBF, choice.rules.stubs.call),
-            };
-            let end = start + STUB_BYTES as u64;
-            let distance = i32::try_from(self.addresses[aim] as i64 - end as i64);
-            let distance = distance.map_err(|_| Error::OutOfReach(start))?;
-            self.stub_code.push(load);
-            self.stub_code.extend_from_slice(&name.to_le_bytes());
-            self.stub_code.push(0xE9);
-            self.stub_code.extend_from_slice(&distance.to_le_bytes());
-        }
-        for text in &mut self.texts {
-            text.address += self.data_start;
-        }
-        Ok(())
     }
 
     /// Places the parts of `main` that stay from `start` on, then `added` new bytes, and behind them the other sections of
@@ -547,7 +328,7 @@ impl<'c> Layout<'c> {
         is_moved: impl Fn(&&SectionHeader) -> bool,
     ) -> (u64, u64) {
         let mut parts: Vec<usize> = (0..tables.sections.len())
-            .filter(|&index| main.contains(tables.sections[index].address) && self.stays(index))
+            .filter(|&index| main.contains(tables.sections[index].address) && self.placement.stays(index))
             .collect();
         if let Order::Shuffled(seed) = order {
             shuffle(&mut parts, seed);
@@ -556,7 +337,7 @@ impl<'c> Layout<'c> {
         for part in parts {
             let section = &tables.sections[part];
             end = align_up(end, section.alignment);
-            self.addresses[part] = end;
+            self.placement.addresses[part] = end;
             end += section.size;
         }
         end = align_up(end, ADDED_ALIGNMENT);
@@ -575,7 +356,7 @@ impl<'c> Layout<'c> {
             .filter(is_moved)
         {
             end = align_up(end, section.alignment);
-            for (address, part) in self.addresses.iter_mut().zip(&tables.sections) {
+            for (address, part) in self.placement.addresses.iter_mut().zip(&tables.sections) {
                 if section.contains(part.address) {
                     *address = end + (part.address - section.address);
                 }
@@ -606,9 +387,9 @@ impl<'c> Layout<'c> {
     fn moved(&self, image: &Image<'_>, tables: &Tables, address: u64) -> Result<u64, Error> {
         if let Some(index) = tables
             .section_at(address)
-            .filter(|&index| self.stays(index))
+            .filter(|&index| self.placement.stays(index))
         {
-            return Ok(address - tables.sections[index].address + self.addresses[index]);
+            return Ok(address - tables.sections[index].address + self.placement.addresses[index]);
         }
         let is_moved = self
             .blocks
@@ -652,9 +433,9 @@ impl<'c> Layout<'c> {
             self.writable_offset as usize,
             writable.file_size,
         )?;
-        for (index, (section, &address)) in tables.sections.iter().zip(&self.addresses).enumerate()
+        for (index, (section, &address)) in tables.sections.iter().zip(&self.placement.addresses).enumerate()
         {
-            if self.is_moved(section.address) && self.stays(index) {
+            if self.is_moved(section.address) && self.placement.stays(index) {
                 let from = image
                     .offset_of(section.address)
                     .ok_or(Error::UnknownAddress(section.address))?;
@@ -662,8 +443,8 @@ impl<'c> Layout<'c> {
             }
         }
         for (bytes, start) in [
-            (&self.data, self.data_start),
-            (&self.stub_code, self.stub_start),
+            (&self.placement.data, self.placement.data_start),
+            (&self.placement.stub_code, self.placement.stub_start),
         ] {
             let at = self.offset_of(start);
             file[at..at + bytes.len()].copy_from_slice(bytes);
@@ -685,90 +466,6 @@ impl<'c> Layout<'c> {
         self.blocks.iter().any(|block| block.old.contains(&address))
     }
 
-    /// The sections of the new file that have references, with where they stand in the old one.
-    fn sources<'t>(
-        &'t self,
-        image: &'t Image<'_>,
-        tables: &'t Tables,
-    ) -> impl Iterator<Item = (usize, usize)> + 't {
-        tables
-            .sections
-            .iter()
-            .enumerate()
-            .filter(|&(index, _)| !tables.references_of(index).is_empty())
-            .filter(|&(index, section)| {
-                self.stays(index) || section.address >= self.segments.writable.address
-            })
-            .filter_map(|(index, section)| Some((index, image.offset_of(section.address)?)))
-    }
-
-    fn write_references(
-        &self,
-        image: &Image<'_>,
-        tables: &Tables,
-        file: &mut [u8],
-    ) -> Result<(), Error> {
-        let shift_of =
-            |index: usize| self.addresses[index] as i64 - tables.sections[index].address as i64;
-        for (source, old_start) in self.sources(image, tables) {
-            let start = self.offset_of(self.addresses[source]);
-            for reference in tables.references_of(source) {
-                let at = start + reference.offset as usize;
-                let place = self.addresses[source] + u64::from(reference.offset);
-                let is_call = is_call(image.data, old_start, reference);
-                let aim = self.aim(tables, source, reference, is_call);
-                let shift = shift_of(reference.target as usize);
-                let value = match (reference.kind, aim) {
-                    (ReferenceKind::Mark, _) => continue,
-                    (ReferenceKind::ToUnmoved32, _) => {
-                        i64::from(u32_at(file, at)?.cast_signed()) - shift_of(source)
-                    }
-                    (_, Aim::Nothing) => 0,
-                    (ReferenceKind::Absolute64, Aim::Target) => {
-                        u64_at(file, at)?.wrapping_add_signed(shift).cast_signed()
-                    }
-                    (ReferenceKind::Absolute32, Aim::Target) => {
-                        i64::from(u32_at(file, at)?.cast_signed()) + shift
-                    }
-                    (ReferenceKind::Relative32, Aim::Target) => {
-                        i64::from(u32_at(file, at)?.cast_signed()) + shift - shift_of(source)
-                    }
-                    (ReferenceKind::Relative32, Aim::Stub(address)) => {
-                        address as i64 - (place as i64 + 4)
-                    }
-                    (_, Aim::Stub(address)) => address as i64,
-                };
-                if reference.kind == ReferenceKind::Absolute64 {
-                    put(file, at, value.to_le_bytes());
-                } else {
-                    let value = i32::try_from(value).map_err(|_| Error::OutOfReach(place))?;
-                    put(file, at, value.to_le_bytes());
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Gives the rows of `lk_builtin_modules` and `lk_builtin_functions` their new texts, and those without one no
-    /// length.
-    fn write_builtins(&self, tables: &Tables, file: &mut [u8]) -> Result<(), Error> {
-        let Some(choice) = self.choice else {
-            return Ok(());
-        };
-        for builtin in &choice.rules.builtins {
-            let table = self.offset_of(self.addresses[builtin.table]);
-            let row = table + choice.rules.row_of(tables, builtin);
-            put(file, row + LENGTH_IN_ROW, 0_u32.to_le_bytes());
-        }
-        for text in &self.texts {
-            let row = self.offset_of(self.addresses[text.table]) + text.row;
-            put(file, row + LENGTH_IN_ROW, text.length.to_le_bytes());
-            put(file, row + TEXT_IN_ROW, text.address.to_le_bytes());
-            put(file, row + IS_PARTIAL_IN_ROW, [u8::from(text.is_partial)]);
-        }
-        Ok(())
-    }
-
     /// What the dynamic linker reads: the start and end functions, the exported symbols, and relocations that have an
     /// address as their value.
     fn write_dynamic_tables(
@@ -781,7 +478,7 @@ impl<'c> Layout<'c> {
             let address = u64_at(file, at)?;
             let is_left_out = tables
                 .section_at(address)
-                .is_some_and(|section| !self.stays(section) && self.is_moved(address));
+                .is_some_and(|section| !self.placement.stays(section) && self.is_moved(address));
             if is_symbol && is_left_out {
                 put(file, at, 0_u64.to_le_bytes());
                 put(file, at - 2, 0_u16.to_le_bytes());
@@ -822,7 +519,8 @@ impl<'c> Layout<'c> {
                     _ if name == ".dynsym" => {
                         u64_at(entry, value_at)? != 0 && entry[4] & 15 != THREAD_LOCAL
                     }
-                    _ => matches!(u32_at(entry, 8)?, RELATIVE | INDIRECT_RELATIVE),
+                    _ if image.is_arm64 => RELATIVE_OF_ARM64.contains(&u32_at(entry, 8)?),
+                    _ => RELATIVE.contains(&u32_at(entry, 8)?),
                 };
                 let index = match &self.dynamic {
                     Some(tables) if name == ".dynsym" => tables.symbol(index),
@@ -885,7 +583,7 @@ impl<'c> Layout<'c> {
     fn write_section_headers(&self, image: &Image<'_>, file: &mut Vec<u8>) -> Result<(), Error> {
         let is_kept = |section: &SectionHeader| {
             let is_left_out = *section.name == *b".eh_frame"
-                || *section.name == *TRIM_TABLE && self.choice.is_some();
+                || *section.name == *TRIM_TABLE && self.placement.choice.is_some();
             section.is_loaded() && !is_left_out || section.kind == 0
         };
         let mut number = 0;
@@ -999,77 +697,11 @@ impl<'c> Layout<'c> {
         };
     }
 
-    /// Follows each reference of the new file by its own headers, as the kernel and the processor would.
-    fn check(&self, image: &Image<'_>, tables: &Tables, file: &[u8]) -> Result<(), Error> {
-        let result = Image::read(file)?;
-        for (source, old_start) in self.sources(image, tables) {
-            let old_address = tables.sections[source].address;
-            let new_address = self.addresses[source];
-            let new_start = result
-                .offset_of(new_address)
-                .ok_or(Error::UnknownAddress(new_address))?;
-            for reference in tables.references_of(source) {
-                let offset = reference.offset as usize;
-                let target = reference.target as usize;
-                let led_to = |data, start: usize, address: u64| -> Result<u64, Error> {
-                    let place = address + offset as u64;
-                    Ok(match reference.kind {
-                        ReferenceKind::Mark => 0,
-                        ReferenceKind::Absolute64 => u64_at(data, start + offset)?,
-                        ReferenceKind::Absolute32 => {
-                            i64::from(u32_at(data, start + offset)?.cast_signed()).cast_unsigned()
-                        }
-                        ReferenceKind::Relative32 | ReferenceKind::ToUnmoved32 => place
-                            .wrapping_add_signed(i64::from(
-                                u32_at(data, start + offset)?.cast_signed(),
-                            )),
-                    })
-                };
-                let before = led_to(image.data, old_start, old_address)?;
-                let actual = led_to(file, new_start, new_address)?;
-                let is_call = is_call(image.data, old_start, reference);
-                let expected = match (reference.kind, self.aim(tables, source, reference, is_call))
-                {
-                    (ReferenceKind::Mark | ReferenceKind::ToUnmoved32, _) => before,
-                    (_, Aim::Target) => before
-                        .wrapping_sub(tables.sections[target].address)
-                        .wrapping_add(self.addresses[target]),
-                    (ReferenceKind::Relative32, Aim::Stub(address)) => address - 4,
-                    (_, Aim::Stub(address)) => address,
-                    (ReferenceKind::Relative32, Aim::Nothing) => new_address + offset as u64,
-                    (_, Aim::Nothing) => 0,
-                };
-                let is_new_text = self
-                    .texts
-                    .iter()
-                    .any(|text| text.table == source && text.row + TEXT_IN_ROW == offset);
-                if actual != expected && !is_new_text {
-                    return Err(Error::WrongReference {
-                        place: new_address + offset as u64,
-                        actual,
-                        expected,
-                    });
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Whether the four bytes of a reference are the distance of a call or a jump.
-fn is_call(data: &[u8], start: usize, reference: &Reference) -> bool {
-    let before = |bytes: usize| {
-        let at = (start + reference.offset as usize).checked_sub(bytes)?;
-        data.get(at).copied()
-    };
-    let is_far_jump = before(2) == Some(0x0F) && before(1).is_some_and(|byte| byte & 0xF0 == 0x80);
-    reference.kind == ReferenceKind::Relative32
-        && (matches!(before(1), Some(0xE8 | 0xE9)) || is_far_jump)
 }
 
 /// Fisher and Yates' exchange, with the numbers of the SplitMix64 generator: seeds that are close to each other give
 /// orders that have nothing in common.
-fn shuffle(items: &mut [usize], seed: u64) {
+pub(crate) fn shuffle(items: &mut [usize], seed: u64) {
     let mut state = seed;
     for end in (1..items.len()).rev() {
         state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -1084,8 +716,8 @@ fn shuffle(items: &mut [usize], seed: u64) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::length_of_tables;
-    use crate::rules::Stubs;
+    use crate::rules::{Stubs, flag};
+    use crate::{Reference, ReferenceKind, arm64, length_of_tables};
 
     const BASE: u64 = 0x20_0000;
     const DATA: u64 = 0x20_1000;
@@ -1182,6 +814,7 @@ pub(crate) mod tests {
             offset,
             kind,
             target,
+            addend: 0,
         };
         let tables = Tables::of(
             &[".rodata", ".text", ".data"],
@@ -1246,6 +879,88 @@ pub(crate) mod tests {
         }
         entries.dedup();
         assert!(entries.len() > 1);
+    }
+
+    /// [`runtime`] with code of arm64: the first function takes the address of the bytes of nobody, reads the writable data
+    /// and calls the second one, which branches back and has a page of the writable data that never moves.
+    fn runtime_for_arm64() -> (Vec<u8>, Tables) {
+        let (mut file, _) = runtime();
+        let text = DATA + 0x28;
+        let mut code = |place: u64, kind, word: u32, address: u64| {
+            let word = arm64::write(kind, word, place, address).unwrap();
+            put(&mut file, (0x1040 + place - CODE) as usize, word.to_le_bytes());
+        };
+        code(CODE, ReferenceKind::Page21, 0x9000_0000, text);
+        code(CODE + 4, ReferenceKind::Offset12, 0x9100_0000, text);
+        code(CODE + 8, ReferenceKind::Page21, 0x9000_0001, WRITABLE);
+        code(CODE + 12, ReferenceKind::Offset12, 0xF940_0021, WRITABLE);
+        code(CODE + 16, ReferenceKind::Branch26, 0x9400_0000, CODE + 0x20);
+        code(CODE + 0x20, ReferenceKind::Branch19, 0xB400_0000, CODE);
+        code(CODE + 0x24, ReferenceKind::ToUnmovedPage21, 0x9000_0002, WRITABLE);
+        let to = |offset, kind, target, addend| Reference {
+            offset,
+            kind,
+            target,
+            addend,
+        };
+        let tables = Tables::of(
+            &[".rodata", ".text", ".data"],
+            &[
+                (DATA, 8, 8, 0, &[to(0, ReferenceKind::Absolute64, 3, 0)]),
+                (DATA + 0x20, 0x10, 16, 0, &[]),
+                (
+                    CODE,
+                    0x20,
+                    16,
+                    1,
+                    &[
+                        to(0, ReferenceKind::Page21, 1, 8),
+                        to(4, ReferenceKind::Offset12, 1, 0),
+                        to(8, ReferenceKind::Page21, 4, 0),
+                        to(12, ReferenceKind::Offset12, 4, 0),
+                        to(16, ReferenceKind::Branch26, 3, 0),
+                    ],
+                ),
+                (
+                    CODE + 0x20,
+                    0x20,
+                    16,
+                    1,
+                    &[
+                        to(0, ReferenceKind::Branch19, 2, 0),
+                        to(4, ReferenceKind::ToUnmovedPage21, 3, 0),
+                    ],
+                ),
+                (WRITABLE, 8, 8, 2, &[to(0, ReferenceKind::Absolute64, 1, 0)]),
+            ],
+        );
+        (file, tables)
+    }
+
+    #[test]
+    fn code_of_arm64_leads_to_the_same_places_in_every_order() {
+        let (file, tables) = runtime_for_arm64();
+        for order in [Order::AsLinked]
+            .into_iter()
+            .chain((1..9).map(Order::Shuffled))
+        {
+            let result = compact(&file, &tables, order).unwrap();
+            let image = Image::read(&result).unwrap();
+            let first = image.entry;
+            let led_to = |kind, place| arm64::read(kind, word(&image, place) as u32, place).unwrap();
+            let second = led_to(ReferenceKind::Branch26, first + 16);
+            let text = led_to(ReferenceKind::Page21, first) + led_to(ReferenceKind::Offset12, first + 4);
+            let text = image.offset_of(text).unwrap();
+            assert_eq!(&result[text..text + 8], b" nobody.");
+            let data = led_to(ReferenceKind::Page21, first + 8) + led_to(ReferenceKind::Offset12, first + 12);
+            assert_eq!(data, WRITABLE);
+            assert_eq!(led_to(ReferenceKind::Branch19, second), first);
+            assert_eq!(led_to(ReferenceKind::ToUnmovedPage21, second + 4), WRITABLE & !0xFFF);
+        }
+        let mut streams = streams_of(&tables);
+        streams[9][0] = 2 * 0x1008;
+        let wrong = Tables::decode(&encode(&streams)).unwrap();
+        assert!(compact(&file, &wrong, Order::AsLinked).is_err());
     }
 
     /// Cuts [`runtime`] with `extra` flags for the second function, which nothing lets stay. The first function stands in
@@ -1326,9 +1041,76 @@ pub(crate) mod tests {
         assert!(whole.section(b".bun_trim").is_some());
     }
 
+    /// [`runtime`] or [`runtime_for_arm64`] whose writable data are a table of addresses with one entry, for the bytes of nobody, which
+    /// nothing lets stay. The function `reader` loads the entry with a reference of `kind`, and refers to nothing else.
+    fn cut_with_a_table_of_addresses(is_arm64: bool, kind: ReferenceKind, reader: u8) -> Result<Vec<u8>, Error> {
+        let (file, tables) = if is_arm64 { runtime_for_arm64() } else { runtime() };
+        let to = |offset, kind, target| Reference {
+            offset,
+            kind,
+            target,
+            addend: 0,
+        };
+        let sections: Vec<_> = tables.sections.iter().map(|part| (part.address, part.size, part.alignment, part.output)).collect();
+        let own: [&[Reference]; 5] = [
+            &[],
+            &[],
+            &[],
+            &[to(4, kind, 1)],
+            &[to(0, ReferenceKind::Absolute64, 1)],
+        ];
+        let parts: Vec<_> = sections.into_iter().zip(own).map(|((address, size, alignment, output), own)| (address, size, alignment, output, own)).collect();
+        let tables = Tables::of(&[".rodata", ".text", ".data"], &parts);
+        let explicit = flag::ROOT | flag::EXPLICIT;
+        let stubs = Stubs {
+            call: 2,
+            throw: 2,
+            nothing: 2,
+            data: 0,
+        };
+        let table = explicit | flag::READS_NO_LEFT_OUT_DATA;
+        let rules = Rules::of(&[explicit, 0, explicit, reader, table], &[], stubs);
+        let kept = rules.keep(&tables, []);
+        cut(&file, &tables, &rules, &kept, &[], Order::AsLinked)
+    }
+
+    const LOADS_OF_AN_ENTRY: [(bool, ReferenceKind); 2] = [
+        (false, ReferenceKind::ToUnmoved32),
+        (true, ReferenceKind::ToUnmovedPage21),
+    ];
+
     #[test]
-    fn a_release_that_is_left_out_does_nothing() {
-        let result = without_second_function(flag::RELEASE, &[], Order::AsLinked);
+    fn who_reads_constants_that_are_left_out_through_the_table_of_addresses_is_refused() {
+        for (is_arm64, kind) in LOADS_OF_AN_ENTRY {
+            let result = cut_with_a_table_of_addresses(is_arm64, kind, flag::ROOT | flag::EXPLICIT);
+            let refused = Error::LeftOutData {
+                source_address: CODE + 0x20,
+                target: DATA + 0x20,
+            };
+            assert_eq!(result, Err(refused), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_load_of_an_entry_lets_its_constants_stay() {
+        for (is_arm64, kind) in LOADS_OF_AN_ENTRY {
+            let result = cut_with_a_table_of_addresses(is_arm64, kind, flag::ROOT).unwrap();
+            let image = Image::read(&result).unwrap();
+            let constants = image.offset_of(word(&image, WRITABLE) + 8).unwrap();
+            assert_eq!(&result[constants..constants + 16], b"bytes of nobody.", "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn an_entry_that_nobody_loads_leads_to_the_zeros() {
+        let result = cut_with_a_table_of_addresses(false, ReferenceKind::ToUnmoved32, 0).unwrap();
+        let image = Image::read(&result).unwrap();
+        assert_eq!(word(&image, WRITABLE), image.section(b".rodata").unwrap().address);
+    }
+
+    #[test]
+    fn a_silent_function_that_is_left_out_does_nothing() {
+        let result = without_second_function(flag::SILENT, &[], Order::AsLinked);
         let image = Image::read(&result).unwrap();
         assert_eq!(word(&image, follow(&image, image.entry)), image.entry);
     }
@@ -1437,7 +1219,7 @@ pub(crate) mod tests {
             put(&mut file, at + 8, value.to_le_bytes());
         }
         put(&mut file, 0x400, WRITABLE.to_le_bytes());
-        put(&mut file, 0x408, u64::from(RELATIVE).to_le_bytes());
+        put(&mut file, 0x408, u64::from(RELATIVE[0]).to_le_bytes());
         put(&mut file, 0x410, (CODE + 0x20).to_le_bytes());
         put(&mut file, 0x500, DYNAMIC_INIT.to_le_bytes());
         put(&mut file, 0x508, CODE.to_le_bytes());
@@ -1504,7 +1286,7 @@ pub(crate) mod tests {
         }
         file[0x2D0..0x2D6].copy_from_slice(b"\0a\0bb\0");
         put(&mut file, 0x2D8, WRITABLE.to_le_bytes());
-        put(&mut file, 0x2E0, u64::from(RELATIVE).to_le_bytes());
+        put(&mut file, 0x2E0, u64::from(RELATIVE[0]).to_le_bytes());
         put(&mut file, 0x2E8, CODE.to_le_bytes());
         for (at, value) in [
             (0x1090, 5),
@@ -1521,7 +1303,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_name_that_leads_nowhere_leaves_every_table() {
-        let cut_with = |behind| {
+        let cut_with = |behind, of_code| {
             let (file, tables) = runtime_with_every_table(behind);
             let stubs = Stubs {
                 call: 2,
@@ -1530,14 +1312,14 @@ pub(crate) mod tests {
                 data: 1,
             };
             let rules = Rules::of(
-                &[0, 0, flag::ROOT | flag::EXPLICIT, 0, flag::ROOT],
+                &[0, 0, flag::ROOT | flag::EXPLICIT | of_code, 0, flag::ROOT],
                 &[],
                 stubs,
             );
             let kept = rules.keep(&tables, []);
             cut(&file, &tables, &rules, &kept, &[], Order::AsLinked)
         };
-        let result = cut_with(".bun_trim").unwrap();
+        let result = cut_with(".bun_trim", flag::READS_NO_LEFT_OUT_DATA).unwrap();
         let image = Image::read(&result).unwrap();
         let bytes_of = |name: &[u8]| image.bytes_of(image.section(name).unwrap()).unwrap();
         assert_eq!(bytes_of(b".dynsym").len(), 2 * SYMBOL_BYTES);
@@ -1547,7 +1329,14 @@ pub(crate) mod tests {
         let names = image.section(b".dynstr").unwrap().address;
         assert_eq!(u64_at(dynamic, 8), Ok(names));
         assert_eq!(u64_at(dynamic, 24), Ok(3));
-        assert!(matches!(cut_with(".strange"), Err(Error::Damaged(_))));
+        assert!(matches!(
+            cut_with(".strange", flag::READS_NO_LEFT_OUT_DATA),
+            Err(Error::Damaged(_))
+        ));
+        assert!(matches!(
+            cut_with(".bun_trim", 0),
+            Err(Error::LeftOutData { .. })
+        ));
     }
 
     #[test]
@@ -1592,10 +1381,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// The nine streams of numbers that the build writes, those of `gap` and `target` with their signs folded in.
-    fn streams_of(tables: &Tables) -> [Vec<u64>; 9] {
+    /// The ten streams of numbers that the build writes, those of `gap` and `target` with their signs folded in.
+    fn streams_of(tables: &Tables) -> [Vec<u64>; 10] {
         let folded = |value: i64| ((value << 1) ^ (value >> 63)).cast_unsigned();
-        let mut streams: [Vec<u64>; 9] = Default::default();
+        let mut streams: [Vec<u64>; 10] = Default::default();
         let [
             names,
             output,
@@ -1606,6 +1395,7 @@ pub(crate) mod tests {
             offset,
             kind,
             target,
+            addend,
         ] = &mut streams;
         names.push(tables.sections.len() as u64);
         names.push(tables.outputs.len() as u64);
@@ -1627,12 +1417,15 @@ pub(crate) mod tests {
                 before = reference.offset;
                 kind.push(reference.kind as u64);
                 target.push(folded(i64::from(reference.target) - index as i64));
+                if reference.kind == ReferenceKind::Page21 {
+                    addend.push(folded(reference.addend.into()));
+                }
             }
         }
         streams
     }
 
-    fn encode(streams: &[Vec<u64>; 9]) -> Vec<u8> {
+    fn encode(streams: &[Vec<u64>; 10]) -> Vec<u8> {
         fn number(mut value: u64, out: &mut Vec<u8>) {
             while value >= 0x80 {
                 out.push(value as u8 | 0x80);
@@ -1758,6 +1551,7 @@ pub(crate) mod tests {
         let mark = Reference {
             offset: 0,
             kind: ReferenceKind::Mark,
+            addend: 0,
             target: 0,
         };
         let mut marks = streams_of(&Tables::of(&[".rodata"], &[(DATA, 8, 8, 0, &[mark; 3])]));

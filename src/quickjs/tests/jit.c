@@ -97,6 +97,16 @@ static const char random_called_once[] = {
     , 0
 };
 
+static const char walked[] = {
+#embed "jit/walked.js"
+    , 0
+};
+
+static const char random_walks[] = {
+#embed "jit/walks.js"
+    , 0
+};
+
 static const char loops_and_closures[] = {
 #embed "jit/loops.js"
     , 0
@@ -141,6 +151,13 @@ static void show_error(JSContext *realm)
     JS_FreeValue(realm, error);
 }
 
+/// `collectAtNextBirth()`: whatever is born next starts a collection of everything.
+static JSValue collects_at_next_birth(JSContext *realm, JSValueConst receiver, int argc, JSValueConst *argv)
+{
+    JS_SetGCThreshold(rt, 0);
+    return JS_UNDEFINED;
+}
+
 /// What a script prints, in a realm of its own, or NULL. `first` and `count` are its arguments. A build without optimization needs more of the stack than a runtime allows, only as long as
 /// the script runs.
 static char *seen_by(uint32_t calls, const char *script, const char *name, int kind, uint32_t first, int count)
@@ -158,6 +175,9 @@ static char *seen_by(uint32_t calls, const char *script, const char *name, int k
              first, count);
     JS_FreeValue(realm, JS_Eval(realm, before, strlen(before), "before.js", JS_EVAL_TYPE_GLOBAL));
     JS_FreeValue(realm, JS_Eval(realm, away, strlen(away), "elsewhere/away.js", JS_EVAL_TYPE_GLOBAL));
+    JSValue global = JS_GetGlobalObject(realm);
+    JS_SetPropertyStr(realm, global, "collectAtNextBirth", JS_NewCFunction(realm, collects_at_next_birth, "collectAtNextBirth", 0));
+    JS_FreeValue(realm, global);
     JSValue ran = JS_Eval(realm, script, strlen(script), name, kind);
     jobs();
     if (JS_IsException(ran)) {
@@ -1073,6 +1093,31 @@ static void without_new_code(void)
 }
 #endif
 
+#ifdef __APPLE__
+/// The question before the first machine code: a wrong answer and an instruction that does not exist are a no, and the handlers of the program
+/// are there again afterwards. Where the system runs only signed code, the interpreter does all of it.
+static void new_code_is_asked_for(void)
+{
+    static const uint32_t old[2][2] = { { 0x52800540, 0xd65f03c0 }, { 0x52800540, 0xd65f03c0 } };
+    static const uint32_t none[2][2] = { { 0, 0 }, { 0, 0 } };
+    struct sigaction mine = { .sa_handler = SIG_IGN }, before, now;
+    sigaction(SIGILL, &mine, &before);
+    CHECK(!t2_only_signed_code_runs() && t2_new_code_runs());
+    CHECK(t2_code_answers(t2_asking_code) && !t2_code_answers(old) && !t2_code_answers(none) && t2_code_answers(t2_asking_code));
+    sigaction(SIGILL, &before, &now);
+    CHECK(now.sa_handler == SIG_IGN);
+    t2_new_code_answered = false;
+    JSRuntime *other = JS_NewRuntime();
+    JSContext *realm = JS_NewContext(other);
+    static const char program[] = "(function later(n) { return n ? later(n - 1) + 1 : 0 })(50)";
+    JSValue said = JS_Eval(realm, program, sizeof(program) - 1, "later", JS_EVAL_TYPE_GLOBAL);
+    CHECK(!t2_is_on(other) && !other->t2_region && JS_IsNumber(said) && JS_VALUE_GET_INT(said) == 50);
+    JS_FreeContext(realm);
+    JS_FreeRuntime(other);
+    t2_new_code_answered = true;
+}
+#endif
+
 static int stop(JSContext *realm, void *opaque)
 {
     return 1;
@@ -1752,26 +1797,25 @@ done:
 }
 
 #if J2_IS_BUILT
-#include <malloc.h>
 static size_t bytes_now, most_bytes;
 static void *counted(void *block)
 {
-    bytes_now += malloc_usable_size(block);
+    bytes_now += js__malloc_usable_size(block);
     if (bytes_now > most_bytes)
         most_bytes = bytes_now;
     return block;
 }
-static size_t counted_size(const void *block) { return malloc_usable_size((void *)block); }
+static size_t counted_size(const void *block) { return js__malloc_usable_size(block); }
 static void *counting_calloc(void *opaque, size_t count, size_t size) { return counted(calloc(count, size)); }
 static void *counting_malloc(void *opaque, size_t size) { return counted(malloc(size)); }
 static void counting_free(void *opaque, void *block)
 {
-    bytes_now -= malloc_usable_size(block);
+    bytes_now -= js__malloc_usable_size(block);
     free(block);
 }
 static void *counting_realloc(void *opaque, void *block, size_t size)
 {
-    const size_t had = malloc_usable_size(block);
+    const size_t had = js__malloc_usable_size(block);
     void *made = realloc(block, size);
     if (made || !size)
         bytes_now -= had;
@@ -2261,7 +2305,106 @@ static void a_captured_text_grows(void)
     js("for (const name of ['append', 'read', 'wanted', 'piece']) delete globalThis[name]; undefined");
 }
 
+/// With the interpreter, with the first JIT and with the second compiler, which makes no list of the names.
+static void every_walk_finds_its_names(void)
+{
+#if J2_IS_BUILT
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    j2_runs_before = 2;
+#endif
+    for (int setting = 0; setting < 1 + J2_IS_BUILT; setting++) {
+#if J2_IS_BUILT
+        j2_is_on = setting;
+        second_after(setting ? 2 : T2_RUNS_BEFORE);
+#endif
+        says_with_each_setting(walked, "walked.js", "every walk finds its names");
+        same_with_each_setting(random_walks, "walks.js", 1 + setting * PROGRAMS, PROGRAMS);
+    }
+#if J2_IS_BUILT
+    j2_is_on = was_on;
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+#endif
+    translate_after(1);
+}
+
+/// Without memory for its object a walk throws and leaves nothing behind, or it finds every name. A collection in front of each try takes the objects that wait for the next walk.
+static void a_walk_finds_no_memory(void)
+{
+#if J2_IS_BUILT
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    j2_runs_before = 2;
+    j2_is_on = true;
+    second_after(2);
+#endif
+    js("globalThis.steps = [0]; globalThis.walks = (o, steps) => { let n = 0; for (const k in o) for (const m in o) { n += o[k] * o[m]; steps[0]++; } return n; }; globalThis.walked = { a: 1, b: 2, c: 3 }; for (let i = 0; i < 40; i++) walks(walked, steps); undefined");
+    JSValueConst walks = lk_decode(js("walks")), args[] = { lk_decode(js("walked")), lk_decode(js("steps")) };
+    int refused = 0, done = 0;
+    for (int room = 0; room < 1500; room += 8) {
+        JS_RunGC(rt);
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+        JSValue value = JS_Call(ctx, walks, JS_UNDEFINED, 2, args);
+        JS_SetMemoryLimit(rt, 0);
+        if (JS_IsException(value)) {
+            refused++;
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        } else {
+            done++;
+            CHECK(JS_VALUE_GET_TAG(value) == JS_TAG_INT && JS_VALUE_GET_INT(value) == 36);
+        }
+        CHECK(!JS_HasException(ctx));
+    }
+    CHECK(refused > 0 && done > 0);
+    CHECK(holds("walks(walked, steps) === 36"));
+#if J2_IS_BUILT
+    j2_is_on = was_on;
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+#endif
+    js("for (const name of ['steps', 'walks', 'walked']) delete globalThis[name]; undefined");
+}
+
+/// A walk holds its object and the layout with which it began, and lets go of both however it ends. `Object.keys(value).length` takes over nothing.
+static void a_walk_that_ends_holds_nothing(void)
+{
+#if J2_IS_BUILT
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    j2_runs_before = 2;
+    j2_is_on = true;
+    second_after(2);
+#endif
+    js("globalThis.leave = (o, how) => { for (const k in o) for (const m in o) { if (how === 1) break; if (how === 2) return k + m; if (how === 3) throw k; if (how === 4) for (const n in o) if (n === m) throw o[n]; } return how; };"
+       "globalThis.counts = o => Object.keys(o).length; globalThis.stays = { a: 1, b: 2 };"
+       "globalThis.rounds = name => { for (let i = 0; i < 400; i++) { const o = i % 2 ? { a: 1, b: 2, c: i } : { ['n' + name + i]: i, b: 2 }; try { leave(o, i % 5); } catch {} counts(o); } }; rounds('first'); undefined");
+    JSObject *stays = JS_VALUE_GET_OBJ(lk_decode(js("stays")));
+    int holders = 0, objects = 0, layouts = 0;
+    for (int round = 0; round < 3; round++) {
+        js("rounds(Math.random()); for (let i = 0; i < 100; i++) { try { leave(stays, i % 5); } catch {} counts(stays); } undefined");
+        JS_RunGC(rt);
+        JSMemoryUsage usage;
+        JS_ComputeMemoryUsage(rt, &usage);
+        if (round) {
+            CHECK(JS_REF_COUNT(stays) == holders);
+            CHECK(usage.obj_count <= objects + 5);
+            CHECK(rt->shape_hash_count <= layouts + 20);
+        }
+        holders = JS_REF_COUNT(stays), objects = usage.obj_count, layouts = rt->shape_hash_count;
+    }
+#if J2_IS_BUILT
+    j2_is_on = was_on;
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+#endif
+    js("for (const name of ['leave', 'counts', 'stays', 'rounds']) delete globalThis[name]; undefined");
+}
+
 RUN_TESTS(
+    { "a walk that ends holds nothing", a_walk_that_ends_holds_nothing },
+    { "every walk finds its names", every_walk_finds_its_names },
+    { "a walk finds no memory", a_walk_finds_no_memory },
     { "a captured text grows", a_captured_text_grows },
     { "nothing is wrong with texts that grow", nothing_is_wrong_with_texts_that_grow },
     { "a text grows or stays", a_text_grows_or_stays },
@@ -2294,6 +2437,9 @@ RUN_TESTS(
     { "no room for one is no reason for all", no_room_for_one_is_no_reason_for_all },
     { "code out of reach calls the same functions", code_out_of_reach_calls_the_same_functions },
     { "only the files of a system know it", only_the_files_of_a_system_know_it },
+#ifdef __APPLE__
+    { "new code is asked for", new_code_is_asked_for },
+#endif
 #ifdef __linux__
     { "without new code", without_new_code },
 #endif

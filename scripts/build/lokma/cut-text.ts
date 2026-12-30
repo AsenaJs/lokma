@@ -293,10 +293,30 @@ function isIndexUnchanged(
 }
 
 /**
+ * What the code of x64 in a disassembly leads to by a distance: calls, jumps, and addresses relative to the instruction pointer. `end` is
+ * where the instruction ends, so its four bytes lie in front of that.
+ */
+export function distancesIn(listing: string): { address: number; end: number; target: number }[] {
+  const found: { address: number; end: number; target: number }[] = [];
+  let open: { address: number; target: number } | undefined;
+  for (const line of listing.split("\n")) {
+    const match = /^\s*([0-9a-f]+):\s+(.*)$/.exec(line);
+    if (match === null) continue;
+    const address = parseInt(match[1]!, 16);
+    if (open !== undefined) found.push({ ...open, end: address });
+    const text = match[2]!;
+    const target = /^(?:call|j|loop|xbegin)\w*\s+0x([0-9a-f]+)/.exec(text)?.[1] ?? /\(%rip\).*#\s*0x([0-9a-f]+)/.exec(text)?.[1];
+    open = target === undefined ? undefined : { address, target: parseInt(target, 16) };
+  }
+  return found;
+}
+
+/**
  * The arms of the one jump table of a function, out of its disassembly: for an address, the tags of the arms that lead to
  * the instruction there. Undefined for an instruction that is reached without the table, and undefined as a whole when the
  * function has not one table or when the index of the table cannot be told to be the tag. `entryAt` reads eight bytes of
- * the executable.
+ * the executable. The table ends where an entry leads out of the function: what the code compares the tag with may be one tag
+ * that is asked for first, and not the largest.
  */
 export function armsIn(
   listing: string,
@@ -316,10 +336,8 @@ export function armsIn(
   });
   if (jumps.length !== 1) return undefined;
   const [jump] = jumps as [(typeof jumps)[number]];
-  const bounds = instructions.flatMap(({ text }) => /^cmp[lqb]?\s+\$(0x[0-9a-f]+),/.exec(text)?.[1] ?? []);
-  const limit = bounds.length > 0 ? Math.max(...bounds.map(Number)) : end - start;
   const entries: number[] = [];
-  for (let at = jump.table; entries.length <= limit; at += 8) {
+  for (let at = jump.table; ; at += 8) {
     const target = entryAt(at);
     if (target < start || target >= end) break;
     entries.push(target);

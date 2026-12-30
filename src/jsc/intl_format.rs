@@ -651,6 +651,22 @@ extern "C" fn Bun__intlZoneOfProcess() -> i64 {
     i64::from(time_zone::id_of_process())
 }
 
+/// Says once that nobody can tell whether `name` stands for a zone, in an executable without the data of ICU. The zone stays as
+/// it was then.
+#[cold]
+fn say_alias_is_unknown(name: &str) {
+    static IS_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let zone = name.replace(':', "/");
+    let written = zone.replace('/', ":");
+    if bun_intl::zone::canonical_name(zone.as_bytes()) == Some(zone.as_str())
+        && !IS_SAID.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        bun_core::output::File::stderr().write_fmt(format_args!(
+            "lokma: what says whether TZ={written} is another name of a time zone was left out of this executable, and the time zone stays as it was. To keep it, build with --keep=locale:en, or write {zone}\n"
+        ));
+    }
+}
+
 /// The zone that a name stands for which was written with `:` in the place of `/`: ICU takes only other names of zones
 /// written that way, and the case of the letters counts. Writes the IANA name of the zone to `out` and returns its length,
 /// or 0 if the name is no such name or `out` is too small.
@@ -664,6 +680,7 @@ unsafe extern "C" fn Bun__timeZoneOfAlias(name: *const u8, length: usize, out: *
         return 0;
     };
     if !languages::has_icu() {
+        say_alias_is_unknown(name);
         return 0;
     }
     match languages::with_icu(|| lokma::info::zone_of_alias(name)) {

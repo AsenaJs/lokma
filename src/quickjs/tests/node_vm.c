@@ -297,6 +297,7 @@ static void names(void)
     IS("failure(() => runInContext('let let', c)).name", "SyntaxError");
     IS("c.self = c; runInContext('self === globalThis', c)", "true");
     IS("text(runInContext('Object.keys(globalThis).sort()', c))", "[\"Math\",\"a\",\"peek\",\"q\",\"self\",\"twice\",\"y\"]");
+    IS("text(runInContext('(() => { const found = []; for (const key in globalThis) found.push(key); return found.sort(); })()', c))", "[\"Math\",\"a\",\"peek\",\"q\",\"self\",\"twice\",\"y\"]");
     IS("runInContext('Object.getOwnPropertyNames(globalThis).includes(\"Array\")', c)", "true");
     IS("runInContext('Object.prototype.toString.call(globalThis) + typeof console.log(1) + typeof atob + typeof performance', c)", "[object Object]undefinedundefinedundefined");
     IS("runInContext('typeof unnamed; unnamed = Symbol(); typeof unnamed', c) + ('unnamed' in c)", "symbolfalse");
@@ -899,6 +900,8 @@ static void modules(void)
     IS("failure(() => Module.prototype.getStatus.call({})).message", "This function must be called on a SourceTextModule or SyntheticModule");
 }
 
+/// The chain of 300 modules is linked by a function that calls itself. Without optimization and with the address sanitizer each step takes more than
+/// 3 KB on arm64, so 1 MB is not enough there.
 static void module_cycles(void)
 {
     js("var one = source('import { two } from \"two\"; export var one = 1; export var seen = () => two'), two = source('import { one } from \"one\"; export var two = 2; export var early = one')");
@@ -906,8 +909,11 @@ static void module_cycles(void)
     IS("text([one.namespace.seen(), two.namespace.early === undefined, two.status])", "[2,true,\"evaluated\"]");
     js("var self = source('import * as me from \"self\"; export var v = 1; export var keys = Object.keys(me).join()'); linked(self, self).native.evaluate()");
     IS("self.namespace.keys", "keys,v");
+    size_t limit = rt->stack_size;
+    JS_SetMaxStackSize(rt, 4 << 20);
     js("var last = linked(source('export var depth = 0')); for (var i = 0; i < 300; i++) { var next = source('import { depth as d } from \"x\"; export var depth = d + 1'); link(next, last); last = next } last.native.instantiate(); last.native.evaluate()");
     IS("last.namespace.depth", "300");
+    JS_SetMaxStackSize(rt, limit);
 }
 
 static void module_contexts(void)

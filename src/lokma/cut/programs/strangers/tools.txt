@@ -1,0 +1,584 @@
+=== a01-digest-by-argument.ts
+import { createHash } from "node:crypto";
+const [, , name, text] = process.argv;
+console.log(name, createHash(name!).update(text ?? "").digest("hex"));
+--- run sha256 hello
+--- run md5 hello
+--- run ripemd160 hello
+--- run sha3-256 hello
+--- run blake2b512 hello
+--- run shake128 hello
+--- run nothing hello
+=== a02-charset-from-header.ts
+const type = process.argv[2]!;
+const bytes = new Uint8Array(process.argv[3]!.split(",").map(Number));
+const label = /charset=([^;]+)/.exec(type)?.[1] ?? "utf-8";
+let decoder: TextDecoder;
+try {
+  decoder = new TextDecoder(label);
+} catch {
+  decoder = new TextDecoder();
+}
+console.log(decoder.encoding, decoder.decode(bytes));
+--- run text/html;charset=shift_jis 147,250,150,123
+--- run text/html;charset=windows-1251 207,240,232,226,229,242
+--- run text/html;charset=gb18030 196,227,186,195
+--- run text/html;charset=euc-kr 176,161
+--- run text/html;charset=iso-8859-9 253,240
+--- run text/html;charset=utf-16le 104,0,105,0
+--- run text/html;charset=x-user-defined 200,201
+=== a03-fetch-encodings.ts
+import { gzipSync, brotliCompressSync, deflateSync, zstdCompressSync } from "node:zlib";
+import { createServer } from "node:http";
+const pack: Record<string, (b: Buffer) => Buffer> = { gzip: gzipSync, br: brotliCompressSync, deflate: deflateSync, zstd: zstdCompressSync };
+const server = createServer((req, res) => {
+  const kind = req.url!.slice(1);
+  res.setHeader("content-encoding", kind);
+  res.end(pack[kind]!(Buffer.from("packed with " + kind)));
+});
+server.listen(0, async () => {
+  const { port } = server.address() as any;
+  for (const kind of Object.keys(pack)) {
+    const answer = await fetch(`http://localhost:${port}/${kind}`);
+    console.log(kind, answer.status, await answer.text());
+  }
+  server.close();
+});
+--- run
+=== a04-fetch-encoded-by-child.ts
+if (process.argv[2]) {
+  const answer = await fetch(process.argv[2]).catch(e => new Response("failed " + e.code));
+  console.log(answer.headers.get("content-encoding"), (await answer.text()).slice(0, 40));
+} else {
+  const body = Uint8Array.from(atob("H4sIAAAAAAAAA8tIzcnJVyjPL8pJAQCFEUoNCwAAAA=="), c => c.charCodeAt(0));
+  const server = Bun.serve({ port: 0, fetch: () => new Response(body, { headers: { "content-encoding": "gzip" } }) });
+  const answer = await fetch(server.url).then(r => r.text()).catch(e => "error " + e.code + " " + e.message);
+  console.log(answer);
+  server.stop(true);
+}
+--- run
+=== a05-idn-url.ts
+const url = new URL(process.argv[2]!);
+console.log(url.hostname, url.pathname, url.search, `${url}`);
+const link = URL.canParse("//x", url) ? new URL("../ä b", url).href : "none";
+console.log(link);
+--- run http://münchen.de/straße?q=ü
+--- run http://xn--mnchen-3ya.de/a/b/c
+--- run https://日本語.jp:8443/パス#片
+--- run http://faß.de/
+=== a06-implicit-protocols.ts
+const parts: string[] = [];
+for await (const chunk of new Response("streamed body").body!) parts.push(String(chunk.length));
+console.log(parts.join());
+console.log(`${new URL("http://a.b/c?d=1")}`, JSON.stringify({ u: new URL("http://a.b"), d: new Date(0), b: Buffer.from("a"), h: new Headers({ x: "1" }) }));
+console.log([...new Headers({ b: "2", a: "1" })], [...new URLSearchParams("q=1&q=2")]);
+console.log(+new Date(2020, 0, 1) - +new Date(2019, 0, 1), new Date("March 7, 2021 10:00 PST") > new Date(0));
+const form = new FormData();
+form.append("f", new Blob(["x"]), "name.txt");
+for (const [k, v] of form) console.log(k, typeof v === "string" ? v : v.name + v.size);
+--- run
+=== a07-uncaught-plain.ts
+function parse(input: string) {
+  const value = JSON.parse(input);
+  return value.items.map((i: any) => i.price.toFixed(2));
+}
+console.log(parse('{"items":[{"price":1.5}]}'));
+console.log(parse(process.argv[2]!));
+--- run {"items":[{}]}
+--- run {"items":
+--- run {}
+--- run null
+=== a08-rejection-with-cause.ts
+class ConfigError extends Error {
+  override name = "ConfigError";
+  constructor(message: string, readonly file: string, options?: ErrorOptions) {
+    super(message, options);
+  }
+}
+async function load() {
+  try {
+    await Bun.file("/_nowhere/config.json").json();
+  } catch (e) {
+    throw new ConfigError("cannot read the config", "/_nowhere/config.json", { cause: e });
+  }
+}
+load();
+--- run
+=== a09-aggregate.ts
+const jobs = ["a", "b"].map(async n => {
+  throw new TypeError("job " + n);
+});
+await Promise.any(jobs);
+--- run
+=== a10-stack-tools.ts
+function caller() {
+  const old = Error.prepareStackTrace;
+  Error.prepareStackTrace = (_, sites) => sites;
+  const sites = new Error().stack as unknown as NodeJS.CallSite[];
+  Error.prepareStackTrace = old;
+  return sites.map(s => s.getFunctionName()).filter(Boolean).slice(0, 3);
+}
+function outer() {
+  return caller();
+}
+console.log(outer());
+const holder: { stack?: string } = {};
+Error.captureStackTrace(holder, outer);
+console.log(typeof holder.stack, holder.stack!.split("\n")[0]);
+const line = new Error("x").stack!.split("\n")[1]!.trim();
+console.log(line.startsWith("at"), /:\d+:\d+\)?$/.test(line));
+--- run
+=== a11-detect-and-fall-back.ts
+const clone: <T>(v: T) => T = globalThis.structuredClone ?? (v => JSON.parse(JSON.stringify(v)));
+const later = (globalThis as any).setImmediate ?? ((f: () => void) => setTimeout(f, 0));
+const id = globalThis.crypto?.randomUUID ? "uuid" : "math";
+const encoder = typeof TextEncoder === "undefined" ? "own" : "native";
+const g: any = globalThis;
+const channel = g.MessageChannel ? "channel" : "timer";
+const compression = "CompressionStream" in globalThis ? "native" : "pako";
+const socket = g.WebSocket || g.MozWebSocket || "ws";
+console.log(clone({ d: new Date(0), m: new Map([[1, 2]]) }), typeof later, id, encoder, channel, compression, typeof socket);
+later(() => console.log("later"));
+--- run
+=== a12-runtime-detection.ts
+const g: any = globalThis;
+const runtime = g.Deno?.version?.deno ? "deno" : g.Bun?.version ? "bun" : g.process?.versions?.node ? "node" : g.navigator?.userAgent ? "browser" : "unknown";
+const isWorker = typeof g.WorkerGlobalScope !== "undefined" && typeof g.importScripts === "function";
+const userAgent = g.navigator?.userAgent?.split("/")[0];
+console.log(runtime, isWorker, userAgent, g.navigator?.hardwareConcurrency > 0, g.navigator?.language, g.navigator?.platform);
+console.log(typeof g.EdgeRuntime, typeof g.window, typeof g.document, typeof g.self, g.self === g, g.global === g);
+--- run
+=== a13-optional-builtin-in-try.ts
+declare const require: any;
+function optional(name: string) {
+  try {
+    return require(name);
+  } catch {
+    return undefined;
+  }
+}
+const table: Record<string, any> = { zlib: optional("zlib"), v8: optional("v8"), perf: optional("perf_hooks"), sqlite: optional("bun:sqlite"), inspector: optional("inspector"), tty: optional("tty"), none: optional("_nowhere") };
+for (const [k, v] of Object.entries(table)) console.log(k, v ? "there" : "not there");
+--- run
+=== a14-get-builtin-module.ts
+const names = (process.argv[2] ?? "").split(",");
+for (const name of names) {
+  const m: any = process.getBuiltinModule(name);
+  console.log(name, m ? Object.keys(m).length > 0 : m);
+}
+--- run zlib,dns,http2,child_process,node:test,sqlite,_none,fs/promises,util/types
+=== a15-list-of-globals.ts
+const seen = Object.getOwnPropertyNames(globalThis).filter(n => /^[A-Z]/.test(n)).sort();
+let broken = 0;
+for (const name of seen) {
+  try {
+    const v = (globalThis as any)[name];
+    if (v === undefined || v === null) {
+      broken++;
+      console.log("empty", name);
+    }
+  } catch (e: any) {
+    console.log(name, e.message);
+  }
+}
+console.log(seen.length, broken);
+--- run
+=== a16-keys-of-bun.ts
+const all = Object.keys(Bun).sort();
+console.log(all.length, all.join(" "));
+for (const k of all) {
+  const v = (Bun as any)[k];
+  if (v == null) console.log(k, v);
+}
+--- run
+=== a17-rest-of-module.ts
+import * as path from "node:path";
+import fs from "node:fs";
+const { promises, constants, ...rest } = fs;
+console.log(Object.keys(rest).length, Object.entries(rest).filter(([, v]) => v == null).map(([k]) => k));
+const wrapped = Object.fromEntries(Object.entries(path).filter(([, v]) => typeof v === "function").map(([k, f]) => [k, (...a: any[]) => (f as any)(...a)]));
+console.log(wrapped.join!("a", "..", "b"));
+--- run
+=== a18-promisify-all.ts
+import fs from "node:fs";
+import zlib from "node:zlib";
+import { promisify } from "node:util";
+function all(o: any) {
+  const out: any = {};
+  for (const k in o) if (typeof o[k] === "function" && !k.endsWith("Sync")) out[k + "Async"] = promisify(o[k]);
+  return out;
+}
+const f = all(fs), z = all(zlib);
+await f.writeFileAsync("/tmp/lokma-stranger-attack18", "abc");
+console.log((await f.readFileAsync("/tmp/lokma-stranger-attack18")).toString());
+await f.unlinkAsync("/tmp/lokma-stranger-attack18");
+console.log((await z.gunzipAsync(await z.gzipAsync("zipped"))).toString());
+--- run
+=== a19-console-shapes.ts
+class Point { constructor(public x = 1, private y = 2) {} get sum() { return this.x + this.y; } }
+const cyclic: any = { a: 1 };
+cyclic.self = cyclic;
+console.log(new Map([["k", { v: 1 }]]), new Set([1, "a"]), new Point(), cyclic, Symbol("s"), 10n, -0, [undefined, null], [, 1]);
+console.log(Promise.resolve(3), new WeakMap(), new Proxy({ p: 1 }, {}), function named() {}, class A extends Point {}, /re/g, new Error("inside").message);
+console.log(new Uint8Array([1, 2]), new ArrayBuffer(2), Buffer.from("hi"), new Date(0), new URL("http://a.b/c"), new Headers({ a: "b" }));
+console.log("%s is %d years and %i, %f, %j %o %O %%", "Bob", 42, 42.9, 1.5, { a: 1 }, [1], { b: 2 }, "rest");
+console.table([{ a: 1, b: "x" }, { a: 2, c: true }]);
+console.dir({ a: { b: { c: { d: 1 } } } }, { depth: 0 });
+console.group("G");
+console.info("in");
+console.groupEnd();
+console.assert(1 === 1, "no");
+console.count();
+console.count("x");
+--- run
+=== a20-console-web-shapes.ts
+console.log(new Response("a", { status: 201, headers: { q: "1" } }));
+console.log(new Request("http://a.b/c", { method: "POST", body: "z" }));
+console.log(new Blob(["abc"], { type: "text/plain" }), new File(["x"], "n.txt", { lastModified: 5 }));
+console.log(new AbortController().signal.aborted, new FormData(), new URLSearchParams("a=1"));
+console.log(new Event("e").type, new TextEncoder(), new ReadableStream());
+--- run
+=== a21-locale-dates.ts
+const when = new Date(Date.UTC(2024, 1, 29, 13, 5, 7));
+const locale = process.argv[2]!, zone = process.argv[3]!;
+console.log(when.toLocaleDateString(locale, { timeZone: zone, dateStyle: "full" }));
+console.log(when.toLocaleTimeString(locale, { timeZone: zone }));
+console.log(when.toLocaleString(locale, { timeZone: zone, month: "long", weekday: "short", day: "numeric" }));
+console.log((1234567.891).toLocaleString(locale), (0.256).toLocaleString(locale, { style: "percent" }));
+--- run de-DE Europe/Berlin
+--- run ja-JP Asia/Tokyo
+--- run ar-EG Africa/Cairo
+--- run tr-TR Europe/Istanbul
+=== a22-date-with-zone-variable.ts
+const d = new Date(2024, 6, 1, 12);
+console.log(d.toString(), d.getTimezoneOffset(), d.toISOString());
+console.log(d.toLocaleString(), new Date("2024-01-15").toDateString(), Date.parse("Tue, 05 Mar 2024 10:00:00 GMT"));
+--- run TZ=America/New_York
+--- run TZ=Asia/Kolkata
+--- run TZ=UTC
+=== a23-sort-names.ts
+const names = ["Zoë", "émile", "Ömer", "Ali", "çelik", "zebra", "Ångström", "a10", "a9"];
+console.log([...names].sort((a, b) => a.localeCompare(b)));
+console.log([...names].sort((a, b) => a.localeCompare(b, "sv")));
+console.log([...names].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" })));
+console.log("I".toLocaleLowerCase("tr"), "i".toLocaleUpperCase("tr"), "ß".toUpperCase(), "ﬁ".normalize("NFKD"), "é".normalize("NFD").length);
+console.log(/^\p{Lu}\p{Script=Latin}+$/u.test("Ömer"), "ſ".match(/s/iu) !== null, /\p{Emoji}/u.test("🙂"));
+--- run
+=== a24-slugify.ts
+const slug = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+console.log(slug("Crème Brûlée à la Ångström!"), slug("Größe Ünïcode"), slug("ＦＵＬＬ"));
+--- run
+=== a25-sql-text.ts
+import { Database } from "bun:sqlite";
+const db = new Database(":memory:");
+for (const q of process.argv.slice(2)) {
+  try {
+    console.log(JSON.stringify(db.query(q).all()));
+  } catch (e: any) {
+    console.log(e.name, e.message);
+  }
+}
+--- run "select json_extract('{\"a\":[1,2]}','$.a[1]') as x" "select sqrt(16) as r, ln(1) as l" "create virtual table t using fts5(a)" "insert into t values('hello world')" "select * from t where t match 'world'" "select upper('a'), hex(randomblob(2)) <> ''" "create virtual table r using rtree(id,a,b)" "select * from pragma_compile_options where compile_options like 'ENABLE_%'"
+=== a26-shell-text.ts
+import { $ } from "bun";
+$.nothrow();
+for (const line of process.argv.slice(2)) {
+  const r = await $`${{ raw: line }}`.quiet();
+  console.log(r.exitCode, r.stdout.toString().trim(), r.stderr.toString().trim());
+}
+--- run "echo a b | cat" "seq 3" "basename /a/b.c" "dirname /a/b.c" "which _none" "ls /_nowhere" "true && echo yes || echo no" "X=5; echo $X" "echo {a,b}{1,2}" "touch /tmp/lokma-stranger-a26 && ls /tmp/lokma-stranger-a26 && rm /tmp/lokma-stranger-a26" "cat < /_nowhere" "exit 3" "yes | head -n 2" "cd / && pwd" "test -d /tmp && echo dir" "echo $(echo in)" "ls /usr/bi*"
+=== a27-child-processes.ts
+import { exec, execFile, spawn, spawnSync, execSync } from "node:child_process";
+import { promisify } from "node:util";
+console.log((await promisify(exec)("echo from exec")).stdout.trim());
+execFile("sh", ["-c", "exit 4"], e => console.log("code", (e as any)?.code));
+const c = spawn("cat");
+c.stdout.on("data", d => console.log("cat", String(d)));
+c.on("close", (code, signal) => console.log("close", code, signal));
+c.stdin.end("piped");
+console.log(spawnSync("sh", ["-c", "echo err >&2; kill -9 $$"]).signal);
+try {
+  execSync("exit 7", { stdio: "pipe" });
+} catch (e: any) {
+  console.log(e.status, e.message);
+}
+spawn("/_nowhere/prog").on("error", (e: any) => console.log(e.code, e.syscall));
+--- run
+=== a28-fork-itself.ts
+import { fork } from "node:child_process";
+if (process.send) {
+  process.on("message", (m: any) => {
+    process.send!({ twice: m.n * 2, big: 10 });
+    process.disconnect();
+  });
+} else {
+  const c = fork(process.argv[1]!, ["child"], { execPath: process.execPath });
+  c.on("message", m => console.log("parent got", m));
+  c.on("error", e => console.log(e.message));
+  c.on("exit", code => console.log("exit", code));
+  c.send({ n: 21 });
+}
+--- run
+=== a29-worker-pool.ts
+import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
+if (isMainThread) {
+  const answers = await Promise.all([1, 2].map(n => new Promise((ok, no) => {
+    const w = new Worker(new URL(import.meta.url), { workerData: { n } });
+    w.once("message", ok);
+    w.once("error", no);
+  })));
+  console.log(answers);
+} else {
+  const digest = await crypto.subtle.digest("SHA-1", new Uint8Array([workerData.n]));
+  parentPort!.postMessage({ n: workerData.n, d: new Uint8Array(digest)[0], m: new Map([[1, new Date(0)]]) });
+}
+--- run
+=== a30-web-worker-throws.ts
+if (Bun.isMainThread) {
+  const w = new Worker(import.meta.url);
+  w.onmessage = e => {
+    console.log("message", e.data);
+    w.postMessage("throw");
+  };
+  w.onerror = e => {
+    console.log("error", e.message);
+    w.terminate();
+  };
+  w.addEventListener("close", () => console.log("closed"));
+} else {
+  self.onmessage = () => {
+    throw new RangeError("from the worker");
+  };
+  postMessage({ when: typeof performance.now(), name: self.name });
+}
+--- run
+=== a31-stream-chain.ts
+const words = ReadableStream.from(["one ", "two ", "three"]);
+const upper = new TransformStream<string, string>({ transform: (c, o) => o.enqueue(c.toUpperCase()) });
+const [left, right] = words.pipeThrough(upper).tee();
+console.log(await new Response(left.pipeThrough(new TextEncoderStream())).text());
+const got: string[] = [];
+await right.pipeTo(new WritableStream({ write: c => void got.push(c) }));
+console.log(got);
+const zipped = new Blob(["z".repeat(500)]).stream().pipeThrough(new CompressionStream("gzip"));
+console.log(await new Response(zipped.pipeThrough(new DecompressionStream("gzip"))).text().then(t => t.length));
+--- run
+=== a32-byob.ts
+const body = new Blob([new Uint8Array(10).map((_, i) => i)]).stream();
+const reader = (body as any).getReader({ mode: "byob" });
+let n = 0;
+for (;;) {
+  const { done, value } = await reader.read(new Uint8Array(4));
+  if (done) break;
+  n += value.byteLength;
+}
+console.log(n);
+const bytes = await new Response(new Uint8Array([1, 2, 3])).bytes();
+console.log(bytes, await new Response("a=1&b=2", { headers: { "content-type": "application/x-www-form-urlencoded" } }).formData().then(f => [...f]));
+--- run
+=== a33-node-streams.ts
+import { Readable, Transform, pipeline } from "node:stream";
+import { createGzip, createGunzip } from "node:zlib";
+import { text } from "node:stream/consumers";
+import { promisify } from "node:util";
+const up = new Transform({ transform(c, _, cb) { cb(null, String(c).toUpperCase()); } });
+console.log(await text(Readable.from(["a", "b"]).pipe(up).pipe(createGzip()).pipe(createGunzip())));
+await promisify(pipeline)(Readable.from(["x"]), async function* (src) { for await (const c of src) yield c + "!"; }, process.stdout);
+console.log();
+console.log(await Readable.from([1, 2, 3, 4]).filter(n => n % 2 === 0).map(n => n * 10).toArray());
+const web = Readable.toWeb(Readable.from([Buffer.from("web")])) as any;
+console.log(await new Response(web).text());
+--- run
+=== a34-multipart-server.ts
+const server = Bun.serve({
+  port: 0,
+  routes: { "/up/:id": { POST: async req => {
+    const form = await req.formData();
+    const file = form.get("file") as File;
+    return Response.json({ id: req.params.id, name: file.name, type: file.type, text: await file.text(), note: form.get("note") });
+  } } },
+  fetch: () => new Response("no", { status: 404 }),
+  error: e => new Response("error " + e.message, { status: 500 }),
+});
+const form = new FormData();
+form.set("file", new File(["hello"], "a.png", { type: "image/png" }));
+form.set("note", "ü");
+console.log(await (await fetch(new URL("/up/7", server.url), { method: "POST", body: form })).json());
+const bad = await fetch(new URL("/up/7", server.url), { method: "POST", body: "x" });
+console.log(bad.status, await bad.text());
+console.log((await fetch(new URL("/other", server.url))).status);
+await server.stop();
+--- run
+=== a35-file-types.ts
+const server = Bun.serve({ port: 0, fetch: req => new Response(Bun.file("/tmp/lokma-stranger-a35" + new URL(req.url).pathname)) });
+import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+mkdirSync("/tmp/lokma-stranger-a35", { recursive: true });
+for (const n of ["a.html", "a.woff2", "a.mp4", "a.wasm", "a.none", "a.json", "a.svg"]) {
+  writeFileSync("/tmp/lokma-stranger-a35/" + n, "0123456789");
+  const r = await fetch(server.url + n, { headers: { range: "bytes=2-4" } });
+  console.log(n, r.status, r.headers.get("content-type"), r.headers.get("content-range"), await r.text());
+}
+rmSync("/tmp/lokma-stranger-a35", { recursive: true });
+server.stop();
+--- run
+=== a36-websocket-chat.ts
+const server = Bun.serve<{ n: number }>({
+  port: 0,
+  fetch(req, s) {
+    if (s.upgrade(req, { data: { n: 1 } })) return;
+    return new Response("plain");
+  },
+  websocket: {
+    perMessageDeflate: true,
+    open(ws) { ws.subscribe("all"); ws.send("welcome " + ws.data.n); },
+    message(ws, m) { server.publish("all", typeof m === "string" ? "all " + m : m); },
+    close(_, code, reason) { console.log("closed", code, reason); server.stop(); },
+  },
+});
+const ws = new WebSocket(server.url.href.replace("http", "ws"));
+let count = 0;
+ws.onmessage = e => {
+  console.log(typeof e.data === "string" ? e.data.slice(0, 20) : e.data);
+  if (++count === 1) ws.send("x".repeat(3000));
+  if (count === 2) ws.close(4001, "bye");
+};
+--- run
+=== a37-json-config-names.ts
+import config from "./a37c.json";
+import { createCipheriv, createDecipheriv, createHmac, pbkdf2Sync } from "node:crypto";
+const key = pbkdf2Sync("pw", "salt", config.rounds, 32, config.kdf);
+const iv = Buffer.alloc(config.iv);
+const c = createCipheriv(config.cipher as any, key, iv) as any;
+const sealed = Buffer.concat([c.update("secret"), c.final()]);
+const d = createDecipheriv(config.cipher as any, key, iv) as any;
+if (c.getAuthTag) try { d.setAuthTag(c.getAuthTag()); } catch {}
+console.log(Buffer.concat([d.update(sealed), d.final()]).toString(), createHmac(config.mac, key).update("x").digest("base64url"));
+--- run
+=== a38-web-crypto-names.ts
+const [name, hash] = process.argv.slice(2) as [string, string];
+const usages: any = /OAEP/.test(name) ? ["encrypt", "decrypt"] : /AES|ChaCha/.test(name) ? ["encrypt", "decrypt"] : /DH|X25519/.test(name) ? ["deriveBits"] : ["sign", "verify"];
+const key: any = await crypto.subtle.generateKey({ name, hash, namedCurve: "P-256", length: 256, modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) } as any, true, usages).catch(e => e.name + " " + e.message);
+if (typeof key === "string") console.log(key);
+else if (usages[0] === "sign") {
+  const s = await crypto.subtle.sign({ name, hash, saltLength: 32 } as any, key.privateKey ?? key, new Uint8Array(3));
+  console.log(name, s.byteLength > 0, await crypto.subtle.verify({ name, hash, saltLength: 32 } as any, key.publicKey ?? key, s, new Uint8Array(3)));
+} else console.log(name, (key.type ?? key.privateKey.type));
+--- run ECDSA SHA-256
+--- run RSA-PSS SHA-384
+--- run Ed25519 SHA-256
+--- run HMAC SHA-512
+--- run AES-GCM SHA-256
+--- run X25519 SHA-256
+--- run RSA-OAEP SHA-1
+--- run FOO SHA-1
+=== a39-key-text.ts
+import { createSign, createVerify, generateKeyPairSync, createPublicKey } from "node:crypto";
+const kind = process.argv[2] as any;
+const { publicKey, privateKey } = generateKeyPairSync(kind, { modulusLength: 2048, namedCurve: "P-256", publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } } as any) as any;
+console.log(publicKey.split("\n")[0], createPublicKey(publicKey).asymmetricKeyType);
+if (kind !== "ed25519") {
+  const s = createSign("sha256").update("data").sign(privateKey);
+  console.log(createVerify("sha256").update("data").verify(publicKey, s));
+}
+--- run rsa
+--- run ec
+--- run ed25519
+=== a40-dynamic-method.ts
+const verbs = ["get", "set", "has", "delete"];
+const h: any = new Headers();
+console.log(verbs.map(v => h[v]("x-a", "1")));
+const s: any = "Text";
+for (const m of ["to" + "UpperCase", "at", "pad" + "End", "is" + "WellFormed"]) console.log(m, s[m](6, "."));
+console.log(s["locale" + "Compare"]("Tex"));
+const b: any = Bun;
+console.log(b["hash"]["crc" + "32"]("a"), b["esc" + "apeHTML"]("<a>"), b["string" + "Width"]("日本"));
+--- run
+=== a41-names-from-bytes.ts
+const say = (codes: string) => String.fromCharCode(...codes.split(".").map(Number));
+const b: any = globalThis;
+const bun = b[say("66.117.110")];
+console.log(bun[say(process.argv[2]!)]?.("a: 1") ?? bun[say("89.65.77.76")]?.parse("a: 1"));
+console.log(typeof b[atob("Q29tcHJlc3Npb25TdHJlYW0=")]);
+--- run 0
+=== a42-escaped-words.ts
+console.log(typeof globalThis["\x42un"]["\u0067zipSync"], Reflect.get(globalThis, "\u0053tring"));
+const { \u0062tn = "fallback" } = { b: 1 } as any;
+const { TO\u004dL } = Bun as any;
+console.log(btn, TO\u004dL?.parse("a = 1"));
+--- run
+=== a43-events-and-signals.ts
+import { EventEmitter, once, on } from "node:events";
+const e = new EventEmitter();
+setTimeout(() => e.emit("ready", 1), 5);
+console.log(await once(e, "ready"));
+for (let i = 0; i < 11; i++) e.on("many", () => {});
+process.on("warning", w => console.log("warned", w.name));
+const slow = AbortSignal.timeout(10);
+const either = AbortSignal.any([slow, new AbortController().signal]);
+await new Promise(r => either.addEventListener("abort", r));
+console.log(either.reason.name, either.reason.message);
+try {
+  await fetch("http://127.0.0.1:9", { signal: AbortSignal.abort() });
+} catch (x: any) {
+  console.log(x.name, x.message);
+}
+process.on("SIGUSR2", s => { console.log("got", s); process.exit(5); });
+process.kill(process.pid, "SIGUSR2");
+setTimeout(() => {}, 1000);
+--- run
+=== a44-lines-of-input.ts
+import { createInterface } from "node:readline";
+let sum = 0;
+for await (const line of createInterface({ input: process.stdin })) sum += Number(line) || 0;
+console.log(sum);
+--- run < 1\n2\nx\n4
+=== a45-console-lines.ts
+for await (const line of console) console.log(">", line);
+--- run < a\nb\n
+=== a46-ask.ts
+const name = prompt("Name?", "nobody");
+const sure = confirm("Sure?");
+console.log(name, sure);
+--- run < Ada\ny\n
+--- run < \n\n
+=== a47-timers-and-context.ts
+import { AsyncLocalStorage } from "node:async_hooks";
+import { setTimeout as sleep } from "node:timers/promises";
+const store = new AsyncLocalStorage<number>();
+await Promise.all([1, 2].map(n => store.run(n, async () => {
+  await sleep(3 - n);
+  queueMicrotask(() => console.log("micro", store.getStore()));
+  await new Promise<void>(r => setImmediate(() => { console.log("immediate", store.getStore()); r(); }));
+})));
+using _ = { [Symbol.dispose]() { console.log("disposed"); } };
+await using __ = { async [Symbol.asyncDispose]() { console.log("async disposed"); } };
+--- run
+=== a48-clone-shapes.ts
+class Own { a = 1; }
+const v: any = { d: new Date(5), r: /a/gi, m: new Map([[{ k: 1 }, new Set([1n])]]), e: new RangeError("r"), b: new Uint16Array([1, 2]), u: undefined, n: NaN, o: new Own() };
+v.self = v;
+const c = structuredClone(v);
+console.log(c, c.self === c, c.e instanceof RangeError);
+for (const bad of [() => {}, Symbol("s"), new WeakMap(), Promise.resolve()]) {
+  try { structuredClone(bad); } catch (x: any) { console.log(x.name, x.message); }
+}
+const f = structuredClone(new File(["q"], "q.txt"));
+console.log(f.name, f.size);
+--- run
+=== a49-embedded-data.ts
+import toml from "./a49.toml";
+import text from "./a49.txt" with { type: "text" };
+import yaml from "./a49.yaml";
+console.log(toml, text.trim(), yaml);
+const later = await import("./a49p");
+console.log(later.default(2), Object.keys(later));
+--- run
+=== a50-ndjson-tool.ts
+const rows = (await Bun.stdin.text()).split("\n").filter(Boolean).map(l => JSON.parse(l));
+const by = Object.groupBy(rows, (r: any) => r.k) as any;
+const out = Bun.file("/tmp/lokma-stranger-a50.csv").writer();
+for (const k of Object.keys(by).toSorted()) out.write(`${k},${by[k].length},${by[k].reduce((a: number, r: any) => a + r.v, 0)}\n`);
+await out.end();
+console.log(await Bun.file("/tmp/lokma-stranger-a50.csv").text(), await Bun.file("/tmp/lokma-stranger-a50.csv").exists());
+await Bun.file("/tmp/lokma-stranger-a50.csv").delete();
+--- run < {"k":"b","v":1}\n{"k":"a","v":2}\n{"k":"b","v":3}

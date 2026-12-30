@@ -1,23 +1,31 @@
 //! What the linker knew about the runtime: its sections, and the references between them.
 
 use crate::elf::{ADDRESS_LIMIT, ALIGNMENT_LIMIT, is_within, u32_at, u64_at};
-use crate::{Error, Rules};
+use crate::{Error, Rules, macho};
+use core::ops::Range;
 
 const MAGIC: &[u8] = b"LOKMACUT";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const TRAILER_BYTES: usize = 32;
-const STREAMS: usize = 9;
+const STREAMS: usize = 10;
 
-/// How many bytes at the end of an executable are tables: nothing if it has none. No header of the executable names them,
-/// and a program that is packed into it does not need them.
+/// How many bytes of an executable are tables: nothing if it has none. No header of the executable names them, and a
+/// program that is packed into it does not need them.
 pub fn length_of_tables(executable: &[u8]) -> usize {
+    place_of_tables(executable).len()
+}
+
+/// Where an executable has its tables: at its end, or in front of the signature of a Mach-O executable, behind which nothing
+/// may stand.
+pub(crate) fn place_of_tables(executable: &[u8]) -> Range<usize> {
+    let end = macho::start_of_signature(executable).unwrap_or(executable.len());
     let length = || {
-        let start = executable.len().checked_sub(TRAILER_BYTES)?;
-        let trailer = &executable[start..];
+        let start = end.checked_sub(TRAILER_BYTES)?;
+        let trailer = &executable[start..end];
         let packed = usize::try_from(u64_at(trailer, 8).ok()?).ok()?;
         (trailer.ends_with(MAGIC) && packed <= start).then(|| packed + TRAILER_BYTES)
     };
-    length().unwrap_or(0)
+    end - length().unwrap_or(0)..end
 }
 
 /// How a place refers to its target. The numbers are those of `Kind` in `scripts/build/lokma/cut-tables.ts`.
@@ -34,6 +42,22 @@ pub enum ReferenceKind {
     ToUnmoved32,
     /// The source needs the target, and no byte says so.
     Mark,
+    /// A branch or a call of arm64 (`src/lokma/cut/arm64.rs`, as all that follow).
+    Branch26,
+    /// ADRP: the page of the address, [`Reference::addend`] behind the start of the target.
+    Page21,
+    /// An addition, a load or a store with the 12 bits of the address below its page.
+    Offset12,
+    /// A branch under a condition.
+    Branch19,
+    /// A branch that tests one bit.
+    Branch14,
+    /// ADR.
+    Adr21,
+    /// A load from an address that is near.
+    Literal19,
+    /// ADRP with the page of a place that keeps its address. The 12 bits below need no reference.
+    ToUnmovedPage21,
 }
 
 impl ReferenceKind {
@@ -44,6 +68,14 @@ impl ReferenceKind {
             2 => Self::Relative32,
             3 => Self::ToUnmoved32,
             4 => Self::Mark,
+            5 => Self::Branch26,
+            6 => Self::Page21,
+            7 => Self::Offset12,
+            8 => Self::Branch19,
+            9 => Self::Branch14,
+            10 => Self::Adr21,
+            11 => Self::Literal19,
+            12 => Self::ToUnmovedPage21,
             _ => return Err(Error::MalformedTables),
         })
     }
@@ -52,9 +84,22 @@ impl ReferenceKind {
     pub fn width(self) -> usize {
         match self {
             Self::Absolute64 => 8,
-            Self::Absolute32 | Self::Relative32 | Self::ToUnmoved32 => 4,
             Self::Mark => 0,
+            _ => 4,
         }
+    }
+
+    /// Whether it stands in an instruction of arm64.
+    pub(crate) fn is_in_instruction(self) -> bool {
+        !matches!(
+            self,
+            Self::Absolute64 | Self::Absolute32 | Self::Relative32 | Self::ToUnmoved32 | Self::Mark
+        )
+    }
+
+    /// Whether the place that it leads to never moves, so that only its own place counts.
+    pub(crate) fn is_to_unmoved(self) -> bool {
+        matches!(self, Self::ToUnmoved32 | Self::ToUnmovedPage21)
     }
 }
 
@@ -76,6 +121,9 @@ pub struct Reference {
     pub kind: ReferenceKind,
     /// The section that it needs, as an index into [`Tables::sections`]. The address that it has may lie outside of it.
     pub target: u32,
+    /// Of [`ReferenceKind::Page21`]: how far behind the start of its target the address lies whose page it has. Zero for the
+    /// others, whose bytes say it.
+    pub addend: i32,
 }
 
 /// The sections are in the order of their addresses, and no two of them overlap.
@@ -89,12 +137,11 @@ pub struct Tables {
 impl Tables {
     /// Reads the tables that stand behind the end of `runtime`, and the rules for a cut that come with them.
     pub fn read(runtime: &[u8]) -> Result<(Self, Rules), Error> {
-        let length = length_of_tables(runtime);
-        if length == 0 {
+        let tables = &runtime[place_of_tables(runtime)];
+        if tables.is_empty() {
             return Err(Error::NoTables);
         }
-        let tables = &runtime[runtime.len() - length..];
-        let (packed, trailer) = tables.split_at(length - TRAILER_BYTES);
+        let (packed, trailer) = tables.split_at(tables.len() - TRAILER_BYTES);
         let version = u32_at(trailer, 16)?;
         if version != VERSION {
             return Err(Error::OtherVersion(version));
@@ -139,6 +186,7 @@ impl Tables {
             mut offset,
             mut kind,
             mut target,
+            mut addend,
         ] = streams;
         let section_count = names.length()?;
         let output_count = names.length()?;
@@ -192,6 +240,12 @@ impl Tables {
                     offset: place,
                     kind,
                     target: target.ok_or(Error::MalformedTables)? as u32,
+                    addend: match kind {
+                        ReferenceKind::Page21 => {
+                            i32::try_from(addend.signed()?).map_err(|_| Error::MalformedTables)?
+                        }
+                        _ => 0,
+                    },
                 });
             }
             tables.sections.push(section);
@@ -226,6 +280,12 @@ impl Tables {
             .get(section + 1)
             .map_or(self.references.len(), |next| next.first_reference as usize);
         &self.references[start..end]
+    }
+
+    /// The sections that begin in `addresses`.
+    pub(crate) fn range_in(&self, addresses: Range<u64>) -> Range<usize> {
+        let first = |address| self.sections.partition_point(|section| section.address < address);
+        first(addresses.start)..first(addresses.end)
     }
 
     /// The section that has the byte at `address`.

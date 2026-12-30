@@ -18,7 +18,7 @@ pub use requirement::{
 };
 pub use state::{
     MAX_REMOVED_RANGES, RemovableFeatureState, RemovedRange, abort_for_removed_feature,
-    abort_for_removed_feature_entered, find_removed_range, is_removed, is_trimmed, removal_of,
+    abort_for_removed_feature_entered, find_removed_range, is_cut, is_removed, is_trimmed, removal_of,
     removed_feature_at,
 };
 

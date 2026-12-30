@@ -1270,6 +1270,11 @@ export const linkerFlags: Flag[] = [
     desc: "macOS cross-link: fold identical address-insignificant functions (release)",
   },
   {
+    flag: "-Wl,-ignore_optimization_hints",
+    when: c => c.darwin && c.arm64 && c.trimmable,
+    desc: "Every address in the code keeps the pair of instructions that its object has: `src/lokma/cut` moves what it leads to",
+  },
+  {
     // -ld_new selects Apple's new linker — only meaningful (and only
     // understood) when Apple's ld driver does the link. ld64.lld (the
     // cross-link path) parses it as `-l d_new` and fails.
@@ -1569,6 +1574,11 @@ export const linkerFlags: Flag[] = [
     flag: c => `-Wl,--icf=${icfMode(c)}`,
     when: c => c.linux || c.freebsd,
     desc: "Identical-code-folding (safe in release; perf symbolication uses the linker-map)",
+  },
+  {
+    flag: ["-Wl,--no-relax", "-Wl,--no-branch-to-branch"],
+    when: c => c.linux && c.arm64 && c.trimmable && c.engine === "quickjs",
+    desc: "Every address in the code keeps the pair of instructions that its object has, and every call leads to the function that it names: `src/lokma/cut` moves both",
   },
   {
     flag: c => `-Wl,-Map=${linkerMapPath(c)}`,

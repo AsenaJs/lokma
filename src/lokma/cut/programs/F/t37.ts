@@ -1,0 +1,1 @@
+const name = process.argv.length > 90 ? "x" : "build"; try { const made = await (Bun as any)[name]({ entrypoints: ["/_nowhere.ts"], throw: false }); console.log(made.success, made.logs.map((it: any) => String(it.message))); } catch (error: any) { console.log(error.code, error.message); }

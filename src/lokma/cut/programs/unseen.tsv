@@ -1,0 +1,18 @@
+case	message	who caught it
+A/bucket-from-data	Bun.s3, Bun.S3Client	the program prints the code of the error
+A/http2-of-a-server-out-of-data	HTTP/2 and HTTP/3	the program looks for `--keep=` in it
+A/json-as-bytes	Cannot load '	the program prints the message with another path
+A/json-as-file	Cannot load '	the program prints the message with another path
+A/json-as-raw	Cannot load '	the program prints the message with another path
+A/json-as-text	Cannot load '	the program prints the message with another path
+A/json-as-url	Cannot load '	the program prints the message with another path
+A/serve-with-a-wrong-ca	TLS was left out	the program prints the code of the error
+B/builds-by-a-name-out-of-data	compile of Bun.build	the program catches it and says that it goes on
+B/builds-by-a-name-out-of-data	the type checker	the program catches it and says that it goes on
+B/each-missing-module-says-its-way		the program reads each message and prints how many are right
+B/flags-html-from-disk	HTML files as routes	the program prints the name of the error
+B/import-of-a-macro-by-a-name-from-data	Cannot load 'macro:	the program prints that there is a message
+B/module-that-is-not-there-in-a-trimmed-build		the program catches it and says that it goes on
+C/mark-with-a-detail-out-of-data	structuredClone was left out	the program looks for `--keep=` in it
+D/data-computed	Cannot load '	the program prints the name and the code of the error
+G/wasm-source-in-a-url	Cannot load 'data:text/plain	the program prints that there is an error, as with the stock Bun

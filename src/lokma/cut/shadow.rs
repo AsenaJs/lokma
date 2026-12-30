@@ -23,7 +23,7 @@
 //! | entries | the address of every function that would be gone, as references name it |
 //! | built-in modules | the address of the pointer to the text, and the length of the text |
 
-use crate::compact::TEXT_IN_ROW;
+use crate::placement::TEXT_IN_ROW;
 use crate::elf::{Image, SectionHeader, u32_at, u64_at};
 use crate::{Error, Kept, Reference, ReferenceKind, Rules, Tables};
 use bun_sort::SortByNumber as _;
@@ -64,7 +64,7 @@ pub fn shadow(
         }
         let row = tables.sections[builtin.table].address + rules.row_of(tables, builtin) as u64;
         let at = image.offset_of(row).ok_or(Error::UnknownAddress(row))?;
-        let length = u32_at(runtime, at + crate::compact::LENGTH_IN_ROW)?;
+        let length = u32_at(runtime, at + crate::placement::LENGTH_IN_ROW)?;
         if length > 0 {
             builtins.push(number(row + TEXT_IN_ROW as u64)?);
             builtins.push(length);
@@ -132,7 +132,7 @@ fn target_of(image: &Image<'_>, source: u64, reference: &Reference) -> Result<Op
             let distance = i64::from(u32_at(image.data, at)?.cast_signed());
             Some((place + 4).wrapping_add_signed(distance))
         }
-        ReferenceKind::ToUnmoved32 | ReferenceKind::Mark => None,
+        _ => None,
     })
 }
 

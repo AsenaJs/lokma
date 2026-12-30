@@ -730,6 +730,8 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
         while (t2_dependent(rt)[i])
             t2_empty_known(rt, &rt->t2_lookups[i * 64 + ctz64(t2_dependent(rt)[i])]);
     j2_forget_names(rt);
+    if (!only_prototypes)
+        j2_free_walks(rt);
     init_list_head(&done);
     while (!list_empty(&rt->t2_codes)) {
         T2Code *code = list_entry(rt->t2_codes.next, T2Code, link);

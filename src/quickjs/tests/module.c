@@ -3028,6 +3028,26 @@ static void imports_commonjs(void)
     CHECK(holds("require('./null.cjs') === null && require.cache['/app/fn.cjs'].id === '/app/fn.cjs'"));
 }
 
+static void an_export_that_lacks_a_part_throws_when_it_is_read(void)
+{
+    reset();
+    file("/app/parts.cjs", CJS, "exports.a = 1; Object.defineProperty(exports, 'os', { enumerable: true, get() { log.push('os'); throw new TypeError('node:os was left out of this executable. To keep it') } }); Object.defineProperty(exports, 'g', { enumerable: true, get() { throw new Error('other') } })");
+    file("/app/main.js", ESM, "import * as parts from './parts.cjs'; export const read = name => parts[name]; export const names = () => Object.keys(parts)");
+    load("/app/main.js");
+    CHECK(holds("error === undefined && ns.read('a') === 1 && ns.read('g') === undefined"));
+    js("ns.names()");
+    CHECK(threw("TypeError"));
+    CHECK(holds("thrown.message.startsWith('node:os was left out')"));
+    js("ns.read('os')");
+    CHECK(threw("TypeError"));
+    CHECK(holds("thrown.message.startsWith('node:os was left out')"));
+    js("ns.read('os')");
+    CHECK(threw("TypeError"));
+    file("/app/named.js", ESM, "import { os } from './parts.cjs'; export { os }");
+    load("/app/named.js");
+    CHECK(holds("error.message.startsWith('node:os was left out')"));
+}
+
 static void an_import_that_throws_is_not_run_again(void)
 {
     reset();
@@ -3629,6 +3649,53 @@ static void gives_the_namespace_of_a_required_module_as_default(void)
     file("/app/again.cjs", CJS, "module.exports = require('./real.js')");
     load("/app/again.cjs");
     CHECK(holds("ns.default.default === 'D' && ns.default.x === 1 && ns.x === 1 && Object.keys(ns).join() === 'default,x'"));
+}
+
+static bool is_left_out_as_a_server(const char *path)
+{
+    JSValue name = JS_NewString(ctx, path);
+    BunString key = lk_to_bun(ctx, name);
+    JS_FreeValue(ctx, name);
+    bool is_thrown = Lokma__throwIfEntryServes(ctx, &key);
+    module_string_free(&key);
+    if (!is_thrown)
+        return false;
+    JSValue error = JS_GetException(ctx);
+    JSValue message = JS_GetPropertyStr(ctx, error, "message");
+    const char *text = JS_ToCString(ctx, message);
+    bool names_the_way = text && strstr(text, "Bun.serve was left out") && strstr(text, "--keep=build:serves");
+    JS_FreeCString(ctx, text);
+    JS_FreeValue(ctx, message);
+    JS_FreeValue(ctx, error);
+    return names_the_way;
+}
+
+static void a_server_that_nobody_starts_is_an_error(void)
+{
+    static const struct {
+        const char *source;
+        bool serves;
+    } cases[] = {
+        { "export default { fetch() {} }", true },
+        { "export default { app: {} }", true },
+        { "export default { app: null }", false },
+        { "export default { fetch() {}, stop() {} }", false },
+        { "export default { fetch: 1 }", false },
+        { "export default globalThis", false },
+        { "export default 1", false },
+        { "export const fetch = () => {}", false },
+    };
+    for (size_t i = 0; i < countof(cases); i++) {
+        reset();
+        file("/app/main.js", ESM, cases[i].source);
+        load("/app/main.js");
+        CHECK(is_left_out_as_a_server("/app/main.js") == cases[i].serves);
+    }
+    reset();
+    file("/app/main.cjs", CJS, "arguments[0].fetch = () => {}");
+    load("/app/main.cjs");
+    CHECK(is_left_out_as_a_server("/app/main.cjs"));
+    CHECK(!is_left_out_as_a_server("/app/absent.js"));
 }
 
 static void asks_plugins(void)
@@ -4255,11 +4322,19 @@ static void an_export_that_a_program_has_bound_is_read_at_once(void)
     js("delete globalThis.Held; delete globalThis.held");
 }
 
+/// The stack for the long chain, and twice as much for its thread. Without optimization and with the address sanitizer one call of the interpreter takes
+/// 45 KB on arm64 and 35 KB on x64, and the test itself needs a few of them to hear of the error.
+#ifdef __aarch64__
+enum { CHAIN_STACK = 192 << 10 };
+#else
+enum { CHAIN_STACK = 128 << 10 };
+#endif
+
 static void *load_a_long_chain(void *unused)
 {
     static char paths[1000][32], texts[1000][48];
     JS_UpdateStackTop(rt);
-    JS_SetMaxStackSize(rt, 128 << 10);
+    JS_SetMaxStackSize(rt, CHAIN_STACK);
     for (int i = 0; i < 1000; i++) {
         snprintf(paths[i], sizeof(paths[i]), "/app/chain%d.js", i);
         if (i < 999)
@@ -4278,7 +4353,7 @@ static void a_chain_longer_than_the_stack_is_refused(void)
     size_t limit = rt->stack_size;
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
-    pthread_attr_setstacksize(&attributes, 256 << 10);
+    pthread_attr_setstacksize(&attributes, 2 * CHAIN_STACK);
     pthread_t thread;
     CHECK(!pthread_create(&thread, &attributes, load_a_long_chain, NULL));
     pthread_join(thread, NULL);
@@ -4368,6 +4443,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "tells the inspector what a module is", tells_the_inspector_what_a_module_is },
     { "an evicted module keeps its import.meta", an_evicted_module_keeps_its_import_meta },
     { "imports CommonJS", imports_commonjs },
+    { "an export that lacks a part throws when it is read", an_export_that_lacks_a_part_throws_when_it_is_read },
     { "a reload lets go of the old copy", a_reload_lets_go_of_the_old_copy },
     { "frees a deleted module", frees_a_deleted_module },
     { "frees a deleted module while the program waits", frees_a_deleted_module_while_the_program_waits },
@@ -4404,6 +4480,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "asks plugins once for an import and a require", asks_plugins_once_for_import_and_require },
     { "loads a builtin that plugins decline after a promise", loads_a_builtin_that_plugins_decline_after_a_promise },
     { "gives the namespace of a required module as default", gives_the_namespace_of_a_required_module_as_default },
+    { "a server that nobody starts is an error", a_server_that_nobody_starts_is_an_error },
     { "asks plugins", asks_plugins },
     { "runs text from the command line", runs_text_from_the_command_line },
     { "keeps the value of the last statement", keeps_the_value_of_the_last_statement },
