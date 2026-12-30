@@ -292,6 +292,8 @@ class MachOTables {
   readonly #words = new Map<string, number[]>();
   readonly #nodeByStart = new Map<number, Node>();
   readonly #coveredPointers = new Set<number>();
+  /** Places that an object leaves to the linker and that need no reference: no cut changes what stands there, or the fixups say it. */
+  readonly #settled = new Set<number>();
   #marksOfAbsentCode = 0;
   /** For every entry of a table of addresses that code loads, the node that the code means. */
   readonly #targetOfEntry = new Map<number, number>();
@@ -324,6 +326,7 @@ class MachOTables {
     for (const object of this.#objects) this.#readReferences(object);
     this.#readSectionsOfLinker();
     this.#checkPointers();
+    this.#checkFields();
     this.#checkCode();
     this.#checkMarks();
     this.#checkAlignment();
@@ -581,6 +584,7 @@ class MachOTables {
       const add = (kind: Kind, address: number, aim: Aim) => {
         if (address === image.base && (kind === Kind.Page21 || kind === Kind.Offset12)) {
           if (kind === Kind.Page21) node.references.push({ offset, kind: Kind.ToUnmovedPage21, target: source });
+          else this.#settled.add(place);
           return;
         }
         const known = aim.start === undefined ? -1 : this.nodeAt(aim.start);
@@ -614,6 +618,7 @@ class MachOTables {
           const targetNode = aim.start === undefined ? this.nodeAt(aim.address) : this.nodeAt(aim.start);
           const fromNode = from.start === undefined ? this.nodeAt(from.address) : this.nodeAt(from.start);
           if (targetNode === fromNode) {
+            this.#settled.add(place);
             if (targetNode !== source) node.references.push({ offset, kind: Kind.Mark, target: targetNode });
           } else if (fromNode === source && entry.bytes === 4) add(Kind.Relative32, aim.address, aim);
           else fail("a distance that does not start in its own piece");
@@ -627,11 +632,13 @@ class MachOTables {
           const actual = Number(bytes.readBigInt64LE(offset));
           if (aim.address === undefined || actual !== aim.address - this.#startOfThreadLocals())
             fail(`the thread local lies at ${actual}, expected ${this.#describe(aim)}`);
+          else this.#settled.add(place);
           continue;
         }
         this.#coveredPointers.add(place);
         const imported = image.imports.get(place);
         if (imported !== undefined) {
+          this.#settled.add(place);
           if (imported !== this.#nameOf(object, entry)) fail(`the dynamic linker writes the address of ${imported}`);
           else if (aim.address !== undefined && aim.import === undefined) add(Kind.Mark, aim.address, aim);
           continue;
@@ -830,7 +837,30 @@ class MachOTables {
       }
   }
 
-  /** The same for code. */
+  /**
+   * Every place that an object leaves to the linker has a reference. `#hasBytes` has compared all other bytes, so a relocation
+   * that nobody read would have shown there, and one that was read and lost shows here.
+   */
+  #checkFields(): void {
+    for (const object of this.#objects)
+      object.sections.forEach((section, index) => {
+        const placed = object.pieces[index]!.filter(({ address }) => address !== undefined);
+        if (placed.length === 0) return;
+        const fields = [...relocationsOf(section)].map(({ at }) => at + section.address).sort((a, b) => a - b);
+        let next = 0;
+        for (const { start, end, address } of placed) {
+          while (next < fields.length && fields[next]! < start) next++;
+          if (next === fields.length || fields[next]! >= end) continue;
+          const node = this.nodes[this.nodeAt(address!)]!;
+          const known = new Set(node.references.flatMap(({ kind, offset }) => (kind === Kind.Mark ? [] : [offset])));
+          for (; next < fields.length && fields[next]! < end; next++)
+            if (!known.has(fields[next]! - start) && !this.#settled.has(address! + fields[next]! - start))
+              this.failures.add(`${object.path}: ${node.names[0]} + ${hex(fields[next]! - start)} is left to the linker, and no reference says so`);
+        }
+      });
+  }
+
+  /** The same for code, without the objects. */
   #checkCode(): void {
     for (const node of this.nodes) {
       if (node.output !== ".text") continue;
