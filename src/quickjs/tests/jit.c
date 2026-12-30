@@ -69,6 +69,11 @@ static const char private_names[] = {
     , 0
 };
 
+static const char random_private_names[] = {
+#embed "jit/private-random.js"
+    , 0
+};
+
 static const char lent[] = {
 #embed "jit/lent.js"
     , 0
@@ -284,6 +289,7 @@ static void no_condition_goes_wrong(void)
 static void private_names_are_right(void)
 {
     says_with_each_setting(private_names, "private.js", "every private name is right");
+    same_with_each_setting(random_private_names, "private-random.js", 1, PROGRAMS / 5);
 }
 
 static void what_is_lent_stays(void)
