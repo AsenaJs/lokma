@@ -12,7 +12,7 @@ import {
   pageIn,
   targetIn,
 } from "../../../../scripts/build/lokma/cut-arm64.ts";
-import { isRelease, silentFunctions } from "../../../../scripts/build/lokma/cut-rules.ts";
+import { isRelease, silentFunctions, unwinder } from "../../../../scripts/build/lokma/cut-rules.ts";
 import { readBuiltins, type Piece } from "../../../../scripts/build/lokma/cut-pieces.ts";
 import {
   armsIn,
@@ -133,6 +133,8 @@ for (const name of [
 for (const name of ["bun_bundler::transpiler::drop_all", "<bun_io::Pipe>::drop_reader", "lokma_tls_use"])
   assert.ok(!isRelease.test(name), name);
 for (const name of silentFunctions) assert.ok(!isRelease.test(name), `${name} releases something`);
+assert.ok(unwinder.test("/usr/lib/gcc/x86_64-linux-gnu/12/libgcc_eh.a(unwind-dw2.o)"));
+assert.ok(!unwinder.test("/usr/lib/gcc/x86_64-linux-gnu/12/libgcc.a(cpuinfo.o)"));
 assert.equal(nameInError("fetch", "g:", undefined), "fetch\tg:fetch");
 assert.equal(nameInError("serve", "p:Bun.", ["p:Bun.serve", "p:Bun.*"]), "Bun.serve\tp:Bun.serve");
 assert.equal(nameInError("image", "w:", ["p:Bun.Image", "q:image"]), "image\tw:image,p:Bun.Image");
@@ -556,3 +558,4 @@ assert.deepEqual(
 for (const name of ["computed", "method", "accessor", "extending", "block", "field", "member"])
   assert.ok(declaring(values, name).always, `${name} always stays`);
 for (const name of ["symbol", "simple"]) assert.ok(!declaring(values, name).always, `${name} can be left out`);
+assert.equal(conditionOf("_Unwind_Backtrace\nobj:/usr/lib/gcc/x86_64-linux-gnu/12/libgcc_eh.a(unwind-dw2.o)"), "never:the-unwinder");

@@ -273,6 +273,12 @@ export const silentFunctions = new Set([
   "bun_runtime::napi::napi_body::fix_dead_code_elimination",
   "<bun_jsc::virtual_machine::VirtualMachine>::write_profiles",
 ]);
+/**
+ * What walks the stack for exceptions of C++ and for backtraces of Rust. It reads the unwind tables, which no runtime has, so it
+ * finds the end of the stack at the first frame. A stub that does nothing says the same: a backtrace is empty, and `throw` goes on
+ * to `std::terminate`. The linker places each object of it as one section with many names.
+ */
+export const unwinder = /[/]libgcc_eh\.a\b/;
 /** One object for each kind of processor, which has all methods whether the program calls them or not. */
 const simdutf = {
   table: /^vtable for simdutf::\w+::\w*implementation\w*$/,
@@ -407,6 +413,10 @@ class RuleBuilder {
   }
 
   #noteSilent(node: number): void {
+    if (unwinder.test(this.#graph.object[node]!)) {
+      this.#flags[node]! |= SectionFlag.Silent;
+      return;
+    }
     const names = [...new Set(this.#allNames[node])];
     const silent = names.filter(name => silentFunctions.has(name) || saysThatPartIsThere.test(name));
     if (silent.length === 0) return;

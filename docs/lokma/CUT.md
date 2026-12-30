@@ -80,6 +80,7 @@ A missing part can answer without an error only in these places, and the build o
 
 - **The release of a value always stays.** Only what it calls can be left out: an empty value is released as in the whole runtime, and one that should not exist ends with the name of its part.
 - **A closed list of functions has a stub that does nothing** (`silentFunctions` in `scripts/build/lokma/cut-rules.ts`). Most of them only answer whether a part is there, and whoever asks says the sentence. The build of Lokma ends at a function that is not in the list.
+- **The unwinder of the C library of GCC** has such a stub too, 29 KB in every program. It reads unwind tables, and no build of Lokma has them, so it found nothing before either: no backtrace of native code, and an exception of C++ ends the process.
 - **One of them changes an answer: the widths of characters** (`lokma_columns_use`). Without their tables each character counts as one column, for the mark under a line of source in an error. They are left out only where no part of the program reads a text whose errors show such a line (`src/ast/lokma_columns.rs`).
 - **Data that is left out would be read as zeros.** Code that stays may refer to such data only where it never reads it: the question whether a value has a class that nothing makes, and the arm of a task that nothing makes. The build of a program ends at any other (`check_data` in `src/lokma/cut/compact.rs`).
 
