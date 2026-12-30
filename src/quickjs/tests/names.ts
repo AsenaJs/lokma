@@ -12,18 +12,19 @@
  * - `key`: the address is compared and never followed into a count or a write.
  * - `table`: the function makes, keeps or frees the table and knows which entries are shared.
  *
- * A function that is not in the table is an error, and so is a row with another number of places.
+ * A function that is not in the table is an error, and so is a row with another number of places. `jit2` and `plans` are read when a tree has
+ * them.
  *
  * `bun src/quickjs/tests/names.ts` checks, `--found` prints what it finds.
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const quickjs = join(import.meta.dir, "..");
 const files = [
   "engine/quickjs.c",
   "core.c",
-  ...["jit", "wasm", "glue"].flatMap(folder =>
+  ...["jit", "jit2", "plans", "wasm", "glue"].filter(folder => existsSync(join(quickjs, folder))).flatMap(folder =>
     readdirSync(join(quickjs, folder))
       .filter(name => /\.(c|h)$/.test(name) && !name.startsWith("t2_stencils"))
       .sort()

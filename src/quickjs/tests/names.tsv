@@ -1,6 +1,6 @@
 file	function	places	why
 engine/quickjs.c	js_atom_is_shared	1	table
-engine/quickjs.c	js_atom_string	1	own
+engine/quickjs.c	js_atom_string	2	own
 engine/quickjs.c	JS_FreeRuntime	3	table
 engine/quickjs.c	JS_DumpAtoms	2	reads
 engine/quickjs.c	JS_ResizeAtomHash	1	table
@@ -53,3 +53,4 @@ glue/profiler.c	profiler_property_edges	2	reads
 glue/test_runner.c	test_runner_compare_nodes	1	reads
 glue/value.c	value_is_napi_external	1	reads
 glue/value.c	JSC__JSValue__getClassInfoName	1	reads
+jit2/names.h	j2_for_in_next	1	reads, own

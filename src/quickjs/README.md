@@ -492,11 +492,23 @@ Addons that include `v8.h` are compiled against the headers of Node 26 (`NODE_MO
 
 ## Built-in names that runtimes share
 
-`JS_NewRuntimeWithSharedNames()` makes a runtime that reads the texts of the built-in names from pages that all such runtimes of a
-process read and nobody can write. A shared text is never a value: a runtime copies a name, from the C library, when it first turns it
-into one. The sum of all those copies is charged to its memory limit at birth (`JS_GetHeldBackBytes()`), so copying cannot fail and no
-runtime takes more than its limit. Without that function, and in Lokma, every runtime has all names of its own. `-DJS_SHARES_NAMES=true`
-makes every runtime share: the units run both ways (`UNIT_FLAGS=-DJS_SHARES_NAMES=true src/quickjs/tests/run.sh`).
+Built in only with `-DLOKMA_SHARES_NAMES`, on Linux and macOS. Lokma is built without it, and its `lokma.c.o` is then the same file, byte
+for byte, as without this feature. A host with many runtimes, as lokma-core, builds with it and makes them with
+`JS_NewRuntimeWithSharedNames()`.
+
+Such a runtime reads the texts of the built-in names from pages that all of them in a process read and nobody can write. A shared text is
+never a value: a runtime copies a name, from the C library, when it first turns it into one. The sum of all those copies is charged to its
+memory limit at birth (`JS_GetHeldBackBytes()`), so no runtime takes more than its limit. `-DJS_SHARES_NAMES=true` besides makes
+`JS_NewRuntime()` share too: the unit run has this as a build of its own (`shares`), for a quick run give both in `UNIT_FLAGS`.
+
+**What it costs.** About 20 KiB less for each tenant. Compiling source takes about 2 % more instructions (`typescript.js`: 2,615 to
+2,670 M), because a name that is no built-in one is asked for in both tables when it becomes an atom. Code from bytecode or a shared image
+does not pay this: built-in names stand there by their number. A program that has compiled its source and runs pays about 0.1 %.
+
+**When the C library has no memory.** A copy of a name cannot fail: the callers that turn a name into a value were never able to see a
+failure for a built-in name. So if `malloc` gives nothing for a copy, the process ends with a message, and every runtime in it. To let it
+fail like other allocations would take a check at each of those callers. Taking all the room at birth as one block was tried: a failure
+then only ends the birth, but a runtime that comes after others gets that block on memory that is resident already, and the saving is lost.
 
 **Who owns a shared name.** The process. The table is made under `pthread_once` by the first runtime that asks for it, then its pages
 are read-only for good: no function frees or changes them, so a host cannot take them away from runtimes that live, and nothing runs at
