@@ -198,7 +198,11 @@ static void a_runtime_starts_in_pages_for_all_sizes(void)
     JS_FreeContext(context);
     JS_RunGC(other);
     js_flush_block_caches(other);
+#ifdef LOKMA_SHARES_NAMES
     CHECK(other->shared_names || other->malloc_state.malloc_count == bare);
+#else
+    CHECK(other->malloc_state.malloc_count == bare);
+#endif
     size_t after_one = other->malloc_state.malloc_count;
     context = JS_NewContext(other);
     JS_FreeContext(context);
@@ -310,19 +314,19 @@ static void layouts_have_no_room_until_one_is_written_down(void)
     JS_FreeRuntime(other);
 }
 
-/// A limit just above what the runtime holds at its birth is kept when every built-in name is turned into a value, and it would not
-/// be without the bytes that are held back: the copies come from the C library, past the allocator of the runtime.
+#ifdef LOKMA_SHARES_NAMES
+/// A limit just above what the runtime holds at its birth is kept when every built-in name is turned into a value. The copies come from
+/// the C library, past the allocator of the runtime; their room is charged at birth, and without the charge the runtime would be born
+/// with less than that room alone.
 static void every_built_in_name_fits_under_the_limit(void)
 {
-    JSRuntime *plain = JS_NewRuntime();
     JSRuntime *other = JS_NewRuntimeWithSharedNames(NULL, NULL);
-    CHECK(other->malloc_state.malloc_size >= plain->malloc_state.malloc_size);
-    JS_FreeRuntime(plain);
-    JSContext *context = JS_NewContext(other);
     size_t held_back = JS_GetHeldBackBytes(other), limit;
     static JSValue kept[JS_ATOM_END];
-    size_t copies = 0;
-    CHECK(other && context && other->shared_names && held_back > 8192);
+    CHECK(other && other->shared_names && held_back > 8192);
+    CHECK(other->malloc_state.malloc_size > held_back + sizeof(JSRuntime) + other->atom_size * sizeof(*other->atom_array));
+    JSContext *context = JS_NewContext(other);
+    CHECK(context);
     JS_RunGC(other);
     limit = other->malloc_state.malloc_size + 4096;
     JS_SetMemoryLimit(other, limit);
@@ -330,11 +334,11 @@ static void every_built_in_name_fits_under_the_limit(void)
         kept[atom] = JS_AtomToValue(context, atom);
         CHECK(!JS_IsException(kept[atom]) && !js_atom_is_shared(other, atom));
     }
+    size_t copies = 0;
     for (JSAtom atom = 1; atom < JS_ATOM_END; atom++)
-        copies += js_malloc_usable_size_rt(other, other->atom_array[atom]) + sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
+        copies += js__malloc_usable_size(js_rc(other->atom_array[atom])) + 8;
     CHECK(copies <= held_back);
-    CHECK(other->malloc_state.malloc_size - held_back + copies <= limit);
-    CHECK(other->malloc_state.malloc_size - held_back + copies > limit - held_back);
+    CHECK(other->malloc_state.malloc_size <= limit);
     for (JSAtom atom = 1; atom < JS_ATOM_END; atom++)
         JS_FreeValue(context, kept[atom]);
     JS_FreeContext(context);
@@ -367,6 +371,7 @@ static void threads_share_the_names(void)
         CHECK(!pthread_join(threads[i], &right) && right);
     }
 }
+#endif
 
 static void an_empty_list_takes_a_batch(void)
 {
@@ -468,8 +473,10 @@ RUN_TESTS(
     { "the room of start pages counts the open one", the_room_of_start_pages_counts_the_open_one },
     { "a second free of a start block stops the process", a_second_free_of_a_start_block_stops_the_process },
     { "layouts have no room until one is written down", layouts_have_no_room_until_one_is_written_down },
+#ifdef LOKMA_SHARES_NAMES
     { "every built-in name fits under the limit", every_built_in_name_fits_under_the_limit },
     { "threads share the names", threads_share_the_names },
+#endif
     { "an empty list takes a batch", an_empty_list_takes_a_batch },
     { "a batch respects the limit", a_batch_respects_the_limit },
     { "the free hook hears of a block that moves", the_free_hook_hears_of_a_block_that_moves },

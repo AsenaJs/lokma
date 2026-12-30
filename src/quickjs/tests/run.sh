@@ -111,6 +111,11 @@ case $(uname -sm) in
     fi
     ;;
 esac
+shares="$asan -DLOKMA_SHARES_NAMES -DJS_SHARES_NAMES=true"
+if [ -z "$quick" ]; then
+  [ -z "$translating" ] || shares="$shares $translated"
+  modes="$modes shares"
+fi
 if [ -n "$translating" ] && [ -z "$quick" ]; then
   if command -v opt > /dev/null && command -v zig > /dev/null; then
     : > "$out/stencils"

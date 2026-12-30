@@ -1,6 +1,6 @@
 file	function	places	why
 engine/quickjs.c	js_atom_is_shared	1	table
-engine/quickjs.c	js_atom_string	1	own
+engine/quickjs.c	js_atom_string	2	own
 engine/quickjs.c	JS_FreeRuntime	3	table
 engine/quickjs.c	JS_DumpAtoms	2	reads
 engine/quickjs.c	JS_ResizeAtomHash	1	table

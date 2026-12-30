@@ -41,11 +41,11 @@
 #endif
 #include <time.h>
 #include <math.h>
-#if defined(__linux__) || defined(__APPLE__)
+#if defined(LOKMA_SHARES_NAMES) && !defined(__linux__) && !defined(__APPLE__)
+#undef LOKMA_SHARES_NAMES
+#endif
+#ifdef LOKMA_SHARES_NAMES
 #include <sys/mman.h>
-#define JS_HAS_SHARED_NAMES 1
-#else
-#define JS_HAS_SHARED_NAMES 0
 #endif
 
 #include "cutils.h"
@@ -663,8 +663,12 @@ struct JSRuntime {
 #endif
 #endif
     JSStartPages start_pages;
+#ifdef LOKMA_SHARES_NAMES
     /// The texts of the built-in names that all runtimes read, or NULL: then every name of this one is its own.
     const struct JSSharedNames *shared_names;
+    /// How many compilations of source are under way.
+    int compiles;
+#endif
 };
 
 typedef struct JSStackFrame {
@@ -1798,6 +1802,7 @@ typedef enum OPCodeEnum {
 } OPCodeEnum;
 
 static int JS_InitAtoms(JSRuntime *rt);
+#ifdef LOKMA_SHARES_NAMES
 #ifndef JS_SHARES_NAMES
 #define JS_SHARES_NAMES false
 #endif
@@ -1811,7 +1816,8 @@ typedef struct JSSharedNames {
     size_t longest;
     /// What a runtime that shares takes off its limit at its birth: the most that its own copies of all names can ever need.
     size_t held_back;
-    uint32_t first_letters[8];
+    /// A bit for each js_shared_shape() that a name has: nearly every other text is turned away by it before it is hashed.
+    uint32_t shapes[1024];
     uint16_t bucket[JS_SHARED_BUCKETS];
     uint16_t next[JS_ATOM_END];
     JSString *str[JS_ATOM_END];
@@ -1819,10 +1825,8 @@ typedef struct JSSharedNames {
 
 static const JSSharedNames *js_shared_names;
 
-#if JS_HAS_SHARED_NAMES
 static void js_make_shared_names(void);
 static js_once_t js_shared_names_once = JS_ONCE_INIT;
-#endif
 
 static inline bool js_atom_is_shared(const JSRuntime *rt, JSAtom atom)
 {
@@ -1840,6 +1844,11 @@ static inline JSString *js_atom_string(JSRuntime *rt, JSAtom atom)
         return js_own_atom_string(rt, atom);
     return rt->atom_array[atom];
 }
+#else
+/// The text of a name as a string that may be counted and kept.
+#define js_atom_string(rt, atom) ((rt)->atom_array[atom])
+#endif
+
 
 static JSAtom __JS_NewAtomInit(JSRuntime *rt, const char *str, int len,
                                int atom_type);
@@ -3182,7 +3191,11 @@ static int js_random_bytes(JSRuntime *rt, void *buf, size_t len)
 
 static const JSMallocFunctions def_malloc_funcs;
 
+#ifdef LOKMA_SHARES_NAMES
 static JSRuntime *js_new_runtime(const JSRuntimeOptions *options, bool shares_names)
+#else
+JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
+#endif
 {
     const JSMallocFunctions *mf;
     JSRandomBytesFunc *random_bytes;
@@ -3260,7 +3273,7 @@ static JSRuntime *js_new_runtime(const JSRuntimeOptions *options, bool shares_na
     rt->prop_hash_seed = random[2] & 0x7FFFFFFF;
     memcpy(rt->hash_key, &random[3], sizeof(rt->hash_key));
 
-#if JS_HAS_SHARED_NAMES
+#ifdef LOKMA_SHARES_NAMES
     if (shares_names) {
         js_once(&js_shared_names_once, js_make_shared_names);
         rt->shared_names = js_shared_names;
@@ -3458,6 +3471,7 @@ JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque)
     return JS_NewRuntime3(&options);
 }
 
+#ifdef LOKMA_SHARES_NAMES
 JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
 {
     return js_new_runtime(options, JS_SHARES_NAMES);
@@ -3477,6 +3491,7 @@ JSRuntime *JS_NewRuntimeWithSharedNames(const JSMallocFunctions *mf, void *opaqu
     };
     return js_new_runtime(&options, true);
 }
+#endif
 
 void JS_SetMemoryLimit(JSRuntime *rt, size_t limit)
 {
@@ -3953,20 +3968,29 @@ void JS_FreeRuntime(JSRuntime *rt)
     /* free the atoms */
     for(i = 0; i < rt->atom_size; i++) {
         JSAtomStruct *p = rt->atom_array[i];
-        if (!atom_is_free(p) && !js_atom_is_shared(rt, i)) {
-#ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
-            list_del(&p->link);
+#ifdef LOKMA_SHARES_NAMES
+        if (rt->shared_names && i && i < JS_ATOM_END) {
+            if (!js_atom_is_shared(rt, i)) {
+#ifdef ENABLE_DUMPS
+                list_del(&p->link);
 #endif
-            if (rt->shared_names && i < JS_ATOM_END && i != 0) {
                 rt->malloc_state.malloc_size -= js_own_name_excess(js_rc(p), p->len);
                 (free)(js_rc(p));
             }
-            else
-                js_free_rt(rt, p);
+            continue;
+        }
+#endif
+        if (!atom_is_free(p)) {
+#ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
+            list_del(&p->link);
+#endif
+            js_free_rt(rt, p);
         }
     }
+#ifdef LOKMA_SHARES_NAMES
     if (rt->shared_names)
         rt->malloc_state.malloc_size -= rt->shared_names->held_back;
+#endif
     js_free_rt(rt, rt->atom_array);
     js_free_rt(rt, rt->atom_hash);
     js_free_rt(rt, rt->shape_hash);
@@ -4433,26 +4457,36 @@ static inline bool is_strict_mode(JSContext *ctx)
 /* return the max count from the hash size */
 #define JS_ATOM_COUNT_RESIZE(n) ((n) * 2)
 
+#ifdef LOKMA_SHARES_NAMES
 static inline uint32_t js_shared_hash_step(uint32_t h, uint32_t c)
 {
     return (h ^ c) * 0x01000193u;
 }
 
+/// Where a text stands in `shapes`: from its length, its first two and its last letter.
+static inline uint32_t js_shared_shape(uint32_t len, uint32_t first, uint32_t second, uint32_t last)
+{
+    return (len * 0x2f1u + first * 0x3b5u + second * 0x1c9fu + last * 0x65u) & (32 * 1024 - 1);
+}
+
 #define JS_SHARED_HASH_SEED 0x811c9dc5u
 
-/// The built-in name with the text of `str`, or JS_ATOM_NULL. While a script runs, a name that is found this way gets its copy, so that
-/// the next lookup finds it in the table of the runtime; the names that only make a context stay shared.
+/// Whether a text with this length and these letters can be a built-in name. Nearly every other text is not.
+static inline bool js_may_be_shared_name(const JSSharedNames *names, size_t len, uint32_t first, uint32_t second, uint32_t last)
+{
+    uint32_t shape = js_shared_shape(len, first, second, last);
+
+    return len <= names->longest && names->shapes[shape / 32] >> shape % 32 & 1;
+}
+
+/// The built-in name with the text of `str`, or JS_ATOM_NULL. A name that is found while source is compiled or a script runs gets its
+/// copy, so that the next lookup finds it in the table of the runtime; the names that only make a context stay shared.
 static no_inline JSAtom js_find_shared_name(const JSSharedNames *names, const JSString *str)
 {
     size_t len = str->len;
-    uint32_t h = JS_SHARED_HASH_SEED, first;
+    uint32_t h = JS_SHARED_HASH_SEED;
     JSAtom i;
 
-    if (len > names->longest)
-        return JS_ATOM_NULL;
-    first = len ? string_get(str, 0) : 0;
-    if (first > 255 || !(names->first_letters[first / 32] >> first % 32 & 1))
-        return JS_ATOM_NULL;
     for (size_t k = 0; k < len; k++)
         h = js_shared_hash_step(h, string_get(str, k));
     for (i = names->bucket[h % JS_SHARED_BUCKETS]; i; i = names->next[i]) {
@@ -4467,6 +4501,7 @@ static no_inline JSAtom js_find_shared_name(const JSSharedNames *names, const JS
     }
     return JS_ATOM_NULL;
 }
+#endif
 
 static inline bool __JS_AtomIsConst(JSAtom v)
 {
@@ -4777,11 +4812,16 @@ static int JS_ResizeAtomHash(JSRuntime *rt, int new_hash_size)
     js_free_rt(rt, rt->atom_hash);
     rt->atom_hash = new_hash;
     rt->atom_hash_size = new_hash_size;
-    rt->atom_count_resize = JS_ATOM_COUNT_RESIZE(new_hash_size) + (rt->shared_names ? JS_ATOM_END : 0);
+    rt->atom_count_resize = JS_ATOM_COUNT_RESIZE(new_hash_size);
+#ifdef LOKMA_SHARES_NAMES
+    if (rt->shared_names)
+        rt->atom_count_resize += JS_ATOM_END;
+#endif
     //    JS_DumpAtoms(rt);
     return 0;
 }
 
+#ifdef LOKMA_SHARES_NAMES
 static inline size_t js_own_name_size(size_t len)
 {
     return sizeof(JSMallocBlockHeader) + sizeof(JSString) + len + 1;
@@ -4824,7 +4864,7 @@ static JSString *js_new_shared_text(uint8_t **at, const char *text, int len, int
             p->atom_type = JS_ATOM_TYPE_SYMBOL;
     }
     memcpy(str8(p), text, len + 1);
-    *at += (sizeof(JSMallocBlockHeader) + sizeof(JSString) + len + 1 + 7) & ~(size_t)7;
+    *at += (js_own_name_size(len) + 7) & ~(size_t)7;
     return p;
 }
 
@@ -4835,24 +4875,17 @@ static inline int js_builtin_atom_type(int atom)
     return atom >= JS_ATOM_Symbol_toPrimitive ? JS_ATOM_TYPE_SYMBOL : JS_ATOM_TYPE_STRING;
 }
 
-#if JS_HAS_SHARED_NAMES
 /// Leaves js_shared_names NULL when the system gives no memory or does not protect it, then every runtime makes its own.
 static void js_make_shared_names(void)
 {
-    size_t size = sizeof(JSSharedNames), held_back;
+    size_t size = sizeof(JSSharedNames), held_back = 0;
     const char *p = js_atom_init;
     JSSharedNames *names;
     uint8_t *at;
 
     for (int i = 1; i < JS_ATOM_END; i++) {
         size_t len = strlen(p);
-        size += (sizeof(JSMallocBlockHeader) + sizeof(JSString) + len + 1 + 7) & ~(size_t)7;
-        p += len + 1;
-    }
-    held_back = 0;
-    p = js_atom_init;
-    for (int i = 1; i < JS_ATOM_END; i++) {
-        size_t len = strlen(p);
+        size += (js_own_name_size(len) + 7) & ~(size_t)7;
         held_back += js_own_name_charge(len);
         p += len + 1;
     }
@@ -4868,10 +4901,10 @@ static void js_make_shared_names(void)
 
         names->str[i] = str;
         if (type == JS_ATOM_TYPE_STRING) {
-            unsigned first = (uint8_t)p[0];
+            uint32_t shape = js_shared_shape(len, (uint8_t)p[0], len ? (uint8_t)p[len > 1] : 0, len ? (uint8_t)p[len - 1] : 0);
             names->next[i] = names->bucket[str->hash % JS_SHARED_BUCKETS];
             names->bucket[str->hash % JS_SHARED_BUCKETS] = i;
-            names->first_letters[first / 32] |= 1u << first % 32;
+            names->shapes[shape / 32] |= 1u << shape % 32;
             if ((size_t)len > names->longest)
                 names->longest = len;
         }
@@ -4883,7 +4916,6 @@ static void js_make_shared_names(void)
     }
     js_shared_names = names;
 }
-#endif
 
 /// The names that are asked for as values by places that do not go through js_atom_string(): the empty string and what `typeof` hands
 /// out.
@@ -4963,6 +4995,7 @@ static no_inline JSString *js_own_atom_string(JSRuntime *rt, JSAtom atom)
     }
     return p;
 }
+#endif
 
 static int JS_InitAtoms(JSRuntime *rt)
 {
@@ -4974,8 +5007,10 @@ static int JS_InitAtoms(JSRuntime *rt)
     rt->atom_count = 0;
     rt->atom_size = 0;
     rt->atom_free_index = 0;
+#ifdef LOKMA_SHARES_NAMES
     if (rt->shared_names)
         return js_init_shared_atoms(rt);
+#endif
     if (JS_ResizeAtomHash(rt, 1024)) // there are at least 587 predefined atoms
         return -1;
 
@@ -5105,14 +5140,18 @@ static JSAtom __JS_NewAtom(JSRuntime *rt, JSString *str, int atom_type)
             }
             i = p->hash_next;
         }
-        if (rt->shared_names && atom_type == JS_ATOM_TYPE_STRING) {
+#ifdef LOKMA_SHARES_NAMES
+        if (rt->shared_names && atom_type == JS_ATOM_TYPE_STRING &&
+            js_may_be_shared_name(rt->shared_names, len, len ? string_get(str, 0) : 0, len ? string_get(str, len > 1) : 0,
+                                  len ? string_get(str, len - 1) : 0)) {
             i = js_find_shared_name(rt->shared_names, str);
             if (i) {
-                if (rt->current_stack_frame)
+                if (rt->current_stack_frame || rt->compiles)
                     js_atom_string(rt, i);
                 goto done;
             }
         }
+#endif
     } else {
         h1 = 0; /* avoid warning */
         if (atom_type == JS_ATOM_TYPE_SYMBOL) {
@@ -5277,7 +5316,10 @@ static JSAtom __JS_FindAtom(JSRuntime *rt, const char *str, size_t len,
         }
         i = p->hash_next;
     }
-    if (rt->shared_names && len <= rt->shared_names->longest) {
+#ifdef LOKMA_SHARES_NAMES
+    if (rt->shared_names &&
+        js_may_be_shared_name(rt->shared_names, len, len ? (uint8_t)str[0] : 0, len ? (uint8_t)str[len > 1] : 0,
+                              len ? (uint8_t)str[len - 1] : 0)) {
         union {
             JSString head;
             uint8_t room[sizeof(JSString) + 64];
@@ -5287,9 +5329,13 @@ static JSAtom __JS_FindAtom(JSRuntime *rt, const char *str, size_t len,
             wanted.head.is_wide_char = 0;
             wanted.head.kind = JS_STRING_KIND_NORMAL;
             memcpy(str8(&wanted.head), str, len);
-            return js_find_shared_name(rt->shared_names, &wanted.head);
+            i = js_find_shared_name(rt->shared_names, &wanted.head);
+            if (i && (rt->current_stack_frame || rt->compiles))
+                js_atom_string(rt, i);
+            return i;
         }
     }
+#endif
     return JS_ATOM_NULL;
 }
 
@@ -7314,7 +7360,11 @@ static uint32_t shape_hash(JSRuntime *rt, uint32_t h, JSAtom atom,
 {
     uint64_t x;
 
+#ifdef LOKMA_SHARES_NAMES
     if (!__JS_AtomIsTaggedInt(atom) && atom >= JS_ATOM_END)
+#else
+    if (!__JS_AtomIsTaggedInt(atom))
+#endif
         atom ^= rt->atom_array[atom]->hash * 0x9e3779b1u;
     x = atom | (uint64_t)h << 32;
     x *= rt->shape_hash_mul[0];
@@ -10358,7 +10408,11 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
         sizeof(rt->atom_hash[0]) * rt->atom_hash_size;
     for(i = 0; i < rt->atom_size; i++) {
         JSAtomStruct *p = rt->atom_array[i];
-        if (!atom_is_free(p) && !js_atom_is_shared(rt, i)) {
+#ifdef LOKMA_SHARES_NAMES
+        if (js_atom_is_shared(rt, i))
+            continue;
+#endif
+        if (!atom_is_free(p)) {
             s->atom_size += (sizeof(*p) + (p->len << p->is_wide_char) +
                              1 - p->is_wide_char);
         }
@@ -46020,7 +46074,13 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     push_scope(s); /* body scope */
     fd->body_scope = fd->scope_level;
 
+#ifdef LOKMA_SHARES_NAMES
+    ctx->rt->compiles++;
+#endif
     err = js_parse_program(s);
+#ifdef LOKMA_SHARES_NAMES
+    ctx->rt->compiles--;
+#endif
     if (err) {
     fail:
         free_token(s, &s->token);
