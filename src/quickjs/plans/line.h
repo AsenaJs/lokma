@@ -130,6 +130,8 @@ typedef struct JSPlanRoom {
     /// What rehearsals of functions that have won nothing yet may cost, in ticks, and the functions that wait until there is something in it.
     int64_t purse;
     struct list_head waiting;
+    /// Not 0: what the clock is made of, see p_ticks().
+    uint64_t seed;
 } JSPlanRoom;
 
 enum { P_NOTHING = 0xffff, P_MOST_PLANS = 16, P_MOST_BYTES = 1 << 20, P_SHARE = 32, P_MOST_COMPARED_NAMES = 64, P_EACH = 4096 };

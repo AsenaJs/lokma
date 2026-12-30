@@ -5,6 +5,7 @@
 /// the function gets no plan any more. Later an answer is compared again each time that a plan has given twice as many, and at the latest after P_EACH. When JSRuntime.surroundings has moved, a plan goes back on probation.
 
 /// LOKMA_REHEARSE: 0 no plans, 1 plans. For tests 2: a function is rehearsed at its second call, and a plan answers alone from its first answer on.
+/// 3 and more: a seed. The rule of worth decides as with 1, only from the ninth call of a function on and by a clock that the seed makes up, so two runs make the same plans.
 #ifndef P_IS_ON
 #define P_IS_ON 0
 #endif
@@ -16,7 +17,7 @@ static uint32_t p_probation = 4;
 static uint32_t p_refusals = 6, p_tries = 8;
 /// Whether plans have to be worth it. Tests want plans that are not.
 static bool p_is_strict = true;
-enum { P_PAUSE = 60, P_MOST_TRIES = 24, P_MOST_SENT_BACK = 8 };
+enum { P_SEEDS = 3, P_PAUSE = 60, P_MOST_TRIES = 24, P_MOST_SENT_BACK = 8 };
 
 /// The rule of worth. Nothing is guessed: a call that a plan answers changes nothing, so on probation the plan and the function both answer it against the clock.
 /// The least of each counts, and the difference is what every later answer wins. A function has an account of what its plans have won and what questions without an answer and rehearsals have
@@ -52,9 +53,16 @@ enum { P_PAUSE = 60, P_MOST_TRIES = 24, P_MOST_SENT_BACK = 8 };
 #endif
 enum { P_DESKS = 6, P_PATIENCE = 1000, P_LOOKS = 4, P_WAY_IN = 80, P_ASK = 40, P_LINE = 5, P_MOST_PRICE = 50000, P_MOST_STEP = 300, P_DEPTH = 8 };
 
-/// A clock that costs next to nothing, in parts of a quarter of a nanosecond or so. Only differences are used.
-static inline int64_t p_ticks(void)
+/// A clock that costs next to nothing, in parts of a quarter of a nanosecond or so. Only differences are used, and only to choose which functions keep plans: a clock that is slow, stands still or jumps can
+/// cost time, but it never makes an answer wrong. With a seed the clock is a row of numbers that belongs to it, some of them jumps, so that each choice can be had and had again.
+static inline int64_t p_ticks(JSPlanRoom *room)
 {
+    if (unlikely(room->seed)) {
+        room->seed ^= room->seed << 13;
+        room->seed ^= room->seed >> 7;
+        room->seed ^= room->seed << 17;
+        return room->seed >> 50;
+    }
 #ifdef __x86_64__
     return (int64_t)__builtin_ia32_rdtsc();
 #else
@@ -64,9 +72,9 @@ static inline int64_t p_ticks(void)
 /// As long as a function has won nothing it is rehearsed after so many calls without an answer, and after twice as many each time that a rehearsal has given no plan.
 static uint32_t p_pause(void) { return min_uint32(p_calls_before, P_PAUSE); }
 /// A processor whose clock lies behind that of the one before counts as an interruption.
-static int32_t p_ticks_since(int64_t began)
+static int32_t p_ticks_since(JSPlanRoom *room, int64_t began)
 {
-    const uint64_t ticks = (uint64_t)(p_ticks() - began);
+    const uint64_t ticks = (uint64_t)(p_ticks(room) - began);
     return ticks < INT32_MAX ? (int32_t)ticks : INT32_MAX;
 }
 
@@ -226,9 +234,9 @@ static P_SMALL JSValue p_run_past(JSContext *ctx, JSFunctionBytecode *b, JSValue
     JSPlanRoom *room = ctx->rt->plans;
 
     room->runs_itself = b;
-    const int64_t began = p_ticks();
+    const int64_t began = p_ticks(room);
     JSValue answer = JS_CallInternal(ctx, function, this_obj, JS_UNDEFINED, argc, argv, JS_CALL_FLAG_COPY_ARGV);
-    *ticks = p_ticks_since(began);
+    *ticks = p_ticks_since(room, began);
     room->runs_itself = NULL;
     return answer;
 }
@@ -256,13 +264,13 @@ static P_SMALL bool p_run_beside(JSContext *ctx, JSPlans *plans, PPlan *plan, JS
     JSPlanRoom *room = rt->plans;
     JSFunctionBytecode *b = plans->b;
     const bool was_shut = room->is_shut, is_first = plan->hits == 1;
-    int64_t began = p_ticks();
+    const int64_t began = p_ticks(room);
     JSValue answer;
     int32_t with, without;
 
     if (!p_replay(ctx, plan, function, this_obj, argv, &answer))
         return false;
-    with = p_ticks_since(began);
+    with = p_ticks_since(room, began);
     js_dup(JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b));
     room->is_shut = is_first || was_shut;
     *ret = p_run_past(ctx, b, function, this_obj, argc, argv, &without);
@@ -345,9 +353,9 @@ static P_SMALL bool p_try(JSContext *caller, JSObject *function, JSValueConst th
     plans->refused++;
     rt->plans->is_shut = true;
     const int before = caller->interrupt_counter;
-    const int64_t began = p_ticks();
+    const int64_t began = p_ticks(rt->plans);
     PPlan *plan = p_rehearse(caller, self, this_obj, argc, argv, &why);
-    plans->price = min_int(p_ticks_since(began), P_MOST_PRICE + P_MOST_STEP * (before - caller->interrupt_counter));
+    plans->price = min_int(p_ticks_since(rt->plans, began), P_MOST_PRICE + P_MOST_STEP * (before - caller->interrupt_counter));
     rt->plans->is_shut = false;
     plans->account -= plans->price;
     plans->missed = 0;
@@ -434,7 +442,16 @@ static no_inline bool p_answer(JSContext *caller, JSObject *function, JSValueCon
 }
 
 /// Whether a runtime is large enough for rehearsals: a desk would be more than a sixth of what a small one has, and whoever limits its memory may count it. A function that has run often in a small one gets no plans.
-static P_SMALL bool p_has_room(const JSRuntime *rt) { return !p_is_strict || rt->malloc_state.malloc_size >= P_DESKS * sizeof(PDesk); }
+static P_SMALL bool p_has_room(const JSRuntime *rt) { return !p_is_strict || p_setting >= P_SEEDS || rt->malloc_state.malloc_size >= P_DESKS * sizeof(PDesk); }
+
+static P_SMALL void p_begin(JSRuntime *rt, JSFunctionBytecode *b)
+{
+    const bool is_first = !rt->plans;
+
+    p_open_plans(rt, b);
+    if (is_first && rt->plans && p_setting >= P_SEEDS)
+        rt->plans->seed = p_setting * 0x9e3779b97f4a7c15;
+}
 
 /// Whether a call has to ask p_answer().
 static bool p_asks(JSRuntime *rt, JSFunctionBytecode *b)
@@ -442,7 +459,7 @@ static bool p_asks(JSRuntime *rt, JSFunctionBytecode *b)
     if (likely(b->plans != NULL))
         return !b->plans->is_given_up;
     if (p_setting && ++b->plan_calls == p_calls_before && p_has_room(rt)) {
-        p_open_plans(rt, b);
+        p_begin(rt, b);
         b->plan_calls = p_pause() - 1;
         if (b->plans)
             b->plans->is_settled = true;
@@ -453,7 +470,7 @@ static bool p_asks(JSRuntime *rt, JSFunctionBytecode *b)
 static P_SMALL bool p_will_ask(JSRuntime *rt, JSFunctionBytecode *b)
 {
     if (p_setting && !b->plans && p_calls_before <= P_PAUSE) {
-        p_open_plans(rt, b);
+        p_begin(rt, b);
         b->plan_calls = 0;
         if (b->plans)
             b->plans->is_settled = true;
@@ -464,7 +481,7 @@ static P_SMALL bool p_will_ask(JSRuntime *rt, JSFunctionBytecode *b)
 static P_SMALL void p_is_hot(JSRuntime *rt, JSFunctionBytecode *b, bool is_settled)
 {
     if (!b->plans && p_setting && b->func_kind == JS_FUNC_NORMAL && p_has_room(rt)) {
-        p_open_plans(rt, b);
+        p_begin(rt, b);
         b->plan_calls = 0;
         if (b->plans && !b->plans->is_given_up)
             p_turn(b->plans, true);
@@ -484,6 +501,8 @@ static P_SMALL void p_read_switch_once(void)
 
     if (setting)
         p_setting = atoi(setting);
+    if (p_setting >= P_SEEDS)
+        p_calls_before = 8;
     if (p_setting == 2) {
         p_calls_before = 1;
         p_probation = 0;

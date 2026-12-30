@@ -254,7 +254,7 @@ static void both_are_timed_on_probation(void)
     plans->wins = 1;
     js("f(5); undefined");
     CHECK(!plan->on_probation && plan->wins < 0 && plan->again == 8 && plans->first == plan);
-    CHECK(p_ticks_since(p_ticks() + 1000000000) == INT32_MAX);
+    CHECK(p_ticks_since(rt->plans, p_ticks(rt->plans) + 1000000000) == INT32_MAX);
     p_is_strict = false;
 }
 
@@ -354,6 +354,44 @@ static void what_takes_no_time_is_left_alone(void)
         else if (plans->looked < P_LEAST)
             CHECK(p_counts.rehearsals == 0 && plans->is_given_up);
     }
+}
+
+/// With a seed the clock is made up. The same seed chooses the same plans, others choose others, and whatever the clock says the answers are right.
+static void a_seed_chooses_the_same_again(void)
+{
+    static const char script[] = "const fs = []; for (let i = 0; i < 12; i++) fs.push(new Function('o', 'k', 'let n = ' + i + '; for (let i = 0; i < 3; i++) n += o.a + k; return [n, { b: o.t }]'));"
+                                 "let said = ''; for (let k = 0; k < 6000; k++) { const x = fs[k % 12]({ a: k % 5, t: 't' + k % 3 }, k % 4); said += x[0] + x[1].b; } let sum = 0; for (let i = 0; i < said.length; i++) sum = (sum * 31 + said.charCodeAt(i)) | 0; sum";
+    struct PCounts seen[2][20];
+    int32_t sums[2][20];
+    int others = 0;
+    const uint32_t before = p_calls_before, probation = p_probation;
+    for (int run = 0; run < 2; run++) {
+        for (int i = 0; i < 20; i++) {
+            JSRuntime *own = JS_NewRuntime();
+            JSContext *of = JS_NewContext(own);
+            p_setting = i ? P_SEEDS + i : 0;
+            p_calls_before = 8;
+            p_probation = 4;
+            p_is_strict = true;
+            memset(&p_counts, 0, sizeof(p_counts));
+            JSValue v = JS_Eval(of, script, sizeof(script) - 1, "seed.js", JS_EVAL_TYPE_GLOBAL);
+            CHECK(JS_VALUE_GET_TAG(v) == JS_TAG_INT);
+            sums[run][i] = JS_VALUE_GET_INT(v);
+            seen[run][i] = p_counts;
+            seen[run][i].why = NULL;
+            p_setting = 0;
+            p_is_strict = false;
+            JS_FreeContext(of);
+            JS_FreeRuntime(own);
+            CHECK(sums[run][i] == sums[0][0]);
+            CHECK(!memcmp(&seen[run][i], &seen[0][i], sizeof(seen[0][i])));
+            CHECK(p_counts.differ == 0);
+            others += i > 1 && memcmp(&seen[run][i], &seen[run][1], sizeof(seen[0][i])) != 0;
+        }
+    }
+    p_calls_before = before;
+    p_probation = probation;
+    CHECK(others > 30);
 }
 
 /// A host that counts what a runtime takes and refuses more than `most`, as one with many tenants does.
@@ -471,7 +509,7 @@ static void a_coverage_sees_every_call(void)
 
 RUN_TESTS({ "a wrong plan is caught", a_wrong_plan_is_caught }, { "each difference is one", each_difference_is_one }, { "simple values need no memory", simple_values_need_no_memory }, { "what is born is compared as a whole", what_is_born_is_compared_as_a_whole }, { "other calls get the function", other_calls_get_the_function },
     { "moved surroundings mean probation", moved_surroundings_mean_probation }, { "a miss does not end the doubt", a_miss_does_not_end_the_doubt }, { "old plans are asked again", old_plans_are_asked_again }, { "plans have to be worth it", plans_have_to_be_worth_it }, { "both are timed on probation", both_are_timed_on_probation }, { "who answers comes to the front", who_answers_comes_to_the_front },
-    { "who cannot pay waits", who_cannot_pay_waits }, { "what takes no time is left alone", what_takes_no_time_is_left_alone }, { "a small runtime makes no plans", a_small_runtime_makes_no_plans },
+    { "who cannot pay waits", who_cannot_pay_waits }, { "what takes no time is left alone", what_takes_no_time_is_left_alone }, { "a seed chooses the same again", a_seed_chooses_the_same_again }, { "a small runtime makes no plans", a_small_runtime_makes_no_plans },
 #ifdef LOKMA_JIT
     { "the heavy stay calls", the_heavy_stay_calls },
 #endif
