@@ -1234,6 +1234,82 @@ mod tests {
         assert_eq!(names.count(), 0);
     }
 
+    /// [`runtime`] with a table of addresses whose first entry leads to the constants of section 3, which nothing lets stay.
+    /// The first function stays and loads that entry, and has a mark to the constants if `is_marked`.
+    fn cut_with_constants_behind_the_table(is_marked: bool) -> Result<Vec<u8>, Error> {
+        let (mut file, tables) = runtime();
+        let constants = TEXTS - 8;
+        let entry = u64_at(&file, (TABLE - BASE) as usize).unwrap();
+        let entry = entry & !POINTER_MASK | (constants - BASE);
+        put(&mut file, (TABLE - BASE) as usize, entry.to_le_bytes());
+        put_word(&mut file, ReferenceKind::Page21, 0x9000_0000, FIRST, TABLE);
+        put_word(&mut file, ReferenceKind::Offset12, 0xF940_0000, FIRST + 4, TABLE);
+        let to = |offset, kind, target| Reference {
+            offset,
+            kind,
+            target,
+            addend: 0,
+        };
+        let sections: Vec<(u64, u64, u64, u32, Vec<Reference>)> = tables
+            .sections
+            .iter()
+            .enumerate()
+            .map(|(index, section)| {
+                let mut references = tables.references_of(index).to_vec();
+                if index == 0 {
+                    references[0] = to(0, ReferenceKind::Page21, 6);
+                    references[1] = to(4, ReferenceKind::Offset12, 6);
+                    if is_marked {
+                        references.insert(0, to(0, ReferenceKind::Mark, 3));
+                    }
+                }
+                if index == 6 {
+                    references[0] = to(0, ReferenceKind::Absolute64, 3);
+                }
+                (section.address, section.size, section.alignment, section.output, references)
+            })
+            .collect();
+        let sections: Vec<_> = sections
+            .iter()
+            .map(|(address, size, alignment, output, references)| {
+                (*address, *size, *alignment, *output, &references[..])
+            })
+            .collect();
+        let tables = Tables::of(
+            &[".text", "__TEXT,__stubs", ".rodata", ".got", "__DATA,__data"],
+            &sections,
+        );
+        let explicit = flag::ROOT | flag::EXPLICIT;
+        let table = explicit | flag::READS_NO_LEFT_OUT_DATA;
+        let flags = [explicit, flag::ROOT, explicit, 0, flag::ROOT, flag::ROOT, table, flag::ROOT, flag::ROOT];
+        let stubs = Stubs {
+            call: 1,
+            throw: 1,
+            nothing: 1,
+            data: 4,
+        };
+        let rules = Rules::of(&flags, &[], stubs);
+        let kept = rules.keep(&tables, []);
+        assert!(kept.has_node(0) && !kept.has_node(3));
+        cut(&file, &tables, &rules, &kept, &[], Order::AsLinked)
+    }
+
+    #[test]
+    fn constants_that_are_only_read_through_the_table_of_addresses_cannot_be_left_out() {
+        assert_eq!(
+            cut_with_constants_behind_the_table(true).err(),
+            Some(Error::LeftOutData {
+                source_address: FIRST,
+                target: TEXTS - 8,
+            })
+        );
+        let without_mark = cut_with_constants_behind_the_table(false).unwrap();
+        let image = MachO::read(&without_mark).unwrap();
+        let entry = word(&image, address_in(&image, entry_of(&image)));
+        let at = image.offset_of(entry).unwrap();
+        assert_eq!(&image.data[at..at + 17], b"a text of 16 byte");
+    }
+
     #[test]
     fn a_damaged_runtime_gives_a_result_or_an_error() {
         let (file, tables) = runtime();
