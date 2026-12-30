@@ -618,7 +618,7 @@ static V8Local v8_string_of(V8Isolate *isolate, V8Local value)
 }
 
 /// `v8::String::Utf8Value::Utf8Value(v8::Isolate*, v8::Local<v8::Value>)`.
-V8_EXPORT void _ZN2v86String9Utf8ValueC1EPNS_7IsolateENS_5LocalINS_5ValueEEE(V8Characters *this, V8Isolate *isolate, V8Local value)
+V8_EXPORT V8Characters *_ZN2v86String9Utf8ValueC1EPNS_7IsolateENS_5LocalINS_5ValueEEE(V8Characters *this, V8Isolate *isolate, V8Local value)
 {
     *this = (V8Characters){ 0 };
     size_t mark = v8_open(isolate);
@@ -632,16 +632,18 @@ V8_EXPORT void _ZN2v86String9Utf8ValueC1EPNS_7IsolateENS_5LocalINS_5ValueEEE(V8C
             V8_WRITE_NULL_TERMINATE | V8_WRITE_REPLACE_INVALID, NULL);
     }
     v8_close(isolate, mark);
+    return this;
 }
 
 /// `v8::String::Utf8Value::~Utf8Value()`.
-V8_EXPORT void _ZN2v86String9Utf8ValueD1Ev(V8Characters *this)
+V8_EXPORT V8Characters *_ZN2v86String9Utf8ValueD1Ev(V8Characters *this)
 {
     free(this->characters);
+    return this;
 }
 
 /// `v8::String::Value::Value(v8::Isolate*, v8::Local<v8::Value>)`.
-V8_EXPORT void _ZN2v86String5ValueC1EPNS_7IsolateENS_5LocalINS_5ValueEEE(V8Characters *this, V8Isolate *isolate, V8Local value)
+V8_EXPORT V8Characters *_ZN2v86String5ValueC1EPNS_7IsolateENS_5LocalINS_5ValueEEE(V8Characters *this, V8Isolate *isolate, V8Local value)
 {
     *this = (V8Characters){ 0 };
     size_t mark = v8_open(isolate);
@@ -654,12 +656,14 @@ V8_EXPORT void _ZN2v86String5ValueC1EPNS_7IsolateENS_5LocalINS_5ValueEEE(V8Chara
         _ZNK2v86String7WriteV2EPNS_7IsolateEjjPti(text, isolate, 0, this->length, this->characters, V8_WRITE_NULL_TERMINATE);
     }
     v8_close(isolate, mark);
+    return this;
 }
 
 /// `v8::String::Value::~Value()`.
-V8_EXPORT void _ZN2v86String5ValueD1Ev(V8Characters *this)
+V8_EXPORT V8Characters *_ZN2v86String5ValueD1Ev(V8Characters *this)
 {
     free(this->characters);
+    return this;
 }
 
 /// `v8::V8::GetVersion()`.

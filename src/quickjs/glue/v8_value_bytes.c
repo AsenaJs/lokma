@@ -98,10 +98,11 @@ V8_EXPORT_INTO(V8Store **, _ZN2v811ArrayBuffer15NewBackingStoreEPvmPFvS1_mS1_ES1
 }
 
 /// `v8::BackingStore::~BackingStore()`. The memory of the object belongs to the caller.
-V8_EXPORT void _ZN2v812BackingStoreD1Ev(V8Store *this)
+V8_EXPORT V8Store *_ZN2v812BackingStoreD1Ev(V8Store *this)
 {
     if (this->runtime && lk_thread_runtime == this->runtime)
         JS_FreeValueRT(lk_thread_runtime->rt, this->buffer);
+    return this;
 }
 
 /// `v8::BackingStore::ByteLength() const`.
