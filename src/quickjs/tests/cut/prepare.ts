@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   armsInArm64,
+  leavesWithoutReference,
   lowBitsIn,
   methodsCalledInArm64,
   pageIn,
@@ -291,6 +292,11 @@ for (const [words, places] of [
   [[0xd65f03c0], []],
 ] as const)
   assert.deepEqual([...methodsCalledInArm64(new Uint8Array(new Uint32Array(words).buffer))], [...places], `${words.map(word => word.toString(16))}`);
+const codeOf = (...words: number[]) => new Uint8Array(new Uint32Array(words).buffer);
+const planted = codeOf(0x14000001, 0x94000100, 0xd503201f, 0xb0000001, 0xb4000040);
+assert.deepEqual(leavesWithoutReference(planted, 0x1000, new Set([4, 12])), []);
+assert.deepEqual(leavesWithoutReference(planted, 0x1000, new Set([12])), [{ offset: 4, target: 0x1404 }], "a call that nobody knows");
+assert.deepEqual(leavesWithoutReference(planted, 0x1000, new Set([4])), [{ offset: 12, target: 0x2000 }], "a page that nobody knows");
 assert.equal(pageIn(0xb0000001, 0x10004008), 0x10005000);
 assert.equal(pageIn(0xf0ffffe8, 0x10004008), 0x10003000);
 assert.equal(pageIn(0xd503201f, 0x10004008), undefined);
