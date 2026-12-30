@@ -57677,6 +57677,10 @@ static JSValue js_string_iterator_next(JSContext *ctx, JSValueConst this_val,
         return JS_UNDEFINED;
     }
 
+    if (unlikely(idx >= 0x10000) && js_poll_round(ctx, idx)) {
+        *pdone = false;
+        return JS_EXCEPTION;
+    }
     start = idx;
     c = string_getc(p, (int *)&idx);
     it->idx = idx;
@@ -64086,6 +64090,10 @@ static JSValue js_map_iterator_next(JSContext *ctx, JSValueConst this_val,
         goto done;
     s = JS_GetOpaque(it->obj, JS_CLASS_MAP + magic);
     assert(s != NULL);
+    if (unlikely(s->record_count >= 0x10000) && js_poll_interrupts(ctx)) {
+        *pdone = false;
+        return JS_EXCEPTION;
+    }
     if (!it->cur_record) {
         el = s->records.next;
     } else {

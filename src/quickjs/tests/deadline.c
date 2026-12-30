@@ -178,6 +178,7 @@ static void stop_at_the_questions(void)
         { "set of a typed array", "new Int32Array(1 << 14).set(t)", 1 },
         { "normalize", "marks.normalize('NFC')", 5 },
         { "a class", "new RegExp('[' + '\\\\p{L}'.repeat(200) + ']', 'iv')", 20 },
+        { "a list of the letters of a text", "[...'a'.repeat(1 << 20)]", 50 },
         { "a call of a BigInt", "(0, 1n << 200000n)()", 20 },
         { "an expression behind a parenthesis", "(0, eval)('(' + expression + ')')", 2 },
         { "an expression in the head of an arrow", "(0, eval)('((x = ' + expression + ') => x)')", 2 },

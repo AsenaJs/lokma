@@ -157,7 +157,7 @@ index 1fcfac3bd21..3370e690194 100644
                  goto not_latin1;
          }
 diff --git a/quickjs.c b/quickjs.c
-index da7dee7f920..66ffd298b59 100644
+index da7dee7f920..76ecb0b31a5 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -659,6 +659,8 @@ struct JSRuntime {
@@ -941,7 +941,18 @@ index da7dee7f920..66ffd298b59 100644
          if (string_buffer_putc(b, buf[i]))
              goto fail;
      }
-@@ -57547,6 +57740,12 @@ static JSValue js_string_CreateHTML(JSContext *ctx, JSValueConst this_val,
+@@ -57484,6 +57677,10 @@ static JSValue js_string_iterator_next(JSContext *ctx, JSValueConst this_val,
+         return JS_UNDEFINED;
+     }
+ 
++    if (unlikely(idx >= 0x10000) && js_poll_round(ctx, idx)) {
++        *pdone = false;
++        return JS_EXCEPTION;
++    }
+     start = idx;
+     c = string_getc(p, (int *)&idx);
+     it->idx = idx;
+@@ -57547,6 +57744,12 @@ static JSValue js_string_CreateHTML(JSContext *ctx, JSValueConst this_val,
          }
          p = JS_VALUE_GET_STRING(value);
          for (i = 0; i < p->len; i++) {
@@ -954,7 +965,7 @@ index da7dee7f920..66ffd298b59 100644
              int c = string_get(p, i);
              if (c == '"') {
                  string_buffer_puts8(b, "&quot;");
-@@ -58816,6 +59015,18 @@ bool lre_check_stack_overflow(void *opaque, size_t alloca_size)
+@@ -58816,6 +59019,18 @@ bool lre_check_stack_overflow(void *opaque, size_t alloca_size)
      return js_check_stack_overflow(ctx->rt, alloca_size);
  }
  
@@ -973,7 +984,7 @@ index da7dee7f920..66ffd298b59 100644
  int lre_check_timeout(void *opaque)
  {
      JSContext *ctx = opaque;
-@@ -58858,6 +59069,11 @@ static JSValue js_regexp_escape(JSContext *ctx, JSValueConst this_val,
+@@ -58858,6 +59073,11 @@ static JSValue js_regexp_escape(JSContext *ctx, JSValueConst this_val,
      p = JS_VALUE_GET_STRING(str);
      string_buffer_init2(ctx, b, 0, p->is_wide_char);
      for (i = 0; i < p->len; i++) {
@@ -985,7 +996,7 @@ index da7dee7f920..66ffd298b59 100644
          c = p->is_wide_char ? (uint32_t)str16(p)[i] : (uint32_t)str8(p)[i];
          if (c >= 9 && c <= 13) {
              string_buffer_putc8(b, '\\');
-@@ -58960,9 +59176,9 @@ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val,
+@@ -58960,9 +59180,9 @@ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val,
      if (last_index > str->len) {
          rc = 2;
      } else {
@@ -998,7 +1009,7 @@ index da7dee7f920..66ffd298b59 100644
      }
      if (rc != 1) {
          if (rc >= 0) {
-@@ -59178,8 +59394,8 @@ static JSValue JS_RegExpDelete(JSContext *ctx, JSValueConst this_val, JSValue ar
+@@ -59178,8 +59398,8 @@ static JSValue JS_RegExpDelete(JSContext *ctx, JSValueConst this_val, JSValue ar
          if (last_index > str->len)
              break;
  
@@ -1009,7 +1020,7 @@ index da7dee7f920..66ffd298b59 100644
          if (ret != 1) {
              if (ret >= 0) {
                  if (ret == 2 || (re_flags & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY))) {
-@@ -59777,7 +59993,7 @@ static no_inline JSValue js_regexp_replace_found(JSContext *ctx, JSValueConst te
+@@ -59777,7 +59997,7 @@ static no_inline JSValue js_regexp_replace_found(JSContext *ctx, JSValueConst te
              string_buffer_free(b);
              return JS_EXCEPTION;
          }
@@ -1018,7 +1029,7 @@ index da7dee7f920..66ffd298b59 100644
      } while (rc == 1);
      if (rc < 0) {
          string_buffer_free(b);
-@@ -59805,7 +60021,7 @@ static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValu
+@@ -59805,7 +60025,7 @@ static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValu
          || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT || js_has_dollar(with))
          return JS_UNINITIALIZED;
      p->prop[0].u.value = js_int32(0);
@@ -1027,7 +1038,7 @@ index da7dee7f920..66ffd298b59 100644
      if (rc == 1)
          return js_regexp_replace_found(ctx, text, p, with, capture);
      if (unlikely(rc < 0)) {
-@@ -59838,7 +60054,7 @@ static int js_regexp_place(JSContext *ctx, JSValueConst rx, JSValueConst text, b
+@@ -59838,7 +60058,7 @@ static int js_regexp_place(JSContext *ctx, JSValueConst rx, JSValueConst text, b
      bool moves = !from_start && (lre_get_flags(code) & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY));
      if (moves)
          from = max_int(JS_VALUE_GET_INT(p->prop[0].u.value), 0);
@@ -1036,7 +1047,7 @@ index da7dee7f920..66ffd298b59 100644
      if (unlikely(rc < 0)) {
          if (from_start)
              p->prop[0].u.value = js_int32(0);
-@@ -60159,7 +60375,7 @@ static JSValue js_regexp_match_plain(JSContext *ctx, JSValueConst rx, JSValueCon
+@@ -60159,7 +60379,7 @@ static JSValue js_regexp_match_plain(JSContext *ctx, JSValueConst rx, JSValueCon
      if (JS_IsException(list))
          return list;
      for (;;) {
@@ -1045,7 +1056,7 @@ index da7dee7f920..66ffd298b59 100644
          if (rc != 1)
              break;
          found = true;
-@@ -60226,7 +60442,7 @@ static JSValue js_regexp_split_plain(JSContext *ctx, JSValueConst rx, JSValueCon
+@@ -60226,7 +60446,7 @@ static JSValue js_regexp_split_plain(JSContext *ctx, JSValueConst rx, JSValueCon
      if (JS_IsException(list) || most == 0)
          return list;
      while (from < length || length == 0) {
@@ -1054,7 +1065,7 @@ index da7dee7f920..66ffd298b59 100644
          if (unlikely(rc < 0)) {
              js_regexp_throw(ctx, rc);
              goto fail;
-@@ -60427,7 +60643,7 @@ static JSValue js_regexp_legacy_part(JSContext *ctx, int which)
+@@ -60427,7 +60647,7 @@ static JSValue js_regexp_legacy_part(JSContext *ctx, int which)
      uint8_t **capture = js_malloc(ctx, sizeof(capture[0]) * max_int(alloc_count, 1));
      if (!capture)
          return JS_EXCEPTION;
@@ -1063,7 +1074,18 @@ index da7dee7f920..66ffd298b59 100644
      if (rc != 1) {
          js_free(ctx, capture);
          if (rc == LRE_RET_TIMEOUT) {
-@@ -67516,6 +67732,7 @@ static JSValue js_global_decodeURI(JSContext *ctx, JSValueConst this_val,
+@@ -63870,6 +64090,10 @@ static JSValue js_map_iterator_next(JSContext *ctx, JSValueConst this_val,
+         goto done;
+     s = JS_GetOpaque(it->obj, JS_CLASS_MAP + magic);
+     assert(s != NULL);
++    if (unlikely(s->record_count >= 0x10000) && js_poll_interrupts(ctx)) {
++        *pdone = false;
++        return JS_EXCEPTION;
++    }
+     if (!it->cur_record) {
+         el = s->records.next;
+     } else {
+@@ -67516,6 +67740,7 @@ static JSValue js_global_decodeURI(JSContext *ctx, JSValueConst this_val,
      StringBuffer b_s, *b = &b_s;
      JSString *p;
      int k, c, c1, n, c_min;
@@ -1071,7 +1093,7 @@ index da7dee7f920..66ffd298b59 100644
  
      str = JS_ToString(ctx, argv[0]);
      if (JS_IsException(str))
-@@ -67525,6 +67742,8 @@ static JSValue js_global_decodeURI(JSContext *ctx, JSValueConst this_val,
+@@ -67525,6 +67750,8 @@ static JSValue js_global_decodeURI(JSContext *ctx, JSValueConst this_val,
  
      p = JS_VALUE_GET_STRING(str);
      for (k = 0; k < p->len;) {
@@ -1080,7 +1102,7 @@ index da7dee7f920..66ffd298b59 100644
          c = string_get(p, k);
          if (c == '%') {
              c = hex_decode(ctx, p, k);
-@@ -67628,6 +67847,7 @@ static JSValue js_global_encodeURI(JSContext *ctx, JSValueConst this_val,
+@@ -67628,6 +67855,7 @@ static JSValue js_global_encodeURI(JSContext *ctx, JSValueConst this_val,
      StringBuffer b_s, *b = &b_s;
      JSString *p;
      int k, c, c1;
@@ -1088,7 +1110,7 @@ index da7dee7f920..66ffd298b59 100644
  
      str = JS_ToString(ctx, argv[0]);
      if (JS_IsException(str))
-@@ -67636,6 +67856,8 @@ static JSValue js_global_encodeURI(JSContext *ctx, JSValueConst this_val,
+@@ -67636,6 +67864,8 @@ static JSValue js_global_encodeURI(JSContext *ctx, JSValueConst this_val,
      p = JS_VALUE_GET_STRING(str);
      string_buffer_init(ctx, b, p->len);
      for (k = 0; k < p->len;) {
@@ -1097,7 +1119,7 @@ index da7dee7f920..66ffd298b59 100644
          c = string_get(p, k);
          k++;
          if (isURIUnescaped(c, isComponent)) {
-@@ -67700,6 +67922,11 @@ static JSValue js_global_escape(JSContext *ctx, JSValueConst this_val,
+@@ -67700,6 +67930,11 @@ static JSValue js_global_escape(JSContext *ctx, JSValueConst this_val,
      p = JS_VALUE_GET_STRING(str);
      string_buffer_init(ctx, b, p->len);
      for (i = 0, len = p->len; i < len; i++) {
@@ -1109,7 +1131,7 @@ index da7dee7f920..66ffd298b59 100644
          c = string_get(p, i);
          if (isUnescaped(c)) {
              string_buffer_putc16(b, c);
-@@ -67718,6 +67945,7 @@ static JSValue js_global_unescape(JSContext *ctx, JSValueConst this_val,
+@@ -67718,6 +67953,7 @@ static JSValue js_global_unescape(JSContext *ctx, JSValueConst this_val,
      StringBuffer b_s, *b = &b_s;
      JSString *p;
      int i, len, c, n;
@@ -1117,7 +1139,7 @@ index da7dee7f920..66ffd298b59 100644
  
      str = JS_ToString(ctx, argv[0]);
      if (JS_IsException(str))
-@@ -67726,6 +67954,11 @@ static JSValue js_global_unescape(JSContext *ctx, JSValueConst this_val,
+@@ -67726,6 +67962,11 @@ static JSValue js_global_unescape(JSContext *ctx, JSValueConst this_val,
      string_buffer_init(ctx, b, 0);
      p = JS_VALUE_GET_STRING(str);
      for (i = 0, len = p->len; i < len; i++) {
@@ -1129,7 +1151,7 @@ index da7dee7f920..66ffd298b59 100644
          c = string_get(p, i);
          if (c == '%') {
              if (i + 6 <= len
-@@ -70341,6 +70574,7 @@ static JSValue js_array_buffer_resize(JSContext *ctx, JSValueConst this_val,
+@@ -70341,6 +70582,7 @@ static JSValue js_array_buffer_resize(JSContext *ctx, JSValueConst this_val,
              return JS_ThrowOutOfMemory(ctx);
          if (len > abuf->byte_length)
              memset(&data[abuf->byte_length], 0, len - abuf->byte_length);
@@ -1137,7 +1159,7 @@ index da7dee7f920..66ffd298b59 100644
          js_count_buffer(ctx->rt, abuf, -(int64_t)abuf->byte_length);
          abuf->is_foreign = js_is_foreign_memory(ctx->rt, abuf->realloc_func, abuf->opaque);
          js_count_buffer(ctx->rt, abuf, len);
-@@ -74874,6 +75108,8 @@ JSValue JS_PRINTF_FORMAT_ATTR(3, 4) JS_ThrowDOMException(JSContext *ctx, const c
+@@ -74874,6 +75116,8 @@ JSValue JS_PRINTF_FORMAT_ATTR(3, 4) JS_ThrowDOMException(JSContext *ctx, const c
      char buf[256];
  
      assert(JS_IsRegisteredClass(ctx->rt, JS_CLASS_DOM_EXCEPTION));
@@ -1146,7 +1168,7 @@ index da7dee7f920..66ffd298b59 100644
      va_start(ap, fmt);
      vsnprintf(buf, sizeof(buf), fmt, ap);
      va_end(ap);
-@@ -74992,13 +75228,16 @@ static const char b64_flags_url[256] = {
+@@ -74992,13 +75236,16 @@ static const char b64_flags_url[256] = {
      ['-']=K_VAL,['_']=K_VAL,
  };
  
@@ -1164,7 +1186,7 @@ index da7dee7f920..66ffd298b59 100644
          uint32_t v = 65536*src[i] + 256*src[i + 1] + src[i + 2];
          dst[j + 0] = alpha[(v >> 18) & 63];
          dst[j + 1] = alpha[(v >> 12) & 63];
-@@ -75104,6 +75343,8 @@ static JSValue js_btoa(JSContext *ctx, JSValueConst this_val,
+@@ -75104,6 +75351,8 @@ static JSValue js_btoa(JSContext *ctx, JSValueConst this_val,
              goto fail;
          for (size_t i = 0; i < len; i++) {
              uint32_t c = src[i];
@@ -1173,7 +1195,7 @@ index da7dee7f920..66ffd298b59 100644
              if (unlikely(c > 0xFF)) {
                  JS_ThrowDOMException(ctx, "InvalidCharacterError",
                                       "String contains an invalid character");
-@@ -75129,7 +75370,11 @@ static JSValue js_btoa(JSContext *ctx, JSValueConst this_val,
+@@ -75129,7 +75378,11 @@ static JSValue js_btoa(JSContext *ctx, JSValueConst this_val,
          goto fail;
  
      outp = str8(ostr);
@@ -1186,7 +1208,7 @@ index da7dee7f920..66ffd298b59 100644
      outp[written] = '\0';
      ostr->len = out_len;
      ret = JS_MKPTR(JS_TAG_STRING, ostr);
-@@ -75237,11 +75482,14 @@ enum {
+@@ -75237,11 +75490,14 @@ enum {
  };
  
  
@@ -1203,7 +1225,7 @@ index da7dee7f920..66ffd298b59 100644
      return index;
  }
  
-@@ -75252,8 +75500,10 @@ static size_t b64_skip_ws(const char *src, size_t len, size_t index,
+@@ -75252,8 +75508,10 @@ static size_t b64_skip_ws(const char *src, size_t len, size_t index,
     last_chunk: B64_LAST_LOOSE, B64_LAST_STRICT, or B64_LAST_STOP_BEFORE_PARTIAL
     *p_read: set to number of input characters consumed
     *p_err: set to 1 on error, 0 on success
@@ -1215,7 +1237,7 @@ index da7dee7f920..66ffd298b59 100644
                            uint8_t *dst, size_t max_len,
                            const char *flags, int last_chunk,
                            size_t *p_read, int *p_err)
-@@ -75273,6 +75523,10 @@ static size_t from_base64(const char *src, size_t src_len,
+@@ -75273,6 +75531,10 @@ static size_t from_base64(const char *src, size_t src_len,
      /* Fast path: decode complete groups of 4 valid characters.
         Breaks out on whitespace, padding, invalid chars, or capacity. */
      while (index + 4 <= src_len && written + 3 <= max_len) {
@@ -1226,7 +1248,7 @@ index da7dee7f920..66ffd298b59 100644
          uint8_t f = flags[(unsigned char)src[index]]
                    & flags[(unsigned char)src[index + 1]]
                    & flags[(unsigned char)src[index + 2]]
-@@ -75298,7 +75552,11 @@ static size_t from_base64(const char *src, size_t src_len,
+@@ -75298,7 +75560,11 @@ static size_t from_base64(const char *src, size_t src_len,
  
      /* Slow path: handle whitespace, padding, partial groups, capacity. */
      for (;;) {
@@ -1239,7 +1261,7 @@ index da7dee7f920..66ffd298b59 100644
  
          if (index == src_len) {
              if (seen > 0) {
-@@ -75328,7 +75586,7 @@ static size_t from_base64(const char *src, size_t src_len,
+@@ -75328,7 +75594,7 @@ static size_t from_base64(const char *src, size_t src_len,
                  *p_err = 1;
                  return 0;
              }
@@ -1248,7 +1270,7 @@ index da7dee7f920..66ffd298b59 100644
              if (seen == 2) {
                  if (index == src_len) {
                      if (last_chunk == B64_LAST_STOP_BEFORE_PARTIAL) {
-@@ -75340,7 +75598,7 @@ static size_t from_base64(const char *src, size_t src_len,
+@@ -75340,7 +75606,7 @@ static size_t from_base64(const char *src, size_t src_len,
                  }
                  if (src[index] == '=') {
                      index++;
@@ -1257,7 +1279,7 @@ index da7dee7f920..66ffd298b59 100644
                  } else {
                      *p_err = 1;
                      return 0;
-@@ -75417,18 +75675,21 @@ static int u8a_hex_nibble(unsigned char ch)
+@@ -75417,18 +75683,21 @@ static int u8a_hex_nibble(unsigned char ch)
      return -1;
  }
  
@@ -1283,7 +1305,7 @@ index da7dee7f920..66ffd298b59 100644
                               uint8_t *dst, size_t max_len,
                               size_t *p_read, int *p_err)
  {
-@@ -75441,6 +75702,10 @@ static size_t u8a_hex_decode(const char *src, size_t src_len,
+@@ -75441,6 +75710,10 @@ static size_t u8a_hex_decode(const char *src, size_t src_len,
      }
  
      while (i < src_len && written < max_len) {
@@ -1294,7 +1316,7 @@ index da7dee7f920..66ffd298b59 100644
          int hi = u8a_hex_nibble(src[i]);
          int lo = u8a_hex_nibble(src[i + 1]);
          if (hi < 0 || lo < 0) {
-@@ -75637,8 +75902,12 @@ static JSValue js_uint8array_to_base64(JSContext *ctx, JSValueConst this_val,
+@@ -75637,8 +75910,12 @@ static JSValue js_uint8array_to_base64(JSContext *ctx, JSValueConst this_val,
          return JS_EXCEPTION;
  
      dst = (char *)str8(ostr);
@@ -1308,7 +1330,7 @@ index da7dee7f920..66ffd298b59 100644
      if (omit_padding) {
          while (written > 0 && dst[written - 1] == '=')
              written--;
-@@ -75672,7 +75941,10 @@ static JSValue js_uint8array_to_hex(JSContext *ctx, JSValueConst this_val,
+@@ -75672,7 +75949,10 @@ static JSValue js_uint8array_to_hex(JSContext *ctx, JSValueConst this_val,
      if (!ostr)
          return JS_EXCEPTION;
  
@@ -1320,7 +1342,7 @@ index da7dee7f920..66ffd298b59 100644
      str8(ostr)[out_len] = '\0';
      return JS_MKPTR(JS_TAG_STRING, ostr);
  }
-@@ -75721,7 +75993,7 @@ static JSValue js_uint8array_from_base64(JSContext *ctx, JSValueConst this_val,
+@@ -75721,7 +76001,7 @@ static JSValue js_uint8array_from_base64(JSContext *ctx, JSValueConst this_val,
          return JS_EXCEPTION;
      }
  
@@ -1329,7 +1351,7 @@ index da7dee7f920..66ffd298b59 100644
                                alphabet == B64_ALPHABET_BASE64URL
                                    ? b64_flags_url : b64_flags,
                                last_chunk, &read_pos, &err);
-@@ -75729,6 +76001,8 @@ static JSValue js_uint8array_from_base64(JSContext *ctx, JSValueConst this_val,
+@@ -75729,6 +76009,8 @@ static JSValue js_uint8array_from_base64(JSContext *ctx, JSValueConst this_val,
  
      if (err) {
          js_free(ctx, buf);
@@ -1338,7 +1360,7 @@ index da7dee7f920..66ffd298b59 100644
          return js_throw_uint8array(ctx, JS_SYNTAX_ERROR, "requires a valid base64 string");
      }
  
-@@ -75770,11 +76044,13 @@ static JSValue js_uint8array_from_hex(JSContext *ctx, JSValueConst this_val,
+@@ -75770,11 +76052,13 @@ static JSValue js_uint8array_from_hex(JSContext *ctx, JSValueConst this_val,
          return JS_EXCEPTION;
      }
  
@@ -1353,7 +1375,7 @@ index da7dee7f920..66ffd298b59 100644
          return JS_ThrowSyntaxError(ctx, "invalid hex string");
      }
  
-@@ -75849,7 +76125,7 @@ static JSValue js_uint8array_set_from_base64(JSContext *ctx,
+@@ -75849,7 +76133,7 @@ static JSValue js_uint8array_set_from_base64(JSContext *ctx,
          return JS_EXCEPTION;
      }
  
@@ -1362,7 +1384,7 @@ index da7dee7f920..66ffd298b59 100644
                                alphabet == B64_ALPHABET_BASE64URL
                                    ? b64_flags_url : b64_flags,
                                last_chunk, &read_pos, &err);
-@@ -75896,7 +76172,7 @@ static JSValue js_uint8array_set_from_hex(JSContext *ctx,
+@@ -75896,7 +76180,7 @@ static JSValue js_uint8array_set_from_hex(JSContext *ctx,
          return js_throw_uint8array(ctx, JS_SYNTAX_ERROR, "requires a string of even length");
      }
  
