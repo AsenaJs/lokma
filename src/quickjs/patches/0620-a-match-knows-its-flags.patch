@@ -1,0 +1,251 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -58477,6 +58477,7 @@ exception:
+ }
+ 
+ static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by);
++static JSValue js_regexp_replace_first(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by);
+ static bool js_regexp_has_plain_match(JSObject *p);
+ 
+ static JSValue js_string_replace_usual(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int is_replaceAll);
+@@ -58489,6 +58490,8 @@ static JSValue js_string_replace(JSConte
+         && JS_VALUE_GET_OBJ(argv[0])->class_id == JS_CLASS_REGEXP
+         && JS_VALUE_GET_TAG(argv[1]) == JS_TAG_STRING && (!is_replaceAll || js_regexp_has_plain_match(JS_VALUE_GET_OBJ(argv[0])))) {
+         JSValue replaced = js_regexp_replace_plain(ctx, this_val, argv[0], argv[1]);
++        if (JS_IsUninitialized(replaced) && !is_replaceAll)
++            replaced = js_regexp_replace_first(ctx, this_val, argv[0], argv[1]);
+         if (!JS_IsUninitialized(replaced))
+             return replaced;
+     }
+@@ -60549,6 +60552,9 @@ static JSValue js_regexp_get_flag(JSCont
+     return js_bool(flags & mask);
+ }
+ 
++static bool js_regexp_has_plain_flags(JSContext *ctx, JSObject *p);
++static JSValue js_regexp_flags_text(JSContext *ctx, JSObject *p);
++
+ static JSValue js_regexp_get_flags(JSContext *ctx, JSValueConst this_val)
+ {
+     char str[8], *p = str;
+@@ -60556,6 +60562,8 @@ static JSValue js_regexp_get_flags(JSCon
+ 
+     if (JS_VALUE_GET_TAG(this_val) != JS_TAG_OBJECT)
+         return JS_ThrowTypeError(ctx, "The RegExp.prototype.flags getter can only be called on an object");
++    if (js_regexp_has_plain_flags(ctx, JS_VALUE_GET_OBJ(this_val)))
++        return js_regexp_flags_text(ctx, JS_VALUE_GET_OBJ(this_val));
+ 
+     res = JS_ToBoolFree(ctx, JS_GetPropertyStr(ctx, this_val, "hasIndices"));
+     if (res < 0)
+@@ -60752,7 +60760,7 @@ static JSValue js_regexp_exec(JSContext
+     JSValue t, ret, str_val, obj, val, groups;
+     JSValue indices, indices_groups;
+     uint8_t *re_bytecode;
+-    uint8_t **capture, *str_buf;
++    uint8_t **capture, *few[16], *str_buf;
+     int64_t last_index;
+     const char *group_name_ptr;
+     JSAtom group_name;
+@@ -60786,10 +60794,12 @@ static JSValue js_regexp_exec(JSContext
+     capture_count = lre_get_capture_count(re_bytecode);
+     // capture[] also holds the registers
+     alloc_count = lre_get_alloc_count(re_bytecode);
+-    if (alloc_count > 0) {
++    if (alloc_count > countof(few)) {
+         capture = js_malloc(ctx, sizeof(capture[0]) * alloc_count);
+         if (!capture)
+             goto fail;
++    } else {
++        capture = few;
+     }
+     shift = str->is_wide_char;
+     str_buf = str8(str);
+@@ -60858,6 +60868,9 @@ static JSValue js_regexp_exec(JSContext
+         if (JS_IsException(obj))
+             goto fail;
+         prop_flags = JS_PROP_C_W_E | JS_PROP_THROW;
++        JSObject *list = JS_VALUE_GET_OBJ(obj);
++        if (expand_fast_array(ctx, list, capture_count))
++            goto fail;
+         for(i = 0; i < capture_count; i++) {
+             uint8_t **match = &capture[2 * i];
+             int start = -1;
+@@ -60938,8 +60951,8 @@ static JSValue js_regexp_exec(JSContext
+                 group_name = JS_ATOM_NULL;
+             }
+ 
+-            if (JS_DefinePropertyValueUint32(ctx, obj, i, val, prop_flags) < 0)
+-                goto fail;
++            list->u.array.u.values[i] = val;
++            list->u.array.count = i + 1;
+         }
+ 
+         if (!JS_IsUndefined(indices)) {
+@@ -60964,7 +60977,8 @@ fail:
+     JS_FreeValue(ctx, str_val);
+     JS_FreeValue(ctx, groups);
+     JS_FreeValue(ctx, obj);
+-    js_free(ctx, capture);
++    if (capture != few)
++        js_free(ctx, capture);
+     return ret;
+ }
+ 
+@@ -61101,6 +61115,7 @@ static JSValue JS_RegExpExec(JSContext *
+ enum { REGEXP_NOWHERE = -1, REGEXP_THROWN = -2, REGEXP_ASK = -3 };
+ static int js_regexp_place(JSContext *ctx, JSValueConst rx, JSValueConst text, bool from_start);
+ static JSValue js_regexp_match_plain(JSContext *ctx, JSValueConst rx, JSValueConst text);
++static bool js_regexp_matches_once(JSContext *ctx, JSValueConst rx);
+ 
+ static JSValue js_regexp_test(JSContext *ctx, JSValueConst this_val,
+                               int argc, JSValueConst *argv)
+@@ -61157,7 +61172,7 @@ static JSValue js_regexp_Symbol_match(JS
+     if (JS_IsException(S))
+         goto exception;
+ 
+-    A = js_regexp_match_plain(ctx, rx, S);
++    A = js_regexp_matches_once(ctx, rx) ? js_regexp_exec(ctx, rx, 1, vc(&S)) : js_regexp_match_plain(ctx, rx, S);
+     if (!JS_IsUninitialized(A)) {
+         JS_FreeValue(ctx, S);
+         return A;
+@@ -61481,7 +61496,8 @@ static JSValue js_regexp_Symbol_replace(
+                                         int argc, JSValueConst *argv);
+ 
+ /// What a method that reads `flags` and matches reads of `RegExp.prototype`: `exec`, the getter of `flags` and the eight getters which that one
+-/// asks. The last one is only for `replace`, which answers before it has been looked up, and may be missing: it is made when somebody first asks for it.
++/// asks. The last one is only for `replace`, which answers before it has been looked up. It may be missing, and so may `exec`, which `flags` does without:
++/// they are made when somebody first asks for them.
+ static const struct { JSAtom name; int flag; } js_regexp_asked[] = {
+     { JS_ATOM_exec, 0 }, { JS_ATOM_flags, 0 },
+     { JS_ATOM_hasIndices, LRE_FLAG_INDICES }, { JS_ATOM_global, LRE_FLAG_GLOBAL }, { JS_ATOM_ignoreCase, LRE_FLAG_IGNORECASE },
+@@ -61490,23 +61506,25 @@ static const struct { JSAtom name; int f
+ };
+ enum { REGEXP_EXEC, REGEXP_FLAGS, REGEXP_REPLACE = countof(js_regexp_asked) - 1, REGEXP_MISSING = UINT8_MAX };
+ 
+-/// Finds the places of these properties. A method that is not made yet is left to the usual way, which makes it. That changes the layout.
++/// Finds the places of these properties. A method that is not made yet is left to the usual way, which makes it. That changes the layout. A layout
++/// without the getters is remembered too, with no place for the first one: it is not looked at again.
+ static no_inline bool js_regexp_find_places(JSContext *ctx, JSObject *proto)
+ {
+     if (ctx->regexp_looks >= 16 || proto->is_exotic)
+         return false;
+     ctx->regexp_looks++;
+     js_free_shape_null(ctx->rt, ctx->regexp_proto_shape);
+-    ctx->regexp_proto_shape = NULL;
++    ctx->regexp_proto_shape = js_dup_shape(proto->shape);
+     for (int i = 0; i < countof(js_regexp_asked); i++) {
+         JSProperty *pr;
+         JSShapeProperty *prs = find_own_property(&pr, proto, js_regexp_asked[i].name);
+         bool found = prs && (prs->flags & JS_PROP_TMASK) == (i == REGEXP_EXEC || i == REGEXP_REPLACE ? JS_PROP_NORMAL : JS_PROP_GETSET) && pr - proto->prop < REGEXP_MISSING;
+-        if (!found && i != REGEXP_REPLACE)
++        if (!found && i != REGEXP_EXEC && i != REGEXP_REPLACE) {
++            ctx->regexp_places[REGEXP_FLAGS] = REGEXP_MISSING;
+             return false;
++        }
+         ctx->regexp_places[i] = found ? pr - proto->prop : REGEXP_MISSING;
+     }
+-    ctx->regexp_proto_shape = js_dup_shape(proto->shape);
+     return true;
+ }
+ 
+@@ -61542,9 +61560,9 @@ static no_inline void js_regexp_throw(JS
+         JS_ThrowInternalError(ctx, "corrupted bytecode in regexp execution");
+ }
+ 
+-/// Whether reading `flags` of this expression and matching with it run nothing but the engine. The layouts say that every property is where
+-/// it was and of the same kind, but nothing about values: those are compared at each call.
+-static bool js_regexp_matches_plainly(JSContext *ctx, JSObject *p)
++/// Whether the getter of `flags` would run nothing but the engine for this expression. The layouts say that every property is where it was and
++/// of the same kind, but nothing about values: those are compared at each call.
++static bool js_regexp_has_plain_flags(JSContext *ctx, JSObject *p)
+ {
+     if (p->class_id != JS_CLASS_REGEXP || p->shape != ctx->regexp_shape)
+         return false;
+@@ -61553,19 +61571,47 @@ static bool js_regexp_matches_plainly(JS
+         return false;
+     const JSProperty *at = proto->prop;
+     const uint8_t *places = ctx->regexp_places;
+-    if (!js_is_own_method(ctx, at[places[REGEXP_EXEC]].u.value, js_regexp_exec))
++    if (places[REGEXP_FLAGS] == REGEXP_MISSING)
+         return false;
+-    for (int i = REGEXP_FLAGS; i < REGEXP_REPLACE; i++) {
++    for (int i = REGEXP_FLAGS + 1; i < REGEXP_REPLACE; i++) {
+         JSObject *getter = at[places[i]].u.getset.getter;
+-        if (!js_is_own_builtin(ctx, getter))
+-            return false;
+-        if (i == REGEXP_FLAGS ? getter->u.cfunc.c_function.getter != js_regexp_get_flags
+-                              : getter->u.cfunc.c_function.getter_magic != js_regexp_get_flag || getter->u.cfunc.magic != js_regexp_asked[i].flag)
++        if (!js_is_own_builtin(ctx, getter) || getter->u.cfunc.c_function.getter_magic != js_regexp_get_flag || getter->u.cfunc.magic != js_regexp_asked[i].flag)
+             return false;
+     }
+     return true;
+ }
+ 
++/// What the getter of `flags` gives when nobody else has a say: the letters are in the order in which it asks.
++static JSValue js_regexp_flags_text(JSContext *ctx, JSObject *p)
++{
++    static const char letters[] = "dgimsuvy";
++    char text[sizeof(letters)];
++    int flags = lre_get_flags(str8(p->u.regexp.bytecode)), length = 0;
++    for (int i = REGEXP_FLAGS + 1; i < REGEXP_REPLACE; i++)
++        if (flags & js_regexp_asked[i].flag)
++            text[length++] = letters[i - REGEXP_FLAGS - 1];
++    return length ? js_new_string8_len(ctx, text, length) : js_empty_string(ctx->rt);
++}
++
++/// Whether reading `flags` of this expression and matching with it run nothing but the engine.
++static bool js_regexp_matches_plainly(JSContext *ctx, JSObject *p)
++{
++    if (!js_regexp_has_plain_flags(ctx, p) || ctx->regexp_places[REGEXP_EXEC] == REGEXP_MISSING)
++        return false;
++    const JSProperty *at = p->shape->proto->prop;
++    JSObject *flags = at[ctx->regexp_places[REGEXP_FLAGS]].u.getset.getter;
++    return js_is_own_method(ctx, at[ctx->regexp_places[REGEXP_EXEC]].u.value, js_regexp_exec) && js_is_own_builtin(ctx, flags)
++        && flags->u.cfunc.c_function.getter == js_regexp_get_flags;
++}
++
++/// Whether `match` gives what `exec` of the engine gives, and no script can see that nobody asked for the flags or for `exec`.
++static bool js_regexp_matches_once(JSContext *ctx, JSValueConst rx)
++{
++    JSObject *p = JS_VALUE_GET_OBJ(rx);
++    return p->class_id == JS_CLASS_REGEXP && !(lre_get_flags(str8(p->u.regexp.bytecode)) & LRE_FLAG_GLOBAL)
++        && JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT && js_regexp_matches_plainly(ctx, p);
++}
++
+ /// The same for `replace`, whose method nobody has looked up yet.
+ static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p)
+ {
+@@ -61651,6 +61697,34 @@ static JSValue js_regexp_replace_plain(J
+     return js_dup(text);
+ }
+ 
++/// The same without `g`: only the first match is replaced, and `lastIndex` stays as it is.
++static JSValue js_regexp_replace_first(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by)
++{
++    JSObject *p = JS_VALUE_GET_OBJ(rx);
++    uint8_t *capture[16];
++    const uint8_t *code = str8(p->u.regexp.bytecode);
++    JSString *string = JS_VALUE_GET_STRING(text), *with = JS_VALUE_GET_STRING(by);
++    if ((lre_get_flags(code) & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) || lre_get_alloc_count(code) > countof(capture) || !js_regexp_is_untouched(ctx, p)
++        || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT || js_has_dollar(with))
++        return JS_UNINITIALIZED;
++    uint8_t *characters = str8(string);
++    int shift = string->is_wide_char, rc = js_lre_exec(ctx, capture, code, characters, 0, string->len, shift);
++    if (rc == 0)
++        return js_dup(text);
++    if (unlikely(rc < 0)) {
++        js_regexp_throw(ctx, rc);
++        return JS_EXCEPTION;
++    }
++    int start = (capture[0] - characters) >> shift, end = (capture[1] - characters) >> shift;
++    js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, p->u.regexp.bytecode), start);
++    StringBuffer b_s, *b = &b_s;
++    string_buffer_init(ctx, b, start + with->len + string->len - end);
++    string_buffer_concat(b, string, 0, start);
++    string_buffer_concat(b, with, 0, with->len);
++    string_buffer_concat(b, string, end, string->len);
++    return string_buffer_end(b);
++}
++
+ /// Where an expression matches, for those who throw the list of the match away. Only for an expression as it was born, whose `exec` is the
+ /// one of the engine and of this realm, with a whole number in `lastIndex` and a flat text: then no script can see that `exec` was not called.
+ /// Otherwise `REGEXP_ASK`, and nothing has happened. `from_start` is `search`, which puts `lastIndex` back unless it is stopped.
