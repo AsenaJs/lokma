@@ -597,6 +597,10 @@ class MachOTables {
         if (kind === Kind.Page21) reference.addend = address - this.nodes[target]!.address;
         node.references.push(reference);
       };
+      if (!entry.isExternal || minus?.isExternal === false) {
+        fail("it names no symbol, and its address alone does not say which part is meant");
+        continue;
+      }
       if (entry.type === Relocation.Pointer) {
         const inBytes =
           entry.bytes === 8

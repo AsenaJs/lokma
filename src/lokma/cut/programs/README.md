@@ -30,6 +30,17 @@ Rules for a case: it ends by itself within ten seconds, needs no network but its
 
 `F/exit-3/` and `F/exit-4/` are `signal-exit` 3.0.7 and 4.1.0 without their comments, each with its licence: how libraries listen to signals.
 
+## The same on another system
+
+Each system has its own reader of the linked file. The locks of the cut prove that every address leads where the tables say, and not that the tables name the right part: on macOS a program with Swedish once kept the Romanian collation, and every lock said right. So what a program keeps is compared with Linux x64, by the names of the parts:
+
+```sh
+cargo build --release -p lokma_cut --example kept
+python3 src/lokma/cut/programs/systems.py <runtime> <its nm> <runtime of Linux x64> <its nm> --tool <kept> --words <folder> --lokma <runtime for this system>
+```
+
+It takes ten seconds once the words of the programs are written, and runs after every build for macOS. A difference is a fault of one of the two tables until somebody has read it; `JUDGED` in the script has the ones that are none.
+
 ## Errors that nobody sees
 
 A part that is missing throws an error with its name, and that helps only if somebody reads it. `--tell` builds each program with `LOKMA_CUT=tell`: such a program writes every error about a missing part to a file, with the functions that ran, whether C, Rust or a built-in module makes it. The runner lists those whose sentence the program has printed nowhere.
