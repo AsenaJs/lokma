@@ -36,10 +36,10 @@ enum { P_PAUSE = 60, P_MOST_TRIES = 24, P_MOST_SENT_BACK = 8 };
 #define P_LOSERS 2
 #endif
 #ifndef P_MARGIN
-#define P_MARGIN 2
+#define P_MARGIN 600
 #endif
 #ifndef P_HEAVY
-#define P_HEAVY 2000
+#define P_HEAVY 5000
 #endif
 #ifndef P_SURE
 #define P_SURE 4
@@ -284,7 +284,7 @@ static P_SMALL bool p_run_beside(JSContext *ctx, JSPlans *plans, PPlan *plan, JS
         if (plan->on_probation)
             break;
         plan->again = plan->hits + min_uint32(plan->hits, P_EACH);
-        plan->wins = p_is_strict ? plan->least_without - plan->least_with - plan->least_with / P_MARGIN - P_DOOR : 1;
+        plan->wins = p_is_strict ? plan->least_without - plan->least_with - min_int(plan->least_with, P_MARGIN) - P_DOOR : 1;
         if (plan->wins > 0) {
             plans->wins = p_is_strict ? plan->wins : 0;
             plans->fruitless = 0;
