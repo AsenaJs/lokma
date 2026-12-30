@@ -15,6 +15,7 @@ class Wide { constructor(x) { this.a = x; this.b = x; this.c = x; this.d = x; th
 class Three extends Point { constructor(x) { super(x, x); this.z = x; } }
 class Hides { #x = 1; get() { return this.#x; } }
 const long = "abcdefghijklmnopqrstuvwxyz".repeat(8), big = 12345678901234567890n, list = [1, 2, 3], plain = { a: 1, b: 2 }, key = "k" + 1;
+const bigs = new BigInt64Array([2n ** 40n, 2n ** 41n]), wideBigs = new BigUint64Array([1n, 2n ** 63n]);
 const wideText = "\u4e00\u4e01\u4e02";
 const add = (a, b) => ({ x: a.x + b.x, y: a.y + b.y }), pair = (a, b) => [a, b];
 const cases = {
@@ -132,6 +133,26 @@ const cases = {
     return o; },
   arrayHidden: n => { const m = (k => Math.max(k, 1))(n);
     return [m, m]; },
+  bigElement: n => { const l = bigs, m = helper(n);
+    return l[m]; },
+  bigElementHidden: n => { const l = bigs, m = (function gone(k) { return Math.max(k, 1); })(n);
+    return l[m]; },
+  bigElementCaptured: n => { const m = helper(n);
+    return bigs[m]; },
+  bigElementUnsigned: n => { const l = wideBigs, m = helper(n);
+    return l[m]; },
+  bigNull: n => { const l = bigs, m = helper(n);
+    return l[m] === null; },
+  bigNullLoose: n => { const m = helper(n);
+    return bigs[m] == null; },
+  bigMethod: n => { const l = bigs, m = helper(n);
+    return l[m].toString(); },
+  bigCaught: n => { const l = bigs, m = helper(n);
+    try { return [l[m]].length; } catch (e) { seen += "inner"; throw e; } finally { helper(m); } },
+  bigInTurns: n => { let s = "";
+    for (const x of bigs) { const m = helper(1);
+      s += typeof x + typeof bigs[m]; }
+    return s; },
   equal: n => { const a = long + helper(n), b = long + n;
     return a === b; },
   less: n => { const a = long + helper(n), b = long + n;
