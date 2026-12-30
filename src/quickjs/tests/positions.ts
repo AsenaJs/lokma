@@ -63,7 +63,7 @@ for (const block of interpreter.split(/(?=\n +CASE\(OP_)/).slice(1)) {
   names = [];
 }
 
-const run = read("jit/t2_run.h");
+const run = read("jit/t2_run.h").replace(/\n(HELPER\(\w+\)) \{ (.*) \}(?=\n)/g, "\n$1\n{\n    $2\n}");
 let helpers = 0;
 for (const [, name, text] of run.matchAll(/\nHELPER\((\w+)\)\n\{\n(.*?)\n\}(?=\n)/gs)) {
   helpers++;
@@ -120,13 +120,28 @@ function isBehind(text: string, from: number, to: number) {
   }
   return true;
 }
+/**
+ * Whether a function has written the place wherever it ends, so that who has called it can fail in another way behind it. One that writes only where it fails itself, as
+ * `t2_far_literal()` does, tells where its own failure was and nothing of a later one.
+ */
+const always = new Map<string, boolean>();
+function writesAlways(name: string): boolean {
+  if (!always.has(name)) {
+    always.set(name, false);
+    const text = bodies.get(name)!, at = [...text.matchAll(/\bAFTER\(|->cur_pc = /g)].map(it => it.index);
+    for (const call of handedOn(text)) if (writesAlways(call[1])) at.push(call.index);
+    const ends = [...text.matchAll(/\breturn\b[^;]*;/g)].map(it => it.index + it[0].length);
+    always.set(name, (ends.length ? ends : [text.length]).every(end => at.some(from => from < end && isBehind(text, from, end - 1))));
+  }
+  return always.get(name)!;
+}
 /** Whether a function has written the place on each way out that may say "exception". What it says otherwise is kept in `unwritten`. */
 function saysWhere(name: string): boolean {
   if (!unwritten.has(name)) {
     const text = bodies.get(name)!, ways: string[] = [];
     unwritten.set(name, ways);
     const at = [...text.matchAll(writes)].map(it => it.index);
-    for (const call of handedOn(text)) if (saysWhere(call[1])) at.push(call.index);
+    for (const call of handedOn(text)) if (writesAlways(call[1])) at.push(call.index);
     for (const way of text.matchAll(/\breturn ([^;]*);/g)) {
       if (/^(?:(?:0|2|false|true|JS_UNDEFINED|JS_FALSE|JS_TRUE)$|js_dup\()/.test(way[1]) || way[1].search(writes) >= 0) continue;
       const inner = handedOn(way[1]);
@@ -161,6 +176,7 @@ for (const [name, text] of bodies) {
   if (!inner.length && name !== "j2_give_answer") problems.push(`${name}() makes an exit after an exception and has not noted the place`);
 }
 for (const [, name] of compiler.matchAll(/\bj2_(?:read_all|give_answer)\(j, (j2_\w+)/g)) hasToSayWhere(name, "which gives an answer to compiled code");
+for (const [name, why] of table) if (name.includes("()")) for (const [, inner] of why.matchAll(/`(\w+)\(\)`/g)) hasToSayWhere(inner, `which the reason of ${name} in positions.tsv leans on`);
 for (const name of table.keys()) if (/\(\) \d+$/.test(name) && `${name.split("(")[0]}() ${unwritten.get(name.split("(")[0])?.length}` !== name) problems.push(`positions.tsv: ${name} needs no reason any more`);
 if (called < 80 || exits < 8) problems.push(`only ${called} functions that can throw and ${exits} places with an exit after an exception are found: the text looks different now`);
 
