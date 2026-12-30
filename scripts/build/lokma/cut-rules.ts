@@ -67,7 +67,8 @@ export const SectionFlag = {
   Silent: 16,
   /**
    * It never reads the data that it refers to and that is left out: a question for a class that nothing makes, or the arm
-   * of a task that nothing makes. A program with any other code that refers to such data is not built (`check_data` in
+   * of a task that nothing makes. The table of addresses reads nothing by itself: code that loads an entry has a reference to
+   * what the entry leads to, so data that is left out has no reader there. A program with any other code that refers to such data is not built (`check_data` in
    * `src/lokma/cut/compact.rs`), because it would read zeros and take them for an answer.
    */
   ReadsNoLeftOutData: 32,
@@ -389,7 +390,7 @@ class RuleBuilder {
     const loads = this.#readAsked();
     for (let node = 0; node < graph.count; node++) {
       if (graph.isRoot[node]) this.#flags[node]! |= SectionFlag.Root;
-      if (graph.output[node] === ".got") this.#flags[node]! |= SectionFlag.Explicit;
+      if (graph.output[node] === ".got") this.#flags[node]! |= SectionFlag.Explicit | SectionFlag.ReadsNoLeftOutData;
       if (this.#isCode(node)) this.#noteSilent(node);
       if (graph.isExported[node] && !graph.isRoot[node])
         this.#when(this.#always(), ["p:process.dlopen", "p:process.*", "g:*", "i:bun:ffi", "i:*"], node);
