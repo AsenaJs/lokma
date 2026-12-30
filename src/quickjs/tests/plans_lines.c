@@ -360,6 +360,7 @@ static void a_plan_is_the_last_to_hold_its_function(void)
         JSPlans *own = plans_of("g");
         own->first = p_new_plan(rt, 1, 8, &self, 1, NULL, 0, lines, 1, NULL, 0, NULL, 0);
         own->count = 1;
+        own->first->used = 0;
         js("g = null; undefined");
         lk_scope_close(runtime, mark);
     }
