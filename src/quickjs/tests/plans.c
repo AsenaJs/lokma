@@ -52,5 +52,39 @@ static void a_rehearsal_takes_its_steps_off_the_counter(void)
     if (made)
         p_free_plan(rt, made);
 }
+static int desk_count;
+static void *(*malloc_uncounted)(void *opaque, size_t size);
+static void *malloc_counting_desks(void *opaque, size_t size)
+{
+    desk_count += size >= sizeof(PDesk);
+    return malloc_uncounted(opaque, size);
+}
+/// A desk has hundreds of kilobytes, and a program that warms up rehearses hundreds of times.
+static void rehearsals_share_a_desk_until_a_collection(void)
+{
+    static const char warm[] = "for (let i = 0; i < 30; i++) { const f = new Function('x', 'return x.a + ' + i), o = { a: 1 }; f(o); f(o); f(o); }";
+    JS_RunGC(rt);
+    malloc_uncounted = rt->mf.js_malloc;
+    rt->mf.js_malloc = malloc_counting_desks;
+    JS_SetGCThreshold(rt, -1);
+    desk_count = 0;
+    memset(&p_counts, 0, sizeof(p_counts));
+    p_setting = 1;
+    p_calls_before = 2;
+    const size_t size = rt->malloc_state.malloc_size;
+    js(warm);
+    CHECK(p_counts.rehearsals >= 30);
+    CHECK(rt->malloc_state.malloc_size < size + sizeof(PDesk));
+#ifndef FORCE_GC_AT_MALLOC
+    CHECK(desk_count == 1);
+#endif
+    JS_RunGC(rt);
+    CHECK(!rt->plans->desk);
+    js(warm);
+    p_setting = 0;
+    CHECK(rt->plans->desk != NULL);
+    rt->mf.js_malloc = malloc_uncounted;
+}
 
-RUN_TESTS({ "the second list", the_second_list }, { "the mechanical list", the_mechanical_list }, { "a rehearsal takes its steps off the counter", a_rehearsal_takes_its_steps_off_the_counter })
+RUN_TESTS({ "the second list", the_second_list }, { "the mechanical list", the_mechanical_list }, { "a rehearsal takes its steps off the counter", a_rehearsal_takes_its_steps_off_the_counter },
+    { "rehearsals share a desk until a collection", rehearsals_share_a_desk_until_a_collection })
