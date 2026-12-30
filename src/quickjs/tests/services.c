@@ -285,6 +285,15 @@ bool Bun__isTimeZoneFile(const char *path, size_t length)
     return is_whole;
 }
 
+size_t Bun__timeZoneOfAlias(const char *name, size_t length, char *out, size_t capacity)
+{
+    static const char zone[] = "America/Los_Angeles";
+    if (length != 10 || memcmp(name, "US/Pacific", 10) || capacity < sizeof(zone))
+        return 0;
+    memcpy(out, zone, sizeof(zone) - 1);
+    return sizeof(zone) - 1;
+}
+
 bool Bun__isTimeZoneName(const char *name, size_t length)
 {
     return length == 8 && !strncasecmp(name, "Own/Zone", length);
@@ -328,6 +337,9 @@ static void changes_the_time_zone(void)
     static const char *const refused[] = { "Nowhere/City", "america/new_york", "../etc/passwd", "/etc/localtime", ":/etc/localtime", "Europe/", "Europe", "a b", "Asia/../UTC" };
     for (size_t i = 0; i < countof(refused); i++)
         CHECK(!uses_zone(refused[i]) && holds("new Date(2024, 0, 1).getTimezoneOffset() === -60"));
+    CHECK(uses_zone("US:Pacific") && !strcmp(getenv("TZ"), "America/Los_Angeles"));
+    CHECK(!uses_zone("Europe:Paris") && !strcmp(getenv("TZ"), "America/Los_Angeles"));
+    CHECK(JSGlobalObject__setTimeZone(ctx, &slice));
     setenv("TZDIR", "/nowhere", 1);
     CHECK(!uses_zone("Asia/Tokyo") && holds("new Date(2024, 0, 1).getTimezoneOffset() === -60"));
     setenv("TZDIR", "", 1);

@@ -277,8 +277,8 @@ void Bun__msToGregorianDateTime(JSContext *ctx, double ms, bool local, int *year
 #define SERVICES_ZONE_LONGEST 64
 
 /// The name of a zone as text: letters, digits and a few signs, in parts that `/` separates. False for anything else, so that
-/// it never leads out of the folder of the zones.
-static bool services_zone_name(EncodedSlice slice, char name[SERVICES_ZONE_LONGEST])
+/// it never leads out of the folder of the zones. A `:` is read as `/`, and `colons` then says that the name had one.
+static bool services_zone_name(EncodedSlice slice, char name[SERVICES_ZONE_LONGEST], bool *colons)
 {
     uintptr_t bits = (uintptr_t)slice.ptr;
     const uint8_t *text = (const uint8_t *)(bits & LK_SLICE_POINTER);
@@ -288,6 +288,10 @@ static bool services_zone_name(EncodedSlice slice, char name[SERVICES_ZONE_LONGE
     bool starts_part = true;
     for (size_t i = 0; i < slice.len; i++) {
         unsigned unit = wide ? wide[i] : text[i];
+        if (unit == ':') {
+            unit = '/';
+            *colons = true;
+        }
         bool is_letter = (unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z');
         bool is_other = (unit >= '0' && unit <= '9') || unit == '_' || unit == '-' || unit == '+';
         if (starts_part ? !is_letter : !is_letter && !is_other && unit != '/')
@@ -341,6 +345,7 @@ static bool services_is_gmt_offset(EncodedSlice slice)
 }
 
 #if !defined(_WIN32)
+size_t Bun__timeZoneOfAlias(const char *name, size_t length, char *out, size_t capacity);
 bool Bun__isTimeZoneFile(const char *path, size_t length);
 bool Bun__isTimeZoneName(const char *name, size_t length);
 bool Bun__zoneFilesLack(const char *name, size_t length);
@@ -404,10 +409,17 @@ bool JSGlobalObject__setTimeZone(JSContext *ctx, const EncodedSlice *time_zone)
     static bool is_known;
     static char *at_start;
     char name[SERVICES_ZONE_LONGEST] = "";
+    bool colons = false;
     if (services_is_gmt_offset(*time_zone))
         memcpy(name, "UTC", 4);
-    else if (time_zone->len && !services_zone_name(*time_zone, name))
+    else if (time_zone->len && !services_zone_name(*time_zone, name, &colons))
         return false;
+    if (colons) {
+        char zone[SERVICES_ZONE_LONGEST] = "";
+        if (!Bun__timeZoneOfAlias(name, strlen(name), zone, sizeof(zone) - 1))
+            return false;
+        memcpy(name, zone, sizeof(name));
+    }
     bool is_own = *name && !services_zone_exists(name);
     if (is_own && !Bun__isTimeZoneName(name, strlen(name)))
         return false;

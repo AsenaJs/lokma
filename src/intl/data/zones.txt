@@ -118,7 +118,7 @@ Australian Central Western Standard Time;Australian Central Western Daylight Tim
 Lord Howe Standard Time;Lord Howe Daylight Time;=;=;;
 Australian Western Standard Time;Australian Western Daylight Time;=;=;;
 Easter Island Standard Time;Easter Island Summer Time;=;=;;
-Irish Standard Time;GMT+00:00;=;;;
+GMT+00:00;Irish Standard Time;;=;;;3600
 Coordinated Universal Time;Coordinated Universal Time;Greenwich Mean Time;Greenwich Mean Time;GMT;GMT
 GMT-01:00;GMT-01:00;;;;
 GMT-10:00;GMT-10:00;;;;

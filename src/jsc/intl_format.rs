@@ -651,6 +651,27 @@ extern "C" fn Bun__intlZoneOfProcess() -> i64 {
     i64::from(time_zone::id_of_process())
 }
 
+/// The zone that a name stands for which was written with `:` in the place of `/`: ICU takes only other names of zones
+/// written that way, and the case of the letters counts. Writes the IANA name of the zone to `out` and returns its length,
+/// or 0 if the name is no such name or `out` is too small.
+///
+/// # Safety
+/// `name` has `length` bytes and `out` has room for `capacity`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__timeZoneOfAlias(name: *const u8, length: usize, out: *mut u8, capacity: usize) -> usize {
+    let name = unsafe { slice::from_raw_parts(name, length) };
+    let Ok(name) = core::str::from_utf8(name) else {
+        return 0;
+    };
+    if !languages::has_icu() {
+        return 0;
+    }
+    match languages::with_icu(|| lokma::info::zone_of_alias(name)) {
+        Ok(Some(zone)) if zone.len() < capacity => unsafe { give(&zone, out, capacity) },
+        _ => 0,
+    }
+}
+
 /// # Safety
 /// `text` has `length` bytes and `out` has room for `capacity`.
 #[inline(never)]
