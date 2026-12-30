@@ -2035,14 +2035,15 @@ static int error_define_function(JSContext *ctx, JSValueConst object, const char
     return JS_DefinePropertyValueStr(ctx, object, property, value, ERROR_HIDDEN);
 }
 
+/// The answer stays the same until the host has taken the termination: a script that gets hold of it somewhere is stopped again at its next step.
 static int error_on_interrupt(JSContext *ctx, void *opaque)
 {
     ErrorRuntime *state = opaque;
     if (unlikely(lk_sampler))
         lk_sampler(ctx, false);
-    if (likely(!atomic_load_explicit(&state->trap, memory_order_acquire)))
+    if (likely(!atomic_load_explicit(&state->trap, memory_order_acquire) && !state->has_termination_request))
         return 0;
-    if (!atomic_exchange_explicit(&state->trap, false, memory_order_acq_rel))
+    if (!atomic_exchange_explicit(&state->trap, false, memory_order_acq_rel) && !state->has_termination_request)
         return 0;
     JSC__JSGlobalObject__throwTerminationException(ctx);
     return 1;

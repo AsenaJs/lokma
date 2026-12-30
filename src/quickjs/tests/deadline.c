@@ -162,6 +162,8 @@ static void stop_at_the_questions(void)
         { "set of a typed array", "new Int32Array(1 << 14).set(t)", 1 },
         { "normalize", "marks.normalize('NFC')", 5 },
         { "a class", "new RegExp('[' + '\\\\p{L}'.repeat(200) + ']', 'iv')", 20 },
+        { "a call of an object with a long name", "({ [Symbol.toStringTag]: '\\u0101'.repeat(1 << 18) })()", 1 },
+        { "a class with a long name called", "({ ['\\u0101'.repeat(1 << 18)]: class {} })['\\u0101'.repeat(1 << 18)]()", 1 },
         { "a call of a BigInt", "(0, 1n << 200000n)()", 20 },
         { "an expression behind a parenthesis", "(0, eval)('(' + expression + ')')", 2 },
         { "an expression in the head of an arrow", "(0, eval)('((x = ' + expression + ') => x)')", 2 },
@@ -325,6 +327,14 @@ static void stop_where_errors_are_kept(void)
         { "the last of an AsyncDisposableStack", "const s = new AsyncDisposableStack(); s.defer(() => { " STOP " }); s.defer(() => { throw 1 }); s.disposeAsync().catch(log)" },
         { "Symbol.asyncDispose of an iterator", "const i = async function* () {}(); i.return = () => { " STOP " }; i[Symbol.asyncDispose]().catch(log)" },
         { "a getter for Symbol.asyncDispose", "const i = async function* () {}(); Object.defineProperty(i, 'return', { get() { " STOP " } }); i[Symbol.asyncDispose]().catch(log)" },
+        { "return() of an iterator behind an error", "try { for (const x of { [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return() { " STOP " return {} } }) }) throw 1 } catch (e) { log(e) }" },
+        { "return() inside of another loop", "const it = (f) => ({ [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return: f }) }); try { for (const x of it(() => { log('outer'); return {} })) { try { for (const y of it(() => { " STOP " })) throw 1 } finally { log('finally') } } } catch (e) { log(e) }" },
+        { "return() behind a pattern", "try { const [a = (() => { throw 1 })()] = { [Symbol.iterator]: () => ({ next: () => ({}), return() { " STOP " return {} } }) } } catch (e) { log(e) }" },
+        { "return() in a generator", "function* g() { try { for (const x of { [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return() { " STOP " } }) }) yield x } catch (e) { log(e); yield 2 } } const h = g(); h.next(); try { h.throw(1) } catch (e) { log(e) }" },
+        { "import() that nobody waits for", "import('m'); Promise.resolve().then(() => 1).then(() => 1).then(() => 1).then(() => 1).then(() => 1).then(() => 1).then(() => log('later'))" },
+        { "import() and finally()", "import('m').finally(() => log('finally'))" },
+        { "import() in Promise.allSettled()", "Promise.allSettled([import('m')]).then(() => log('settled'))" },
+        { "import() that resolves another promise", "const { promise, resolve } = Promise.withResolvers(); import('m').then(resolve, resolve); promise.then(() => log('resolved'))" },
         { "import() of a module", "import('m').then(log, log)" },
         { "import() and a bound function", "import('m').catch(log.bind(null))" },
         { "import() and a proxy", "import('m').catch(new Proxy(log, {}))" },
@@ -334,7 +344,7 @@ static void stop_where_errors_are_kept(void)
     for (int i = 0; i < countof(kept); i++) {
         JSRuntime *r = JS_NewRuntime();
         JSContext *c = JS_NewContext(r), *ran;
-        char source[500];
+        char source[600];
         JSValue global = JS_GetGlobalObject(c);
         JS_SetModuleLoaderFunc(r, NULL, load_stopping_module, NULL);
         JS_SetInterruptHandler(r, is_wanted_once, NULL);
