@@ -122,7 +122,7 @@ static void show_error(JSContext *realm)
 static char *seen_by(uint32_t calls, const char *script, const char *name, int kind, uint32_t first, int count)
 {
     char before[256];
-    static const char after[] = "lines.join('\\n')";
+    static const char after[] = "lines.join('\\n')", away[] = "globalThis.away = (() => { 'use strict'; return n => parseInt('1' + n); })()";
     char *seen = NULL;
     translate_after(calls);
     JSContext *realm = JS_NewContext(rt);
@@ -131,6 +131,7 @@ static char *seen_by(uint32_t calls, const char *script, const char *name, int k
              "globalThis.console = { log: (...words) => { lines.push(words.join(' ')); } };",
              first, count);
     JS_FreeValue(realm, JS_Eval(realm, before, strlen(before), "before.js", JS_EVAL_TYPE_GLOBAL));
+    JS_FreeValue(realm, JS_Eval(realm, away, strlen(away), "elsewhere/away.js", JS_EVAL_TYPE_GLOBAL));
     JSValue ran = JS_Eval(realm, script, strlen(script), name, kind);
     jobs();
     if (JS_IsException(ran)) {

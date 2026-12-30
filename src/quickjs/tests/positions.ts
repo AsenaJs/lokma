@@ -7,7 +7,7 @@
  *
  * Here the text of each instruction is read, in the interpreter (`JS_CallInternal`) and in the helpers of the JIT (`HELPER` in `jit/t2_run.h`). What is called before the place is written
  * has to stand in `tests/positions.tsv`, with the reason why nobody asks from there. The operations of the JIT hand their place to a function (`pc` or `ic`), which has to write it, or to
- * hand it on to one that does. Functions that get no place stand in the table as well.
+ * hand it on to one that does, and what is called in front of that has to stand in the table too. So do functions that get no place.
  *
  * Whoever adds an instruction and is stopped here nearly always wants `sf->cur_pc = pc;`, not a new row. A debug build finds the same while it runs: a function that ends leaves `js_nowhere`
  * behind, and `js_walk_to()` stops there.
@@ -71,18 +71,29 @@ for (const file of readdirSync(join(quickjs, "jit")).filter(name => /^t2_(?!sten
   for (const [, name, text] of read(`jit/${file}`).matchAll(/\nstatic [^;\n]*?\b(\w+)\([^;{}]*\)\n\{\n(.*?)\n\}(?=\n)/gs)) bodies.set(name, text);
 for (const [, name, text] of run.matchAll(/\nstatic [^;\n]*?\b(\w+)\([^;{}\n]*\) \{ (.*) \}/g)) bodies.set(name, text);
 
-/** Whether a function that gets the place of an operation writes it, or gives it to one that does. */
-function writes(name: string, seen = new Set<string>()): boolean {
+/** Where a function that gets the place of an operation has written it: behind `->cur_pc = `, or behind a call that hands it on to one that writes it. -1 if it never does. */
+function writtenAt(name: string, seen: string[] = []): number {
   const text = bodies.get(name);
-  if (text === undefined || seen.has(name)) return false;
-  seen.add(name);
-  if (/->cur_pc = /.test(text)) return true;
-  return [...text.matchAll(/\b(\w+)\((?=([^;{}]*))/g)].some(([, inner, rest]) => inner !== name && /\b(?:pc|ic)\b/.test(rest) && writes(inner, seen));
+  if (text === undefined || seen.includes(name)) return -1;
+  const itself = text.indexOf("->cur_pc = ");
+  const handed = [...text.matchAll(/\b(\w+)\((?=([^;{}]*))/g)].find(([, inner, rest]) => /\b(?:pc|ic)\b/.test(rest) && writtenAt(inner, [...seen, name]) >= 0)?.index ?? -1;
+  return itself < 0 ? handed : handed < 0 ? itself : Math.min(itself, handed);
+}
+/** What is called in front of that place, on any way, may not ask. The functions that the place is handed on to are read as well. */
+const looked = new Set<string>();
+function lookInto(name: string) {
+  const text = bodies.get(name);
+  if (text === undefined || looked.has(name)) return;
+  looked.add(name);
+  const written = writtenAt(name);
+  for (const call of callsIn(text)) if (call.at < written) mustNotAsk(call.name, `in ${name}`);
+  for (const [, inner, rest] of text.matchAll(/\b(\w+)\((?=([^;{}]*))/g)) if (/\b(?:pc|ic)\b/.test(rest) && writtenAt(inner) >= 0) lookInto(inner);
 }
 let operations = 0;
 for (const [, name, parameters] of read("jit/t2_far.h").matchAll(/^extern .*?\bT2_FAR_(\w+)\((.*)\);$/gm)) {
   operations++;
-  if (!/\bconst uint8_t \*pc\b|\bT2IC \*ic\b/.test(parameters) || !writes(name)) mustNotAsk(name, "operation");
+  if (/\bconst uint8_t \*pc\b|\bT2IC \*ic\b/.test(parameters) && writtenAt(name) >= 0) lookInto(name);
+  else mustNotAsk(name, "operation");
 }
 
 for (const [name, places] of [...found].sort(([a], [b]) => (a < b ? -1 : 1))) {
