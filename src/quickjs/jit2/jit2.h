@@ -23,6 +23,7 @@
 #pragma clang attribute pop
 #else
 static void j2_forget_names(JSRuntime *rt) {}
+static void j2_free_walks(JSRuntime *rt) {}
 static void j2_forget(JSRuntime *rt, T2Code *code, bool only_prototypes) {}
 static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves) { return JS_UNDEFINED; }
 static void j2_judge(T2Code *code) {}

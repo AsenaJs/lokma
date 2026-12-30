@@ -141,11 +141,11 @@ typedef struct J2Past {
 /// The bit of T2_FLAGS_OF that says that an object can be called with `new`.
 #define J2_IS_CONSTRUCTOR 0x0020
 
-/// The layout of a plain object, and that of the list of its names for a loop.
+/// The layout of a plain object, and that of the list of its names for a loop: NULL if the layout of the object is that list itself (j2_is_list_of_names).
 typedef struct J2Names {
     JSShape *of, *names;
 } J2Names;
-enum { J2_NAMES = 64 };
+enum { J2_NAMES = 64, J2_WALKS = 8 };
 
 /// What `j2_add` is told: which of its texts go over to it, and that the first one is a variable that gets the sum.
 enum { J2_OWNS_A = 1, J2_OWNS_B = 2, J2_REPLACES = 4 };
@@ -185,6 +185,9 @@ typedef struct J2Runtime {
     /// The texts of one letter that came out of longer ones.
     JSString *letters[256];
     J2Names names[J2_NAMES];
+    /// The objects of walks that have ended, for the next ones: without object and layout, and nobody else has them. They go before each full collection.
+    JSObject *walks[J2_WALKS];
+    uint32_t walk_count;
 #ifdef J2_ASKS
     /// Every address that is written into living code (ask.h).
     struct J2Address *addresses;
