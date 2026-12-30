@@ -2020,6 +2020,21 @@ static JSValue run_the_jobs(JSContext *realm, JSValueConst this_value, int argc,
     return JS_UNDEFINED;
 }
 
+static void a_load_is_not_complete_while_a_getter_of_its_builtin_runs(void)
+{
+    give("drain", lk_own(ctx, JS_NewCFunction(ctx, run_the_jobs, "drain", 0)));
+    reset();
+    require_from("/app/x.js");
+    define_getters("require('/app/other.js'); drain(); return ++ran");
+    file_async("/app/other.js", ESM, "export const a = 1");
+    file("/app/main.js", ESM, "import './other.js'; import { seen } from 'node:fs'; export const got = seen");
+    load("/app/main.js");
+    CHECK(holds("error === undefined && ns.got === 1 && ran === 1"));
+    deliver(0);
+    jobs();
+    delete_getters();
+}
+
 static void a_getter_loads_its_own_module_again(void)
 {
     give("drain", lk_own(ctx, JS_NewCFunction(ctx, run_the_jobs, "drain", 0)));
@@ -3931,6 +3946,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a bundle required while another module runs keeps its own name", a_bundle_required_while_another_module_runs_keeps_its_own_name },
     { "a namespace that nobody reads reads nothing", a_namespace_that_nobody_reads_reads_nothing },
     { "reads a lazy export through a chain of modules", reads_a_lazy_export_through_a_chain_of_modules },
+    { "a load is not complete while a getter of its builtin runs", a_load_is_not_complete_while_a_getter_of_its_builtin_runs },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
     { "runs a builtin as the program", runs_a_builtin_as_the_program },
     { "defines the scope of the REPL", defines_the_scope_of_the_repl },
