@@ -1141,32 +1141,40 @@ static int count_json_polls(JSContext *asked, void *opaque)
 #endif
 
 /// The host can stop it in the middle of a long list, with a timeout or because the thread ends: of values, of holes, of names in order and not, of names that are left out, and of few objects that hold each other many times. How often each asks
-/// says that every one of the loops does.
+/// says that every one of the loops does. It is stopped at each of these places in turn, and once at the first after a hundred steps, which lies behind the entrance.
 static void native_json_can_be_stopped(void)
 {
     static const struct { const char *source; int least; } long_ones[] = {
-        { "Array(" JSON_LONG ").fill(1)", 2 }, { "Array(" JSON_LONG ")", 2 }, { "Array.from({ length: " JSON_LONG " }, (_, i) => ({ i }))", 2 }, { "Object.fromEntries(Array.from({ length: " JSON_LONG " }, (_, i) => [i, i]))", 4 },
-        { "Object.fromEntries(Array.from({ length: " JSON_LONG " }, (_, i) => ['k' + i, i]))", 2 }, { "(() => { const o = {}; for (let i = 0; i < " JSON_LONG "; i++) Object.defineProperty(o, i, { value: i }); return o; })()", 2 },
+        { "Array(" JSON_LONG ").fill(1)", 2 }, { "Array(" JSON_LONG ")", 2 }, { "Array.from({ length: " JSON_LONG " }, (_, i) => ({ i }))", 3 }, { "Object.fromEntries(Array.from({ length: " JSON_LONG " }, (_, i) => [i, i]))", 5 },
+        { "Object.fromEntries(Array.from({ length: " JSON_LONG " }, (_, i) => ['k' + i, i]))", 2 }, { "(() => { const o = {}; for (let i = 0; i < " JSON_LONG "; i++) Object.defineProperty(o, i, { value: i }); return o; })()", 3 },
         { "(() => { let tree = { left: 1, right: 2 }; for (let i = 0; i < " JSON_DEEP "; i++) tree = { left: tree, right: tree }; return tree; })()", 7 },
     };
     for (size_t i = 0; i < countof(long_ones); i++) {
+        size_t mark = lk_scope_open(runtime);
         BunString out = { .tag = LK_BUN_STRING_DEAD };
         LkValue long_one = js(long_ones[i].source);
+        JSC__JSValue__jsonStringifyFast(long_one, ctx, &out);
+        lk_impl_deref(out.impl.wtf);
         json_polls = json_stops_at = 0;
         JS_SetInterruptHandler(rt, count_json_polls, NULL);
         ctx->interrupt_counter = 1;
         JSC__JSValue__jsonStringifyFast(long_one, ctx, &out);
         CHECK(json_polls >= JSON_LEAST(long_ones[i].least) && out.tag == LK_BUN_STRING_IMPL);
         lk_impl_deref(out.impl.wtf);
-        out.tag = LK_BUN_STRING_DEAD;
-        json_stops_at = json_polls + 1;
-        ctx->interrupt_counter = 1;
-        JSC__JSValue__jsonStringifyFast(long_one, ctx, &out);
-        CHECK(json_polls == json_stops_at && out.tag == LK_BUN_STRING_DEAD && JS_HasException(ctx));
-        JSValue stop = JS_GetException(ctx);
-        CHECK(JS_IsUncatchableError(stop));
-        JS_FreeValue(ctx, stop);
+        int asked = json_polls;
+        for (int stop = 0; stop < asked; stop++) {
+            out.tag = LK_BUN_STRING_DEAD;
+            json_polls = 0;
+            json_stops_at = max_int(stop, 1);
+            ctx->interrupt_counter = stop ? 1 : 100;
+            JSC__JSValue__jsonStringifyFast(long_one, ctx, &out);
+            CHECK(json_polls == json_stops_at && out.tag == LK_BUN_STRING_DEAD && JS_HasException(ctx));
+            JSValue error = JS_GetException(ctx);
+            CHECK(JS_IsUncatchableError(error));
+            JS_FreeValue(ctx, error);
+        }
         JS_SetInterruptHandler(rt, NULL, NULL);
+        lk_scope_close(runtime, mark);
     }
 }
 
@@ -1217,6 +1225,7 @@ static void native_json_is_our_own(void)
     int count = JS_VALUE_GET_INT(lk_decode(js("shown.length")));
     for (int i = 0; i < count; i++) {
         for (int indent = -1; indent <= 3; indent += 2) {
+            size_t mark = lk_scope_open(runtime);
             char source[80];
             snprintf(source, sizeof(source), "asked.length = 0, JSON.stringify(shown[%d], undefined, %d) ?? ''", i, indent);
             JSValue expected = lk_dup(js(source));
@@ -1230,6 +1239,7 @@ static void native_json_is_our_own(void)
             CHECK(text && is_text(out, text) && holds("asked.join() === before"));
             JS_FreeCString(ctx, text);
             JS_FreeValue(ctx, expected);
+            lk_scope_close(runtime, mark);
         }
     }
     CHECK(holds("delete globalThis.row && delete globalThis.asked && delete globalThis.shown && delete globalThis.before && delete globalThis.thrown"));
