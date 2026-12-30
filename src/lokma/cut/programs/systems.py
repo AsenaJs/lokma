@@ -9,6 +9,11 @@ such as the neighbour of a language. Another system reads its references in anot
 - The parts of the data of languages have the same names on every system, and each program keeps the same ones.
 - A function that is left out here although something that stays refers to it, and that Linux x64 keeps in the same program,
   is a fault of the tables of one of them. Functions are compared when their name stands for one of them on both sides.
+- A function that is left out here and called by code that stays, although Linux x64 has no such call in the same program,
+  either as a function that stands alone only here or as a call that only this link has. On x64 its code lies in its caller
+  and stays with it, so a condition that names it takes away here what stays there. `conditions.txt` gives it to its caller
+  by an exception, or it stands in `calls.tsv` with the reason why nobody comes to it. That is asked for the parts that no
+  program has (`never:`), where no `--keep` helps.
 - A tag of tasks, timers or polls that a program can make on Linux x64 and not here is a fault as well, unless it is one of
   `JUDGED`. More tags than there are shown and are none: a linker that folds equal functions keeps one for all of them.
 
@@ -29,7 +34,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-SHOWN = 40
+SHOWN = 100
 FEWEST_PROGRAMS = 500
 FEWEST_FUNCTIONS = 1000
 JUDGED = {
@@ -46,6 +51,7 @@ def arguments():
     parser.add_argument("--lokma", type=Path)
     parser.add_argument("--limited", default="", help="stands in front of every program that is started")
     parser.add_argument("--plant", default="")
+    parser.add_argument("--all-calls", action="store_true", help="shows the new calls that say a word as well")
     return parser.parse_args()
 
 
@@ -62,8 +68,9 @@ class Names:
         if is_macho:
             rows = [(address, kind, name.removeprefix("_")) for address, kind, name in rows]
         rows = [row for row in rows if not row[2].startswith("OUTLINED_FUNCTION_")]
-        self.languages = {name: address for address, _, name in rows if name.startswith("lokma_icu_")}
-        code = [(address, name) for address, kind, name in rows if kind in "tTwWvV" and not name.startswith("lokma_icu_")]
+        items = {address for address, kind, name in rows if name.startswith("lokma_icu_") and kind not in "tT"}
+        self.languages = {name: address for address, _, name in rows if address in items}
+        code = [(address, name) for address, kind, name in rows if kind in "tTwWvV" and address not in items]
         done = subprocess.run(["llvm-cxxfilt"], input="\n".join(name for _, name in code), capture_output=True, text=True, check=True)
         self.functions = collections.defaultdict(set)
         self.addresses = collections.defaultdict(set)
@@ -160,6 +167,55 @@ def languages(ours, theirs):
     return is_wrong or some == 0
 
 
+def conditions():
+    text = (Path(__file__).resolve().parent.parent / "conditions.txt").read_text()
+    rows = [line.split("\t", 1) for line in text.splitlines() if "\t" in line and not line.startswith("#")]
+    return [(words, re.compile(pattern)) for words, pattern in rows if not pattern.startswith(("obj:", "mod:"))]
+
+
+def new_calls(ours, theirs, here, there):
+    """Functions that are left out here and called, and for which x64 has no such call in the same program."""
+    rules = conditions()
+    rows = (Path(__file__).resolve().parent / "calls.tsv").read_text().splitlines()[1:]
+    judged = [re.compile(row.split("\t")[0]) for row in rows]
+    known = {}
+    for program, list_ in there.items():
+        known[program] = {name for word in list_ if "=" in word for name in theirs.functions.get(int(word.split("=")[0], 16), ())}
+    count, example = collections.Counter(), {}
+    for program, list_ in here.items():
+        for word in list_:
+            if "=" not in word:
+                continue
+            target, source = (int(address, 16) for address in word.split("="))
+            names = sorted(ours.functions.get(target, {"?"}))
+            if known[program].isdisjoint(names):
+                count[names[0]] += 1
+                example.setdefault(names[0], (program, sorted(ours.functions.get(source, {"?"}))[0]))
+    lines, others, read, structure = [], collections.Counter(), 0, 0
+    for name in sorted(count):
+        condition = next((words for words, pattern in rules if pattern.search(name)), "no condition")
+        kind = "alone only here" if name not in theirs.addresses else "called only here"
+        line = f"{condition[:60]} | {kind} | {name[:170]} <- {example[name][1][:110]} | {count[name]} programs, as {example[name][0]}"
+        if condition in ("always", "no condition"):
+            structure += 1
+            if ARGS.all_calls:
+                print("no word: " + line)
+        elif condition.startswith("never:"):
+            if any(pattern.search(name) for pattern in judged):
+                read += 1
+            else:
+                lines.append(line)
+        else:
+            others[condition[:60]] += 1
+            if ARGS.all_calls:
+                print("word: " + line)
+    print(
+        f"{len(count)} functions are called here and not on x64: {sum(others.values())} say a word that --keep takes, "
+        f"{structure} go by a tag, a table or a virtual call and not by their name, {read} are judged in calls.tsv"
+    )
+    return show("calls into parts that no program has, only here, and that nobody has judged", lines)
+
+
 def functions(ours, theirs):
     here, there = ask(ARGS.runtime), ask(ARGS.witness)
     left_out = {program: [tuple(int(address, 16) for address in word.split("=")) for word in list_ if "=" in word] for program, list_ in here.items()}
@@ -184,6 +240,7 @@ def functions(ours, theirs):
     print(f"{len(here)} programs, {len(twins)} functions are left out and referred to, {compared} of them compared")
     lines = [f"{name[:140]}, in {count} programs, as {example[name][0]}, called by {example[name][1][:90]}" for name, count in hits.most_common()]
     is_wrong = show("functions left out here and kept on x64", lines)
+    is_wrong |= new_calls(ours, theirs, here, there)
     tags = [{program: {word for word in list_ if "=" not in word} for program, list_ in answer.items()} for answer in (here, there)]
     less, more = collections.defaultdict(list), collections.defaultdict(list)
     for program in sorted(here):

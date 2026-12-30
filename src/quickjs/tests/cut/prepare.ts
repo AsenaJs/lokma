@@ -546,6 +546,14 @@ for (const name of ["<bun_http::ssl_config::Builder>::build", "<bun_http::ssl_co
   for (const word of ["q:tls", "m:node:tls", "m:node:https", "g:fetch"])
     assert.ok(conditionOf(name)?.split(" ").includes(word), `${word} of ${name}`);
 
+for (const name of [
+  "bun_runtime::cli::lokma_compile::apply_api_defaults",
+  "bun_runtime::test_runner::jest::compiled_entry_point_imports_vitest",
+])
+  assert.equal(conditionOf(name), "always", `${name} goes with its caller, where a link has it alone`);
+assert.equal(conditionOf("bun_runtime::cli::lokma_compile::run"), "never:the-command-line-of-Bun");
+assert.equal(conditionOf("bun_runtime::test_runner::jest::on_unhandled_rejection"), "never:the-development-server-or-the-test-runner");
+
 const output = process.argv[2]!;
 mkdirSync(output, { recursive: true });
 
