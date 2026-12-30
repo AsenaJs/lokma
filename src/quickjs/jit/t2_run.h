@@ -24,6 +24,7 @@ static inline __attribute__((always_inline)) void t2_check_flags(void)
     T2_CHECK_FLAG(JSObject, uint16_t, T2_FLAGS_AT, T2_IS_EXTENSIBLE, extensible = 1);
     T2_CHECK_FLAG(JSObject, uint16_t, T2_FLAGS_AT, T2_IS_FAST, fast_array = 1);
     T2_CHECK_FLAG(JSObject, uint16_t, T2_FLAGS_AT, T2_IS_HTMLDDA, is_HTMLDDA = 1);
+    T2_CHECK_FLAG(JSObject, uint16_t, T2_FLAGS_AT, 0x0020, is_constructor = 1);
     T2_CHECK_FLAG(JSString, uint32_t, 0, T2_LENGTH, len = T2_LENGTH);
     T2_CHECK_FLAG(JSString, uint32_t, T2_NAME_AT, T2_NAME, atom_type = 3);
     T2_CHECK_FLAG(JSString, uint32_t, T2_NAME_AT, T2_TEXT_NAME, atom_type = JS_ATOM_TYPE_STRING);
@@ -192,12 +193,17 @@ static void t2_ask_again(JSRuntime *rt)
 
 /// A function has run often enough to be worth a thought: whether it gets a second listing (t2_inline.h). Before that some of its runs are watched.
 /// Then its runs are not counted any more: a call begins behind the operation that counts, or in the code of the second listing. Whoever is in the
-/// code already goes on in it.
+/// code already goes on in it. While modules are linked the async function of one is called like any other: then its frame belongs to no JSAsyncFunctionState.
 static no_inline __attribute__((cold)) void t2_judge(JSStackFrame *sf)
 {
     T2Code *code = sf->t2_code;
     const uint64_t *first = t2_entry(code, 0);
     assert(first != NULL && code->start == code->base);
+    if (code->waits_for_second) {
+        t2_run_from(code->b->parts ? code->b->parts->list[0].code : code->b, code, (const char *)first);
+        j2_judge(code);
+        return;
+    }
     if (code->b->realm->rt->t2_has_room_again)
         t2_ask_again(code->b->realm->rt);
     code->waits_for_room = t2_can_have_second(code) && code->b->realm->rt->t2_second_bytes >= t2_second_room;
@@ -205,7 +211,7 @@ static no_inline __attribute__((cold)) void t2_judge(JSStackFrame *sf)
         code->runs_left = t2_runs_apart;
         if (t2_begin_watched_run(code, sf, (uintptr_t)__builtin_frame_address(0))) {
             code->watched++;
-            if (code->b->func_kind == JS_FUNC_ASYNC) {
+            if (code->b->func_kind == JS_FUNC_ASYNC && sf->cur_gc_obj) {
                 container_of(sf, JSAsyncFunctionState, frame)->t2_near = T2_WATCHED_FRAME;
                 if (code->watched >= t2_runs_watched)
                     code->runs_left = t2_runs_waited;
@@ -216,6 +222,8 @@ static no_inline __attribute__((cold)) void t2_judge(JSStackFrame *sf)
     t2_run_from(code->b, code, (const char *)first);
     if (!code->waits_for_room)
         t2_make_second(code);
+    if (code->b->t2 == code)
+        j2_judge(code);
 }
 
 /// An exception: the stack is as deep as `x` says. Places that hold no value yet, because the value is still only named, get
@@ -230,7 +238,7 @@ static no_inline __attribute__((cold)) JSValue t2_throw(JSStackFrame *sf, JSValu
         if (lazy & 1)
             sp[-1 - i] = JS_UNDEFINED;
     sf->cur_sp = sp;
-    sf->t2_status = T2_THROWN;
+    sf->t2_status = j2_begins_round(b->realm->rt, sf) ? T2_ROUND : T2_THROWN;
     return JS_EXCEPTION;
 }
 
@@ -276,7 +284,7 @@ static no_inline __attribute__((cold)) int t2_read_uninitialized_of(JSContext *c
 static no_inline int t2_poll(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc)
 {
     sf->cur_pc = (uint8_t *)pc;
-    return js_counter_is_out(ctx);
+    return js_counter_is_out(ctx) || j2_wants_round(ctx, sf, pc);
 }
 
 /// Each text is there only once among the names of the engine. The description of a symbol is none of them.
@@ -431,6 +439,36 @@ static no_inline int t2_increment_slow(JSContext *ctx, JSStackFrame *sf, JSValue
     return 0;
 }
 
+/// Lets go of what a call has met.
+static void t2_empty_met(JSRuntime *rt, T2Met *met)
+{
+    void *what = met->what;
+    *met = (T2Met){ 0 };
+    if (what && what != &t2_no_script)
+        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, what));
+}
+
+/// The call meets another function than the one that is noted. One that only the note still holds stays until the next full collection: a note frees nothing, because
+/// what goes with a function could run a finalizer in the middle of an operation that says it runs no script.
+static no_inline void t2_note_other(T2Met *met, JSObject *p)
+{
+    const bool is_script = p->class_id == JS_CLASS_BYTECODE_FUNCTION, was_script = met->what && met->what != &t2_no_script;
+    void *what = is_script ? (void *)p->u.func.function_bytecode : &t2_no_script;
+    if (met->what == what) {
+        met->times++;
+        return;
+    }
+    if (met->what && ++met->others <= met->times)
+        return;
+    if (was_script && JS_REF_COUNT(met->what) == 1)
+        return;
+    if (is_script)
+        JS_REF_COUNT_INC(what);
+    if (was_script)
+        JS_REF_COUNT_DEC(met->what);
+    *met = (T2Met){ .what = what, .times = 1, .others = met->others };
+}
+
 static void t2_empty_way(JSRuntime *rt, T2Way *way)
 {
     JSShape *shape = way->shape, *next = way->next_shape;
@@ -536,6 +574,7 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
     for (int i = 0; rt->t2_lookups && i < T2_LOOKUPS; i++)
         if (rt->t2_lookups[i].shape && (!only_prototypes || rt->t2_lookups[i].holder))
             t2_empty_known(rt, &rt->t2_lookups[i]);
+    j2_forget_names(rt);
     init_list_head(&done);
     while (!list_empty(&rt->t2_codes)) {
         T2Code *code = list_entry(rt->t2_codes.next, T2Code, link);
@@ -552,6 +591,9 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
                 t2_empty_way(rt, &ic->way);
             }
         }
+        for (uint32_t i = 0; !only_prototypes && i < code->met_count; i++)
+            t2_empty_met(rt, &code->mets[i]);
+        j2_forget(rt, code, only_prototypes);
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b));
     }
     list_move_all(&done, &rt->t2_codes);
@@ -987,7 +1029,11 @@ static no_inline int t2_set_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst 
     if (T2_TAG(object) == JS_TAG_OBJECT && ic->key) {
         JSObject *p = JS_VALUE_GET_OBJ(object);
         if (p->shape == ic->way.shape) {
-            if (likely(ic->way.next_shape && p->extensible && !p->is_prototype))
+            if (!ic->way.next_shape) {
+                set_value(ctx, (JSValue *)((char *)p->prop + ic->way.offset), value);
+                return 0;
+            }
+            if (likely(p->extensible && !p->is_prototype))
                 return t2_add_known(ctx, p, ic->way.next_shape, value);
         } else {
             int ret = t2_write_known(ctx, p, t2_key(ic->key, kind), value, ic);
@@ -1178,11 +1224,53 @@ static no_inline __attribute__((cold)) JSValue t2_overflow_free(JSContext *ctx, 
 
 static no_inline __attribute__((cold)) JSValue t2_call_unwind(JSContext *caller_ctx, JSStackFrame *sf, int flags, bool borrowed, int given)
 {
+    if (sf->t2_status == T2_ROUND)
+        return j2_go_round(sf, borrowed);
     if (borrowed)
         for (int i = 0; i < given; i++)
             js_dup(sf->arg_buf[i]);
+#ifdef J2_TALLY
+    for (JSValue *at = sf->arg_buf; at < sf->cur_sp; at++) {
+        const int tag = T2_TAG(*at);
+        if (tag < JS_TAG_FIRST || tag > JS_TAG_FLOAT64 || (tag < 0 && ((uintptr_t)at->u.ptr < 4096 || JS_REF_COUNT(at->u.ptr) <= 0))) {
+            const JSFunctionBytecode *b = js_code_of(sf);
+            char name[128];
+            fprintf(stderr, "jit2: unwinding %s:%d, status %d, operation %d at %d, borrowed %d, finds %p with the tag %d at place %d of %d + %d, second %d, stack to %d, below %s\n", JS_AtomGetStrRT(caller_ctx->rt, name, sizeof(name), b->func_name), b->line_num,
+                sf->t2_status, sf->cur_pc ? sf->cur_pc[-1] : -1, sf->cur_pc ? (int)(sf->cur_pc - b->byte_code_buf) : -1, borrowed, at->u.ptr, tag, (int)(at - sf->arg_buf), b->arg_count, b->var_count, b->parts != NULL, (int)(sf->cur_sp - sf->arg_buf), j2_say_frames(sf->prev_frame));
+            abort();
+        }
+    }
+#endif
     return JS_CallInternal(caller_ctx, JS_MKPTR(JS_TAG_INT, sf), sf->t2_this, sf->t2_new_target, sf->t2_argc, sf->t2_argv, JS_CALL_FLAG_T2_FRAME | (flags & JS_CALL_FLAG_CONSTRUCTOR));
 }
+
+#ifdef T2_ASKS_HELD
+/// For a test: a function borrows what a caller in C gives it. Asks behind the call whether that caller still holds everything, and in the same memory.
+enum { T2_IS_ASKED = 1 << 20 };
+static no_inline JSValue t2_call_asked(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags)
+{
+    enum { MOST = 16 };
+    JSValue held[MOST + 1], ret;
+    const int count = min_int(argc, MOST);
+    for (int i = 0; i < count; i++)
+        held[i] = js_dup(argv[i]);
+    held[count] = js_dup(this_obj);
+    js_dup(JS_MKPTR(JS_TAG_OBJECT, p));
+    ret = t2_call(caller_ctx, p, this_obj, new_target, argc, argv, flags | T2_IS_ASKED, false);
+    for (int i = 0; i <= count; i++) {
+        const bool is_lost = JS_VALUE_HAS_REF_COUNT(held[i]) && JS_REF_COUNT(JS_VALUE_GET_PTR(held[i])) == 1, is_moved = i < count && (argv[i].u.uint64 != held[i].u.uint64 || argv[i].tag != held[i].tag);
+        if (is_lost || is_moved) {
+            char name[128];
+            fflush(stdout);
+            fprintf(stderr, "jit asks: behind %s:%d its caller in C %s argument %d of %d\n", JS_AtomGetStrRT(caller_ctx->rt, name, sizeof(name), p->u.func.function_bytecode->func_name), p->u.func.function_bytecode->line_num, is_lost ? "does not hold any more" : "has something else in the place of", i, count);
+            abort();
+        }
+        JS_FreeValueRT(caller_ctx->rt, held[i]);
+    }
+    JS_FreeValueRT(caller_ctx->rt, JS_MKPTR(JS_TAG_OBJECT, p));
+    return ret;
+}
+#endif
 
 /// Runs a function in its second form. `argv` belongs to the caller, or goes over to the function if `moves`.
 static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves)
@@ -1197,6 +1285,12 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     bool borrowed = !moves && code->pure_args;
     JSValue *fp, ret;
 
+#ifdef T2_ASKS_HELD
+    if (!moves && !(flags & T2_IS_ASKED))
+        return t2_call_asked(caller_ctx, p, this_obj, new_target, argc, argv, flags);
+#endif
+    if (code->j2)
+        return j2_call(caller_ctx, p, this_obj, new_target, argc, argv, flags, moves);
     if (unlikely(js_check_stack_overflow(rt, size)))
         return moves ? t2_overflow_free(caller_ctx, argv, argc) : JS_ThrowStackOverflow(caller_ctx);
     fp = alloca(size);
@@ -1265,6 +1359,9 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
 
 static no_inline JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv)
 {
+#ifdef T2_ASKS_HELD
+    return t2_call_asked(caller_ctx, p, this_obj, JS_UNDEFINED, argc, argv, 0);
+#endif
     JSRuntime *rt = caller_ctx->rt;
     if (unlikely(js_check_stack_overflow(rt, 0)))
         return JS_ThrowStackOverflow(caller_ctx);
@@ -1274,6 +1371,8 @@ static no_inline JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValu
     T2Code *code = b->t2;
     JSStackFrame sf;
     JSValue fp[T2_SMALL_FRAME];
+    if (code->j2)
+        return j2_call(caller_ctx, p, this_obj, JS_UNDEFINED, argc, argv, 0, false);
     int given = min_int(argc, arg_count), i;
     bool borrowed = code->pure_args;
     if (likely(borrowed)) {
@@ -2070,6 +2169,12 @@ static no_inline __attribute__((cold)) bool t2_call_is_watched(JSContext *ctx, J
     return true;
 }
 
+/// A call from the first JIT into code of the second compiler.
+static no_inline int j2_call_from_first(JSContext *ctx, JSObject *p, JSValue *argv, int argc, bool is_method)
+{
+    return t2_leave_call(ctx->rt, argv, is_method, j2_call(ctx, p, is_method ? argv[-2] : JS_UNDEFINED, JS_UNDEFINED, argc, argv, 0, true));
+}
+
 static inline __attribute__((always_inline)) int t2_call_at(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc, bool is_method)
 {
     sf->cur_pc = (uint8_t *)pc;
@@ -2080,6 +2185,8 @@ static inline __attribute__((always_inline)) int t2_call_at(JSContext *ctx, JSSt
         if (p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
             T2Code *code = p->u.func.function_bytecode->t2;
             if (likely(code != NULL) && likely(argc <= (int)code->head.arg_count) && likely(!js_check_stack_overflow(ctx->rt, (size_t)code->frame_bytes + T2_ENTRY_STACK))) {
+                if (code->j2)
+                    return j2_call_from_first(ctx, p, argv, argc, is_method);
                 ctx->interrupt_counter--;
                 if (unlikely(!code->small_frame))
                     return code->only_looks ? t2_enter_looking(ctx, sf, argv, argc, is_method, code) : t2_enter_large(ctx, sf, argv, argc, is_method);

@@ -41,8 +41,10 @@
 #endif
 #include <time.h>
 #include <math.h>
-#if defined(__linux__) || defined(__APPLE__)
+#ifndef _WIN32
 #include <sys/mman.h>
+#endif
+#if defined(__linux__) || defined(__APPLE__)
 #define JS_HAS_SHARED_NAMES 1
 #else
 #define JS_HAS_SHARED_NAMES 0
@@ -417,6 +419,9 @@ struct JSStackFrame;
 static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
 static void t2_forget(JSRuntime *rt, bool only_prototypes);
 static void t2_close(JSRuntime *rt);
+static void j2_close(JSRuntime *rt);
+static void j2_mark_kept(JSRuntime *rt, JSContext *ctx, JS_MarkFunc *mark_func);
+static void j2_free_kept(JSContext *ctx);
 /// The addresses that all runtimes of the process hold for machine code, and the most that they may hold.
 static size_t js_jit_reserved_bytes, js_jit_reserved_limit = SIZE_MAX;
 /// How many addresses the memory of machine code has, which the host can choose until the first region asks.
@@ -514,6 +519,8 @@ struct JSRuntime {
     JSValue exception_async_context;
     /* true if inside an out of memory error, to avoid recursing */
     bool in_out_of_memory;
+    /// How often JS_ThrowOutOfMemory() was called, for code that drops errors on purpose.
+    uint32_t out_of_memory_count;
     /* true if inside build_backtrace, to avoid recursing */
     bool in_build_stack_trace;
     bool frees_dead_weak_values;
@@ -612,6 +619,8 @@ struct JSRuntime {
     /// The memory of the machine code, NULL before the first translated function and after the last one has died. It belongs to the runtime, which
     /// takes it along to whatever thread runs it next.
     struct T2Region *t2_region;
+    /// What the second compiler keeps for this runtime (jit2/run.h), NULL before it is used.
+    struct J2Runtime *j2;
     /// The most code that the region of this runtime holds, SIZE_MAX for the usual sizes, 0 for no machine code.
     size_t t2_code_size;
     /// The system has not given the memory or its rights, so this runtime stays with the interpreter.
@@ -636,6 +645,8 @@ struct JSRuntime {
 #ifndef NDEBUG
     /// How many counts of captured variables the frames hold.
     int64_t var_refs_held;
+    /// The handler for interrupts is being asked, and since then an object has changed or a collection has run (js_ask_host).
+    bool host_is_asked, host_has_changed;
 #endif
     /// What a frame says about the script that runs, a JSFrameRole.
     int (*role_of_frame)(const JSWalk *walk);
@@ -665,6 +676,9 @@ struct JSRuntime {
     JSStartPages start_pages;
     /// The texts of the built-in names that all runtimes read, or NULL: then every name of this one is its own.
     const struct JSSharedNames *shared_names;
+    /// Functions point into these, so all of them stay until the runtime is freed.
+    JSCodeImage **images;
+    int image_count, image_size;
 };
 
 typedef struct JSStackFrame {
@@ -812,7 +826,9 @@ enum {
 
 /* must be large enough to have a negligible runtime cost and small
    enough to call the interrupt callback often. */
+#ifndef JS_INTERRUPT_COUNTER_INIT
 #define JS_INTERRUPT_COUNTER_INIT 10000
+#endif
 /// Whoever wants a stop at the next place that counts sets the counter to this. A watched run keeps it near zero for reasons of its own.
 #define JS_INTERRUPT_NOW (INT32_MIN / 2)
 
@@ -908,6 +924,10 @@ struct JSContext {
     bool has_wasm;
     /// The host does not let scripts of this realm make code (JS_SetWasmCodeGeneration).
     bool wasm_is_forbidden;
+#endif
+#ifdef LOKMA_JIT
+    /// The layouts of the literals that the second compiler has compiled (jit2/names.h), NULL before the first one.
+    struct J2Kept *j2_kept;
 #endif
 };
 
@@ -1190,8 +1210,25 @@ typedef struct JSSourceText {
     int len;
     /// For the code of `eval` and `new Function` the script or module that made it, else JS_ATOM_NULL.
     JSAtom script;
-    char buf[];
+    /// Behind this head, or in an image that the runtime holds.
+    const char *buf;
 } JSSourceText;
+
+static bool js_text_is_own(const JSSourceText *text)
+{
+    return text->buf == (const char *)(text + 1);
+}
+
+/// The bytes lie in pages that nobody can write. Nothing in it belongs to a runtime, and `uses` is all that changes.
+struct JSCodeImage {
+    uint32_t uses; /// One for the host, and one for each runtime that has read it.
+    size_t size;
+    const uint8_t *bytes;
+    /// Where each name lies in the bytes, and where the code begins behind them. NULL if the bytes are wrong or have a symbol among the names:
+    /// then every runtime reads all of it at once.
+    const uint32_t *names;
+    uint32_t name_count, begin;
+};
 
 typedef struct JSFunctionBytecode {
     JSGCObjectHeader header; /* must come first */
@@ -1228,17 +1265,22 @@ typedef struct JSFunctionBytecode {
     uint16_t closure_var_count;
     int cpool_count;
     JSContext *realm; /* function realm */
-    JSValue *cpool; /* constant pool (self pointer) */
+    union {
+        JSValue *cpool; /* constant pool (self pointer) */
+        const uint8_t *unread; /// The body in the image, as long as js_is_unread().
+    };
     JSAtom filename;
     int line_num;
     int col_num;
     int source_len;
-    int pc2line_len;
+    uint32_t pc2line_bytes : 31; /// Read with js_pc2line_len().
+    /// The runtime holds an image, and `pc2line_buf` lies in it. The body is a block of its own that begins at `cpool`.
+    uint32_t in_image : 1;
     /// At most JS_MOST_RANGES. An error behind them names no operand.
     uint32_t ranges_len : 24;
     /// How often a property was there already and the machine code did not know the step to the layout in which it waits (t2_count_unknown).
     uint32_t bound_unknown : 8;
-    uint8_t *pc2line_buf;
+    const uint8_t *pc2line_buf;
     const char *source;
     union {
         JSSourceText *text;
@@ -1255,6 +1297,23 @@ typedef struct JSFunctionBytecode {
     /// Only a second listing has parts. Its names, variables, constants and its text are those of the first one and are not counted.
     struct JSParts *parts;
 } JSFunctionBytecode;
+
+static inline int js_pc2line_len(const JSFunctionBytecode *b)
+{
+    return b->pc2line_bytes;
+}
+
+/// The listing of a function of an image that nobody has called yet. Its only instruction reads the body and goes on at the first one of that.
+/// Until then the function has no constants, `vardefs` and `closure_var` are NULL, and `closure_var_count` is right.
+static const uint8_t js_unread_listing[] = { 0 };
+
+static inline bool js_is_unread(const JSFunctionBytecode *b)
+{
+    return b->byte_code_buf == js_unread_listing;
+}
+
+/// Nothing changes if it throws. Runs no script.
+static int js_read_body(JSFunctionBytecode *b);
 
 /// One function of a second listing. Part 0 is the function that the listing belongs to. The others stand in place of a call and run in its frame.
 /// Places are entries of the stack, counted from its start.
@@ -2150,6 +2209,7 @@ static JSValue JS_NewObjectProtoList(JSContext *ctx, JSValueConst proto,
                                      const JSCFunctionListEntry *fields, int n_fields);
 
 static void js_set_uncatchable_error(JSValueConst val, bool flag);
+static bool js_ran_out_of_memory(JSContext *ctx);
 
 static JSValue js_new_callsite(JSContext *ctx, JSCallSiteData *csd);
 static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, const JSWalk *walk);
@@ -2288,6 +2348,8 @@ static size_t js_room_after_collection(const JSRuntime *rt)
     return half > layouts ? half : layouts;
 }
 
+/// Not while an error of out of memory is made: whoever asked for memory in vain may have taken a shape or an object apart, and puts it
+/// together again when js_malloc() has answered.
 static void js_trigger_gc(JSRuntime *rt, size_t size)
 {
     bool force_gc;
@@ -2297,7 +2359,7 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
     force_gc = ((rt->malloc_state.malloc_size + size) >
                 rt->malloc_gc_threshold);
 #endif
-    if (force_gc) {
+    if (force_gc && likely(!rt->in_out_of_memory)) {
 #ifdef ENABLE_DUMPS // JS_DUMP_GC
         if (check_dump_flag(rt, JS_DUMP_GC)) {
             printf("GC: size=%zd\n", rt->malloc_state.malloc_size);
@@ -2309,7 +2371,7 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
         rt->malloc_gc_threshold = rt->malloc_state.malloc_size + js_room_after_collection(rt);
         if (unlikely(rt->collection_hook))
             rt->collection_hook(rt, true);
-    } else if (unlikely(rt->malloc_state.malloc_size + size > rt->young_threshold) && rt->malloc_gc_threshold != SIZE_MAX) {
+    } else if (unlikely(rt->malloc_state.malloc_size + size > rt->young_threshold) && rt->malloc_gc_threshold != SIZE_MAX && !rt->in_out_of_memory) {
         js_collect_young(rt);
     }
 }
@@ -2790,6 +2852,9 @@ void *js_malloc_rt(JSRuntime *rt, size_t size)
     return js_malloc_slow(rt, size);
 }
 
+#ifdef J2_ASKS
+static void j2_ask_freed(JSRuntime *rt, void *ptr, size_t size);
+#endif
 static no_inline void js_free_slow(JSRuntime *rt, void *ptr)
 {
     JSMallocState *s;
@@ -2817,6 +2882,9 @@ static no_inline void js_free_to_arena(JSRuntime *rt, void *ptr)
 /// Puts a block that is not NULL into the list of its size.
 static inline __attribute__((always_inline)) void js_free_block(JSRuntime *rt, void *ptr)
 {
+#ifdef J2_ASKS
+    j2_ask_freed(rt, ptr, js_malloc_usable_size_rt(rt, ptr));
+#endif
     JSMallocBlockHeader *b = container_of(ptr, JSMallocBlockHeader, user_data);
 
     if (unlikely(rt->free_hook))
@@ -3584,9 +3652,10 @@ static void js_mark_job(JSRuntime *rt, JSJobEntry *e, JS_MarkFunc *mark_func)
 }
 
 /* return 0 if OK, < 0 if exception */
-static int js_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
-                          int argc, JSValueConst *argv,
-                          JSValueConst async_context)
+/// Without memory the answer is -1, and nothing is thrown.
+static int js_try_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
+                              int argc, JSValueConst *argv,
+                              JSValueConst async_context)
 {
     JSRuntime *rt = ctx->rt;
     JSJobEntry *e;
@@ -3594,7 +3663,7 @@ static int js_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
 
     assert(!rt->in_free);
 
-    e = js_malloc(ctx, sizeof(*e) + argc * sizeof(JSValue));
+    e = js_malloc_rt(rt, sizeof(*e) + argc * sizeof(JSValue));
     if (!e)
         return -1;
     e->job_func = job_func;
@@ -3611,6 +3680,16 @@ static int js_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
         list_add_tail(&e->link, &rt->job_list);
     }
     return 0;
+}
+
+static int js_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
+                          int argc, JSValueConst *argv,
+                          JSValueConst async_context)
+{
+    if (likely(js_try_enqueue_job(ctx, job_func, argc, argv, async_context) == 0))
+        return 0;
+    JS_ThrowOutOfMemory(ctx);
+    return -1;
 }
 
 /// Puts the oldest job that `ctx` holds in front of all that wait. False if it holds none.
@@ -3710,6 +3789,8 @@ int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx)
         JS_FreeValue(ctx, res);
         js_free(ctx, e);
     }
+    if (unlikely(JS_HasException(ctx)))
+        ret = -1;
     *pctx = JS_REF_COUNT(ctx) > 1 ? ctx : NULL;
     JS_FreeContext(ctx);
     return ret;
@@ -3889,6 +3970,10 @@ void JS_FreeRuntime(JSRuntime *rt)
     }
     js_free_rt(rt, rt->class_array);
     js_free_rt(rt, rt->shape_history);
+    while (rt->image_count > 0)
+        JS_FreeCodeImage(rt->images[--rt->image_count]);
+    js_free_rt(rt, rt->images);
+    j2_close(rt);
     t2_close(rt);
 
 #ifdef ENABLE_DUMPS // JS_DUMP_ATOM_LEAKS
@@ -4038,8 +4123,24 @@ void JS_FreeRuntime(JSRuntime *rt)
         abort();
 }
 
+/// What the makers of the objects of a context answer at their end: -1 when memory ran out since `count` was read, so that something is missing.
+static int js_made_all(JSContext *ctx, uint32_t count)
+{
+    return ctx->rt->out_of_memory_count == count ? 0 : -1;
+}
+
+/// Frees a context that could not be made as a whole, and the error of out of memory that came of it.
+static JSContext *js_abandon_context(JSContext *ctx, uint32_t out_of_memory_count)
+{
+    if (ctx->rt->out_of_memory_count != out_of_memory_count)
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeContext(ctx);
+    return NULL;
+}
+
 JSContext *JS_NewContextRaw(JSRuntime *rt)
 {
+    uint32_t count = rt->out_of_memory_count;
     JSContext *ctx;
     int i;
 
@@ -4082,15 +4183,14 @@ JSContext *JS_NewContextRaw(JSRuntime *rt)
     if (ctx->random_state == 0)
         ctx->random_state = 1;
 
-    if (JS_AddIntrinsicBasicObjects(ctx)) {
-        JS_FreeContext(ctx);
-        return NULL;
-    }
+    if (JS_AddIntrinsicBasicObjects(ctx) || js_made_all(ctx, count))
+        return js_abandon_context(ctx, count);
     return ctx;
 }
 
 JSContext *JS_NewContext(JSRuntime *rt)
 {
+    uint32_t count = rt->out_of_memory_count;
     JSContext *ctx;
     ctx = JS_NewContextRaw(rt);
     if (!ctx)
@@ -4110,10 +4210,9 @@ JSContext *JS_NewContext(JSRuntime *rt)
 #if defined(LOKMA_WASM) && !defined(LOKMA_WASM_HOSTED)
         JS_AddIntrinsicWebAssembly(ctx) ||
 #endif
-        JS_AddPerformance(ctx)) {
-        JS_FreeContext(ctx);
-        return NULL;
-    }
+        JS_AddPerformance(ctx) ||
+        js_made_all(ctx, count))
+        return js_abandon_context(ctx, count);
 
     return ctx;
 }
@@ -4138,9 +4237,18 @@ static inline void set_value(JSContext *ctx, JSValue *pval, JSValue new_val)
     JS_FreeValue(ctx, old_val);
 }
 
+/// Something happens that a handler for interrupts must not do. js_ask_host looks at it behind the answer, with assertions only.
+static inline void js_note_change(JSRuntime *rt)
+{
+#ifndef NDEBUG
+    rt->host_has_changed = true;
+#endif
+}
+
 /// Before a value of an object is written or its layout changes: if a remembered answer rests on it, no answer is taken without a look any more.
 static inline void js_tell_change(JSRuntime *rt, JSObject *p)
 {
+    js_note_change(rt);
     if (unlikely(p->shape->is_watched))
         t2_tell(rt, p);
 }
@@ -4253,6 +4361,9 @@ static void JS_MarkContext(JSRuntime *rt, JSContext *ctx,
 
     if (ctx->array_shape)
         mark_func(rt, &ctx->array_shape->header);
+#ifdef LOKMA_JIT
+    j2_mark_kept(rt, ctx, mark_func);
+#endif
 
     if (ctx->object_shape)
         mark_func(rt, &ctx->object_shape->header);
@@ -4356,6 +4467,9 @@ void JS_FreeContext(JSContext *ctx)
     JS_FreeValue(ctx, ctx->function_proto);
 
     js_free_shape_null(ctx->rt, ctx->array_shape);
+#ifdef LOKMA_JIT
+    j2_free_kept(ctx);
+#endif
     js_free_shape_null(ctx->rt, ctx->object_shape);
     js_free_shape_null(ctx->rt, ctx->function_shape);
     js_free_shape_null(ctx->rt, ctx->arguments_shape);
@@ -5343,6 +5457,15 @@ static void __JS_FreeAtom(JSRuntime *rt, uint32_t i)
     JS_FreeAtomStruct(rt, p);
 }
 
+/// __JS_NewAtom() for those who may throw. It frees `p`.
+static JSAtom js_new_atom_of(JSContext *ctx, JSString *p, int atom_type)
+{
+    JSAtom atom = __JS_NewAtom(ctx->rt, p, atom_type);
+    if (atom == JS_ATOM_NULL && !JS_HasException(ctx))
+        JS_ThrowOutOfMemory(ctx);
+    return atom;
+}
+
 /* Warning: 'p' is freed */
 static JSAtom JS_NewAtomStr(JSContext *ctx, JSString *p)
 {
@@ -5354,10 +5477,7 @@ static JSAtom JS_NewAtomStr(JSContext *ctx, JSString *p)
             return __JS_AtomFromUInt32(n);
         }
     }
-    JSAtom atom = __JS_NewAtom(rt, p, JS_ATOM_TYPE_STRING);
-    if (atom == JS_ATOM_NULL && !JS_HasException(ctx))
-        JS_ThrowOutOfMemory(ctx);
-    return atom;
+    return js_new_atom_of(ctx, p, JS_ATOM_TYPE_STRING);
 }
 
 /* `str` may be pure ASCII or UTF-8 encoded */
@@ -5394,8 +5514,7 @@ JSAtom JS_NewAtomUInt32(JSContext *ctx, uint32_t n)
         JSValue val = js_new_string8_len(ctx, buf, len);
         if (JS_IsException(val))
             return JS_ATOM_NULL;
-        return __JS_NewAtom(ctx->rt, JS_VALUE_GET_STRING(val),
-                            JS_ATOM_TYPE_STRING);
+        return js_new_atom_of(ctx, JS_VALUE_GET_STRING(val), JS_ATOM_TYPE_STRING);
     }
 }
 
@@ -5409,8 +5528,7 @@ static JSAtom JS_NewAtomInt64(JSContext *ctx, int64_t n)
         JSValue val = js_new_string8_len(ctx, buf, len);
         if (JS_IsException(val))
             return JS_ATOM_NULL;
-        return __JS_NewAtom(ctx->rt, JS_VALUE_GET_STRING(val),
-                            JS_ATOM_TYPE_STRING);
+        return js_new_atom_of(ctx, JS_VALUE_GET_STRING(val), JS_ATOM_TYPE_STRING);
     }
 }
 
@@ -7811,8 +7929,8 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
     return 0;
 }
 
-/* remove the deleted properties. */
-static int compact_properties(JSContext *ctx, JSObject *p)
+/// Removes the deleted properties. Without memory they stay, which no script sees.
+static void compact_properties(JSContext *ctx, JSObject *p)
 {
     JSShape *sh, *old_sh;
     void *sh_alloc;
@@ -7837,9 +7955,9 @@ static int compact_properties(JSContext *ctx, JSObject *p)
 
     /* resize the hash table and the properties */
     old_sh = sh;
-    sh_alloc = js_malloc(ctx, get_shape_size(new_hash_size, new_size));
+    sh_alloc = js_malloc_rt(ctx->rt, get_shape_size(new_hash_size, new_size));
     if (!sh_alloc)
-        return -1;
+        return;
     sh = get_shape_from_alloc(sh_alloc, new_hash_size);
     list_del(&old_sh->header.link);
     memcpy(sh, old_sh, sizeof(JSShape));
@@ -7883,10 +8001,9 @@ static int compact_properties(JSContext *ctx, JSObject *p)
     js_free(ctx, get_alloc_from_shape(old_sh));
 
     /* reduce the size of the object properties */
-    new_prop = js_resize_props(ctx, p, new_size, new_size);
+    new_prop = js_props_are_inside(p) ? NULL : js_realloc_rt(ctx->rt, p->prop, sizeof(JSProperty) * new_size);
     if (new_prop)
         p->prop = new_prop;
-    return 0;
 }
 
 static int add_shape_property(JSContext *ctx, JSShape **psh,
@@ -8750,10 +8867,17 @@ static JSValue JS_NewCFunction4(JSContext *ctx, JSCFunction *func,
         JS_FreeValue(ctx, func_obj);
         return JS_EXCEPTION;
     }
-    JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_length, js_int32(length),
-                           JS_PROP_CONFIGURABLE);
-    JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name, name_str,
-                           JS_PROP_CONFIGURABLE);
+    if (JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_length, js_int32(length),
+                               JS_PROP_CONFIGURABLE) < 0) {
+        JS_FreeValue(ctx, name_str);
+        name_str = JS_EXCEPTION;
+    }
+    if (JS_IsException(name_str)
+    ||  JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name, name_str,
+                               JS_PROP_CONFIGURABLE) < 0) {
+        JS_FreeValue(ctx, func_obj);
+        return JS_EXCEPTION;
+    }
     return func_obj;
 }
 
@@ -8897,7 +9021,10 @@ JSValue JS_NewCFunctionData2(JSContext *ctx, JSCFunctionData *func,
             return JS_EXCEPTION;
         }
     }
-    js_function_set_properties(ctx, func_obj, name_atom, length);
+    if (js_function_set_properties(ctx, func_obj, name_atom, length) < 0) {
+        JS_FreeValue(ctx, func_obj);
+        func_obj = JS_EXCEPTION;
+    }
     JS_FreeAtom(ctx, name_atom);
     return func_obj;
 }
@@ -9034,7 +9161,10 @@ JSValue JS_NewCClosure(JSContext *ctx, JSCClosure *func, const char *name,
             return JS_EXCEPTION;
         }
     }
-    js_function_set_properties(ctx, func_obj, name_atom, length);
+    if (js_function_set_properties(ctx, func_obj, name_atom, length) < 0) {
+        JS_FreeValue(ctx, func_obj);
+        func_obj = JS_EXCEPTION;
+    }
     JS_FreeAtom(ctx, name_atom);
     return func_obj;
 }
@@ -9911,6 +10041,7 @@ static no_inline void js_collect_young(JSRuntime *rt)
     struct list_head *el, *el1, *first, set, younger;
     JSGCObjectHeader *p;
 
+    js_note_change(rt);
     init_list_head(&set);
     init_list_head(&younger);
     init_list_head(&rt->tmp_obj_list);
@@ -9971,6 +10102,7 @@ static no_inline void js_collect_young(JSRuntime *rt)
 
 void JS_RunGC(JSRuntime *rt)
 {
+    js_note_change(rt);
     rt->forgotten = 0;
     rt->forgets = true;
     js_drop_kept_shapes(rt);
@@ -10050,16 +10182,16 @@ static void compute_bytecode_size(JSFunctionBytecode *b, JSMemoryUsage_helper *h
     if (b->closure_var) {
         js_func_size += b->closure_var_count * sizeof(*b->closure_var);
     }
-    if (!b->read_only_bytecode && b->byte_code_buf) {
+    if (!b->read_only_bytecode && b->byte_code_buf && !js_is_unread(b)) {
         hp->js_func_code_size += b->byte_code_len;
     }
-    memory_used_count++;
-    if (b->text && !b->has_place)
+    memory_used_count += 1 + (b->in_image && !js_is_unread(b));
+    if (b->text && !b->has_place && js_text_is_own(b->text))
         js_func_size += (b->text->len + 1) / b->text->ref_count;
-    if (b->pc2line_len) {
+    if (js_pc2line_len(b) && !b->in_image) {
         memory_used_count++;
         hp->js_func_pc2line_count += 1;
-        hp->js_func_pc2line_size += b->pc2line_len + b->ranges_len;
+        hp->js_func_pc2line_size += js_pc2line_len(b) + b->ranges_len;
     }
     hp->js_func_size += js_func_size;
     hp->js_func_count += 1;
@@ -10664,8 +10796,9 @@ static int get_sleb128(int32_t *pval, const uint8_t *buf,
     return ret;
 }
 
-static JSSourceText *js_new_source_text(JSContext *ctx, const char *buf,
-                                        size_t len)
+/// `is_lent`: the text is not copied. `buf` outlives the runtime's last function and has a zero behind the text.
+static JSSourceText *js_new_source_text2(JSContext *ctx, const char *buf,
+                                         size_t len, bool is_lent)
 {
     JSSourceText *text;
 
@@ -10673,16 +10806,26 @@ static JSSourceText *js_new_source_text(JSContext *ctx, const char *buf,
         JS_ThrowOutOfMemory(ctx);
         return NULL;
     }
-    text = js_malloc(ctx, sizeof(*text) + len + 1);
+    text = js_malloc(ctx, sizeof(*text) + (is_lent ? 0 : len + 1));
     if (!text)
         return NULL;
     text->ref_count = 1;
     text->len = len;
     text->script = JS_ATOM_NULL;
-    if (buf)
-        memcpy(text->buf, buf, len);
-    text->buf[len] = '\0';
+    text->buf = buf;
+    if (!is_lent) {
+        char *own = (char *)(text + 1);
+        memcpy(own, buf, len);
+        own[len] = '\0';
+        text->buf = own;
+    }
     return text;
+}
+
+static JSSourceText *js_new_source_text(JSContext *ctx, const char *buf,
+                                        size_t len)
+{
+    return js_new_source_text2(ctx, buf, len, false);
 }
 
 static void js_free_source_text(JSRuntime *rt, JSSourceText *text)
@@ -10707,7 +10850,7 @@ static int find_line_num(JSContext *ctx, JSFunctionBytecode *b,
     p = b->pc2line_buf;
     if (!p)
         goto fail;
-    p_end = p + b->pc2line_len;
+    p_end = p + js_pc2line_len(b);
     pc = 0;
     line_num = b->line_num;
     col_num = b->col_num;
@@ -10902,11 +11045,57 @@ static JSStackFrame *js_async_caller_frame(JSStackFrame *sf)
     return &s->func_state.frame;
 }
 
+/// Whether this is the error that JS_ThrowOutOfMemory() makes, or the null that it throws when there is no memory for one.
+static bool js_is_out_of_memory_error(JSValueConst val)
+{
+    static const char text[] = "Out of memory";
+    JSProperty *pr;
+    JSShapeProperty *prs;
+    JSString *message;
+
+    if (JS_IsNull(val))
+        return true;
+    if (!JS_IsError(val))
+        return false;
+    prs = find_own_property(&pr, JS_VALUE_GET_OBJ(val), JS_ATOM_message);
+    if (!prs || (prs->flags & JS_PROP_TMASK) || JS_VALUE_GET_TAG(pr->u.value) != JS_TAG_STRING)
+        return false;
+    message = JS_VALUE_GET_STRING(pr->u.value);
+    return !message->is_wide_char && message->len == sizeof(text) - 1 && !memcmp(str8(message), text, sizeof(text) - 1);
+}
+
+static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
+                              JSValueConst filter_func, const char *filename,
+                              int line_num, int col_num, int backtrace_flags);
+
+/// Whether the exception that is pending is one of these.
+static bool js_ran_out_of_memory(JSContext *ctx)
+{
+    return JS_HasException(ctx) && js_is_out_of_memory_error(ctx->rt->current_exception);
+}
+
+/// Gives an error its stack. An error that says out of memory, and one that ends the script, do without it when there is no memory for it. In
+/// place of any other error stands one of out of memory then, and the answer is -1.
+static int build_backtrace(JSContext *ctx, JSValueConst error_val,
+                           JSValueConst filter_func, const char *filename,
+                           int line_num, int col_num, int backtrace_flags)
+{
+    JSRuntime *rt = ctx->rt;
+    uint32_t count = rt->out_of_memory_count;
+
+    js_make_backtrace(ctx, error_val, filter_func, filename, line_num, col_num, backtrace_flags);
+    if (likely(rt->out_of_memory_count == count) || JS_IsUncatchableError(rt->current_exception)
+    ||  js_is_out_of_memory_error(rt->current_exception))
+        return 0;
+    JS_ThrowOutOfMemory(ctx);
+    return -1;
+}
+
 /* if filename != NULL, an additional level is added with the filename
    and line number information (used for parse error). */
-static void build_backtrace(JSContext *ctx, JSValueConst error_val,
-                            JSValueConst filter_func, const char *filename,
-                            int line_num, int col_num, int backtrace_flags)
+static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
+                              JSValueConst filter_func, const char *filename,
+                              int line_num, int col_num, int backtrace_flags)
 {
     JSStackFrame *sf_async;
     JSWalk walk, next;
@@ -10916,15 +11105,17 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
     const char *str1;
     JSObject *p;
     JSFunctionBytecode *b;
-    bool backtrace_barrier, has_prepare, has_filter_func;
+    bool backtrace_barrier, has_prepare, has_filter_func, is_lost = false;
     bool is_async, in_async;
     JSRuntime *rt;
     JSCallSiteData csd[64];
     uint32_t i;
     double d;
     int stack_trace_limit;
+    uint32_t count;
 
     rt = ctx->rt;
+    count = rt->out_of_memory_count;
     if (rt->in_build_stack_trace)
         return;
     if (rt->host_backtrace) {
@@ -10950,10 +11141,6 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
     else
         stack_trace_limit = fabs(d);
 
-    // Restore current exception.
-    js_throw_from(ctx, saved_exception, saved_context);
-    saved_exception = JS_UNINITIALIZED;
-
     stack_trace_limit = min_int(stack_trace_limit, countof(csd));
     stack_trace_limit = max_int(stack_trace_limit, 0);
     has_prepare = false;
@@ -10967,8 +11154,6 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
     }
 
     if (has_prepare) {
-        saved_context = JS_GetExceptionAsyncContext(rt);
-        saved_exception = JS_GetException(ctx);
         if (stack_trace_limit == 0)
             goto done;
         if (filename)
@@ -11094,40 +11279,42 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
             error_obj,
             stack,
         };
-        JSValue stack2 = JS_Call(ctx, prepare, ctx->error_ctor, countof(args), args);
+        is_lost = rt->out_of_memory_count != count;
+        JSValue stack2 = is_lost ? JS_EXCEPTION : JS_Call(ctx, prepare, ctx->error_ctor, countof(args), args);
+        is_lost = rt->out_of_memory_count != count;
         JS_FreeValue(ctx, stack);
         if (JS_IsException(stack2))
             stack = JS_NULL;
         else
             stack = stack2;
         JS_FreeValue(ctx, prepare);
-        js_throw_from(ctx, saved_exception, saved_context);
     } else {
-        if (dbuf_error(&dbuf))
-            stack = JS_NULL;
-        else
-            stack = JS_NewStringLen(ctx, (char *)dbuf.buf, dbuf.size);
+        stack = dbuf_error(&dbuf) ? JS_EXCEPTION : JS_NewStringLen(ctx, (char *)dbuf.buf, dbuf.size);
         dbuf_free(&dbuf);
+        is_lost = JS_IsException(stack);
+        if (is_lost)
+            stack = JS_NULL;
     }
 
-    if (JS_IsUndefined(ctx->error_back_trace))
+    if (JS_IsUndefined(ctx->error_back_trace) && !is_lost)
         ctx->error_back_trace = js_dup(stack);
-    if (has_filter_func) {
+    if (has_filter_func && !is_lost) {
         // Error.captureStackTrace(): own property, target need not be an Error
         JS_DefinePropertyValue(ctx, error_obj, JS_ATOM_stack, stack,
                                JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
-    } else if (can_store_error_stack(error_obj)) {
+    } else if (!has_filter_func && can_store_error_stack(error_obj)) {
         /* genuine Error instance: store as the [[ErrorData]] stack value */
         p = JS_VALUE_GET_OBJ(error_obj);
         JS_FreeValue(ctx, p->u.object_data);
         p->u.object_data = stack;
-    } else if (can_add_backtrace(error_obj)) {
+    } else if (!is_lost && can_add_backtrace(error_obj)) {
         /* DOMException and the like keep an own "stack" data property */
         JS_DefinePropertyValue(ctx, error_obj, JS_ATOM_stack, stack,
                                JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
     } else {
         JS_FreeValue(ctx, stack);
     }
+    js_throw_from(ctx, saved_exception, saved_context);
 
     JS_FreeValue(ctx, error_obj);
     rt->in_build_stack_trace = false;
@@ -11138,7 +11325,10 @@ JSValue JS_NewError(JSContext *ctx)
     JSValue obj = JS_NewObjectClass(ctx, JS_CLASS_ERROR);
     if (JS_IsException(obj))
         return JS_EXCEPTION;
-    build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, 0);
+    if (build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, 0)) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
     return obj;
 }
 
@@ -11157,14 +11347,13 @@ static JSValue js_make_error_len(JSContext *ctx, JSErrorEnum error_num,
     if (JS_IsException(obj))
         return JS_EXCEPTION;
     msg = JS_NewStringLen(ctx, message, len);
-    if (JS_IsException(msg))
-        msg = JS_NewString(ctx, "Invalid error message");
-    if (!JS_IsException(msg)) {
-        JS_DefinePropertyValue(ctx, obj, JS_ATOM_message, msg,
-                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+    if (JS_IsException(msg)
+    ||  JS_DefinePropertyValue(ctx, obj, JS_ATOM_message, msg,
+                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0
+    ||  (add_backtrace && build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, 0))) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
     }
-    if (add_backtrace)
-        build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, 0);
     return obj;
 }
 
@@ -11194,8 +11383,12 @@ JS_ThrowError2(JSContext *ctx, JSErrorEnum error_num, bool add_backtrace,
 {
     JSValue obj;
 
+    if (!ctx->rt->in_out_of_memory && unlikely(js_ran_out_of_memory(ctx)))
+        return JS_EXCEPTION;
     obj = JS_MakeError(ctx, error_num, add_backtrace, fmt, ap);
     if (unlikely(JS_IsException(obj))) {
+        if (!ctx->rt->in_out_of_memory && JS_HasException(ctx))
+            return JS_EXCEPTION;
         /* out of memory: throw JS_NULL to avoid recursing */
         obj = JS_NULL;
     }
@@ -11297,6 +11490,7 @@ static JSValue JS_ThrowSyntaxErrorAtom(JSContext *ctx, const char *fmt, JSAtom a
 #pragma GCC diagnostic pop // ignored "-Wformat-nonliteral"
 #endif // __GNUC__
 
+/// For the text of an error. Running out of memory stays pending, and JS_ThrowError2() keeps it.
 static void js_copy_function_name(JSContext *ctx, JSValueConst func, char *buf, size_t size)
 {
     JSProperty *pr;
@@ -11310,10 +11504,8 @@ static void js_copy_function_name(JSContext *ctx, JSValueConst func, char *buf, 
     if (!prs || (prs->flags & JS_PROP_TMASK) || !JS_IsString(pr->u.value))
         return;
     str = JS_ToCString(ctx, pr->u.value);
-    if (!str) {
-        JS_FreeValue(ctx, JS_GetException(ctx));
+    if (!str)
         return;
-    }
     js__pstrcpy(buf, size, strncmp(str, "get ", 4) ? str : str + 4);
     JS_FreeCString(ctx, str);
 }
@@ -11356,6 +11548,7 @@ static int JS_ThrowTypeErrorReadOnly(JSContext *ctx, int flags, JSAtom atom)
 JSValue JS_ThrowOutOfMemory(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
+    rt->out_of_memory_count++;
     if (!rt->in_out_of_memory) {
         rt->in_out_of_memory = true;
         JS_ThrowRangeError(ctx, "Out of memory");
@@ -11531,6 +11724,23 @@ static inline __maybe_unused bool js_is_stop_wanted(const JSContext *ctx) { retu
 static bool t2_is_only_watched(JSContext *ctx);
 static void t2_leave_watched_run(JSContext *ctx);
 
+/// Calls the handler for interrupts, and sees to it that it only answers (JSInterruptHandler).
+static int js_ask_host(JSContext *ctx)
+{
+    JSRuntime *rt = ctx->rt;
+#ifndef NDEBUG
+    const bool was_asked = rt->host_is_asked;
+    rt->host_is_asked = true;
+    rt->host_has_changed = false;
+#endif
+    const int stops = rt->interrupt_handler(ctx, rt->interrupt_opaque);
+#ifndef NDEBUG
+    rt->host_is_asked = was_asked;
+    assert(stops || !rt->host_has_changed);
+#endif
+    return stops;
+}
+
 /// Asks the host whether the script has to stop. Whoever has a reason of his own to ask comes here, and a watched run is over then.
 static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
 {
@@ -11539,7 +11749,7 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
         t2_leave_watched_run(ctx);
     ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
     if (rt->interrupt_handler) {
-        if (rt->interrupt_handler(ctx, rt->interrupt_opaque)) {
+        if (js_ask_host(ctx)) {
             JS_ThrowInterrupted(ctx);
             return -1;
         }
@@ -13081,6 +13291,7 @@ int JS_PreventExtensions(JSContext *ctx, JSValueConst obj)
 {
     JSObject *p;
 
+    js_note_change(ctx->rt);
     if (unlikely(JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT))
         return false;
     p = JS_VALUE_GET_OBJ(obj);
@@ -13754,8 +13965,12 @@ static int set_array_length(JSContext *ctx, JSObject *p, JSValue val,
                 /* faster to iterate */
                 while (cur_len > len) {
                     atom = JS_NewAtomUInt32(ctx, cur_len - 1);
-                    ret = delete_property(ctx, p, atom);
+                    ret = atom == JS_ATOM_NULL ? -1 : delete_property(ctx, p, atom);
                     JS_FreeAtom(ctx, atom);
+                    if (unlikely(ret < 0)) {
+                        set_value(ctx, &p->prop[0].u.value, js_uint32(cur_len));
+                        return -1;
+                    }
                     if (unlikely(!ret)) {
                         /* unlikely case: property is not
                            configurable */
@@ -13785,7 +14000,8 @@ static int set_array_length(JSContext *ctx, JSObject *p, JSValue val,
                         JS_AtomIsArrayIndex(ctx, &idx, pr->atom)) {
                         if (idx >= cur_len) {
                             /* remove the property */
-                            delete_property(ctx, p, pr->atom);
+                            if (unlikely(delete_property(ctx, p, pr->atom) < 0))
+                                return -1;
                             /* WARNING: the shape may have been modified */
                             sh = p->shape;
                             i = min_int(i, sh->prop_count);
@@ -13951,6 +14167,7 @@ static int JS_SetPropertyInternal2(JSContext *ctx, JSValueConst obj, JSAtom prop
     int desc_flags;
     int ret;
 
+    js_note_change(ctx->rt);
     switch(JS_VALUE_GET_TAG(this_obj)) {
     case JS_TAG_NULL:
         if (JS_IsObject(obj)) {
@@ -14252,6 +14469,7 @@ static bool js_key_of_nothing(JSContext *ctx, JSValueConst base, JSValueConst ke
 int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
                         JSValue prop, JSValue val, int flags)
 {
+    js_note_change(ctx->rt);
     if (likely(JS_VALUE_GET_TAG(this_obj) == JS_TAG_OBJECT &&
                JS_VALUE_GET_TAG(prop) == JS_TAG_INT)) {
         JSObject *p;
@@ -14364,7 +14582,7 @@ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
         case JS_CLASS_FLOAT64_ARRAY:
             if (JS_ToFloat64Free(ctx, &d, val)) {
             ta_cvt_fail:
-                if (flags & JS_PROP_REFLECT_DEFINE_PROPERTY) {
+                if ((flags & JS_PROP_REFLECT_DEFINE_PROPERTY) && !js_ran_out_of_memory(ctx)) {
                     JS_FreeValue(ctx, JS_GetException(ctx));
                     return false;
                 }
@@ -14711,6 +14929,7 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
     JSProperty *pr;
     int mask, res;
 
+    js_note_change(ctx->rt);
     if (JS_VALUE_GET_TAG(this_obj) != JS_TAG_OBJECT) {
         JS_ThrowTypeErrorNotAnObject(ctx);
         return -1;
@@ -15416,6 +15635,10 @@ static int JS_GetGlobalVarRef(JSContext *ctx, JSAtom prop, JSValue *sp)
         }
     }
     sp[1] = JS_AtomToValue(ctx, prop);
+    if (JS_IsException(sp[1])) {
+        JS_FreeValue(ctx, sp[0]);
+        return -1;
+    }
     return 0;
 }
 
@@ -16370,7 +16593,7 @@ static JSBigInt *js_bigint_normalize1(JSContext *ctx, JSBigInt *a, int l)
         JSBigInt *a1;
         /* realloc to reduce the size */
         a->len = l;
-        a1 = js_realloc(ctx, a, sizeof(JSBigInt) + l * sizeof(js_limb_t));
+        a1 = js_realloc_rt(ctx->rt, a, sizeof(JSBigInt) + l * sizeof(js_limb_t));
         if (a1)
             a = a1;
     }
@@ -16786,14 +17009,18 @@ static JSBigInt *js_bigint_pow(JSContext *ctx, const JSBigInt *a, JSBigInt *b)
     memcpy(r->tab, a->tab, a->len * sizeof(a->tab[0]));
     for(i = n_bits - 2; i >= 0; i--) {
         r1 = js_bigint_mul(ctx, r, r);
-        if (!r1)
+        if (!r1) {
+            js_free(ctx, r);
             return NULL;
+        }
         js_free(ctx, r);
         r = r1;
         if ((e >> i) & 1) {
             r1 = js_bigint_mul(ctx, r, a);
-            if (!r1)
+            if (!r1) {
+                js_free(ctx, r);
                 return NULL;
+            }
             js_free(ctx, r);
             r = r1;
         }
@@ -20494,6 +20721,8 @@ static JSValue build_for_in_iterator(JSContext *ctx, JSValue obj)
     tag = JS_VALUE_GET_TAG(obj);
     if (tag != JS_TAG_OBJECT && tag != JS_TAG_NULL && tag != JS_TAG_UNDEFINED) {
         obj = JS_ToObjectFree(ctx, obj);
+        if (JS_IsException(obj))
+            return JS_EXCEPTION;
     }
 
     it = js_malloc(ctx, sizeof(*it));
@@ -20562,7 +20791,10 @@ static JSValue build_for_in_iterator(JSContext *ctx, JSValue obj)
                                    JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY))
             goto fail;
         for(i = 0; i < tab_atom_count; i++) {
-            JS_SetPropertyInternal(ctx, enum_obj, tab_atom[i].atom, JS_NULL, 0);
+            if (JS_SetPropertyInternal(ctx, enum_obj, tab_atom[i].atom, JS_NULL, 0) < 0) {
+                js_free_prop_enum(ctx, tab_atom, tab_atom_count);
+                goto fail;
+            }
         }
         js_free_prop_enum(ctx, tab_atom, tab_atom_count);
     }
@@ -20580,9 +20812,13 @@ static JSValue build_for_in_iterator(JSContext *ctx, JSValue obj)
             goto fail;
         }
         for(i = 0; i < tab_atom_count; i++) {
-            JS_DefinePropertyValue(ctx, enum_obj, tab_atom[i].atom, JS_NULL,
-                                   (tab_atom[i].is_enumerable ?
-                                    JS_PROP_ENUMERABLE : 0));
+            if (JS_DefinePropertyValue(ctx, enum_obj, tab_atom[i].atom, JS_NULL,
+                                       (tab_atom[i].is_enumerable ?
+                                        JS_PROP_ENUMERABLE : 0)) < 0) {
+                js_free_prop_enum(ctx, tab_atom, tab_atom_count);
+                JS_FreeValue(ctx, obj1);
+                goto fail;
+            }
         }
         js_free_prop_enum(ctx, tab_atom, tab_atom_count);
         obj1 = JS_GetPrototypeFree(ctx, obj1);
@@ -20662,6 +20898,8 @@ static __exception int js_for_in_next(JSContext *ctx, JSValue *sp)
     }
     /* return the property */
     sp[0] = JS_AtomToValue(ctx, prop);
+    if (JS_IsException(sp[0]))
+        return -1;
     sp[1] = JS_FALSE;
     return 0;
  done:
@@ -21621,6 +21859,72 @@ static inline JSVarRef **js_var_refs_inside(JSObject *p)
     return (JSVarRef **)((uint8_t *)p + JS_PROPS_AT + 2 * sizeof(JSProperty));
 }
 
+static void js_set_variable_kind(JSClosureVar *cv, uint32_t flags)
+{
+    cv->closure_type = flags & 7;
+    cv->is_const = flags >> 3 & 1;
+    cv->is_lexical = flags >> 4 & 1;
+    cv->var_kind = flags >> 5 & 15;
+}
+
+/// Steps over a number in an image.
+static uint32_t js_next_number(const uint8_t **at)
+{
+    uint32_t number = 0;
+    *at += get_leb128(&number, *at, *at + 5);
+    return number;
+}
+
+/// The variable that a new closure of the running function captures, with a count for the caller.
+static inline __attribute__((always_inline)) JSVarRef *js_capture(JSContext *ctx, const JSClosureVar *cv, const JSFunctionBytecode *outer,
+                                                                  JSVarRef **cur_var_refs, JSStackFrame *sf)
+{
+    JSVarRef *var_ref;
+
+    switch(cv->closure_type) {
+    case JS_CLOSURE_LOCAL:
+    case JS_CLOSURE_ARG: {
+        bool is_arg = cv->closure_type == JS_CLOSURE_ARG;
+        JSVarDef *vd = &outer->vardefs[is_arg ? cv->var_idx : outer->arg_count + cv->var_idx];
+        if (unlikely(!vd->is_captured))
+            return get_var_ref(ctx, sf, cv->var_idx, is_arg);
+        var_ref = sf->var_refs[vd->var_ref_idx];
+        if (!var_ref)
+            return js_open_var_ref(ctx, sf, vd->var_ref_idx, is_arg ? &sf->arg_buf[cv->var_idx] : &sf->var_buf[cv->var_idx]);
+        /* reuse the existing variable reference if it already exists */
+        break;
+    }
+    case JS_CLOSURE_REF:
+    case JS_CLOSURE_GLOBAL_REF:
+        var_ref = cur_var_refs[cv->var_idx];
+        break;
+    default:
+        abort();
+    }
+    JS_REF_COUNT_INC(var_ref);
+    return var_ref;
+}
+
+/// What an unread function captures stands in its image, behind three sizes. The names there are passed over.
+static no_inline __attribute__((minsize)) int js_capture_for_unread(JSContext *ctx, const JSFunctionBytecode *b, JSVarRef **var_refs, const JSFunctionBytecode *outer,
+                                                                  JSVarRef **cur_var_refs, JSStackFrame *sf)
+{
+    const uint8_t *at = b->unread;
+
+    for (int i = 0; i < 3; i++)
+        js_next_number(&at);
+    for (int i = 0; i < b->closure_var_count; i++) {
+        JSClosureVar cv;
+        js_next_number(&at);
+        cv.var_idx = js_next_number(&at);
+        js_set_variable_kind(&cv, js_next_number(&at));
+        var_refs[i] = js_capture(ctx, &cv, outer, cur_var_refs, sf);
+        if (!var_refs[i])
+            return -1;
+    }
+    return 0;
+}
+
 static JSValue js_closure2(JSContext *ctx, JSValue func_obj,
                            JSFunctionBytecode *b,
                            JSVarRef **cur_var_refs,
@@ -21645,32 +21949,13 @@ static JSValue js_closure2(JSContext *ctx, JSValue func_obj,
                 goto fail;
         }
         p->u.func.var_refs = var_refs;
+        if (unlikely(!b->closure_var)) {
+            if (js_capture_for_unread(ctx, b, var_refs, outer, cur_var_refs, sf))
+                goto fail;
+            return func_obj;
+        }
         for(i = 0; i < b->closure_var_count; i++) {
-            JSClosureVar *cv = &b->closure_var[i];
-            JSVarRef *var_ref;
-            switch(cv->closure_type) {
-            case JS_CLOSURE_LOCAL:
-            case JS_CLOSURE_ARG: {
-                bool is_arg = cv->closure_type == JS_CLOSURE_ARG;
-                JSVarDef *vd = &outer->vardefs[is_arg ? cv->var_idx : outer->arg_count + cv->var_idx];
-                if (unlikely(!vd->is_captured)) {
-                    var_ref = get_var_ref(ctx, sf, cv->var_idx, is_arg);
-                } else if ((var_ref = sf->var_refs[vd->var_ref_idx])) {
-                    /* reuse the existing variable reference if it already exists */
-                    JS_REF_COUNT_INC(var_ref);
-                } else {
-                    var_ref = js_open_var_ref(ctx, sf, vd->var_ref_idx, is_arg ? &sf->arg_buf[cv->var_idx] : &sf->var_buf[cv->var_idx]);
-                }
-                break;
-            }
-            case JS_CLOSURE_REF:
-            case JS_CLOSURE_GLOBAL_REF:
-                var_ref = cur_var_refs[cv->var_idx];
-                JS_REF_COUNT_INC(var_ref);
-                break;
-            default:
-                abort();
-            }
+            JSVarRef *var_ref = js_capture(ctx, &b->closure_var[i], outer, cur_var_refs, sf);
             if (!var_ref)
                 goto fail;
             var_refs[i] = var_ref;
@@ -21839,9 +22124,10 @@ static int js_op_define_class(JSContext *ctx, JSValue *sp,
     js_method_set_home_object(ctx, ctor, proto);
     JS_SetConstructorBit(ctx, ctor, true);
 
-    JS_DefinePropertyValue(ctx, ctor, JS_ATOM_length,
-                           js_int32(b->defined_arg_count),
-                           JS_PROP_CONFIGURABLE);
+    if (JS_DefinePropertyValue(ctx, ctor, JS_ATOM_length,
+                               js_int32(b->defined_arg_count),
+                               JS_PROP_CONFIGURABLE) < 0)
+        goto fail;
 
     if (is_computed_name) {
         if (JS_DefineObjectNameComputed(ctx, ctor, sp[-3],
@@ -21952,12 +22238,16 @@ static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
 #define T2_IS_BUILT 0
 #define T2_ROOM 0
 #define T2_LOOPS_BEFORE 0
-enum { T2_THROWN = 1 };
+enum { T2_THROWN = 1, T2_ROUND = 3 };
+static JSValue j2_go_round(JSStackFrame *sf, bool borrowed) { return JS_UNDEFINED; }
 typedef struct T2Code { const char *start; JSFunctionBytecode *b; bool uses_arguments; bool small_frame; } T2Code;
 static const uint32_t t2_calls_before = 0;
 static void t2_read_switches(void) {}
 static void t2_forget(JSRuntime *rt, bool only_prototypes) {}
 static void t2_close(JSRuntime *rt) {}
+static void j2_close(JSRuntime *rt) {}
+static void j2_mark_kept(JSRuntime *rt, JSContext *ctx, JS_MarkFunc *mark_func) {}
+static void j2_free_kept(JSContext *ctx) {}
 static void t2_tell(JSRuntime *rt, JSObject *p) {}
 static void t2_let_go(JSRuntime *rt, JSObject *p) {}
 static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns) { return false; }
@@ -21997,6 +22287,7 @@ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
     int arg_count, i;
     JSCFunctionEnum cproto;
 
+    assert(!rt->host_is_asked);
     p = JS_VALUE_GET_OBJ(func_obj);
     cproto = p->u.cfunc.cproto;
     arg_count = p->u.cfunc.length;
@@ -22221,6 +22512,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 #define BREAK           SWITCH(pc)
 #endif
 
+    assert(!rt->host_is_asked);
     if (!(T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) && js_poll_interrupts(caller_ctx))
         return JS_EXCEPTION;
     if (unlikely(JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)) {
@@ -22374,6 +22666,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 sp = stack_buf;
                 goto done;
             }
+            if (sf->t2_status == T2_ROUND)
+                return j2_go_round(sf, false);
             sp = sf->cur_sp;
             sf->cur_sp = NULL;
             pc = sf->cur_pc;
@@ -25258,6 +25552,16 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 #if !DIRECT_DISPATCH
         DEFAULT:
 #endif
+            if (pc == js_unread_listing + 1) {
+                sf->cur_pc = pc;
+                if (js_read_body(b))
+                    goto exception;
+                pc = b->byte_code_buf;
+                sf->cur_pc = flags & JS_CALL_FLAG_GENERATOR ? pc : NULL;
+                if (T2_IS_BUILT && !b->t2 && ++b->t2_calls == t2_calls_before)
+                    t2_translate(ctx, b);
+                goto enter;
+            }
             JS_ThrowInternalError(ctx, "invalid opcode: pc=%u opcode=0x%02x",
                                   (int)(pc - b->byte_code_buf - 1), opcode);
             goto exception;
@@ -25346,6 +25650,7 @@ static no_inline JSValue js_call_held(JSContext *ctx, JSValueConst func_obj, JSV
 static inline __attribute__((always_inline)) JSValue js_call_directly(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
                                                                       int argc, JSValueConst *argv)
 {
+    assert(!ctx->rt->host_is_asked);
     if (likely(JS_VALUE_GET_TAG(func_obj) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(func_obj);
         if (T2_IS_BUILT && p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
@@ -25985,11 +26290,8 @@ static bool js_async_function_resume(JSContext *ctx, JSAsyncFunctionData *s)
             JS_FreeValue(ctx, error);
         resolved:
             if (unlikely(JS_IsException(ret2))) {
-                if (JS_IsUncatchableError(ctx->rt->current_exception)) {
-                    is_success = false;
-                } else {
-                    abort(); /* BUG */
-                }
+                assert(JS_IsUncatchableError(ctx->rt->current_exception) || js_ran_out_of_memory(ctx));
+                is_success = false;
             }
             JS_FreeValue(ctx, ret2);
         }
@@ -26277,9 +26579,13 @@ static void js_async_generator_resolve(JSContext *ctx,
                                        bool done)
 {
     JSValue result;
+    int is_reject = 0;
     result = js_create_iterator_result(ctx, js_dup(value), done);
-    /* XXX: better exception handling ? */
-    js_async_generator_resolve_or_reject(ctx, s, result, 0);
+    if (unlikely(JS_IsException(result))) {
+        result = JS_GetException(ctx);
+        is_reject = 1;
+    }
+    js_async_generator_resolve_or_reject(ctx, s, result, is_reject);
     JS_FreeValue(ctx, result);
  }
 
@@ -26462,6 +26768,8 @@ static void js_async_generator_resume_next(JSContext *ctx,
         default:
             abort();
         }
+        if (unlikely(JS_HasException(ctx)))
+            break;
     }
  done: ;
 }
@@ -26488,7 +26796,8 @@ static JSValue js_async_generator_resolve_function(JSContext *ctx,
             js_async_generator_resolve(ctx, s, arg, true);
         }
         // serve the requests that were queued behind the return()
-        js_async_generator_resume_next(ctx, s);
+        if (likely(!JS_HasException(ctx)))
+            js_async_generator_resume_next(ctx, s);
     } else if (s->state == JS_ASYNC_GENERATOR_STATE_EXECUTING) {
         /* restart function execution after await() */
         s->func_state.throw_flag = is_reject;
@@ -26503,7 +26812,7 @@ static JSValue js_async_generator_resolve_function(JSContext *ctx,
         }
         js_async_generator_resume_next(ctx, s);
     }
-    return js_is_stopped(ctx) ? JS_EXCEPTION : JS_UNDEFINED;
+    return JS_HasException(ctx) ? JS_EXCEPTION : JS_UNDEFINED;
 }
 
 /* magic = GEN_MAGIC_x */
@@ -26541,7 +26850,7 @@ static JSValue js_async_generator_next(JSContext *ctx, JSValueConst this_val,
     list_add_tail(&req->link, &s->queue);
     if (s->state != JS_ASYNC_GENERATOR_STATE_EXECUTING) {
         js_async_generator_resume_next(ctx, s);
-        if (js_is_stopped(ctx)) {
+        if (JS_HasException(ctx)) {
             JS_FreeValue(ctx, promise);
             return JS_EXCEPTION;
         }
@@ -27041,7 +27350,7 @@ static JSValue js_throw_type_error_text(JSContext *ctx, DynBuf *message)
                             (const char *)message->buf, message->size);
     dbuf_free(message);
     if (unlikely(JS_IsException(obj)))
-        obj = JS_NULL;
+        return JS_HasException(ctx) ? JS_EXCEPTION : JS_Throw(ctx, JS_NULL);
     return JS_Throw(ctx, obj);
 }
 
@@ -27065,7 +27374,7 @@ static bool js_find_source_range(JSFunctionBytecode *b, uint32_t pc,
 
     if (!b->text || !b->ranges_len)
         return false;
-    p = b->pc2line_buf + b->pc2line_len;
+    p = b->pc2line_buf + js_pc2line_len(b);
     p_end = p + b->ranges_len;
     entry_pc = 0;
     start = b->source ? b->source - b->text->buf : 0;
@@ -27638,6 +27947,7 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
         if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
             if (JS_AutoInitProperty(ctx, p1, JS_ATOM_Symbol_toStringTag, pr, prs)) {
                 JS_FreeValue(ctx, JS_GetException(ctx));
+                dbuf_set_error(out);
                 break;
             }
             prs = find_own_property(&pr, p1, JS_ATOM_Symbol_toStringTag);
@@ -27648,6 +27958,7 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
         name = JS_ToCString(ctx, pr->u.value);
         if (!name) {
             JS_FreeValue(ctx, JS_GetException(ctx));
+            dbuf_set_error(out);
             break;
         }
         dbuf_putstr(out, name);
@@ -27678,6 +27989,8 @@ static void js_put_value(JSContext *ctx, DynBuf *out, JSValueConst val)
     }
     str = JS_ToCStringLen(ctx, &len, val);
     if (!str) {
+        if (js_ran_out_of_memory(ctx))
+            dbuf_set_error(out);
         JS_FreeValue(ctx, JS_GetException(ctx));
         return;
     }
@@ -27854,6 +28167,8 @@ static JSValue JS_ThrowTypeErrorNotAFunction(JSContext *ctx, JSValueConst func)
             dbuf_free(&text);
             return js_throw_type_error_text(ctx, &message);
         }
+        if (dbuf_error(&text))
+            dbuf_set_error(&message);
         dbuf_free(&text);
     }
     js_put_value(ctx, &message, func);
@@ -30838,8 +31153,8 @@ static __exception int js_parse_template(JSParseState *s, int call, int *argc)
  done:
     if (call) {
         /* Seal the objects */
-        seal_template_obj(ctx, raw_array);
-        seal_template_obj(ctx, template_object);
+        if (seal_template_obj(ctx, raw_array) || seal_template_obj(ctx, template_object))
+            return -1;
         *argc = depth + 1;
     }
  done1:
@@ -31076,6 +31391,15 @@ static bool is_regexp_allowed(int tok)
 /* XXX: improve speed with early bailout */
 /* XXX: no longer works if regexps are present. Could use previous
    regexp parsing heuristics to handle most cases */
+/// Drops an error of a look at the tokens ahead, which the parser finds again when it comes there. Running out of memory is not dropped:
+/// it says so to the parser, which stops at its next token.
+static void js_parse_forget_error(JSParseState *s)
+{
+    if (js_ran_out_of_memory(s->ctx) && s->cur_func)
+        dbuf_set_error(&s->cur_func->byte_code);
+    JS_FreeValue(s->ctx, JS_GetException(s->ctx));
+}
+
 static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_terminator)
 {
     char state[256];
@@ -31119,7 +31443,7 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
                 s->last_line_num = s->token.line_num;
                 s->last_col_num = s->token.col_num;
                 if (js_parse_template_part(s, s->buf_ptr)) {
-                    JS_FreeValue(s->ctx, JS_GetException(s->ctx));
+                    js_parse_forget_error(s);
                     goto done;
                 }
                 goto handle_template;
@@ -31163,7 +31487,7 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
                 const uint8_t *next = s->buf_ptr;
                 s->buf_ptr -= tok_len;
                 if (js_parse_regexp(s)) {
-                    JS_FreeValue(s->ctx, JS_GetException(s->ctx));
+                    js_parse_forget_error(s);
                     s->buf_ptr = next;
                 }
             }
@@ -31182,7 +31506,7 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
             last_tok = s->token.val;
         }
         if (next_token(s)) {
-            JS_FreeValue(s->ctx, JS_GetException(s->ctx));
+            js_parse_forget_error(s);
             break;
         }
         if (level <= 1) {
@@ -37950,11 +38274,11 @@ static JSValue js_build_module_ns(JSContext *ctx, JSModuleDef *m)
         }
     }
 
+    if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_Symbol_toStringTag,
+                               JS_AtomToString(ctx, JS_ATOM_Module),
+                               0) < 0)
+        goto fail;
     js_free(ctx, s->exported_names);
-
-    JS_DefinePropertyValue(ctx, obj, JS_ATOM_Symbol_toStringTag,
-                           JS_AtomToString(ctx, JS_ATOM_Module),
-                           0);
 
     p->extensible = false;
     return obj;
@@ -38282,33 +38606,39 @@ static int js_create_module_bytecode_function(JSContext *ctx, JSModuleDef *m)
     return -1;
 }
 
+/// A module that is marked as created has everything that it imports created too, also when memory ran out on the way: then the marks of this
+/// walk are taken back, and the next one goes over the same modules again and makes what is missing.
 /* must be done before js_link_module() because of cyclic references */
 static int js_create_module_function(JSContext *ctx, JSModuleDef *m)
 {
     JSModuleDef **waiting = NULL;
-    int count = 0, size = 0, i, res = -1;
+    int count = 0, size = 0, at, i, res = -1;
     JSVarRef *var_ref;
 
     if (js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, 1))
         return -1;
     waiting[count++] = m;
-    while (count) {
-        m = waiting[--count];
-        if (m->func_created)
+    for (at = 0; at < count; at++) {
+        m = waiting[at];
+        if (m->func_created) {
+            waiting[at] = NULL;
             continue;
+        }
+        if (js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, count + m->req_module_entries_count))
+            goto done;
 
         if (m->init_func != NULL) {
             /* initialize the exported variables */
             for(i = 0; i < m->export_entries_count; i++) {
                 JSExportEntry *me = &m->export_entries[i];
-                if (me->export_type == JS_EXPORT_TYPE_LOCAL) {
+                if (me->export_type == JS_EXPORT_TYPE_LOCAL && !me->u.local.var_ref) {
                     var_ref = js_create_module_var(ctx, false);
                     if (!var_ref)
                         goto done;
                     me->u.local.var_ref = var_ref;
                 }
             }
-        } else {
+        } else if (JS_VALUE_GET_TAG(m->func_obj) == JS_TAG_FUNCTION_BYTECODE) {
             if (js_create_module_bytecode_function(ctx, m))
                 goto done;
         }
@@ -38316,9 +38646,7 @@ static int js_create_module_function(JSContext *ctx, JSModuleDef *m)
 
         /* do it on the dependencies */
 
-        if (js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, count + m->req_module_entries_count))
-            goto done;
-        for(i = m->req_module_entries_count - 1; i >= 0; i--) {
+        for(i = 0; i < m->req_module_entries_count; i++) {
             JSReqModuleEntry *rme = &m->req_module_entries[i];
             if (rme->phase != JS_IMPORT_PHASE_SOURCE)
                 waiting[count++] = rme->module;
@@ -38326,6 +38654,9 @@ static int js_create_module_function(JSContext *ctx, JSModuleDef *m)
     }
     res = 0;
 done:
+    for(i = 0; res < 0 && i < at; i++)
+        if (waiting[i])
+            waiting[i]->func_created = false;
     js_free(ctx, waiting);
     return res;
 }
@@ -38690,6 +39021,8 @@ static JSValue js_load_module_rejected(JSContext *ctx, JSValueConst this_val,
     else
         error = JS_UNDEFINED;
     ret = JS_Call(ctx, resolving_funcs[1], JS_UNDEFINED, 1, &error);
+    if (JS_IsException(ret))
+        return JS_EXCEPTION;
     JS_FreeValue(ctx, ret);
     return JS_UNDEFINED;
 }
@@ -38706,12 +39039,15 @@ static JSValue js_load_module_fulfilled(JSContext *ctx, JSValueConst this_val,
     ns = JS_GetModuleNamespaceOfPhase(ctx, m, magic);
     if (JS_IsException(ns)) {
         JSValue err = JS_GetException(ctx);
-        js_load_module_rejected(ctx, JS_UNDEFINED, 1, vc(&err), 0, func_data);
-        return JS_UNDEFINED;
+        ret = js_load_module_rejected(ctx, JS_UNDEFINED, 1, vc(&err), 0, func_data);
+        JS_FreeValue(ctx, err);
+        return ret;
     }
     ret = JS_Call(ctx, resolving_funcs[0], JS_UNDEFINED, 1, vc(&ns));
-    JS_FreeValue(ctx, ret);
     JS_FreeValue(ctx, ns);
+    if (JS_IsException(ret))
+        return JS_EXCEPTION;
+    JS_FreeValue(ctx, ret);
     return JS_UNDEFINED;
 }
 
@@ -38749,7 +39085,7 @@ static void JS_LoadModuleInternal(JSContext *ctx, const char *basename,
     fail:
         err = JS_GetException(ctx);
         ret = JS_Call(ctx, resolving_funcs[1], JS_UNDEFINED, 1, vc(&err));
-        JS_FreeValue(ctx, ret); /* XXX: what to do if exception ? */
+        JS_FreeValue(ctx, ret);
         JS_FreeValue(ctx, err);
         return;
     }
@@ -38759,17 +39095,22 @@ static void JS_LoadModuleInternal(JSContext *ctx, const char *basename,
     func_data[1] = resolving_funcs[1];
     func_data[2] = func_obj;
     if (JS_IsUndefined(evaluate_promise)) {
-        js_load_module_fulfilled(ctx, JS_UNDEFINED, 0, NULL, phase, func_data);
+        ret = js_load_module_fulfilled(ctx, JS_UNDEFINED, 0, NULL, phase, func_data);
+        JS_FreeValue(ctx, ret);
         JS_FreeValue(ctx, func_obj);
         return;
     }
     evaluate_resolving_funcs[0] = JS_NewCFunctionData(ctx, js_load_module_fulfilled, 0, phase, 3, func_data);
-    evaluate_resolving_funcs[1] = JS_NewCFunctionData(ctx, js_load_module_rejected, 0, 0, 3, func_data);
+    evaluate_resolving_funcs[1] = JS_IsException(evaluate_resolving_funcs[0]) ? JS_EXCEPTION :
+        JS_NewCFunctionData(ctx, js_load_module_rejected, 0, 0, 3, func_data);
     JS_FreeValue(ctx, func_obj);
-    js_promise_wait_for(ctx, evaluate_promise, vc(evaluate_resolving_funcs));
+    bool waits = !JS_IsException(evaluate_resolving_funcs[1]) &&
+        js_promise_wait_for(ctx, evaluate_promise, vc(evaluate_resolving_funcs)) == 0;
     JS_FreeValue(ctx, evaluate_resolving_funcs[0]);
     JS_FreeValue(ctx, evaluate_resolving_funcs[1]);
     JS_FreeValue(ctx, evaluate_promise);
+    if (!waits)
+        goto fail;
 }
 
 /* Return a promise or an exception in case of memory error. */
@@ -38835,11 +39176,13 @@ static JSValue js_dynamic_import_job(JSContext *ctx,
  exception:
     err = JS_GetException(ctx);
     ret = JS_Call(ctx, resolving_funcs[1], JS_UNDEFINED, 1, vc(&err));
-    JS_FreeValue(ctx, ret); /* XXX: what to do if exception ? */
     JS_FreeValue(ctx, err);
     JS_FreeValue(ctx, token);
     JS_FreeCString(ctx, basename);
     JS_FreeCString(ctx, filename);
+    if (JS_IsException(ret))
+        return JS_EXCEPTION;
+    JS_FreeValue(ctx, ret);
     return JS_UNDEFINED;
 }
 
@@ -38940,7 +39283,8 @@ static JSValue js_dynamic_import(JSContext *ctx, JSValueConst specifier,
 
     /* cannot run JS_LoadModuleInternal synchronously because it would
        cause an unexpected recursion in js_evaluate_module() */
-    JS_EnqueueJob(ctx, js_dynamic_import_job, 6, vc(args));
+    if (JS_EnqueueJob(ctx, js_dynamic_import_job, 6, vc(args)))
+        goto exception;
 done:
     JS_FreeValue(ctx, basename_val);
     JS_FreeValue(ctx, resolving_funcs[0]);
@@ -38957,8 +39301,13 @@ done:
     }
     err = JS_GetException(ctx);
     ret = JS_Call(ctx, resolving_funcs[1], JS_UNDEFINED, 1, vc(&err));
-    JS_FreeValue(ctx, ret);
     JS_FreeValue(ctx, err);
+    if (JS_IsException(ret)) {
+        JS_FreeValue(ctx, promise);
+        promise = JS_EXCEPTION;
+        goto done;
+    }
+    JS_FreeValue(ctx, ret);
     goto done;
 }
 
@@ -39192,6 +39541,7 @@ static JSValue js_async_module_execution_rejected(JSContext *ctx, JSValueConst t
 {
     JSModuleDef *module = JS_VALUE_GET_PTR(func_data[0]);
     JSValueConst error = argv[0];
+    bool is_told = true;
     int i;
 
     js_free_module_body(ctx, module);
@@ -39217,17 +39567,19 @@ static JSValue js_async_module_execution_rejected(JSContext *ctx, JSValueConst t
         assert(module->cycle_root == module);
         ret_val = JS_Call(ctx, module->resolving_funcs[1], JS_UNDEFINED,
                           1, &error);
+        is_told = !JS_IsException(ret_val);
         JS_FreeValue(ctx, ret_val);
     }
 
     for(i = 0; i < module->async_parent_modules_count; i++) {
         JSModuleDef *m = module->async_parent_modules[i];
         JSValue m_obj = JS_NewModuleValue(ctx, m);
-        js_async_module_execution_rejected(ctx, JS_UNDEFINED, 1, &error, 0,
-                                           vc(&m_obj));
+        if (JS_IsException(js_async_module_execution_rejected(ctx, JS_UNDEFINED, 1, &error, 0,
+                                                              vc(&m_obj))))
+            is_told = false;
         JS_FreeValue(ctx, m_obj);
     }
-    return JS_UNDEFINED;
+    return is_told ? JS_UNDEFINED : JS_EXCEPTION;
 }
 
 static void js_set_module_completion(JSContext *ctx, JSModuleDef *m,
@@ -39239,12 +39591,30 @@ static void js_set_module_completion(JSContext *ctx, JSModuleDef *m,
     }
 }
 
+/// The turn of the modules that wait for `module` could not be prepared. They hear of the error that is pending, those from `first` on in its list
+/// of parents and those that were ready, from `next` on in `exec_list`. Nobody would come back to them, and they would wait for ever.
+static void js_reject_waiting_modules(JSContext *ctx, JSModuleDef *module, int first, ExecModuleList *exec_list, int next)
+{
+    JSValue error = JS_GetException(ctx);
+    int i;
+
+    for(i = first; i < module->async_parent_modules_count + exec_list->count - next; i++) {
+        JSModuleDef *m = i < module->async_parent_modules_count ? module->async_parent_modules[i] :
+            exec_list->tab[next + i - module->async_parent_modules_count];
+        JSValue m_obj = JS_NewModuleValue(ctx, m);
+        js_async_module_execution_rejected(ctx, JS_UNDEFINED, 1, vc(&error), 0, vc(&m_obj));
+        JS_FreeValue(ctx, m_obj);
+    }
+    JS_FreeValue(ctx, error);
+}
+
 static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst this_val,
                                                    int argc, JSValueConst *argv, int magic,
                                                    JSValueConst *func_data)
 {
     JSModuleDef *module = JS_VALUE_GET_PTR(func_data[0]);
     ExecModuleList exec_list_s, *exec_list = &exec_list_s;
+    bool is_told = true;
     int i;
 
     js_free_module_body(ctx, module);
@@ -39264,8 +39634,9 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst 
     exec_list->size = 0;
 
     if (gather_available_ancestors(ctx, module, exec_list) < 0) {
+        js_reject_waiting_modules(ctx, module, 0, exec_list, 0);
         js_free(ctx, exec_list->tab);
-        return JS_EXCEPTION;
+        return JS_HasException(ctx) ? JS_EXCEPTION : JS_UNDEFINED;
     }
 
     /* sort by increasing async_evaluation timestamp */
@@ -39276,25 +39647,28 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst 
         JSModuleDef *m = exec_list->tab[i];
         if (m->status == JS_MODULE_STATUS_EVALUATED) {
             assert(m->eval_has_exception);
-        } else if (m->has_tla) {
-            js_execute_async_module(ctx, m);
+        } else if (m->has_tla && js_execute_async_module(ctx, m) == 0) {
+            continue;
         } else {
             JSValue error;
             int parents = m->async_parent_modules_count;
-            if (js_execute_sync_module(ctx, m, &error) < 0) {
+            if (m->has_tla)
+                error = JS_GetException(ctx);
+            if (m->has_tla || js_execute_sync_module(ctx, m, &error) < 0) {
                 JSValue m_obj = JS_NewModuleValue(ctx, m);
-                js_async_module_execution_rejected(ctx, JS_UNDEFINED,
-                                                   1, vc(&error),
-                                                   0, vc(&m_obj));
+                JSValue ret = js_async_module_execution_rejected(ctx, JS_UNDEFINED,
+                                                                 1, vc(&error),
+                                                                 0, vc(&m_obj));
                 JS_FreeValue(ctx, m_obj);
                 JS_FreeValue(ctx, error);
+                is_told &= !JS_IsException(ret);
             } else {
                 m->async_evaluation = false;
                 js_set_module_evaluated(ctx, m);
                 if (m->async_parent_modules_count > parents) {
                     if (gather_available_ancestors_from(ctx, m, parents, exec_list) < 0) {
-                        js_free(ctx, exec_list->tab);
-                        return JS_EXCEPTION;
+                        js_reject_waiting_modules(ctx, m, parents, exec_list, i + 1);
+                        break;
                     }
                     rqsort(exec_list->tab + i + 1, exec_list->count - i - 1, sizeof(exec_list->tab[0]),
                            exec_module_list_cmp, NULL);
@@ -39303,7 +39677,7 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst 
         }
     }
     js_free(ctx, exec_list->tab);
-    return JS_UNDEFINED;
+    return is_told && !JS_HasException(ctx) ? JS_UNDEFINED : JS_EXCEPTION;
 }
 
 static __exception int js_make_import_meta(JSContext *ctx, JSModuleDef *m)
@@ -39320,18 +39694,22 @@ static __exception int js_make_import_meta(JSContext *ctx, JSModuleDef *m)
     return 0;
 }
 
-static void js_wait_for_async_module(JSContext *ctx, JSModuleDef *m, JSValue promise)
+static int js_wait_for_async_module(JSContext *ctx, JSModuleDef *m, JSValue promise)
 {
     JSValue m_obj;
+    int ret = -1;
     JSValue resolve_funcs[2];
     m_obj = JS_NewModuleValue(ctx, m);
     resolve_funcs[0] = JS_NewCFunctionData(ctx, js_async_module_execution_fulfilled, 0, 0, 1, vc(&m_obj));
-    resolve_funcs[1] = JS_NewCFunctionData(ctx, js_async_module_execution_rejected, 1, 0, 1, vc(&m_obj));
-    js_promise_wait_for(ctx, promise, vc(resolve_funcs));
+    resolve_funcs[1] = JS_IsException(resolve_funcs[0]) ? JS_EXCEPTION :
+        JS_NewCFunctionData(ctx, js_async_module_execution_rejected, 1, 0, 1, vc(&m_obj));
+    if (!JS_IsException(resolve_funcs[1]))
+        ret = js_promise_wait_for(ctx, promise, vc(resolve_funcs));
     JS_FreeValue(ctx, m_obj);
     JS_FreeValue(ctx, resolve_funcs[0]);
     JS_FreeValue(ctx, resolve_funcs[1]);
     JS_FreeValue(ctx, promise);
+    return ret;
 }
 
 static int js_execute_async_module(JSContext *ctx, JSModuleDef *m)
@@ -39340,8 +39718,7 @@ static int js_execute_async_module(JSContext *ctx, JSModuleDef *m)
                                               &m->body);
     if (JS_IsException(promise))
         return -1;
-    js_wait_for_async_module(ctx, m, promise);
-    return 0;
+    return js_wait_for_async_module(ctx, m, promise);
 }
 
 /// A module with a top-level `await` under `require`: done at once when no `await` suspended it.
@@ -39357,7 +39734,11 @@ static int js_execute_required_module(JSContext *ctx, JSModuleDef *m, JSValue *p
     if (state == JS_PROMISE_PENDING) {
         m->async_evaluation = true;
         m->async_evaluation_timestamp = ctx->rt->module_async_evaluation_next_timestamp++;
-        js_wait_for_async_module(ctx, m, promise);
+        if (js_wait_for_async_module(ctx, m, promise)) {
+            m->async_evaluation = false;
+            *pvalue = JS_GetException(ctx);
+            return -1;
+        }
         return 0;
     }
     JSValue result = JS_PromiseResult(ctx, promise);
@@ -39525,7 +39906,11 @@ static int js_inner_module_evaluation(JSContext *ctx, JSModuleDef *m,
         m->async_evaluation = true;
         m->async_evaluation_timestamp =
             ctx->rt->module_async_evaluation_next_timestamp++;
-        js_execute_async_module(ctx, m);
+        if (js_execute_async_module(ctx, m) < 0) {
+            m->async_evaluation = false;
+            *pvalue = JS_GetException(ctx);
+            return -1;
+        }
     } else {
         if (js_execute_sync_module(ctx, m, pvalue) < 0)
             return -1;
@@ -39573,8 +39958,10 @@ static JSValue js_evaluate_module1(JSContext *ctx, JSModuleDef *m, bool is_handl
     if (!JS_IsUndefined(m->promise))
         return js_dup(m->promise);
     m->promise = JS_NewPromiseCapability(ctx, m->resolving_funcs);
-    if (JS_IsException(m->promise))
+    if (JS_IsException(m->promise)) {
+        m->promise = JS_UNDEFINED;
         return JS_EXCEPTION;
+    }
     if (is_handled)
         js_promise_set_handled(ctx, m->promise);
 
@@ -39594,6 +39981,8 @@ static JSValue js_evaluate_module1(JSContext *ctx, JSModuleDef *m, bool is_handl
         assert(m->eval_has_exception);
         ret_val = JS_Call(ctx, m->resolving_funcs[1], JS_UNDEFINED,
                           1, vc(&m->eval_exception));
+        if (JS_IsException(ret_val))
+            return JS_EXCEPTION;
         JS_FreeValue(ctx, ret_val);
     } else {
         assert(m->status == JS_MODULE_STATUS_EVALUATING_ASYNC ||
@@ -39604,6 +39993,8 @@ static JSValue js_evaluate_module1(JSContext *ctx, JSModuleDef *m, bool is_handl
             JSValueConst value = JS_UNDEFINED;
             ret_val = JS_Call(ctx, m->resolving_funcs[0], JS_UNDEFINED,
                               1, &value);
+            if (JS_IsException(ret_val))
+                return JS_EXCEPTION;
             JS_FreeValue(ctx, ret_val);
         }
         assert(stack_top == NULL);
@@ -40949,7 +41340,7 @@ static __maybe_unused void js_dump_function_bytecode(JSContext *ctx, JSFunctionB
                    b->source, b->line_num, NULL, b, 0);
 #ifdef ENABLE_DUMPS // JS_DUMP_BYTECODE_PC2LINE
     if (check_dump_flag(ctx->rt, JS_DUMP_BYTECODE_PC2LINE))
-        dump_pc2line(ctx, b->pc2line_buf, b->pc2line_len, b->line_num, b->col_num);
+        dump_pc2line(ctx, b->pc2line_buf, js_pc2line_len(b), b->line_num, b->col_num);
 #endif
     printf("\n");
 }
@@ -41582,6 +41973,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
         }
         if (idx >= 0) {
         has_idx:
+            if (unlikely(idx < 0))
+                goto done;
             if ((op == OP_scope_put_var || op == OP_scope_make_ref) &&
                 s->closure_var[idx].is_const) {
                 put_constant_error(ctx, bc, var_name, s->closure_var[idx].is_lexical ? OP_get_var_ref_check : 0, idx);
@@ -44782,7 +45175,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
     if (fd->has_compile_error)
         goto fail;
 
-    if (compute_stack_size(ctx, fd, &stack_size) < 0)
+    if (compute_stack_size(ctx, fd, &stack_size) < 0 || js_ran_out_of_memory(ctx))
         goto fail;
 
     function_size = sizeof(*b);
@@ -44841,7 +45234,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
     b->pc2line_buf = js_realloc_rt(ctx->rt, fd->pc2line.buf, fd->pc2line.size);
     if (!b->pc2line_buf)
         b->pc2line_buf = fd->pc2line.buf;
-    b->pc2line_len = fd->pc2line_len;
+    b->pc2line_bytes = fd->pc2line_len;
     b->ranges_len = min_int(fd->pc2line.size - fd->pc2line_len, JS_MOST_RANGES);
     b->text = fd->text;
     b->source = fd->source;
@@ -44894,6 +45287,42 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
 
 #endif // QJS_DISABLE_PARSER
 
+static void js_free_function_head(JSRuntime *rt, JSFunctionBytecode *b)
+{
+    JS_FreeAtomRT(rt, b->func_name);
+    JS_FreeAtomRT(rt, b->filename);
+    if (!b->in_image)
+        js_free_rt(rt, (void *)b->pc2line_buf);
+    if (b->has_place)
+        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_STRING, b->program));
+    else
+        js_free_source_text(rt, b->text);
+}
+
+/// What the body refers to, also one that has been read in part.
+static void js_free_function_body(JSRuntime *rt, JSFunctionBytecode *b)
+{
+    int i;
+
+    if (b->byte_code_buf)
+        free_bytecode_atoms(rt, b->byte_code_buf, b->byte_code_len, true);
+
+    if (b->vardefs) {
+        for(i = 0; i < b->arg_count + b->var_count; i++) {
+            JS_FreeAtomRT(rt, b->vardefs[i].var_name);
+        }
+    }
+    for(i = 0; i < b->cpool_count; i++)
+        JS_FreeValueRT(rt, b->cpool[i]);
+
+    for(i = 0; b->closure_var && i < b->closure_var_count; i++) {
+        JSClosureVar *cv = &b->closure_var[i];
+        JS_FreeAtomRT(rt, cv->var_name);
+    }
+    if (b->in_image && !js_is_unread(b))
+        js_free_rt(rt, b->cpool);
+}
+
 static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
 {
     if (T2_IS_BUILT && b->t2_own)
@@ -44910,31 +45339,10 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
     if (b->second)
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b->second));
 
-    if (b->byte_code_buf)
-        free_bytecode_atoms(rt, b->byte_code_buf, b->byte_code_len, true);
-
-    if (b->vardefs) {
-        for(i = 0; i < b->arg_count + b->var_count; i++) {
-            JS_FreeAtomRT(rt, b->vardefs[i].var_name);
-        }
-    }
-    for(i = 0; i < b->cpool_count; i++)
-        JS_FreeValueRT(rt, b->cpool[i]);
-
-    for(i = 0; i < b->closure_var_count; i++) {
-        JSClosureVar *cv = &b->closure_var[i];
-        JS_FreeAtomRT(rt, cv->var_name);
-    }
+    js_free_function_body(rt, b);
     if (b->realm)
         JS_FreeContext(b->realm);
-
-    JS_FreeAtomRT(rt, b->func_name);
-    JS_FreeAtomRT(rt, b->filename);
-    js_free_rt(rt, b->pc2line_buf);
-    if (b->has_place)
-        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_STRING, b->program));
-    else
-        js_free_source_text(rt, b->text);
+    js_free_function_head(rt, b);
 
 done:
     remove_gc_object(&b->header);
@@ -45888,6 +46296,8 @@ static JSValue JS_EvalFunctionInternal(JSContext *ctx, JSValue fun_obj,
     tag = JS_VALUE_GET_TAG(fun_obj);
     if (tag == JS_TAG_FUNCTION_BYTECODE) {
         fun_obj = js_closure(ctx, fun_obj, var_refs, sf);
+        if (JS_IsException(fun_obj))
+            return JS_EXCEPTION;
         ret_val = JS_CallFree(ctx, fun_obj, this_obj, 0, NULL);
     } else if (tag == JS_TAG_MODULE) {
         JSModuleDef *m;
@@ -46369,7 +46779,7 @@ typedef enum BCTagEnum {
     BC_TAG_BLOCK_COUNTER,
 } BCTagEnum;
 
-#define BC_VERSION 36
+#define BC_VERSION 38
 
 typedef struct {
     JSAtom atom;
@@ -46385,6 +46795,7 @@ typedef struct BCWriterState {
     bool allow_source;
     bool allow_debug;
     bool gives_places;
+    bool gives_sizes;
     JSSourceText *text;
     const char *place;
     uint32_t first_atom;
@@ -46709,11 +47120,23 @@ static no_inline void js_write_source_place(BCWriterState *s, const JSFunctionBy
     dbuf_put_sleb128(&s->dbuf, distance);
 }
 
-static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
+/// A function says whether its text is the one that was written last. For those among the constants of `b` that is the text of `b`, so that they can be
+/// read without what stands in front of them.
+static void js_writer_goes_into(BCWriterState *s, const JSFunctionBytecode *b)
+{
+    if (!s->gives_places)
+        s->text = b->has_place ? NULL : b->text;
+}
+
+static no_inline __attribute__((minsize)) int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
 {
     JSFunctionBytecode *b = JS_VALUE_GET_PTR(obj);
     uint32_t flags;
     int idx, i;
+    size_t body = 0;
+
+    if (js_is_unread(b) && js_read_body(b))
+        return -1;
 
     bc_put_u8(s, BC_TAG_FUNCTION_BYTECODE);
     flags = idx = 0;
@@ -46728,6 +47151,7 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
     bc_set_flags(&flags, &idx, b->arguments_allowed, 1);
     bc_set_flags(&flags, &idx, b->backtrace_barrier, 1);
     bc_set_flags(&flags, &idx, s->allow_debug, 1);
+    bc_set_flags(&flags, &idx, s->gives_sizes, 1);
     assert(idx <= 16);
     bc_put_u16(s, flags);
     bc_put_u8(s, b->is_strict_mode);
@@ -46739,11 +47163,54 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
     bc_put_leb128(s, b->stack_size);
     bc_put_leb128(s, b->var_ref_count);
     bc_put_leb128(s, b->closure_var_count);
+    if (s->allow_debug) {
+        bc_put_atom(s, b->filename);
+        bc_put_leb128(s, b->line_num);
+        bc_put_leb128(s, b->col_num);
+        uint32_t tables = js_pc2line_len(b);
+        bc_put_leb128(s, js_pc2line_len(b));
+        if (s->gives_places && b->source) {
+            js_write_source_place(s, b);
+        } else if (s->allow_source && b->text && !b->has_place) {
+            bc_put_leb128(s, b->text == s->text ? 1 : 2);
+            if (b->text != s->text) {
+                s->text = b->text;
+                bc_put_leb128(s, b->text->len);
+                dbuf_put(&s->dbuf, b->text->buf, b->text->len + 1);
+            }
+            bc_put_leb128(s, b->source_len);
+            if (b->source_len)
+                bc_put_leb128(s, b->source - b->text->buf);
+            bc_put_leb128(s, b->ranges_len);
+            tables += b->ranges_len;
+        } else {
+            bc_put_leb128(s, 0);
+        }
+        dbuf_put(&s->dbuf, b->pc2line_buf, tables);
+    }
+    if (s->gives_sizes) {
+        bc_put_u32(s, 0);
+        body = s->dbuf.size;
+    }
+
     bc_put_leb128(s, b->cpool_count);
     bc_put_leb128(s, b->byte_code_len);
+    /* XXX: this field is redundant */
+    bc_put_leb128(s, b->vardefs ? b->arg_count + b->var_count : 0);
+    for(i = 0; i < b->closure_var_count; i++) {
+        JSClosureVar *cv = &b->closure_var[i];
+        bc_put_atom(s, cv->var_name);
+        bc_put_leb128(s, cv->var_idx);
+        flags = idx = 0;
+        bc_set_flags(&flags, &idx, cv->closure_type, 3);
+        bc_set_flags(&flags, &idx, cv->is_const, 1);
+        bc_set_flags(&flags, &idx, cv->is_lexical, 1);
+        bc_set_flags(&flags, &idx, cv->var_kind, 4);
+        assert(idx <= 16);
+        bc_put_leb128(s, flags);
+    }
+
     if (b->vardefs) {
-        /* XXX: this field is redundant */
-        bc_put_leb128(s, b->arg_count + b->var_count);
         for(i = 0; i < b->arg_count + b->var_count; i++) {
             JSVarDef *vd = &b->vardefs[i];
             bc_put_atom(s, vd->var_name);
@@ -46759,57 +47226,22 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
             if (vd->is_captured)
                 bc_put_leb128(s, vd->var_ref_idx);
         }
-    } else {
-        bc_put_leb128(s, 0);
-    }
-
-    for(i = 0; i < b->closure_var_count; i++) {
-        JSClosureVar *cv = &b->closure_var[i];
-        bc_put_atom(s, cv->var_name);
-        bc_put_leb128(s, cv->var_idx);
-        flags = idx = 0;
-        bc_set_flags(&flags, &idx, cv->closure_type, 3);
-        bc_set_flags(&flags, &idx, cv->is_const, 1);
-        bc_set_flags(&flags, &idx, cv->is_lexical, 1);
-        bc_set_flags(&flags, &idx, cv->var_kind, 4);
-        assert(idx <= 16);
-        bc_put_leb128(s, flags);
     }
 
     // write constant pool before code so code can be disassembled
     // on the fly at read time
+    js_writer_goes_into(s, b);
     for(i = 0; i < b->cpool_count; i++) {
         if (JS_WriteObjectRec(s, b->cpool[i]))
             goto fail;
+        js_writer_goes_into(s, b);
     }
 
     if (JS_WriteFunctionBytecode(s, b))
         goto fail;
 
-    if (s->allow_debug) {
-        bc_put_atom(s, b->filename);
-        bc_put_leb128(s, b->line_num);
-        bc_put_leb128(s, b->col_num);
-        bc_put_leb128(s, b->pc2line_len);
-        dbuf_put(&s->dbuf, b->pc2line_buf, b->pc2line_len);
-        if (s->gives_places && b->source) {
-            js_write_source_place(s, b);
-        } else if (s->allow_source && b->text && !b->has_place) {
-            bc_put_leb128(s, b->text == s->text ? 1 : 2);
-            if (b->text != s->text) {
-                s->text = b->text;
-                bc_put_leb128(s, b->text->len);
-                dbuf_put(&s->dbuf, b->text->buf, b->text->len);
-            }
-            bc_put_leb128(s, b->source_len);
-            if (b->source_len)
-                bc_put_leb128(s, b->source - b->text->buf);
-            bc_put_leb128(s, b->ranges_len);
-            dbuf_put(&s->dbuf, b->pc2line_buf + b->pc2line_len, b->ranges_len);
-        } else {
-            bc_put_leb128(s, 0);
-        }
-    }
+    if (body && !dbuf_error(&s->dbuf))
+        put_u32(s->dbuf.buf + body - 4, s->dbuf.size - body);
     return 0;
  fail:
     return -1;
@@ -47249,6 +47681,7 @@ uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
     s->allow_source = ((flags & JS_WRITE_OBJ_STRIP_SOURCE) == 0);
     s->allow_debug = ((flags & JS_WRITE_OBJ_STRIP_DEBUG) == 0);
     s->gives_places = ((flags & JS_WRITE_OBJ_SOURCE_PLACES) != 0);
+    s->gives_sizes = ((flags & JS_WRITE_OBJ_IMAGE) != 0);
     /* XXX: could use a different version when bytecode is included */
     if (s->allow_bytecode)
         s->first_atom = JS_ATOM_END;
@@ -47276,6 +47709,7 @@ uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
     return d->buf;
  fail:
     bc_writer_free(s);
+    js_free(ctx, s->sab_tab);
     dbuf_free(&s->dbuf);
     *psize = 0;
     if (psab_tab) {
@@ -47303,6 +47737,8 @@ typedef struct BCReaderState {
     bool allow_reference;
     bool is_rom_data;
     bool is_builtin;
+    bool is_inside; /// Reads the constants of a function.
+    const JSCodeImage *image;
     JSSourceText *text;
     JSString *program;
     uint32_t source_pos;
@@ -47462,6 +47898,27 @@ static int bc_get_buf(BCReaderState *s, void *buf, uint32_t buf_len)
     return 0;
 }
 
+static int JS_ReadObjectAtom(BCReaderState *s, JSAtom *patom);
+
+/// A name of an image, which most often the runtime has already.
+static no_inline __attribute__((minsize)) int js_read_image_name(BCReaderState *s, JSAtom *patom, uint32_t idx)
+{
+    const uint8_t *back = s->ptr, *at = s->image->bytes + s->image->names[idx];
+    uint32_t len;
+    int ret = 0;
+
+    s->ptr = at + 1;
+    *patom = JS_ATOM_NULL;
+    if (*at == JS_ATOM_TYPE_STRING && (len = js_next_number(&s->ptr), !(len & 1)))
+        *patom = __JS_FindAtom(s->ctx->rt, (const char *)s->ptr, len >> 1, JS_ATOM_TYPE_STRING);
+    if (*patom == JS_ATOM_NULL) {
+        s->ptr = at;
+        ret = JS_ReadObjectAtom(s, patom);
+    }
+    s->ptr = back;
+    return ret;
+}
+
 static int bc_idx_to_atom(BCReaderState *s, JSAtom *patom, uint32_t idx)
 {
     JSAtom atom;
@@ -47473,6 +47930,8 @@ static int bc_idx_to_atom(BCReaderState *s, JSAtom *patom, uint32_t idx)
     } else {
         idx -= s->first_atom;
         if (idx >= s->idx_to_atom_count) {
+            if (s->image && idx < s->image->name_count)
+                return js_read_image_name(s, patom, idx);
             JS_ThrowSyntaxError(s->ctx, "invalid atom index (pos=%u)",
                                 (unsigned int)(s->ptr - s->buf_start));
             *patom = JS_ATOM_NULL;
@@ -47546,9 +48005,8 @@ static uint32_t bc_get_flags(uint32_t flags, int *pidx, int n)
 }
 
 static int JS_ReadFunctionBytecode(BCReaderState *s, JSFunctionBytecode *b,
-                                   int byte_code_offset, uint32_t bc_len)
+                                   uint8_t *bc_buf, uint32_t bc_len)
 {
-    uint8_t *bc_buf;
     int pos, len, op;
     JSAtom atom;
     uint32_t idx;
@@ -47560,7 +48018,6 @@ static int JS_ReadFunctionBytecode(BCReaderState *s, JSFunctionBytecode *b,
         bc_buf = (uint8_t *)s->ptr;
         s->ptr += bc_len;
     } else {
-        bc_buf = (uint8_t*)b + byte_code_offset;
         if (bc_get_buf(s, bc_buf, bc_len))
             return -1;
     }
@@ -47683,7 +48140,6 @@ static int JS_ReadFunctionSource(BCReaderState *s, JSFunctionBytecode *b)
 {
     JSContext *ctx = s->ctx;
     JSSourceText *text;
-    uint8_t *buf;
     int kind, len, offset;
     uint32_t distance;
 
@@ -47711,17 +48167,16 @@ static int JS_ReadFunctionSource(BCReaderState *s, JSFunctionBytecode *b)
         if (bc_get_leb128_int(s, &len))
             return -1;
         bc_read_trace(s, "source: %d bytes\n", len);
-        if (len < 0 || len > s->buf_end - s->ptr)
+        if (len < 0 || len >= s->buf_end - s->ptr || s->ptr[len])
             return bc_read_error_end(s);
-        text = js_new_source_text(ctx, NULL, len);
+        text = js_new_source_text2(ctx, (const char *)s->ptr, len, s->image != NULL);
         if (!text)
             return -1;
+        s->ptr += len + 1;
         js_free_source_text(ctx->rt, s->text);
         s->text = text;
         if (s->ptr_last)
-            s->ptr_last += len;  // omit source code hex dump
-        if (bc_get_buf(s, text->buf, len))
-            return -1;
+            s->ptr_last += len + 1;  // omit source code hex dump
     }
     if (kind < 0 || !s->text)
         return bc_read_error_end(s);
@@ -47740,122 +48195,142 @@ static int JS_ReadFunctionSource(BCReaderState *s, JSFunctionBytecode *b)
     }
     if (bc_get_leb128_int(s, &len))
         return -1;
-    if (len) {
-        if (len < 0 || len > s->buf_end - s->ptr)
-            return bc_read_error_end(s);
-        buf = js_realloc(ctx, b->pc2line_buf, b->pc2line_len + len);
-        if (!buf)
-            return -1;
-        b->pc2line_buf = buf;
-        if (bc_get_buf(s, buf + b->pc2line_len, len))
-            return -1;
-        b->ranges_len = min_int(len, JS_MOST_RANGES);
-    }
+    if (len < 0 || len > JS_MOST_RANGES)
+        return bc_read_error_end(s);
+    b->ranges_len = len;
     return 0;
 }
 
-static JSValue JS_ReadFunctionTag(BCReaderState *s)
+/// The positions and right behind them the places of operands.
+static int JS_ReadFunctionTables(BCReaderState *s, JSFunctionBytecode *b)
 {
-    JSContext *ctx = s->ctx;
-    JSFunctionBytecode bc, *b;
-    JSValue obj = JS_UNDEFINED;
-    uint16_t v16;
-    uint8_t v8;
-    int idx, i, local_count, has_debug_info;
-    int function_size, cpool_offset, byte_code_offset;
-    int closure_var_offset, vardefs_offset;
+    uint32_t size = js_pc2line_len(b) + b->ranges_len;
+    uint8_t *own;
 
-    memset(&bc, 0, sizeof(bc));
-    //bc.gc_header.mark = 0;
-
-    if (bc_get_u16(s, &v16))
-        goto fail;
-    idx = 0;
-    bc.has_prototype = bc_get_flags(v16, &idx, 1);
-    bc.has_simple_parameter_list = bc_get_flags(v16, &idx, 1);
-    bc.is_derived_class_constructor = bc_get_flags(v16, &idx, 1);
-    bc.need_home_object = bc_get_flags(v16, &idx, 1);
-    bc.func_kind = bc_get_flags(v16, &idx, 2);
-    bc.new_target_allowed = bc_get_flags(v16, &idx, 1);
-    bc.super_call_allowed = bc_get_flags(v16, &idx, 1);
-    bc.super_allowed = bc_get_flags(v16, &idx, 1);
-    bc.arguments_allowed = bc_get_flags(v16, &idx, 1);
-    bc.backtrace_barrier = bc_get_flags(v16, &idx, 1);
-    has_debug_info = bc_get_flags(v16, &idx, 1);
-    bc.read_only_bytecode = s->is_rom_data;
-    bc.is_builtin = s->is_builtin;
-    if (bc_get_u8(s, &v8))
-        goto fail;
-    bc.is_strict_mode = (v8 > 0);
-    if (bc_get_atom(s, &bc.func_name))
-        goto fail;
-    if (bc_get_leb128_u16(s, &bc.arg_count))
-        goto fail;
-    if (bc_get_leb128_u16(s, &bc.var_count))
-        goto fail;
-    if (bc_get_leb128_u16(s, &bc.defined_arg_count))
-        goto fail;
-    if (bc_get_leb128_u16(s, &bc.stack_size))
-        goto fail;
-    if (bc_get_leb128_u16(s, &bc.var_ref_count))
-        goto fail;
-    if (bc_get_leb128_u16(s, &bc.closure_var_count))
-        goto fail;
-    if (bc_get_leb128_int(s, &bc.cpool_count))
-        goto fail;
-    if (bc_get_leb128_int(s, &bc.byte_code_len))
-        goto fail;
-    if (bc_get_leb128_int(s, &local_count))
-        goto fail;
-
-    function_size = sizeof(*b);
-    cpool_offset = (function_size + 7) & ~7;
-    function_size = cpool_offset + bc.cpool_count * sizeof(*bc.cpool);
-    vardefs_offset = function_size;
-    function_size += local_count * sizeof(*bc.vardefs);
-    closure_var_offset = function_size;
-    function_size += bc.closure_var_count * sizeof(*bc.closure_var);
-    byte_code_offset = function_size;
-    if (!bc.read_only_bytecode)
-        function_size += bc.byte_code_len;
-
-    b = js_mallocz(ctx, function_size);
-    if (!b)
-        goto fail;
-
-    memcpy(b, &bc, sizeof(*b));
-    bc.func_name = JS_ATOM_NULL;
-    JS_REF_COUNT(b) = 1;
-    if (local_count != 0) {
-        b->vardefs = (void *)((uint8_t*)b + vardefs_offset);
+    if (!size)
+        return 0;
+    bc_read_trace(s, "positions: %d bytes\n", js_pc2line_len(b));
+    if (size > s->buf_end - s->ptr)
+        return bc_read_error_end(s);
+    if (b->in_image) {
+        b->pc2line_buf = s->ptr;
+        s->ptr += size;
+        return 0;
     }
-    if (b->closure_var_count != 0) {
-        b->closure_var = (void *)((uint8_t*)b + closure_var_offset);
-    }
-    if (b->cpool_count != 0) {
-        b->cpool = (void *)((uint8_t*)b + cpool_offset);
-    }
+    own = js_malloc(s->ctx, size);
+    b->pc2line_buf = own;
+    return own ? bc_get_buf(s, own, size) : -1;
+}
 
-    add_gc_object(ctx->rt, &b->header, JS_GC_OBJ_TYPE_FUNCTION_BYTECODE);
+static no_inline __attribute__((minsize)) int JS_ReadFunctionDebug(BCReaderState *s, JSFunctionBytecode *b)
+{
+    int i;
 
-    obj = JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b);
-
+    /* read optional debug information */
+    bc_read_trace(s, "debug {\n");
+    if (bc_get_atom(s, &b->filename))
+        return -1;
+    if (bc_get_leb128_int(s, &b->line_num))
+        return -1;
+    if (bc_get_leb128_int(s, &b->col_num))
+        return -1;
 #ifdef ENABLE_DUMPS // JS_DUMP_READ_OBJECT
     if (check_dump_flag(s->ctx->rt, JS_DUMP_READ_OBJECT)) {
-        if (b->func_name) {
-            bc_read_trace(s, "name: ");
-            print_atom(s->ctx, b->func_name);
-            printf("\n");
-        }
+        bc_read_trace(s, "filename: ");
+        print_atom(s->ctx, b->filename);
+        printf(", line: %d, column: %d\n", b->line_num, b->col_num);
     }
 #endif
+    if (bc_get_leb128_int(s, &i))
+        return -1;
+    if (i < 0)
+        return bc_read_error_end(s);
+    b->pc2line_bytes = i;
+    if (JS_ReadFunctionSource(s, b) || JS_ReadFunctionTables(s, b))
+        return -1;
+    bc_read_trace(s, "}\n");
+    return 0;
+}
+
+/// What stands for js_writer_goes_into() when the bytes are read.
+static inline void js_reader_goes_into(BCReaderState *s, const JSFunctionBytecode *b)
+{
+    JSSourceText *text = b->has_place ? NULL : b->text;
+
+    if (likely(s->text == text))
+        return;
+    if (text)
+        text->ref_count++;
+    js_free_source_text(s->ctx->rt, s->text);
+    s->text = text;
+}
+
+/// Reads captured variables, variables, constants and instructions into a new block that has room for `head_size` bytes in front of them, and lets `b`
+/// point into it. `b` is the caller's own, no other code sees it. NULL if it throws: then nothing is left of the body.
+static void *JS_ReadFunctionBody(BCReaderState *s, JSFunctionBytecode *b, int head_size)
+{
+    JSContext *ctx = s->ctx;
+    uint8_t *block = NULL, v8;
+    bool was_inside = s->is_inside;
+    int idx, i, local_count, size, vardefs_offset, closure_var_offset, byte_code_offset;
+
+    b->byte_code_buf = NULL;
+    b->vardefs = NULL;
+    b->closure_var = NULL;
+    b->cpool = NULL;
+    if (bc_get_leb128_int(s, &size))
+        return NULL;
+    if (bc_get_leb128_int(s, &b->byte_code_len))
+        return NULL;
+    if (bc_get_leb128_int(s, &local_count))
+        return NULL;
+
+    vardefs_offset = head_size + size * sizeof(*b->cpool);
+    closure_var_offset = vardefs_offset + local_count * sizeof(*b->vardefs);
+    byte_code_offset = closure_var_offset + b->closure_var_count * sizeof(*b->closure_var);
+    block = js_mallocz(ctx, byte_code_offset + (b->read_only_bytecode ? 0 : b->byte_code_len));
+    if (!block)
+        return NULL;
+    b->cpool = (void *)(block + head_size);
+    b->cpool_count = size;
+
     bc_read_trace(s, "args=%d vars=%d defargs=%d closures=%d cpool=%d\n",
                   b->arg_count, b->var_count, b->defined_arg_count,
                   b->closure_var_count, b->cpool_count);
     bc_read_trace(s, "stack=%d bclen=%d locals=%d\n",
                   b->stack_size, b->byte_code_len, local_count);
 
+    if (b->closure_var_count != 0) {
+        b->closure_var = (void *)(block + closure_var_offset);
+        bc_read_trace(s, "closure vars {\n");
+        bc_read_trace(s, "off  flags idx  name\n");
+        for(i = 0; i < b->closure_var_count; i++) {
+            JSClosureVar *cv = &b->closure_var[i];
+            int var_idx, flags;
+            if (bc_get_atom(s, &cv->var_name))
+                goto fail;
+            if (bc_get_leb128_int(s, &var_idx))
+                goto fail;
+            cv->var_idx = var_idx;
+            if (bc_get_leb128_int(s, &flags))
+                goto fail;
+            js_set_variable_kind(cv, flags);
+#ifdef ENABLE_DUMPS // JS_DUMP_READ_OBJECT
+            if (check_dump_flag(s->ctx->rt, JS_DUMP_READ_OBJECT)) {
+                bc_read_trace(s, "%3d  %d:%d%c%c %3d  ",
+                              i, cv->var_kind, cv->closure_type,
+                              cv->is_const ? 'C' : '.',
+                              cv->is_lexical ? 'X' : '.',
+                              cv->var_idx);
+                print_atom(s->ctx, cv->var_name);
+                printf("\n");
+            }
+#endif
+        }
+        bc_read_trace(s, "}\n");
+    }
     if (local_count != 0) {
+        b->vardefs = (void *)(block + vardefs_offset);
         bc_read_trace(s, "vars {\n");
         bc_read_trace(s, "off flags scope name\n");
         for(i = 0; i < local_count; i++) {
@@ -47893,95 +48368,149 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
         }
         bc_read_trace(s, "}\n");
     }
-    if (b->closure_var_count != 0) {
-        bc_read_trace(s, "closure vars {\n");
-        bc_read_trace(s, "off  flags idx  name\n");
-        for(i = 0; i < b->closure_var_count; i++) {
-            JSClosureVar *cv = &b->closure_var[i];
-            int var_idx, flags;
-            if (bc_get_atom(s, &cv->var_name))
-                goto fail;
-            if (bc_get_leb128_int(s, &var_idx))
-                goto fail;
-            cv->var_idx = var_idx;
-            if (bc_get_leb128_int(s, &flags))
-                goto fail;
-            idx = 0;
-            cv->closure_type = bc_get_flags(flags, &idx, 3);
-            cv->is_const = bc_get_flags(flags, &idx, 1);
-            cv->is_lexical = bc_get_flags(flags, &idx, 1);
-            cv->var_kind = bc_get_flags(flags, &idx, 4);
-#ifdef ENABLE_DUMPS // JS_DUMP_READ_OBJECT
-            if (check_dump_flag(s->ctx->rt, JS_DUMP_READ_OBJECT)) {
-                bc_read_trace(s, "%3d  %d:%d%c%c %3d  ",
-                              i, cv->var_kind, cv->closure_type,
-                              cv->is_const ? 'C' : '.',
-                              cv->is_lexical ? 'X' : '.',
-                              cv->var_idx);
-                print_atom(s->ctx, cv->var_name);
-                printf("\n");
-            }
-#endif
-        }
-        bc_read_trace(s, "}\n");
-    }
+    js_reader_goes_into(s, b);
     if (b->cpool_count != 0) {
         bc_read_trace(s, "cpool {\n");
+        s->is_inside = true;
         for(i = 0; i < b->cpool_count; i++) {
             JSValue val;
             val = JS_ReadObjectRec(s);
             if (JS_IsException(val))
                 goto fail;
             b->cpool[i] = val;
+            js_reader_goes_into(s, b);
         }
+        s->is_inside = was_inside;
         bc_read_trace(s, "}\n");
     }
-    {
-        bc_read_trace(s, "bytecode {\n");
-        if (JS_ReadFunctionBytecode(s, b, byte_code_offset, b->byte_code_len))
-            goto fail;
-        bc_read_trace(s, "}\n");
-    }
-    if (!has_debug_info)
-        goto nodebug;
+    bc_read_trace(s, "bytecode {\n");
+    if (JS_ReadFunctionBytecode(s, b, block + byte_code_offset, b->byte_code_len))
+        goto fail;
+    bc_read_trace(s, "}\n");
+    return block;
 
-    /* read optional debug information */
-    bc_read_trace(s, "debug {\n");
-    if (bc_get_atom(s, &b->filename))
+ fail:
+    js_free_function_body(ctx->rt, b);
+    if (!b->in_image)
+        js_free(ctx, block);
+    return NULL;
+}
+
+/// Reads the body of an unread function from where it lies. A second reader inside of the first one is the one who counts.
+static no_inline __attribute__((minsize)) int js_read_body2(BCReaderState *s, JSFunctionBytecode *b)
+{
+    JSFunctionBytecode read = *b;
+
+    s->ptr = b->unread;
+    if (!JS_ReadFunctionBody(s, &read, 0))
+        return -1;
+    if (!js_is_unread(b)) {
+        js_free_function_body(s->ctx->rt, &read);
+        return 0;
+    }
+    b->byte_code_len = read.byte_code_len;
+    b->vardefs = read.vardefs;
+    b->closure_var = read.closure_var;
+    b->cpool = read.cpool;
+    b->cpool_count = read.cpool_count;
+    b->byte_code_buf = read.byte_code_buf;
+    b->t2_calls = 0;
+    t2_made(s->ctx, b);
+    return 0;
+}
+
+static JSValue JS_ReadFunctionTag(BCReaderState *s)
+{
+    JSContext *ctx = s->ctx;
+    JSFunctionBytecode bc, *b;
+    JSValue obj;
+    uint16_t v16;
+    uint8_t v8;
+    int idx, has_debug_info, says_size;
+    uint32_t size = 0;
+
+    memset(&bc, 0, sizeof(bc));
+    //bc.gc_header.mark = 0;
+    bc.in_image = s->image != NULL;
+
+    if (bc_get_u16(s, &v16))
         goto fail;
-    if (bc_get_leb128_int(s, &b->line_num))
+    idx = 0;
+    bc.has_prototype = bc_get_flags(v16, &idx, 1);
+    bc.has_simple_parameter_list = bc_get_flags(v16, &idx, 1);
+    bc.is_derived_class_constructor = bc_get_flags(v16, &idx, 1);
+    bc.need_home_object = bc_get_flags(v16, &idx, 1);
+    bc.func_kind = bc_get_flags(v16, &idx, 2);
+    bc.new_target_allowed = bc_get_flags(v16, &idx, 1);
+    bc.super_call_allowed = bc_get_flags(v16, &idx, 1);
+    bc.super_allowed = bc_get_flags(v16, &idx, 1);
+    bc.arguments_allowed = bc_get_flags(v16, &idx, 1);
+    bc.backtrace_barrier = bc_get_flags(v16, &idx, 1);
+    has_debug_info = bc_get_flags(v16, &idx, 1);
+    says_size = bc_get_flags(v16, &idx, 1);
+    bc.read_only_bytecode = s->is_rom_data;
+    bc.is_builtin = s->is_builtin;
+    if (bc_get_u8(s, &v8))
         goto fail;
-    if (bc_get_leb128_int(s, &b->col_num))
+    bc.is_strict_mode = (v8 > 0);
+    if (bc_get_atom(s, &bc.func_name))
+        goto fail;
+    if (bc_get_leb128_u16(s, &bc.arg_count))
+        goto fail;
+    if (bc_get_leb128_u16(s, &bc.var_count))
+        goto fail;
+    if (bc_get_leb128_u16(s, &bc.defined_arg_count))
+        goto fail;
+    if (bc_get_leb128_u16(s, &bc.stack_size))
+        goto fail;
+    if (bc_get_leb128_u16(s, &bc.var_ref_count))
+        goto fail;
+    if (bc_get_leb128_u16(s, &bc.closure_var_count))
         goto fail;
 #ifdef ENABLE_DUMPS // JS_DUMP_READ_OBJECT
     if (check_dump_flag(s->ctx->rt, JS_DUMP_READ_OBJECT)) {
-        bc_read_trace(s, "filename: ");
-        print_atom(s->ctx, b->filename);
-        printf(", line: %d, column: %d\n", b->line_num, b->col_num);
+        if (bc.func_name) {
+            bc_read_trace(s, "name: ");
+            print_atom(s->ctx, bc.func_name);
+            printf("\n");
+        }
     }
 #endif
-    if (bc_get_leb128_int(s, &b->pc2line_len))
+    if (has_debug_info && JS_ReadFunctionDebug(s, &bc))
         goto fail;
-    if (b->pc2line_len) {
-        bc_read_trace(s, "positions: %d bytes\n", b->pc2line_len);
-        b->pc2line_buf = js_mallocz(ctx, b->pc2line_len);
-        if (!b->pc2line_buf)
-            goto fail;
-        if (bc_get_buf(s, b->pc2line_buf, b->pc2line_len))
-            goto fail;
+    if (says_size && bc_get_u32(s, &size))
+        goto fail;
+    if (size > s->buf_end - s->ptr) {
+        bc_read_error_end(s);
+        goto fail;
     }
-    if (JS_ReadFunctionSource(s, b))
+    if (bc.in_image) {
+        bc.byte_code_buf = (uint8_t *)js_unread_listing;
+        bc.byte_code_len = sizeof(js_unread_listing);
+        bc.unread = s->ptr;
+        b = js_malloc(ctx, sizeof(*b));
+    } else {
+        b = JS_ReadFunctionBody(s, &bc, sizeof(*b));
+    }
+    if (!b)
         goto fail;
-    bc_read_trace(s, "}\n");
-
- nodebug:
+    memcpy(b, &bc, sizeof(*b));
+    JS_REF_COUNT(b) = 1;
     b->realm = JS_DupContext(ctx);
-    t2_made(ctx, b);
+    add_gc_object(ctx->rt, &b->header, JS_GC_OBJ_TYPE_FUNCTION_BYTECODE);
+    obj = JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b);
+    if (!b->in_image) {
+        t2_made(ctx, b);
+    } else if (says_size && s->is_inside && s->image->names) {
+        s->ptr += size;
+    } else if (js_read_body2(s, b)) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
     return obj;
 
  fail:
-    JS_FreeAtom(ctx, bc.func_name);
-    JS_FreeValue(ctx, obj);
+    js_free_function_head(ctx->rt, &bc);
     return JS_EXCEPTION;
 }
 
@@ -48571,10 +49100,45 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
     return obj;
 }
 
+static int JS_ReadObjectAtom(BCReaderState *s, JSAtom *patom)
+{
+    uint8_t type;
+    JSString *p;
+    JSAtom atom;
+
+    if (bc_get_u8(s, &type)) {
+        return -1;
+    }
+    if (type & 0x80) {
+        atom = 0;
+        if ((type & 0x40) && bc_get_leb128(s, &atom))
+            return -1;
+        atom = (atom << 6) | (type & 0x3F);
+        if (!__JS_AtomIsConst(atom)) {
+            JS_ThrowInternalError(s->ctx, "out of range atom");
+            return -1;
+        }
+    } else {
+        if (type < JS_ATOM_TYPE_STRING || type >= JS_ATOM_TYPE_PRIVATE) {
+            JS_ThrowInternalError(s->ctx, "invalid symbol type %d", type);
+            return -1;
+        }
+        p = JS_ReadString(s);
+        if (!p)
+            return -1;
+        atom = js_new_atom_of(s->ctx, p, type);
+    }
+    if (atom == JS_ATOM_NULL)
+        return s->error_state = -1;
+    *patom = atom;
+    return 0;
+}
+
+#define JS_MOST_NAMES (1000 * 1000)
+
 static int JS_ReadObjectAtoms(BCReaderState *s)
 {
-    uint8_t v8, type;
-    JSString *p;
+    uint8_t v8;
     uint32_t h;
     int i;
     JSAtom atom;
@@ -48598,7 +49162,7 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
         return -1;
     if (s->idx_to_atom_count > s->buf_end - s->ptr)
         return bc_read_error_end(s);
-    if (s->idx_to_atom_count > 1000*1000) {
+    if (s->idx_to_atom_count > JS_MOST_NAMES) {
         JS_ThrowInternalError(s->ctx, "unreasonable atom count: %u",
                               s->idx_to_atom_count);
         return -1;
@@ -48613,30 +49177,8 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
             return s->error_state = -1;
     }
     for(i = 0; i < s->idx_to_atom_count; i++) {
-        if (bc_get_u8(s, &type)) {
+        if (JS_ReadObjectAtom(s, &atom))
             return -1;
-        }
-        if (type & 0x80) {
-            atom = 0;
-            if ((type & 0x40) && bc_get_leb128(s, &atom))
-                return -1;
-            atom = (atom << 6) | (type & 0x3F);
-            if (!__JS_AtomIsConst(atom)) {
-                JS_ThrowInternalError(s->ctx, "out of range atom");
-                return -1;
-            }
-        } else {
-            if (type < JS_ATOM_TYPE_STRING || type >= JS_ATOM_TYPE_PRIVATE) {
-                JS_ThrowInternalError(s->ctx, "invalid symbol type %d", type);
-                return -1;
-            }
-            p = JS_ReadString(s);
-            if (!p)
-                return -1;
-            atom = __JS_NewAtom(s->ctx->rt, p, type);
-        }
-        if (atom == JS_ATOM_NULL)
-            return s->error_state = -1;
         s->idx_to_atom[i] = atom;
         if (atom != i + s->first_atom)
             s->is_rom_data = false; // atoms must be relocated
@@ -48645,7 +49187,7 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
     return 0;
 }
 
-static void bc_reader_free(BCReaderState *s)
+static no_inline __attribute__((minsize)) void bc_reader_free(BCReaderState *s)
 {
     int i;
     if (s->idx_to_atom) {
@@ -48663,7 +49205,7 @@ static void bc_reader_free(BCReaderState *s)
 
 static JSValue js_read_object(JSContext *ctx, const uint8_t *buf,
                               size_t buf_len, int flags, JSSABTab *psab_tab,
-                              JSString *program)
+                              JSString *program, const JSCodeImage *image)
 {
     BCReaderState ss, *s = &ss;
     JSValue obj;
@@ -48677,6 +49219,7 @@ static JSValue js_read_object(JSContext *ctx, const uint8_t *buf,
     s->buf_end = buf + buf_len;
     s->ptr = buf;
     s->program = program;
+    s->image = image;
     s->allow_bytecode = ((flags & JS_READ_OBJ_BYTECODE) != 0);
     s->allow_sab = ((flags & JS_READ_OBJ_SAB) != 0);
     s->allow_reference = ((flags & JS_READ_OBJ_REFERENCE) != 0);
@@ -48686,7 +49229,10 @@ static JSValue js_read_object(JSContext *ctx, const uint8_t *buf,
         s->first_atom = JS_ATOM_END;
     else
         s->first_atom = 1;
-    if (JS_ReadObjectAtoms(s)) {
+    if (image && image->names) {
+        s->ptr += image->begin;
+        obj = JS_ReadObjectRec(s);
+    } else if (JS_ReadObjectAtoms(s)) {
         obj = JS_EXCEPTION;
     } else {
         obj = JS_ReadObjectRec(s);
@@ -48705,7 +49251,7 @@ static JSValue js_read_object(JSContext *ctx, const uint8_t *buf,
 JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,
                        int flags, JSSABTab *psab_tab)
 {
-    return js_read_object(ctx, buf, buf_len, flags, psab_tab, NULL);
+    return js_read_object(ctx, buf, buf_len, flags, psab_tab, NULL, NULL);
 }
 
 JSValue JS_ReadProgram(JSContext *ctx, const uint8_t *buf, size_t buf_len,
@@ -48713,7 +49259,142 @@ JSValue JS_ReadProgram(JSContext *ctx, const uint8_t *buf, size_t buf_len,
 {
     return js_read_object(ctx, buf, buf_len, flags, NULL,
                           JS_VALUE_GET_TAG(text) == JS_TAG_STRING ?
-                          JS_VALUE_GET_STRING(text) : NULL);
+                          JS_VALUE_GET_STRING(text) : NULL, NULL);
+}
+
+static no_inline __attribute__((minsize)) int js_read_body(JSFunctionBytecode *b)
+{
+    JSContext *ctx = b->realm;
+    BCReaderState ss, *s = &ss;
+    JSCodeImage **image = ctx->rt->images;
+    int ret;
+
+    if (!js_is_unread(b))
+        return 0;
+    while ((uintptr_t)b->unread - (uintptr_t)(*image)->bytes >= (*image)->size)
+        image++;
+    memset(s, 0, sizeof(*s));
+    s->ctx = ctx;
+    s->image = *image;
+    s->buf_start = s->image->bytes;
+    s->buf_end = s->buf_start + s->image->size;
+    s->allow_bytecode = true;
+    s->is_builtin = b->is_builtin;
+    s->first_atom = JS_ATOM_END;
+    ret = js_read_body2(s, b);
+    js_free_source_text(ctx->rt, s->text);
+    bc_reader_free(s);
+    return ret;
+}
+
+/// Finds the names of an image, for which it has room behind the bytes.
+static no_inline __attribute__((minsize)) void js_find_names(JSCodeImage *image, uint32_t *names)
+{
+    const uint8_t *p = image->bytes + 5, *end = image->bytes + image->size;
+    uint32_t h = get_u32(image->bytes + 1), len;
+    int size;
+
+    if (image->bytes[0] != BC_VERSION || (h != UINT32_MAX && h != bc_csum(p, end - p)))
+        return;
+    js_next_number(&p);
+    for (uint32_t i = 0; i < image->name_count; i++) {
+        if (p >= end)
+            return;
+        names[i] = p - image->bytes;
+        if (*p < 0x80 && *p != JS_ATOM_TYPE_STRING && *p != JS_ATOM_TYPE_GLOBAL_SYMBOL)
+            return;
+        bool is_number = *p & 0x80, has_more = !is_number || *p & 0x40;
+        p++;
+        if (!has_more)
+            continue;
+        size = get_leb128(&len, p, end);
+        if (size < 0)
+            return;
+        p += size;
+        if (is_number)
+            continue;
+        if ((size_t)(len >> 1) << (len & 1) > end - p)
+            return;
+        p += (size_t)(len >> 1) << (len & 1);
+    }
+    image->begin = p - image->bytes;
+    image->names = names;
+}
+
+/// The head of an image has the first pages alone. A multiple of the page of every system.
+#define JS_IMAGE_HEAD 0x10000
+
+static size_t js_image_room(size_t size, uint32_t name_count)
+{
+    return JS_IMAGE_HEAD + ((size + 3) & ~(size_t)3) + name_count * sizeof(uint32_t);
+}
+
+JSCodeImage *JS_NewCodeImage(const uint8_t *buf, size_t buf_len)
+{
+    JSCodeImage *image;
+    uint32_t name_count = 0;
+    bool has_names;
+    size_t size;
+
+    if (buf_len > SIZE_MAX / 8)
+        return NULL;
+    has_names = buf_len > 5 && buf_len <= UINT32_MAX && get_leb128(&name_count, buf + 5, buf + buf_len) > 0 && name_count <= min_int64(buf_len, JS_MOST_NAMES);
+    if (!has_names)
+        name_count = 0;
+    size = js_image_room(buf_len, name_count);
+#ifdef _WIN32
+    DWORD before;
+    image = VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!image)
+        return NULL;
+#else
+    image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (image == MAP_FAILED)
+        return NULL;
+#endif
+    image->uses = 1;
+    image->size = buf_len;
+    image->name_count = name_count;
+    image->bytes = memcpy((uint8_t *)image + JS_IMAGE_HEAD, buf, buf_len);
+    if (has_names)
+        js_find_names(image, (uint32_t *)((uint8_t *)image + size) - name_count);
+#ifdef _WIN32
+    if (!VirtualProtect((void *)image->bytes, size - JS_IMAGE_HEAD, PAGE_READONLY, &before)) {
+#else
+    if (mprotect((void *)image->bytes, size - JS_IMAGE_HEAD, PROT_READ)) {
+#endif
+        JS_FreeCodeImage(image);
+        return NULL;
+    }
+    return image;
+}
+
+void JS_FreeCodeImage(JSCodeImage *image)
+{
+    if (!image || __atomic_sub_fetch(&image->uses, 1, __ATOMIC_ACQ_REL))
+        return;
+#ifdef _WIN32
+    VirtualFree(image, 0, MEM_RELEASE);
+#else
+    munmap(image, js_image_room(image->size, image->name_count));
+#endif
+}
+
+JSValue JS_ReadCodeImage(JSContext *ctx, JSCodeImage *image, int flags)
+{
+    JSRuntime *rt = ctx->rt;
+    int i = 0;
+
+    while (i < rt->image_count && rt->images[i] != image)
+        i++;
+    if (i == rt->image_count) {
+        if (js_resize_array(ctx, (void **)&rt->images, sizeof(rt->images[0]), &rt->image_size, i + 1))
+            return JS_EXCEPTION;
+        __atomic_fetch_add(&image->uses, 1, __ATOMIC_RELAXED);
+        rt->images[rt->image_count++] = image;
+    }
+    flags = (flags & JS_READ_OBJ_BUILTIN) | JS_READ_OBJ_BYTECODE;
+    return js_read_object(ctx, image->bytes, image->size, flags, NULL, NULL, image);
 }
 
 JSValue JS_ReadObject(JSContext *ctx, const uint8_t *buf, size_t buf_len,
@@ -48853,9 +49534,8 @@ static int JS_InstantiateFunctionListItem(JSContext *ctx, JSValueConst obj,
             /* Function.prototype[Symbol.hasInstance] is not writable nor configurable */
             prop_flags = 0;
         }
-        JS_DefineAutoInitProperty(ctx, obj, atom, JS_AUTOINIT_ID_PROP,
-                                  (void *)e, prop_flags);
-        return 0;
+        return JS_DefineAutoInitProperty(ctx, obj, atom, JS_AUTOINIT_ID_PROP,
+                                         (void *)e, prop_flags) < 0 ? -1 : 0;
     case JS_DEF_CGETSET: /* XXX: use autoinit again ? */
     case JS_DEF_CGETSET_MAGIC:
         {
@@ -48866,21 +49546,28 @@ static int JS_InstantiateFunctionListItem(JSContext *ctx, JSValueConst obj,
                 getter = JS_NewCFunction4(ctx, e->u.getset.get.generic,
                                           JS_ATOM_empty_string, 0, e->def_type == JS_DEF_CGETSET_MAGIC ? JS_CFUNC_getter_magic : JS_CFUNC_getter,
                                           e->magic, ctx->function_proto, 0);
-                if (!JS_IsException(getter))
-                    js_method_set_properties(ctx, getter, atom,
-                                             JS_PROP_HAS_GET, JS_UNDEFINED);
+                if (JS_IsException(getter))
+                    return -1;
+                if (js_method_set_properties(ctx, getter, atom,
+                                             JS_PROP_HAS_GET, JS_UNDEFINED)) {
+                    JS_FreeValue(ctx, getter);
+                    return -1;
+                }
             }
             setter = JS_UNDEFINED;
             if (e->u.getset.set.generic) {
                 setter = JS_NewCFunction4(ctx, e->u.getset.set.generic,
                                           JS_ATOM_empty_string, 1, e->def_type == JS_DEF_CGETSET_MAGIC ? JS_CFUNC_setter_magic : JS_CFUNC_setter,
                                           e->magic, ctx->function_proto, 0);
-                if (!JS_IsException(setter))
-                    js_method_set_properties(ctx, setter, atom,
-                                             JS_PROP_HAS_SET, JS_UNDEFINED);
+                if (JS_IsException(setter)
+                ||  js_method_set_properties(ctx, setter, atom,
+                                             JS_PROP_HAS_SET, JS_UNDEFINED)) {
+                    JS_FreeValue(ctx, getter);
+                    JS_FreeValue(ctx, setter);
+                    return -1;
+                }
             }
-            JS_DefinePropertyGetSet(ctx, obj, atom, getter, setter, prop_flags);
-            return 0;
+            return JS_DefinePropertyGetSet(ctx, obj, atom, getter, setter, prop_flags) < 0 ? -1 : 0;
         }
         break;
     case JS_DEF_PROP_INT32:
@@ -48903,14 +49590,14 @@ static int JS_InstantiateFunctionListItem(JSContext *ctx, JSValueConst obj,
         break;
     case JS_DEF_PROP_STRING:
     case JS_DEF_OBJECT:
-        JS_DefineAutoInitProperty(ctx, obj, atom, JS_AUTOINIT_ID_PROP,
-                                  (void *)e, prop_flags);
-        return 0;
+        return JS_DefineAutoInitProperty(ctx, obj, atom, JS_AUTOINIT_ID_PROP,
+                                         (void *)e, prop_flags) < 0 ? -1 : 0;
     default:
         abort();
     }
-    JS_DefinePropertyValue(ctx, obj, atom, val, prop_flags);
-    return 0;
+    if (JS_IsException(val))
+        return -1;
+    return JS_DefinePropertyValue(ctx, obj, atom, val, prop_flags) < 0 ? -1 : 0;
 }
 
 int JS_SetPropertyFunctionList(JSContext *ctx, JSValueConst obj,
@@ -49213,9 +49900,12 @@ JSValue JS_ToObject(JSContext *ctx, JSValueConst val)
                 return JS_EXCEPTION;
             obj = JS_NewObjectClass(ctx, JS_CLASS_STRING);
             if (!JS_IsException(obj)) {
-                JS_DefinePropertyValue(ctx, obj, JS_ATOM_length,
-                                       JS_NewInt32(ctx, JS_VALUE_GET_STRING(str)->len), 0);
                 JS_SetObjectData(ctx, obj, js_dup(str));
+                if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_length,
+                                           JS_NewInt32(ctx, JS_VALUE_GET_STRING(str)->len), 0) < 0) {
+                    JS_FreeValue(ctx, obj);
+                    obj = JS_EXCEPTION;
+                }
             }
             JS_FreeValue(ctx, str);
             return obj;
@@ -51276,8 +51966,9 @@ static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,
         msg = JS_ToString(ctx, message);
         if (unlikely(JS_IsException(msg)))
             goto exception;
-        JS_DefinePropertyValue(ctx, obj, JS_ATOM_message, msg,
-                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+        if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_message, msg,
+                                   JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
+            goto exception;
     }
 
     if (argc > opts && JS_VALUE_GET_TAG(argv[opts]) == JS_TAG_OBJECT) {
@@ -51288,8 +51979,9 @@ static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,
             cause = JS_GetProperty(ctx, argv[opts], JS_ATOM_cause);
             if (unlikely(JS_IsException(cause)))
                 goto exception;
-            JS_DefinePropertyValue(ctx, obj, JS_ATOM_cause, cause,
-                                   JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+            if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_cause, cause,
+                                       JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
+                goto exception;
         }
     }
 
@@ -51297,21 +51989,24 @@ static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,
         JSValue error_list = iterator_to_array(ctx, argv[0]);
         if (JS_IsException(error_list))
             goto exception;
-        JS_DefinePropertyValue(ctx, obj, JS_ATOM_errors, error_list,
-                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+        if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_errors, error_list,
+                                   JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
+            goto exception;
     }
 
     if (magic == JS_SUPPRESSED_ERROR) {
-        JS_DefinePropertyValue(ctx, obj, JS_ATOM_error,
-                               js_dup(argv[0]),
-                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
-        JS_DefinePropertyValue(ctx, obj, JS_ATOM_suppressed,
-                               js_dup(argv[1]),
-                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+        if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_error,
+                                   js_dup(argv[0]),
+                                   JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0
+        ||  JS_DefinePropertyValue(ctx, obj, JS_ATOM_suppressed,
+                                   js_dup(argv[1]),
+                                   JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
+            goto exception;
     }
 
     /* skip the Error() function in the backtrace */
-    build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL);
+    if (build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL))
+        goto exception;
     return obj;
  exception:
     JS_FreeValue(ctx, obj);
@@ -51445,7 +52140,8 @@ static JSValue js_error_capture_stack_trace(JSContext *ctx, JSValueConst this_va
     JSValueConst v = argv[0];
     if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT)
         return JS_ThrowTypeErrorNotAnObject(ctx);
-    build_backtrace(ctx, v, argv[1], NULL, 0, 0, JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL|JS_BACKTRACE_FLAG_FILTER_FUNC);
+    if (build_backtrace(ctx, v, argv[1], NULL, 0, 0, JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL|JS_BACKTRACE_FLAG_FILTER_FUNC))
+        return JS_EXCEPTION;
     return JS_UNDEFINED;
 }
 
@@ -51469,8 +52165,11 @@ static JSValue js_aggregate_error_constructor(JSContext *ctx,
                                  JS_CLASS_ERROR);
     if (JS_IsException(obj))
         return obj;
-    JS_DefinePropertyValueConst(ctx, obj, JS_ATOM_errors, errors,
-                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+    if (JS_DefinePropertyValueConst(ctx, obj, JS_ATOM_errors, errors,
+                                    JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
     return obj;
 }
 
@@ -55575,6 +56274,8 @@ static int js_string_get_own_property(JSContext *ctx,
                     desc->value = js_new_string_char(ctx, ch);
                     desc->getter = JS_UNDEFINED;
                     desc->setter = JS_UNDEFINED;
+                    if (JS_IsException(desc->value))
+                        return -1;
                 }
                 return true;
             }
@@ -55667,7 +56368,10 @@ static JSValue js_string_constructor(JSContext *ctx, JSValueConst new_target,
             JS_FreeValue(ctx, val);
         } else {
             JS_SetObjectData(ctx, obj, val);
-            JS_DefinePropertyValue(ctx, obj, JS_ATOM_length, js_int32(p1->len), 0);
+            if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_length, js_int32(p1->len), 0) < 0) {
+                JS_FreeValue(ctx, obj);
+                return JS_EXCEPTION;
+            }
         }
         return obj;
     } else {
@@ -58165,6 +58869,8 @@ static JSValue js_compile_regexp(JSContext *ctx, JSValueConst pattern,
                                   sizeof(error_msg), str, len, re_flags, ctx);
     JS_FreeCString(ctx, str);
     if (!re_bytecode_buf) {
+        if (!strcmp(error_msg, "out of memory"))
+            return JS_ThrowOutOfMemory(ctx);
         JS_ThrowSyntaxError(ctx, "Invalid regular expression: %s", js_regexp_error_text(error_msg));
         return JS_EXCEPTION;
     }
@@ -58207,8 +58913,11 @@ static JSValue js_regexp_constructor_internal(JSContext *ctx, JSValueConst ctor,
         obj = js_create_from_ctor(ctx, ctor, JS_CLASS_REGEXP);
         if (JS_IsException(obj))
             goto fail;
-        JS_DefinePropertyValue(ctx, obj, JS_ATOM_lastIndex, prop.u.value,
-                               JS_PROP_WRITABLE);
+        if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_lastIndex, prop.u.value,
+                                   JS_PROP_WRITABLE) < 0) {
+            JS_FreeValue(ctx, obj);
+            goto fail;
+        }
     }
     p = JS_VALUE_GET_OBJ(obj);
     re = &p->u.regexp;
@@ -58558,8 +59267,7 @@ int lre_check_timeout(void *opaque)
 {
     JSContext *ctx = opaque;
     JSRuntime *rt = ctx->rt;
-    return (rt->interrupt_handler &&
-            rt->interrupt_handler(ctx, rt->interrupt_opaque));
+    return rt->interrupt_handler && js_ask_host(ctx);
 }
 
 void *lre_realloc(void *opaque, void *ptr, size_t size)
@@ -61289,7 +61997,8 @@ JSValue JS_JSONStringify(JSContext *ctx, JSValueConst obj,
                     goto exception;
                 }
                 if (!JS_ToBoolFree(ctx, present)) {
-                    JS_SetPropertyInt64(ctx, jsc->property_list, j++, v);
+                    if (JS_SetPropertyInt64(ctx, jsc->property_list, j++, v) < 0)
+                        goto exception;
                 } else {
                     JS_FreeValue(ctx, v);
                 }
@@ -61944,33 +62653,42 @@ static JSValue js_create_desc(JSContext *ctx, JSValueConst val,
     if (JS_IsException(ret))
         return ret;
     if (flags & JS_PROP_HAS_GET) {
-        JS_DefinePropertyValueConst(ctx, ret, JS_ATOM_get, getter,
-                                    JS_PROP_C_W_E);
+        if (JS_DefinePropertyValueConst(ctx, ret, JS_ATOM_get, getter,
+                                        JS_PROP_C_W_E) < 0)
+            goto fail;
     }
     if (flags & JS_PROP_HAS_SET) {
-        JS_DefinePropertyValueConst(ctx, ret, JS_ATOM_set, setter,
-                                    JS_PROP_C_W_E);
+        if (JS_DefinePropertyValueConst(ctx, ret, JS_ATOM_set, setter,
+                                        JS_PROP_C_W_E) < 0)
+            goto fail;
     }
     if (flags & JS_PROP_HAS_VALUE) {
-        JS_DefinePropertyValueConst(ctx, ret, JS_ATOM_value, val,
-                                    JS_PROP_C_W_E);
+        if (JS_DefinePropertyValueConst(ctx, ret, JS_ATOM_value, val,
+                                        JS_PROP_C_W_E) < 0)
+            goto fail;
     }
     if (flags & JS_PROP_HAS_WRITABLE) {
-        JS_DefinePropertyValue(ctx, ret, JS_ATOM_writable,
-                               js_bool(flags & JS_PROP_WRITABLE),
-                               JS_PROP_C_W_E);
+        if (JS_DefinePropertyValue(ctx, ret, JS_ATOM_writable,
+                                   js_bool(flags & JS_PROP_WRITABLE),
+                                   JS_PROP_C_W_E) < 0)
+            goto fail;
     }
     if (flags & JS_PROP_HAS_ENUMERABLE) {
-        JS_DefinePropertyValue(ctx, ret, JS_ATOM_enumerable,
-                               js_bool(flags & JS_PROP_ENUMERABLE),
-                               JS_PROP_C_W_E);
+        if (JS_DefinePropertyValue(ctx, ret, JS_ATOM_enumerable,
+                                   js_bool(flags & JS_PROP_ENUMERABLE),
+                                   JS_PROP_C_W_E) < 0)
+            goto fail;
     }
     if (flags & JS_PROP_HAS_CONFIGURABLE) {
-        JS_DefinePropertyValue(ctx, ret, JS_ATOM_configurable,
-                               js_bool(flags & JS_PROP_CONFIGURABLE),
-                               JS_PROP_C_W_E);
+        if (JS_DefinePropertyValue(ctx, ret, JS_ATOM_configurable,
+                                   js_bool(flags & JS_PROP_CONFIGURABLE),
+                                   JS_PROP_C_W_E) < 0)
+            goto fail;
     }
     return ret;
+ fail:
+    JS_FreeValue(ctx, ret);
+    return JS_EXCEPTION;
 }
 
 static int js_proxy_get_own_property(JSContext *ctx, JSPropertyDescriptor *pdesc,
@@ -62569,9 +63287,13 @@ static JSValue js_proxy_revocable(JSContext *ctx, JSValueConst this_val,
     obj = JS_NewObject(ctx);
     if (JS_IsException(obj))
         goto fail;
-    // XXX: exceptions?
-    JS_DefinePropertyValue(ctx, obj, JS_ATOM_proxy, proxy_obj, JS_PROP_C_W_E);
-    JS_DefinePropertyValue(ctx, obj, JS_ATOM_revoke, revoke_obj, JS_PROP_C_W_E);
+    if (JS_DefinePropertyValueConst(ctx, obj, JS_ATOM_proxy, proxy_obj, JS_PROP_C_W_E) < 0
+    ||  JS_DefinePropertyValueConst(ctx, obj, JS_ATOM_revoke, revoke_obj, JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(ctx, obj);
+        goto fail;
+    }
+    JS_FreeValue(ctx, proxy_obj);
+    JS_FreeValue(ctx, revoke_obj);
     return obj;
  fail:
     JS_FreeValue(ctx, proxy_obj);
@@ -62996,19 +63718,19 @@ static JSMapRecord *map_find_record(JSContext *ctx, JSMapState *s,
 
 // The table has at least as many buckets as there are records, so that a
 // bucket holds one record on average and often none.
+/// Without memory the table stays as small as it is, and its lists get longer.
 static void map_hash_resize(JSContext *ctx, JSMapState *s)
 {
     uint32_t new_hash_size, h;
     JSMapRecord **new_hash_table, *mr;
     struct list_head *el;
 
-    /* XXX: no reporting of memory allocation failure */
     if (s->hash_size == 1)
         new_hash_size = 4;
     else
         new_hash_size = s->hash_size * 2;
-    new_hash_table = js_realloc(ctx, s->hash_table,
-                                sizeof(new_hash_table[0]) * new_hash_size);
+    new_hash_table = js_realloc_rt(ctx->rt, s->hash_table,
+                                   sizeof(new_hash_table[0]) * new_hash_size);
     if (!new_hash_table)
         return;
 
@@ -63065,6 +63787,7 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
 {
     JSMapRecord *mr;
 
+    js_note_change(ctx->rt);
     mr = js_malloc(ctx, sizeof(*mr));
     if (!mr)
         return NULL;
@@ -63120,6 +63843,7 @@ static void map_delete_record(JSRuntime *rt, JSMapState *s, JSMapRecord *mr)
 {
     if (mr->empty)
         return;
+    js_note_change(rt);
     map_unlink_record(s, mr);
     if (s->is_weak) {
         delete_map_weak_ref(rt, mr);
@@ -63160,6 +63884,7 @@ static JSValue js_map_set(JSContext *ctx, JSValueConst this_val,
 
     if (!s)
         return JS_EXCEPTION;
+    js_note_change(ctx->rt);
     is_set = (magic & MAGIC_SET);
     key = map_normalize_key_const(ctx, argv[0]);
     if (s->is_weak && !is_valid_weakref_target(key))
@@ -64487,12 +65212,15 @@ static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
                                  JS_CLASS_ERROR);
     if (JS_IsException(obj))
         return JS_EXCEPTION;
-    JS_DefinePropertyValue(ctx, obj, JS_ATOM_error, js_dup(error),
-                           JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
-    JS_DefinePropertyValue(ctx, obj, JS_ATOM_suppressed, js_dup(suppressed),
-                           JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
-    build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0,
-                    JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL);
+    if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_error, js_dup(error),
+                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0
+    ||  JS_DefinePropertyValue(ctx, obj, JS_ATOM_suppressed, js_dup(suppressed),
+                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0
+    ||  build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0,
+                        JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL)) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
     return obj;
 }
 
@@ -64881,7 +65609,8 @@ static JSValue js_async_dispose_step(JSContext *ctx, JSValueConst this_val,
                                         1, &prev_err);
         then_args[0] = resolve_fn;
         then_args[1] = reject_fn;
-        result = JS_Invoke(ctx, ret_promise, JS_ATOM_then, 2, vc(then_args));
+        result = JS_IsException(resolve_fn) || JS_IsException(reject_fn) ? JS_EXCEPTION :
+            JS_Invoke(ctx, ret_promise, JS_ATOM_then, 2, vc(then_args));
         JS_FreeValue(ctx, resolve_fn);
         JS_FreeValue(ctx, reject_fn);
         JS_FreeValue(ctx, ret_promise);
@@ -65265,14 +65994,14 @@ static JSValue promise_reaction_job(JSContext *ctx, int argc,
         res = JS_Call(ctx, handler, JS_UNDEFINED, 1, &arg);
     }
     is_reject = JS_IsException(res);
+    func = argv[is_reject];
     if (is_reject) {
-        if (unlikely(JS_IsUncatchableError(ctx->rt->current_exception)))
+        if (unlikely(JS_IsUncatchableError(ctx->rt->current_exception)) || (!JS_IsObject(func) && !JS_IsUndefined(handler)))
             return JS_EXCEPTION;
         res = JS_GetException(ctx);
     }
     if (JS_IsUninitialized(res))
         return JS_UNDEFINED;
-    func = argv[is_reject];
     /* as an extension, we support undefined as value to avoid
        creating a dummy promise in the 'await' implementation of async
        functions */
@@ -65527,8 +66256,12 @@ static JSValue js_promise_resolve_thenable_job(JSContext *ctx,
         }
         return JS_UNDEFINED;
     }
-    if (js_create_resolving_functions(ctx, args, promise) < 0)
-        return JS_EXCEPTION;
+    if (js_create_resolving_functions(ctx, args, promise) < 0) {
+        JSValue error = JS_GetException(ctx);
+        fulfill_or_reject_promise(ctx, promise, error, true);
+        JS_FreeValue(ctx, error);
+        return JS_UNDEFINED;
+    }
     if (rt->promise_hook) {
         rt->promise_hook(ctx, JS_PROMISE_HOOK_BEFORE, promise, JS_UNDEFINED,
                          rt->promise_hook_opaque);
@@ -65635,15 +66368,32 @@ static JSValue js_promise_settle(JSContext *ctx, JSValueConst promise, JSValueCo
         args[0] = promise;
         args[1] = resolution;
         args[2] = then;
-        JS_EnqueueJob(js_job_context(ctx, then), js_promise_resolve_thenable_job,
-                      3, args);
+        int ret = JS_EnqueueJob(js_job_context(ctx, then), js_promise_resolve_thenable_job,
+                                3, args);
         JS_FreeValue(ctx, then);
+        if (unlikely(ret))
+            goto fail_reject;
     }
     return JS_UNDEFINED;
 }
 
-/// The first call takes over the references of both functions to the promise and gives them back when it is settled. Until then a script
-/// can run, the getter of a `then`, and let go of everything else that holds the promise.
+/// The first call of either function takes over the references of both to the promise and gives them back when it is settled. Until then
+/// a script can run, the getter of a `then`, and let go of everything else that holds the promise.
+static JSValue js_promise_settle_by(JSContext *ctx, JSPromiseFunctionData *s, JSValueConst resolution, bool is_reject)
+{
+    JSValue promise, ret;
+    int held;
+
+    s->already_resolved = true;
+    promise = s->promise;
+    held = s->ref_count;
+    s->promise = JS_UNDEFINED;
+    ret = js_promise_settle(ctx, promise, resolution, is_reject);
+    while (held-- > 0)
+        JS_FreeValue(ctx, promise);
+    return ret;
+}
+
 static JSValue js_promise_resolve_function_call(JSContext *ctx,
                                                 JSValueConst func_obj,
                                                 JSValueConst this_val,
@@ -65653,14 +66403,11 @@ static JSValue js_promise_resolve_function_call(JSContext *ctx,
     JSObject *p = JS_VALUE_GET_OBJ(func_obj);
     JSPromiseFunctionData *s;
     JSValueConst resolution;
-    JSValue promise, ret;
     bool is_reject;
-    int held;
 
     s = p->u.promise_function_data;
     if (!s || s->already_resolved)
         return JS_UNDEFINED;
-    s->already_resolved = true;
     is_reject = p->class_id - JS_CLASS_PROMISE_RESOLVE_FUNCTION;
     if (argc > 0)
         resolution = argv[0];
@@ -65673,13 +66420,7 @@ static JSValue js_promise_resolve_function_call(JSContext *ctx,
         printf("\n");
     }
 #endif
-    promise = s->promise;
-    held = s->ref_count;
-    s->promise = JS_UNDEFINED;
-    ret = js_promise_settle(ctx, promise, resolution, is_reject);
-    while (held-- > 0)
-        JS_FreeValue(ctx, promise);
-    return ret;
+    return js_promise_settle_by(ctx, s, resolution, is_reject);
 }
 
 static void js_promise_finalizer(JSRuntime *rt, JSValueConst val)
@@ -66040,7 +66781,7 @@ static __exception int remainingElementsCount_add(JSContext *ctx,
 #define PROMISE_MAGIC_allSettled 1
 #define PROMISE_MAGIC_any        2
 
-static JSValue js_promise_all_resolve_element(JSContext *ctx,
+static JSValue js_promise_all_take_element(JSContext *ctx,
                                               JSValueConst this_val,
                                               int argc, JSValueConst *argv,
                                               int magic,
@@ -66120,6 +66861,22 @@ static JSValue js_promise_all_resolve_element(JSContext *ctx,
         JS_FreeValue(ctx, ret);
     }
     return JS_UNDEFINED;
+}
+
+/// Nobody sees an error of taking a member, so it rejects the promise of all of them, which would never settle otherwise.
+static JSValue js_promise_all_resolve_element(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic, JSValueConst *func_data)
+{
+    JSValue ret = js_promise_all_take_element(ctx, this_val, argc, argv, magic, func_data);
+    JSObject *p = JS_IsObject(func_data[3]) ? JS_VALUE_GET_OBJ(func_data[3]) : NULL;
+
+    if (unlikely(JS_IsException(ret)) && !js_is_stopped(ctx) && p &&
+        (p->class_id == JS_CLASS_PROMISE_RESOLVE_FUNCTION || p->class_id == JS_CLASS_PROMISE_REJECT_FUNCTION) &&
+        p->u.promise_function_data && !p->u.promise_function_data->already_resolved) {
+        JSValue error = JS_GetException(ctx);
+        ret = js_promise_settle_by(ctx, p->u.promise_function_data, error, true);
+        JS_FreeValue(ctx, error);
+    }
+    return ret;
 }
 
 /// `promise`, which is freed, is a member of `Promise.all()`, `allSettled()`, `any()` or `race()`: calls its `then()`. The promise
@@ -66237,13 +66994,17 @@ static JSValue js_promise_all(JSContext *ctx, JSValueConst this_val,
                     JS_NewCFunctionData(ctx, js_promise_all_resolve_element, 1,
                                         magic | 4, 5, resolve_element_data);
                 if (JS_IsException(reject_element)) {
+                    JS_FreeValue(ctx, resolve_element);
                     JS_FreeValue(ctx, next_promise);
                     goto fail_reject1;
                 }
             } else if (magic == PROMISE_MAGIC_any) {
                 if (JS_DefinePropertyValueUint32(ctx, values, index,
-                                                 JS_UNDEFINED, JS_PROP_C_W_E) < 0)
+                                                 JS_UNDEFINED, JS_PROP_C_W_E) < 0) {
+                    JS_FreeValue(ctx, resolve_element);
+                    JS_FreeValue(ctx, next_promise);
                     goto fail_reject1;
+                }
                 reject_element = resolve_element;
                 resolve_element = js_dup(resolving_funcs[0]);
             } else {
@@ -67015,6 +67776,7 @@ static JSClassShortDef const js_async_class_def[] = {
 
 int JS_AddIntrinsicPromise(JSContext *ctx)
 {
+    uint32_t count = ctx->rt->out_of_memory_count;
     JSRuntime *rt = ctx->rt;
     JSValue obj1;
     JSCFunctionType ft;
@@ -67111,7 +67873,7 @@ int JS_AddIntrinsicPromise(JSContext *ctx)
                                   js_disposable_stack_constructor, 0,
                                   ctx->class_proto[JS_CLASS_ASYNC_DISPOSABLE_STACK],
                                   JS_CLASS_ASYNC_DISPOSABLE_STACK);
-    return 0;
+    return js_made_all(ctx, count);
 }
 
 /* URI handling */
@@ -68907,6 +69669,7 @@ static const char * const native_error_name[JS_NATIVE_ERROR_COUNT] = {
    error messages. */
 static int JS_AddIntrinsicBasicObjects(JSContext *ctx)
 {
+    uint32_t count = ctx->rt->out_of_memory_count;
     JSValue proto;
     int i;
 
@@ -68989,11 +69752,12 @@ static int JS_AddIntrinsicBasicObjects(JSContext *ctx)
     ctx->arguments_shape->answers_names = 1;
     ctx->mapped_arguments_shape->answers_names = 1;
 
-    return 0;
+    return js_made_all(ctx, count);
 }
 
 int JS_AddIntrinsicBaseObjects(JSContext *ctx)
 {
+    uint32_t count = ctx->rt->out_of_memory_count;
     JSValue obj1, obj2;
     JSCFunctionType ft;
 
@@ -69321,7 +70085,7 @@ int JS_AddIntrinsicBaseObjects(JSContext *ctx)
     /* BigInt */
     if (JS_AddIntrinsicBigInt(ctx))
         return -1;
-    return 0;
+    return js_made_all(ctx, count);
 }
 
 /* Typed Arrays */
@@ -69708,6 +70472,7 @@ void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
 
     if (!abuf || abuf->detached)
         return;
+    js_note_change(ctx->rt);
     if (abuf->realloc_func) {
         abuf->realloc_func(ctx->rt, abuf->opaque, abuf->data, 0);
         // don't free it again in the finalizer
@@ -73352,6 +74117,7 @@ static const JSCFunctionListEntry js_perf_proto_funcs[] = {
 
 int JS_AddPerformance(JSContext *ctx)
 {
+    uint32_t count = ctx->rt->out_of_memory_count;
     // timeOrigin is wall clock time, now() is relative to it but monotonic
     ctx->monotonic_origin = js_monotonic_ns(ctx->rt);
     double time_origin = ns_to_ms(js_realtime_ns(ctx->rt));
@@ -73365,7 +74131,7 @@ int JS_AddPerformance(JSContext *ctx)
                            js_dup(performance),
                            JS_PROP_WRITABLE | JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE);
     JS_FreeValue(ctx, performance);
-    return 0;
+    return js_made_all(ctx, count);
 }
 
 /* Equality comparisons and sameness */
@@ -74090,7 +74856,7 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
                 JSValueConst args[2];
                 args[0] = fre->cb;
                 args[1] = fre->held_val;
-                js_enqueue_job(fre->ctx, js_finrec_job, 2, args, JS_UNDEFINED);
+                js_try_enqueue_job(fre->ctx, js_finrec_job, 2, args, JS_UNDEFINED);
             }
             break;
         }
@@ -74403,7 +75169,8 @@ static JSValue js_domexception_constructor0(JSContext *ctx, JSValueConst new_tar
     s->message = message;
     s->code = -1;
     JS_SetOpaqueInternal(obj, s);
-    build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, backtrace_flags);
+    if (build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, backtrace_flags))
+        goto fail1;
     return obj;
 fail3:
     JS_FreeValue(ctx, name);
@@ -74508,6 +75275,7 @@ JSValue JS_PRINTF_FORMAT_ATTR(3, 4) JS_ThrowDOMException(JSContext *ctx, const c
 
 int JS_AddIntrinsicDOMException(JSContext *ctx)
 {
+    uint32_t count = ctx->rt->out_of_memory_count;
     JSRuntime *rt = ctx->rt;
     int i;
     JSAtom name;
@@ -74536,7 +75304,7 @@ int JS_AddIntrinsicDOMException(JSContext *ctx)
     JS_DefinePropertyValue(ctx, ctx->global_obj, JS_ATOM_DOMException, ctor,
                            JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
     set_value(ctx, &ctx->class_proto[JS_CLASS_DOM_EXCEPTION], proto);
-    return 0;
+    return js_made_all(ctx, count);
 }
 /* base64 */
 
@@ -75525,6 +76293,7 @@ static const JSCFunctionListEntry js_uint8array_funcs[] = {
 
 static int js_uint8array_funcs_init(JSContext *ctx)
 {
+    uint32_t count = ctx->rt->out_of_memory_count;
     JSValue ctor, proto;
 
     ctor = JS_GetProperty(ctx, ctx->global_obj, JS_ATOM_Uint8Array);
@@ -75550,18 +76319,19 @@ static int js_uint8array_funcs_init(JSContext *ctx)
                                js_uint8array_funcs,
                                countof(js_uint8array_funcs));
     JS_FreeValue(ctx, ctor);
-    return 0;
+    return js_made_all(ctx, count);
 }
 
 int JS_AddIntrinsicAToB(JSContext *ctx)
 {
-    if (!JS_IsRegisteredClass(ctx->rt, JS_CLASS_DOM_EXCEPTION)) {
+    uint32_t count = ctx->rt->out_of_memory_count;
+    if (!JS_IsRegisteredClass(ctx->rt, JS_CLASS_DOM_EXCEPTION) || JS_IsNull(ctx->class_proto[JS_CLASS_DOM_EXCEPTION])) {
         if (JS_AddIntrinsicDOMException(ctx))
             return -1;
     }
     JS_SetPropertyFunctionList(ctx, ctx->global_obj,
                                js_base64_funcs, countof(js_base64_funcs));
-    return 0;
+    return js_made_all(ctx, count);
 }
 
 bool JS_DetectModule(const char *input, size_t input_len)

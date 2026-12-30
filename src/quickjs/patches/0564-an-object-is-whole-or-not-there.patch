@@ -1,0 +1,403 @@
+diff --git a/quickjs.c b/quickjs.c
+index ea60a54..b748efa 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -5035,6 +5035,15 @@ static void __JS_FreeAtom(JSRuntime *rt, uint32_t i)
+     JS_FreeAtomStruct(rt, p);
+ }
+ 
++/// __JS_NewAtom() for those who may throw. It frees `p`.
++static JSAtom js_new_atom_of(JSContext *ctx, JSString *p, int atom_type)
++{
++    JSAtom atom = __JS_NewAtom(ctx->rt, p, atom_type);
++    if (atom == JS_ATOM_NULL && !JS_HasException(ctx))
++        JS_ThrowOutOfMemory(ctx);
++    return atom;
++}
++
+ /* Warning: 'p' is freed */
+ static JSAtom JS_NewAtomStr(JSContext *ctx, JSString *p)
+ {
+@@ -5046,10 +5055,7 @@ static JSAtom JS_NewAtomStr(JSContext *ctx, JSString *p)
+             return __JS_AtomFromUInt32(n);
+         }
+     }
+-    JSAtom atom = __JS_NewAtom(rt, p, JS_ATOM_TYPE_STRING);
+-    if (atom == JS_ATOM_NULL && !JS_HasException(ctx))
+-        JS_ThrowOutOfMemory(ctx);
+-    return atom;
++    return js_new_atom_of(ctx, p, JS_ATOM_TYPE_STRING);
+ }
+ 
+ /* `str` may be pure ASCII or UTF-8 encoded */
+@@ -5086,8 +5092,7 @@ JSAtom JS_NewAtomUInt32(JSContext *ctx, uint32_t n)
+         JSValue val = js_new_string8_len(ctx, buf, len);
+         if (JS_IsException(val))
+             return JS_ATOM_NULL;
+-        return __JS_NewAtom(ctx->rt, JS_VALUE_GET_STRING(val),
+-                            JS_ATOM_TYPE_STRING);
++        return js_new_atom_of(ctx, JS_VALUE_GET_STRING(val), JS_ATOM_TYPE_STRING);
+     }
+ }
+ 
+@@ -5101,8 +5106,7 @@ static JSAtom JS_NewAtomInt64(JSContext *ctx, int64_t n)
+         JSValue val = js_new_string8_len(ctx, buf, len);
+         if (JS_IsException(val))
+             return JS_ATOM_NULL;
+-        return __JS_NewAtom(ctx->rt, JS_VALUE_GET_STRING(val),
+-                            JS_ATOM_TYPE_STRING);
++        return js_new_atom_of(ctx, JS_VALUE_GET_STRING(val), JS_ATOM_TYPE_STRING);
+     }
+ }
+ 
+@@ -8440,10 +8444,17 @@ static JSValue JS_NewCFunction4(JSContext *ctx, JSCFunction *func,
+         JS_FreeValue(ctx, func_obj);
+         return JS_EXCEPTION;
+     }
+-    JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_length, js_int32(length),
+-                           JS_PROP_CONFIGURABLE);
+-    JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name, name_str,
+-                           JS_PROP_CONFIGURABLE);
++    if (JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_length, js_int32(length),
++                               JS_PROP_CONFIGURABLE) < 0) {
++        JS_FreeValue(ctx, name_str);
++        name_str = JS_EXCEPTION;
++    }
++    if (JS_IsException(name_str)
++    ||  JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name, name_str,
++                               JS_PROP_CONFIGURABLE) < 0) {
++        JS_FreeValue(ctx, func_obj);
++        return JS_EXCEPTION;
++    }
+     return func_obj;
+ }
+ 
+@@ -8587,7 +8598,10 @@ JSValue JS_NewCFunctionData2(JSContext *ctx, JSCFunctionData *func,
+             return JS_EXCEPTION;
+         }
+     }
+-    js_function_set_properties(ctx, func_obj, name_atom, length);
++    if (js_function_set_properties(ctx, func_obj, name_atom, length) < 0) {
++        JS_FreeValue(ctx, func_obj);
++        func_obj = JS_EXCEPTION;
++    }
+     JS_FreeAtom(ctx, name_atom);
+     return func_obj;
+ }
+@@ -8724,7 +8738,10 @@ JSValue JS_NewCClosure(JSContext *ctx, JSCClosure *func, const char *name,
+             return JS_EXCEPTION;
+         }
+     }
+-    js_function_set_properties(ctx, func_obj, name_atom, length);
++    if (js_function_set_properties(ctx, func_obj, name_atom, length) < 0) {
++        JS_FreeValue(ctx, func_obj);
++        func_obj = JS_EXCEPTION;
++    }
+     JS_FreeAtom(ctx, name_atom);
+     return func_obj;
+ }
+@@ -13494,8 +13511,12 @@ static int set_array_length(JSContext *ctx, JSObject *p, JSValue val,
+                 /* faster to iterate */
+                 while (cur_len > len) {
+                     atom = JS_NewAtomUInt32(ctx, cur_len - 1);
+-                    ret = delete_property(ctx, p, atom);
++                    ret = atom == JS_ATOM_NULL ? -1 : delete_property(ctx, p, atom);
+                     JS_FreeAtom(ctx, atom);
++                    if (unlikely(ret < 0)) {
++                        set_value(ctx, &p->prop[0].u.value, js_uint32(cur_len));
++                        return -1;
++                    }
+                     if (unlikely(!ret)) {
+                         /* unlikely case: property is not
+                            configurable */
+@@ -13525,7 +13546,8 @@ static int set_array_length(JSContext *ctx, JSObject *p, JSValue val,
+                         JS_AtomIsArrayIndex(ctx, &idx, pr->atom)) {
+                         if (idx >= cur_len) {
+                             /* remove the property */
+-                            delete_property(ctx, p, pr->atom);
++                            if (unlikely(delete_property(ctx, p, pr->atom) < 0))
++                                return -1;
+                             /* WARNING: the shape may have been modified */
+                             sh = p->shape;
+                             i = min_int(i, sh->prop_count);
+@@ -14104,7 +14126,7 @@ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+         case JS_CLASS_FLOAT64_ARRAY:
+             if (JS_ToFloat64Free(ctx, &d, val)) {
+             ta_cvt_fail:
+-                if (flags & JS_PROP_REFLECT_DEFINE_PROPERTY) {
++                if ((flags & JS_PROP_REFLECT_DEFINE_PROPERTY) && !js_ran_out_of_memory(ctx)) {
+                     JS_FreeValue(ctx, JS_GetException(ctx));
+                     return false;
+                 }
+@@ -15156,6 +15178,10 @@ static int JS_GetGlobalVarRef(JSContext *ctx, JSAtom prop, JSValue *sp)
+         }
+     }
+     sp[1] = JS_AtomToValue(ctx, prop);
++    if (JS_IsException(sp[1])) {
++        JS_FreeValue(ctx, sp[0]);
++        return -1;
++    }
+     return 0;
+ }
+ 
+@@ -21594,9 +21620,10 @@ static int js_op_define_class(JSContext *ctx, JSValue *sp,
+     js_method_set_home_object(ctx, ctor, proto);
+     JS_SetConstructorBit(ctx, ctor, true);
+ 
+-    JS_DefinePropertyValue(ctx, ctor, JS_ATOM_length,
+-                           js_int32(b->defined_arg_count),
+-                           JS_PROP_CONFIGURABLE);
++    if (JS_DefinePropertyValue(ctx, ctor, JS_ATOM_length,
++                               js_int32(b->defined_arg_count),
++                               JS_PROP_CONFIGURABLE) < 0)
++        goto fail;
+ 
+     if (is_computed_name) {
+         if (JS_DefineObjectNameComputed(ctx, ctor, sp[-3],
+@@ -37711,12 +37738,12 @@ static JSValue js_build_module_ns(JSContext *ctx, JSModuleDef *m)
+         }
+     }
+ 
++    if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_Symbol_toStringTag,
++                               JS_AtomToString(ctx, JS_ATOM_Module),
++                               0) < 0)
++        goto fail;
+     js_free(ctx, s->exported_names);
+ 
+-    JS_DefinePropertyValue(ctx, obj, JS_ATOM_Symbol_toStringTag,
+-                           JS_AtomToString(ctx, JS_ATOM_Module),
+-                           0);
+-
+     p->extensible = false;
+     return obj;
+  fail:
+@@ -45649,6 +45676,8 @@ static JSValue JS_EvalFunctionInternal(JSContext *ctx, JSValue fun_obj,
+     tag = JS_VALUE_GET_TAG(fun_obj);
+     if (tag == JS_TAG_FUNCTION_BYTECODE) {
+         fun_obj = js_closure(ctx, fun_obj, var_refs, sf);
++        if (JS_IsException(fun_obj))
++            return JS_EXCEPTION;
+         ret_val = JS_CallFree(ctx, fun_obj, this_obj, 0, NULL);
+     } else if (tag == JS_TAG_MODULE) {
+         JSModuleDef *m;
+@@ -47037,6 +47066,7 @@ uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
+     return d->buf;
+  fail:
+     bc_writer_free(s);
++    js_free(ctx, s->sab_tab);
+     dbuf_free(&s->dbuf);
+     *psize = 0;
+     if (psab_tab) {
+@@ -48394,7 +48424,7 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
+             p = JS_ReadString(s);
+             if (!p)
+                 return -1;
+-            atom = __JS_NewAtom(s->ctx->rt, p, type);
++            atom = js_new_atom_of(s->ctx, p, type);
+         }
+         if (atom == JS_ATOM_NULL)
+             return s->error_state = -1;
+@@ -48614,9 +48644,8 @@ static int JS_InstantiateFunctionListItem(JSContext *ctx, JSValueConst obj,
+             /* Function.prototype[Symbol.hasInstance] is not writable nor configurable */
+             prop_flags = 0;
+         }
+-        JS_DefineAutoInitProperty(ctx, obj, atom, JS_AUTOINIT_ID_PROP,
+-                                  (void *)e, prop_flags);
+-        return 0;
++        return JS_DefineAutoInitProperty(ctx, obj, atom, JS_AUTOINIT_ID_PROP,
++                                         (void *)e, prop_flags) < 0 ? -1 : 0;
+     case JS_DEF_CGETSET: /* XXX: use autoinit again ? */
+     case JS_DEF_CGETSET_MAGIC:
+         {
+@@ -48627,21 +48656,28 @@ static int JS_InstantiateFunctionListItem(JSContext *ctx, JSValueConst obj,
+                 getter = JS_NewCFunction4(ctx, e->u.getset.get.generic,
+                                           JS_ATOM_empty_string, 0, e->def_type == JS_DEF_CGETSET_MAGIC ? JS_CFUNC_getter_magic : JS_CFUNC_getter,
+                                           e->magic, ctx->function_proto, 0);
+-                if (!JS_IsException(getter))
+-                    js_method_set_properties(ctx, getter, atom,
+-                                             JS_PROP_HAS_GET, JS_UNDEFINED);
++                if (JS_IsException(getter))
++                    return -1;
++                if (js_method_set_properties(ctx, getter, atom,
++                                             JS_PROP_HAS_GET, JS_UNDEFINED)) {
++                    JS_FreeValue(ctx, getter);
++                    return -1;
++                }
+             }
+             setter = JS_UNDEFINED;
+             if (e->u.getset.set.generic) {
+                 setter = JS_NewCFunction4(ctx, e->u.getset.set.generic,
+                                           JS_ATOM_empty_string, 1, e->def_type == JS_DEF_CGETSET_MAGIC ? JS_CFUNC_setter_magic : JS_CFUNC_setter,
+                                           e->magic, ctx->function_proto, 0);
+-                if (!JS_IsException(setter))
+-                    js_method_set_properties(ctx, setter, atom,
+-                                             JS_PROP_HAS_SET, JS_UNDEFINED);
++                if (JS_IsException(setter)
++                ||  js_method_set_properties(ctx, setter, atom,
++                                             JS_PROP_HAS_SET, JS_UNDEFINED)) {
++                    JS_FreeValue(ctx, getter);
++                    JS_FreeValue(ctx, setter);
++                    return -1;
++                }
+             }
+-            JS_DefinePropertyGetSet(ctx, obj, atom, getter, setter, prop_flags);
+-            return 0;
++            return JS_DefinePropertyGetSet(ctx, obj, atom, getter, setter, prop_flags) < 0 ? -1 : 0;
+         }
+         break;
+     case JS_DEF_PROP_INT32:
+@@ -48664,14 +48700,14 @@ static int JS_InstantiateFunctionListItem(JSContext *ctx, JSValueConst obj,
+         break;
+     case JS_DEF_PROP_STRING:
+     case JS_DEF_OBJECT:
+-        JS_DefineAutoInitProperty(ctx, obj, atom, JS_AUTOINIT_ID_PROP,
+-                                  (void *)e, prop_flags);
+-        return 0;
++        return JS_DefineAutoInitProperty(ctx, obj, atom, JS_AUTOINIT_ID_PROP,
++                                         (void *)e, prop_flags) < 0 ? -1 : 0;
+     default:
+         abort();
+     }
+-    JS_DefinePropertyValue(ctx, obj, atom, val, prop_flags);
+-    return 0;
++    if (JS_IsException(val))
++        return -1;
++    return JS_DefinePropertyValue(ctx, obj, atom, val, prop_flags) < 0 ? -1 : 0;
+ }
+ 
+ int JS_SetPropertyFunctionList(JSContext *ctx, JSValueConst obj,
+@@ -48974,9 +49010,12 @@ JSValue JS_ToObject(JSContext *ctx, JSValueConst val)
+                 return JS_EXCEPTION;
+             obj = JS_NewObjectClass(ctx, JS_CLASS_STRING);
+             if (!JS_IsException(obj)) {
+-                JS_DefinePropertyValue(ctx, obj, JS_ATOM_length,
+-                                       JS_NewInt32(ctx, JS_VALUE_GET_STRING(str)->len), 0);
+                 JS_SetObjectData(ctx, obj, js_dup(str));
++                if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_length,
++                                           JS_NewInt32(ctx, JS_VALUE_GET_STRING(str)->len), 0) < 0) {
++                    JS_FreeValue(ctx, obj);
++                    obj = JS_EXCEPTION;
++                }
+             }
+             JS_FreeValue(ctx, str);
+             return obj;
+@@ -55344,6 +55383,8 @@ static int js_string_get_own_property(JSContext *ctx,
+                     desc->value = js_new_string_char(ctx, ch);
+                     desc->getter = JS_UNDEFINED;
+                     desc->setter = JS_UNDEFINED;
++                    if (JS_IsException(desc->value))
++                        return -1;
+                 }
+                 return true;
+             }
+@@ -55436,7 +55477,10 @@ static JSValue js_string_constructor(JSContext *ctx, JSValueConst new_target,
+             JS_FreeValue(ctx, val);
+         } else {
+             JS_SetObjectData(ctx, obj, val);
+-            JS_DefinePropertyValue(ctx, obj, JS_ATOM_length, js_int32(p1->len), 0);
++            if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_length, js_int32(p1->len), 0) < 0) {
++                JS_FreeValue(ctx, obj);
++                return JS_EXCEPTION;
++            }
+         }
+         return obj;
+     } else {
+@@ -57976,8 +58020,11 @@ static JSValue js_regexp_constructor_internal(JSContext *ctx, JSValueConst ctor,
+         obj = js_create_from_ctor(ctx, ctor, JS_CLASS_REGEXP);
+         if (JS_IsException(obj))
+             goto fail;
+-        JS_DefinePropertyValue(ctx, obj, JS_ATOM_lastIndex, prop.u.value,
+-                               JS_PROP_WRITABLE);
++        if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_lastIndex, prop.u.value,
++                                   JS_PROP_WRITABLE) < 0) {
++            JS_FreeValue(ctx, obj);
++            goto fail;
++        }
+     }
+     p = JS_VALUE_GET_OBJ(obj);
+     re = &p->u.regexp;
+@@ -61058,7 +61105,8 @@ JSValue JS_JSONStringify(JSContext *ctx, JSValueConst obj,
+                     goto exception;
+                 }
+                 if (!JS_ToBoolFree(ctx, present)) {
+-                    JS_SetPropertyInt64(ctx, jsc->property_list, j++, v);
++                    if (JS_SetPropertyInt64(ctx, jsc->property_list, j++, v) < 0)
++                        goto exception;
+                 } else {
+                     JS_FreeValue(ctx, v);
+                 }
+@@ -61713,33 +61761,42 @@ static JSValue js_create_desc(JSContext *ctx, JSValueConst val,
+     if (JS_IsException(ret))
+         return ret;
+     if (flags & JS_PROP_HAS_GET) {
+-        JS_DefinePropertyValueConst(ctx, ret, JS_ATOM_get, getter,
+-                                    JS_PROP_C_W_E);
++        if (JS_DefinePropertyValueConst(ctx, ret, JS_ATOM_get, getter,
++                                        JS_PROP_C_W_E) < 0)
++            goto fail;
+     }
+     if (flags & JS_PROP_HAS_SET) {
+-        JS_DefinePropertyValueConst(ctx, ret, JS_ATOM_set, setter,
+-                                    JS_PROP_C_W_E);
++        if (JS_DefinePropertyValueConst(ctx, ret, JS_ATOM_set, setter,
++                                        JS_PROP_C_W_E) < 0)
++            goto fail;
+     }
+     if (flags & JS_PROP_HAS_VALUE) {
+-        JS_DefinePropertyValueConst(ctx, ret, JS_ATOM_value, val,
+-                                    JS_PROP_C_W_E);
++        if (JS_DefinePropertyValueConst(ctx, ret, JS_ATOM_value, val,
++                                        JS_PROP_C_W_E) < 0)
++            goto fail;
+     }
+     if (flags & JS_PROP_HAS_WRITABLE) {
+-        JS_DefinePropertyValue(ctx, ret, JS_ATOM_writable,
+-                               js_bool(flags & JS_PROP_WRITABLE),
+-                               JS_PROP_C_W_E);
++        if (JS_DefinePropertyValue(ctx, ret, JS_ATOM_writable,
++                                   js_bool(flags & JS_PROP_WRITABLE),
++                                   JS_PROP_C_W_E) < 0)
++            goto fail;
+     }
+     if (flags & JS_PROP_HAS_ENUMERABLE) {
+-        JS_DefinePropertyValue(ctx, ret, JS_ATOM_enumerable,
+-                               js_bool(flags & JS_PROP_ENUMERABLE),
+-                               JS_PROP_C_W_E);
++        if (JS_DefinePropertyValue(ctx, ret, JS_ATOM_enumerable,
++                                   js_bool(flags & JS_PROP_ENUMERABLE),
++                                   JS_PROP_C_W_E) < 0)
++            goto fail;
+     }
+     if (flags & JS_PROP_HAS_CONFIGURABLE) {
+-        JS_DefinePropertyValue(ctx, ret, JS_ATOM_configurable,
+-                               js_bool(flags & JS_PROP_CONFIGURABLE),
+-                               JS_PROP_C_W_E);
++        if (JS_DefinePropertyValue(ctx, ret, JS_ATOM_configurable,
++                                   js_bool(flags & JS_PROP_CONFIGURABLE),
++                                   JS_PROP_C_W_E) < 0)
++            goto fail;
+     }
+     return ret;
++ fail:
++    JS_FreeValue(ctx, ret);
++    return JS_EXCEPTION;
+ }
+ 
+ static int js_proxy_get_own_property(JSContext *ctx, JSPropertyDescriptor *pdesc,
+@@ -62338,9 +62395,13 @@ static JSValue js_proxy_revocable(JSContext *ctx, JSValueConst this_val,
+     obj = JS_NewObject(ctx);
+     if (JS_IsException(obj))
+         goto fail;
+-    // XXX: exceptions?
+-    JS_DefinePropertyValue(ctx, obj, JS_ATOM_proxy, proxy_obj, JS_PROP_C_W_E);
+-    JS_DefinePropertyValue(ctx, obj, JS_ATOM_revoke, revoke_obj, JS_PROP_C_W_E);
++    if (JS_DefinePropertyValueConst(ctx, obj, JS_ATOM_proxy, proxy_obj, JS_PROP_C_W_E) < 0
++    ||  JS_DefinePropertyValueConst(ctx, obj, JS_ATOM_revoke, revoke_obj, JS_PROP_C_W_E) < 0) {
++        JS_FreeValue(ctx, obj);
++        goto fail;
++    }
++    JS_FreeValue(ctx, proxy_obj);
++    JS_FreeValue(ctx, revoke_obj);
+     return obj;
+  fail:
+     JS_FreeValue(ctx, proxy_obj);

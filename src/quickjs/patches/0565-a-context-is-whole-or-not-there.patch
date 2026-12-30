@@ -1,0 +1,175 @@
+diff --git a/quickjs.c b/quickjs.c
+index b748efa..9c498ae 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -3970,8 +3970,24 @@ void JS_FreeRuntime(JSRuntime *rt)
+         abort();
+ }
+ 
++/// What the makers of the objects of a context answer at their end: -1 when memory ran out since `count` was read, so that something is missing.
++static int js_made_all(JSContext *ctx, uint32_t count)
++{
++    return ctx->rt->out_of_memory_count == count ? 0 : -1;
++}
++
++/// Frees a context that could not be made as a whole, and the error of out of memory that came of it.
++static JSContext *js_abandon_context(JSContext *ctx, uint32_t out_of_memory_count)
++{
++    if (ctx->rt->out_of_memory_count != out_of_memory_count)
++        JS_FreeValue(ctx, JS_GetException(ctx));
++    JS_FreeContext(ctx);
++    return NULL;
++}
++
+ JSContext *JS_NewContextRaw(JSRuntime *rt)
+ {
++    uint32_t count = rt->out_of_memory_count;
+     JSContext *ctx;
+     int i;
+ 
+@@ -4014,15 +4030,14 @@ JSContext *JS_NewContextRaw(JSRuntime *rt)
+     if (ctx->random_state == 0)
+         ctx->random_state = 1;
+ 
+-    if (JS_AddIntrinsicBasicObjects(ctx)) {
+-        JS_FreeContext(ctx);
+-        return NULL;
+-    }
++    if (JS_AddIntrinsicBasicObjects(ctx) || js_made_all(ctx, count))
++        return js_abandon_context(ctx, count);
+     return ctx;
+ }
+ 
+ JSContext *JS_NewContext(JSRuntime *rt)
+ {
++    uint32_t count = rt->out_of_memory_count;
+     JSContext *ctx;
+     ctx = JS_NewContextRaw(rt);
+     if (!ctx)
+@@ -4042,10 +4057,9 @@ JSContext *JS_NewContext(JSRuntime *rt)
+ #if defined(LOKMA_WASM) && !defined(LOKMA_WASM_HOSTED)
+         JS_AddIntrinsicWebAssembly(ctx) ||
+ #endif
+-        JS_AddPerformance(ctx)) {
+-        JS_FreeContext(ctx);
+-        return NULL;
+-    }
++        JS_AddPerformance(ctx) ||
++        js_made_all(ctx, count))
++        return js_abandon_context(ctx, count);
+ 
+     return ctx;
+ }
+@@ -66848,6 +66862,7 @@ static JSClassShortDef const js_async_class_def[] = {
+ 
+ int JS_AddIntrinsicPromise(JSContext *ctx)
+ {
++    uint32_t count = ctx->rt->out_of_memory_count;
+     JSRuntime *rt = ctx->rt;
+     JSValue obj1;
+     JSCFunctionType ft;
+@@ -66944,7 +66959,7 @@ int JS_AddIntrinsicPromise(JSContext *ctx)
+                                   js_disposable_stack_constructor, 0,
+                                   ctx->class_proto[JS_CLASS_ASYNC_DISPOSABLE_STACK],
+                                   JS_CLASS_ASYNC_DISPOSABLE_STACK);
+-    return 0;
++    return js_made_all(ctx, count);
+ }
+ 
+ /* URI handling */
+@@ -68740,6 +68755,7 @@ static const char * const native_error_name[JS_NATIVE_ERROR_COUNT] = {
+    error messages. */
+ static int JS_AddIntrinsicBasicObjects(JSContext *ctx)
+ {
++    uint32_t count = ctx->rt->out_of_memory_count;
+     JSValue proto;
+     int i;
+ 
+@@ -68822,11 +68838,12 @@ static int JS_AddIntrinsicBasicObjects(JSContext *ctx)
+     ctx->arguments_shape->answers_names = 1;
+     ctx->mapped_arguments_shape->answers_names = 1;
+ 
+-    return 0;
++    return js_made_all(ctx, count);
+ }
+ 
+ int JS_AddIntrinsicBaseObjects(JSContext *ctx)
+ {
++    uint32_t count = ctx->rt->out_of_memory_count;
+     JSValue obj1, obj2;
+     JSCFunctionType ft;
+ 
+@@ -69154,7 +69171,7 @@ int JS_AddIntrinsicBaseObjects(JSContext *ctx)
+     /* BigInt */
+     if (JS_AddIntrinsicBigInt(ctx))
+         return -1;
+-    return 0;
++    return js_made_all(ctx, count);
+ }
+ 
+ /* Typed Arrays */
+@@ -73185,6 +73202,7 @@ static const JSCFunctionListEntry js_perf_proto_funcs[] = {
+ 
+ int JS_AddPerformance(JSContext *ctx)
+ {
++    uint32_t count = ctx->rt->out_of_memory_count;
+     // timeOrigin is wall clock time, now() is relative to it but monotonic
+     ctx->monotonic_origin = js_monotonic_ns(ctx->rt);
+     double time_origin = ns_to_ms(js_realtime_ns(ctx->rt));
+@@ -73198,7 +73216,7 @@ int JS_AddPerformance(JSContext *ctx)
+                            js_dup(performance),
+                            JS_PROP_WRITABLE | JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE);
+     JS_FreeValue(ctx, performance);
+-    return 0;
++    return js_made_all(ctx, count);
+ }
+ 
+ /* Equality comparisons and sameness */
+@@ -74342,6 +74360,7 @@ JSValue JS_PRINTF_FORMAT_ATTR(3, 4) JS_ThrowDOMException(JSContext *ctx, const c
+ 
+ int JS_AddIntrinsicDOMException(JSContext *ctx)
+ {
++    uint32_t count = ctx->rt->out_of_memory_count;
+     JSRuntime *rt = ctx->rt;
+     int i;
+     JSAtom name;
+@@ -74370,7 +74389,7 @@ int JS_AddIntrinsicDOMException(JSContext *ctx)
+     JS_DefinePropertyValue(ctx, ctx->global_obj, JS_ATOM_DOMException, ctor,
+                            JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+     set_value(ctx, &ctx->class_proto[JS_CLASS_DOM_EXCEPTION], proto);
+-    return 0;
++    return js_made_all(ctx, count);
+ }
+ /* base64 */
+ 
+@@ -75359,6 +75378,7 @@ static const JSCFunctionListEntry js_uint8array_funcs[] = {
+ 
+ static int js_uint8array_funcs_init(JSContext *ctx)
+ {
++    uint32_t count = ctx->rt->out_of_memory_count;
+     JSValue ctor, proto;
+ 
+     ctor = JS_GetProperty(ctx, ctx->global_obj, JS_ATOM_Uint8Array);
+@@ -75384,18 +75404,19 @@ static int js_uint8array_funcs_init(JSContext *ctx)
+                                js_uint8array_funcs,
+                                countof(js_uint8array_funcs));
+     JS_FreeValue(ctx, ctor);
+-    return 0;
++    return js_made_all(ctx, count);
+ }
+ 
+ int JS_AddIntrinsicAToB(JSContext *ctx)
+ {
+-    if (!JS_IsRegisteredClass(ctx->rt, JS_CLASS_DOM_EXCEPTION)) {
++    uint32_t count = ctx->rt->out_of_memory_count;
++    if (!JS_IsRegisteredClass(ctx->rt, JS_CLASS_DOM_EXCEPTION) || JS_IsNull(ctx->class_proto[JS_CLASS_DOM_EXCEPTION])) {
+         if (JS_AddIntrinsicDOMException(ctx))
+             return -1;
+     }
+     JS_SetPropertyFunctionList(ctx, ctx->global_obj,
+                                js_base64_funcs, countof(js_base64_funcs));
+-    return 0;
++    return js_made_all(ctx, count);
+ }
+ 
+ bool JS_DetectModule(const char *input, size_t input_len)
