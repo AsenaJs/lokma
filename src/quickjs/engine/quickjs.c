@@ -682,6 +682,8 @@ struct JSRuntime {
     /// Functions point into these, so all of them stay until the runtime is freed.
     JSCodeImage **images;
     int image_count, image_size;
+    /// A stop was thrown and may still be on its way to the host (js_ask_again).
+    bool asks_again;
 };
 
 typedef struct JSStackFrame {
@@ -10734,9 +10736,12 @@ JSValue JS_GetGlobalObject(JSContext *ctx)
 }
 
 /* WARNING: obj is freed */
+/// An error that could not be made is JS_EXCEPTION, and what is pending then stays: it says why, or it is a stop.
 JSValue JS_Throw(JSContext *ctx, JSValue obj)
 {
     JSRuntime *rt = ctx->rt;
+    if (unlikely(JS_IsException(obj)))
+        return JS_EXCEPTION;
     JS_FreeValue(ctx, rt->current_exception);
     rt->current_exception = obj;
     set_value(ctx, &rt->exception_async_context,
@@ -10820,6 +10825,17 @@ static JSValue js_throw_kept(JSContext *ctx, JSValue kept)
 }
 
 /* return the pending exception (cannot be called twice). */
+static void js_count_from(JSRuntime *rt, int counter);
+
+/// If nothing of the script runs any more, the host has the stop that it wanted, and the counting begins anew.
+static no_inline __attribute__((cold)) void js_stop_is_taken(JSRuntime *rt, JSValueConst taken)
+{
+    if (!rt->current_stack_frame && JS_IsUncatchableError(taken)) {
+        rt->asks_again = false;
+        js_count_from(rt, JS_INTERRUPT_COUNTER_INIT);
+    }
+}
+
 JSValue JS_GetException(JSContext *ctx)
 {
     JSValue val;
@@ -10827,6 +10843,8 @@ JSValue JS_GetException(JSContext *ctx)
     val = rt->current_exception;
     rt->current_exception = JS_UNINITIALIZED;
     set_value(ctx, &rt->exception_async_context, JS_UNDEFINED);
+    if (unlikely(rt->asks_again))
+        js_stop_is_taken(rt, val);
     return val;
 }
 
@@ -11380,7 +11398,7 @@ static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
             stack,
         };
         is_lost = rt->out_of_memory_count != count;
-        JSValue stack2 = is_lost ? JS_EXCEPTION : JS_Call(ctx, prepare, ctx->error_ctor, countof(args), args);
+        JSValue stack2 = is_lost || js_is_stopped(ctx) ? JS_EXCEPTION : JS_Call(ctx, prepare, ctx->error_ctor, countof(args), args);
         is_lost = rt->out_of_memory_count != count;
         JS_FreeValue(ctx, stack);
         if (JS_IsException(stack2))
@@ -11481,6 +11499,7 @@ JS_MakeError(JSContext *ctx, JSErrorEnum error_num, bool add_backtrace,
     return JS_MakeError2(ctx, error_num, add_backtrace, buf);
 }
 
+/// No error of the engine takes the place of a stop: whoever answers a failure with an error of his own need not ask why it failed.
 /* fmt and arguments may be pure ASCII or UTF-8 encoded contents */
 static JSValue JS_PRINTF_FORMAT_ATTR(4, 0)
 JS_ThrowError2(JSContext *ctx, JSErrorEnum error_num, bool add_backtrace,
@@ -11488,7 +11507,7 @@ JS_ThrowError2(JSContext *ctx, JSErrorEnum error_num, bool add_backtrace,
 {
     JSValue obj;
 
-    if (!ctx->rt->in_out_of_memory && unlikely(js_ran_out_of_memory(ctx)))
+    if (unlikely(js_is_stopped(ctx)) || (!ctx->rt->in_out_of_memory && unlikely(js_ran_out_of_memory(ctx))))
         return JS_EXCEPTION;
     obj = JS_MakeError(ctx, error_num, add_backtrace, fmt, ap);
     if (unlikely(JS_IsException(obj))) {
@@ -11816,24 +11835,56 @@ static JSValue JS_ThrowTypeErrorInvalidClass(JSContext *ctx, int class_id)
     return JS_ThrowTypeErrorAtom(ctx, "%s object expected", name);
 }
 
+static inline __maybe_unused bool js_is_stop_wanted(const JSContext *ctx) { return ctx->interrupt_counter <= JS_INTERRUPT_NOW + JS_INTERRUPT_COUNTER_INIT; }
+
+/// Every context begins to count at `counter`, but nobody takes back a stop that somebody wants.
+static void js_count_from(JSRuntime *rt, int counter)
+{
+    struct list_head *el;
+
+    list_for_each(el, &rt->context_list) {
+        JSContext *ctx = list_entry(el, JSContext, link);
+        if (!js_is_stop_wanted(ctx))
+            ctx->interrupt_counter = counter;
+    }
+}
+
+static void t2_leave_watched_run(JSContext *ctx);
+
+/// A stop was thrown. Until the host has taken it (js_stop_is_taken) each next call or jump asks again, and no run is watched any more.
+static void js_ask_again(JSRuntime *rt)
+{
+    struct list_head *el;
+
+    if (rt->t2_watch) {
+        list_for_each(el, &rt->context_list)
+            t2_leave_watched_run(list_entry(el, JSContext, link));
+    }
+    rt->asks_again = true;
+    js_count_from(rt, 0);
+}
+
 /// The error of a stop. It is made in the middle of a built-in function, which goes on for a while with what it holds, so no script runs for it: it
 /// gets its stack in the function of the script that called. It takes the place of an error that is on its way: `throw()` of a generator and an
 /// `await` whose promise was rejected go into their function with one, and that function has not run then, so its error says nothing true.
+/// If a script gets hold of the stop somewhere, a host that still wants one has it at the next step (js_ask_again), and not after 10000 more of which
+/// the script could take each.
 static void JS_ThrowInterrupted(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
     bool before = rt->in_build_stack_trace;
 
-    if (js_is_stopped(ctx))
+    if (js_is_stopped(ctx)) {
+        js_ask_again(rt);
         return;
+    }
     JS_FreeValue(ctx, JS_GetException(ctx));
     rt->in_build_stack_trace = true;
     JS_ThrowInternalError(ctx, "interrupted");
     rt->in_build_stack_trace = before;
     JS_SetUncatchableError(ctx, rt->current_exception);
+    js_ask_again(rt);
 }
-
-static inline __maybe_unused bool js_is_stop_wanted(const JSContext *ctx) { return ctx->interrupt_counter <= JS_INTERRUPT_NOW + JS_INTERRUPT_COUNTER_INIT; }
 
 static bool t2_is_only_watched(JSContext *ctx);
 static void t2_leave_watched_run(JSContext *ctx);
@@ -21219,6 +21270,22 @@ static bool js_is_stopped(JSContext *ctx)
     return JS_IsUncatchableError(ctx->rt->current_exception);
 }
 
+/// A stop came while an iterator was closed because of an error. The interpreter goes on to look for a `catch` on the stack of its function, and none
+/// may get the stop, so there is none any more. That is done here, because each further test in the loop of the interpreter costs all programs a
+/// percent or more: the compiler gives its registers to other values then.
+static no_inline __attribute__((cold)) void js_forget_catches(JSRuntime *rt)
+{
+    JSStackFrame *sf = rt->current_stack_frame;
+    JSFunctionBytecode *b = sf ? JS_GetFunctionBytecode(sf->cur_func) : NULL;
+    int i;
+
+    for (i = 0; b && i < b->stack_size; i++) {
+        JSValue *value = &sf->var_buf[b->var_count + i];
+        if (JS_VALUE_GET_TAG(*value) == JS_TAG_CATCH_OFFSET)
+            *value = JS_UNDEFINED;
+    }
+}
+
 /* return < 0 in case of exception */
 static int JS_IteratorClose(JSContext *ctx, JSValueConst enum_obj,
                             bool is_exception_pending)
@@ -21257,6 +21324,7 @@ static int JS_IteratorClose(JSContext *ctx, JSValueConst enum_obj,
     JS_FreeValue(ctx, ret);
  done:
     if (is_exception_pending && js_is_stopped(ctx)) {
+        js_forget_catches(ctx->rt);
         JS_FreeValue(ctx, ex_obj);
         JS_FreeValue(ctx, ex_context);
     } else if (is_exception_pending) {
@@ -27513,7 +27581,7 @@ static JSValue js_throw_type_error_text(JSContext *ctx, DynBuf *message)
     bool add_backtrace;
     JSValue obj;
 
-    if (dbuf_error(message)) {
+    if (dbuf_error(message) || js_is_stopped(ctx)) {
         dbuf_free(message);
         return js_is_stopped(ctx) ? JS_EXCEPTION : JS_ThrowOutOfMemory(ctx);
     }
@@ -28119,7 +28187,8 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
             continue;
         if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
             if (JS_AutoInitProperty(ctx, p1, JS_ATOM_Symbol_toStringTag, pr, prs)) {
-                JS_FreeValue(ctx, JS_GetException(ctx));
+                if (!js_is_stopped(ctx))
+                    JS_FreeValue(ctx, JS_GetException(ctx));
                 dbuf_set_error(out);
                 break;
             }
@@ -28130,7 +28199,8 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
             break;
         name = JS_ToCString(ctx, pr->u.value);
         if (!name) {
-            JS_FreeValue(ctx, JS_GetException(ctx));
+            if (!js_is_stopped(ctx))
+                JS_FreeValue(ctx, JS_GetException(ctx));
             dbuf_set_error(out);
             break;
         }
@@ -39260,6 +39330,7 @@ static JSValue js_load_module_fulfilled(JSContext *ctx, JSValueConst this_val,
     return JS_UNDEFINED;
 }
 
+/// A stop is no reason to reject the promise with: it stays pending, and the caller passes it on.
 static void JS_LoadModuleInternal(JSContext *ctx, const char *basename,
                                   const char *filename,
                                   JSValueConst *resolving_funcs,
@@ -39292,6 +39363,8 @@ static void JS_LoadModuleInternal(JSContext *ctx, const char *basename,
     }
     if (JS_IsException(evaluate_promise)) {
     fail:
+        if (js_is_stopped(ctx))
+            return;
         err = JS_GetException(ctx);
         ret = JS_Call(ctx, resolving_funcs[1], JS_UNDEFINED, 1, vc(&err));
         JS_FreeValue(ctx, ret);
@@ -39335,6 +39408,10 @@ JSValue JS_LoadModule(JSContext *ctx, const char *basename,
                           attributes, JS_IMPORT_PHASE_EVALUATION);
     JS_FreeValue(ctx, resolving_funcs[0]);
     JS_FreeValue(ctx, resolving_funcs[1]);
+    if (js_is_stopped(ctx)) {
+        JS_FreeValue(ctx, promise);
+        return JS_EXCEPTION;
+    }
     return promise;
 }
 
@@ -39381,8 +39458,14 @@ static JSValue js_dynamic_import_job(JSContext *ctx,
     }
     JS_FreeCString(ctx, filename);
     JS_FreeCString(ctx, basename);
-    return JS_UNDEFINED;
+    return js_is_stopped(ctx) ? JS_EXCEPTION : JS_UNDEFINED;
  exception:
+    if (js_is_stopped(ctx)) {
+        JS_FreeValue(ctx, token);
+        JS_FreeCString(ctx, basename);
+        JS_FreeCString(ctx, filename);
+        return JS_EXCEPTION;
+    }
     err = JS_GetException(ctx);
     ret = JS_Call(ctx, resolving_funcs[1], JS_UNDEFINED, 1, vc(&err));
     JS_FreeValue(ctx, err);
@@ -39801,7 +39884,8 @@ static void js_set_module_completion(JSContext *ctx, JSModuleDef *m,
 }
 
 /// The turn of the modules that wait for `module` could not be prepared. They hear of the error that is pending, those from `first` on in its list
-/// of parents and those that were ready, from `next` on in `exec_list`. Nobody would come back to them, and they would wait for ever.
+/// of parents and those that were ready, from `next` on in `exec_list`. Nobody would come back to them, and they would wait for ever. So it is with a
+/// stop while one of them ran: none of the others begins.
 static void js_reject_waiting_modules(JSContext *ctx, JSModuleDef *module, int first, ExecModuleList *exec_list, int next)
 {
     JSValue error = JS_GetException(ctx);
@@ -39869,8 +39953,14 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst 
                                                                  1, vc(&error),
                                                                  0, vc(&m_obj));
                 JS_FreeValue(ctx, m_obj);
-                JS_FreeValue(ctx, error);
                 is_told &= !JS_IsException(ret);
+                if (JS_IsUncatchableError(error)) {
+                    JS_Throw(ctx, js_dup(error));
+                    js_reject_waiting_modules(ctx, m, m->async_parent_modules_count, exec_list, i + 1);
+                    JS_Throw(ctx, error);
+                    break;
+                }
+                JS_FreeValue(ctx, error);
             } else {
                 m->async_evaluation = false;
                 js_set_module_evaluated(ctx, m);
@@ -40193,6 +40283,8 @@ static JSValue js_evaluate_module1(JSContext *ctx, JSModuleDef *m, bool is_handl
         if (JS_IsException(ret_val))
             return JS_EXCEPTION;
         JS_FreeValue(ctx, ret_val);
+        if (JS_IsUncatchableError(m->eval_exception))
+            return JS_Throw(ctx, js_dup(m->eval_exception));
     } else {
         assert(m->status == JS_MODULE_STATUS_EVALUATING_ASYNC ||
                m->status == JS_MODULE_STATUS_EVALUATED);
@@ -46486,7 +46578,8 @@ static __exception int js_parse_program(JSParseState *s)
     if (likely(!js_is_stopped(ctx)))
         return js_parse_whole_program(s);
     async_context = JS_GetExceptionAsyncContext(ctx->rt);
-    stop = JS_GetException(ctx);
+    stop = ctx->rt->current_exception;
+    ctx->rt->current_exception = JS_UNINITIALIZED;
     err = js_parse_whole_program(s);
     js_throw_from(ctx, stop, async_context);
     return err;
@@ -65741,8 +65834,8 @@ static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
 
 /* Perform DisposeResources. Returns 0 on success, -1 on exception.
    completion_error is the pending error (JS_UNDEFINED if none).
-   It is consumed (freed) by this function. A stop is no error of a
-   resource: the ones that are left are not disposed of. */
+   It is consumed (freed) by this function. */
+/// A stop is no error of a resource: the ones that are left are not disposed of.
 static int js_dispose_resources(JSContext *ctx, JSDisposableStack *ds,
                                 JSValue completion_error)
 {
@@ -75553,7 +75646,8 @@ static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, const JSWa
         csd->filename = JS_AtomToString(ctx, b->filename);
         if (JS_IsException(csd->filename)) {
             csd->filename = JS_NULL;
-            JS_FreeValue(ctx, JS_GetException(ctx)); // Clear exception.
+            if (!js_is_stopped(ctx))
+                JS_FreeValue(ctx, JS_GetException(ctx)); // Clear exception.
         }
     } else {
         csd->native = true;
@@ -75575,7 +75669,8 @@ static void js_new_callsite_data2(JSContext *ctx, JSCallSiteData *csd, const cha
     csd->filename = JS_NewString(ctx, filename);
     if (JS_IsException(csd->filename)) {
         csd->filename = JS_NULL;
-        JS_FreeValue(ctx, JS_GetException(ctx)); // Clear exception.
+        if (!js_is_stopped(ctx))
+            JS_FreeValue(ctx, JS_GetException(ctx)); // Clear exception.
     }
 }
 
@@ -75818,6 +75913,8 @@ JSValue JS_PRINTF_FORMAT_ATTR(3, 4) JS_ThrowDOMException(JSContext *ctx, const c
     char buf[256];
 
     assert(JS_IsRegisteredClass(ctx->rt, JS_CLASS_DOM_EXCEPTION));
+    if (js_is_stopped(ctx))
+        return JS_EXCEPTION;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);

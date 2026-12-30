@@ -162,6 +162,8 @@ static void stop_at_the_questions(void)
         { "set of a typed array", "new Int32Array(1 << 14).set(t)", 1 },
         { "normalize", "marks.normalize('NFC')", 5 },
         { "a class", "new RegExp('[' + '\\\\p{L}'.repeat(200) + ']', 'iv')", 20 },
+        { "a call of an object with a long name", "({ [Symbol.toStringTag]: '\\u0101'.repeat(1 << 18) })()", 1 },
+        { "a class with a long name called", "({ ['\\u0101'.repeat(1 << 18)]: class {} })['\\u0101'.repeat(1 << 18)]()", 1 },
         { "a call of a BigInt", "(0, 1n << 200000n)()", 20 },
         { "an expression behind a parenthesis", "(0, eval)('(' + expression + ')')", 2 },
         { "an expression in the head of an arrow", "(0, eval)('((x = ' + expression + ') => x)')", 2 },
@@ -306,9 +308,65 @@ static int is_wanted_once(JSContext *c, void *opaque)
     return is_wanted;
 }
 
+static bool is_stopping_on;
+
+static int is_wanted_from_then_on(JSContext *c, void *opaque)
+{
+    is_stopping_on |= is_stop_wanted;
+    is_stop_wanted = false;
+    return is_stopping_on;
+}
+
+/// Calls a function and drops its error whatever it is, as code of a host may do that does not know of stops.
+static JSValue drop_error(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    JSValue result = JS_Call(c, argv[0], JS_UNDEFINED, 0, NULL);
+    if (JS_IsException(result))
+        JS_FreeValue(c, JS_GetException(c));
+    JS_FreeValue(c, result);
+    return JS_UNDEFINED;
+}
+
+/// The host goes on saying that it wants a stop, and somebody drops the first one. The next call or jump is stopped, in every context, and not the
+/// one after another 10000. When the host has taken the stop, everything counts anew.
+static void a_stop_comes_again(void)
+{
+    static const char source[] = "globalThis.steps = 0; dropError(() => { stop(); for (let i = 0; i < 9; i++); }); for (let i = 0; i < 9; i++) steps++;";
+    JSRuntime *r = JS_NewRuntime();
+    JSContext *contexts[] = { JS_NewContext(r), JS_NewContext(r) };
+    JS_SetInterruptHandler(r, is_wanted_from_then_on, NULL);
+    for (int i = 0; i < 4; i++) {
+        JSContext *c = contexts[i % 2];
+        JSValue global = JS_GetGlobalObject(c);
+        JS_SetPropertyStr(c, global, "stop", JS_NewCFunction(c, want_stop, "stop", 0));
+        JS_SetPropertyStr(c, global, "dropError", JS_NewCFunction(contexts[i / 2], drop_error, "dropError", 1));
+        is_stopping_on = false;
+        JSValue result = JS_Eval(c, source, strlen(source), "again.js", JS_EVAL_TYPE_GLOBAL), steps = JS_GetPropertyStr(c, global, "steps");
+        CHECK(JS_IsException(result) && JS_IsUncatchableError(r->current_exception) && JS_VALUE_GET_INT(steps) <= 1);
+        is_stopping_on = false;
+        JS_FreeValue(c, JS_GetException(c));
+        CHECK(contexts[0]->interrupt_counter > 1 && contexts[1]->interrupt_counter > 1);
+        JS_FreeValue(c, global);
+    }
+    JS_FreeContext(contexts[0]);
+    JS_FreeContext(contexts[1]);
+    JS_FreeRuntime(r);
+}
+
 static JSModuleDef *load_stopping_module(JSContext *c, const char *name, void *opaque)
 {
-    const char *source = strcmp(name, "endless") ? "stop(); for (let i = 0; i < 9; i++); export default 1" : "stopLate(); for (;;); export default 1";
+    static const char *const modules[][2] = {
+        { "m", "stop(); for (let i = 0; i < 9; i++); export default 1" },
+        { "waits", "await 0" },
+        { "behind", "import 'waits'; stop(); for (let i = 0; i < 9; i++); await 0" },
+        { "beside", "import 'waits'; said += 'beside '" },
+        { "both", "import 'behind'; import 'beside'" },
+        { "endless", "stopLate(); for (;;); export default 1" },
+    };
+    int at = 0;
+    while (strcmp(modules[at][0], name))
+        at++;
+    const char *source = modules[at][1];
     JSValue code = JS_Eval(c, source, strlen(source), name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(code))
         return NULL;
@@ -333,7 +391,16 @@ static void stop_where_errors_are_kept(void)
         { "the last of an AsyncDisposableStack", "const s = new AsyncDisposableStack(); s.defer(() => { " STOP " }); s.defer(() => { throw 1 }); s.disposeAsync().catch(log)" },
         { "Symbol.asyncDispose of an iterator", "const i = async function* () {}(); i.return = () => { " STOP " }; i[Symbol.asyncDispose]().catch(log)" },
         { "a getter for Symbol.asyncDispose", "const i = async function* () {}(); Object.defineProperty(i, 'return', { get() { " STOP " } }); i[Symbol.asyncDispose]().catch(log)" },
+        { "return() of an iterator behind an error", "try { for (const x of { [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return() { " STOP " return {} } }) }) throw 1 } catch (e) { log(e) }" },
+        { "return() inside of another loop", "const it = (f) => ({ [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return: f }) }); try { for (const x of it(() => { log('outer'); return {} })) { try { for (const y of it(() => { " STOP " })) throw 1 } finally { log('finally') } } } catch (e) { log(e) }" },
+        { "return() behind a pattern", "try { const [a = (() => { throw 1 })()] = { [Symbol.iterator]: () => ({ next: () => ({}), return() { " STOP " return {} } }) } } catch (e) { log(e) }" },
+        { "return() in a generator", "function* g() { try { for (const x of { [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return() { " STOP " } }) }) yield x } catch (e) { log(e); yield 2 } } const h = g(); h.next(); try { h.throw(1) } catch (e) { log(e) }" },
+        { "import() that nobody waits for", "import('m'); Promise.resolve().then(() => 1).then(() => 1).then(() => 1).then(() => 1).then(() => 1).then(() => 1).then(() => log('later'))" },
+        { "import() and finally()", "import('m').finally(() => log('finally'))" },
+        { "import() in Promise.allSettled()", "Promise.allSettled([import('m')]).then(() => log('settled'))" },
+        { "import() that resolves another promise", "const { promise, resolve } = Promise.withResolvers(); import('m').then(resolve, resolve); promise.then(() => log('resolved'))" },
         { "import() of a module", "import('m').then(log, log)" },
+        { "import() of modules behind another one", "import('both').then(log, log)" },
         { "import() and a bound function", "import('m').catch(log.bind(null))" },
         { "import() and a proxy", "import('m').catch(new Proxy(log, {}))" },
         { "import() of a module that never ends", "import('endless').then(log, log)" },
@@ -343,7 +410,7 @@ static void stop_where_errors_are_kept(void)
     for (int i = 0; i < countof(kept); i++) {
         JSRuntime *r = JS_NewRuntime();
         JSContext *c = JS_NewContext(r), *ran;
-        char source[500];
+        char source[600];
         JSValue global = JS_GetGlobalObject(c);
         JS_SetModuleLoaderFunc(r, NULL, load_stopping_module, NULL);
         JS_SetInterruptHandler(r, is_wanted_once, NULL);
@@ -531,6 +598,7 @@ int main(void)
         stop_at_every_token();
         stop_before_a_thrown_error();
         stop_where_errors_are_kept();
+        a_stop_comes_again();
     }
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

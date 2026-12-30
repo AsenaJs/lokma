@@ -512,6 +512,8 @@ static void time_limits(void)
        "globalThis.seen = Array.from({ length: 40 }, () => { const e = failure(() => runInContext(thrown, c, { timeout: 2 })); return e.code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT' || c.caught > c.cleaned ? 'wrong' : c.caught > 0 }), "
        "text([seen.includes('wrong'), seen.includes(true)])", "[false,true]");
 #endif
+    IS("failure(() => runInContext('for (;;) { try { for (const x of { [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return() { for (let i = 0; i < 5000; i++); throw 1 } }) }) throw 2 } catch (e) { } }', c, { timeout: 20 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+    IS("failure(() => runInContext('var digits = \"a\".repeat(1 << 20); for (;;) { try { JSON.rawJSON(digits) } catch { } }', c, { timeout: 20 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
     IS("runInContext('1 + 1', c, { timeout: 5000 })", "2");
     IS("runInContext('let r; try { runInNewContext(\"for (;;) {}\", {}, { timeout: 5 }) } catch (e) { r = e.code } r', c, { timeout: 50000 })", "ERR_SCRIPT_EXECUTION_TIMEOUT");
     IS("failure(() => runInContext('runInNewContext(\"for (;;) {}\", {}, { timeout: 50000 })', c, { timeout: 5 })).message", "Script execution timed out after 5ms");
@@ -530,6 +532,55 @@ static void time_limits(void)
     CHECK(after.sa_handler == before.sa_handler);
     CHECK(rt->interrupt_handler == error_on_interrupt);
     CHECK(signals == 0);
+}
+
+#ifndef FORCE_GC_AT_MALLOC
+/// As `worker.terminate()` of another thread. Without a number the time of the run passes while the script unwinds, with one it has passed before.
+static LkValue end_everything(JSContext *context, LkCallFrame *frame)
+{
+    bool is_late = frame->argc;
+    if (is_late)
+        sleep_for(context, frame);
+    JSC__VM__notifyNeedTermination(rt);
+    if (is_late)
+        return LK_UNDEFINED;
+    CHECK(Bun__RETURN_IF_EXCEPTION(context));
+    nanosleep(&(struct timespec){ .tv_nsec = 240000000 }, NULL);
+    return LK_EMPTY;
+}
+#endif
+
+/// A `timeout` or a SIGINT ends its run and nothing else: whoever asks for the end of everything gets it, also when the time of the run passes just then.
+static void a_run_takes_no_stop_that_is_not_its_own(void)
+{
+#ifndef FORCE_GC_AT_MALLOC
+    static const char *const runs[] = {
+        "runInContext('end()', c, { timeout: 200 })",
+        "runInContext('end(240)', c, { timeout: 200 })",
+        "runInContext('interrupt(); end()', c, { breakOnSigint: true })",
+        "runInContext('try { runInContext(\"end()\", other, { timeout: 180 }) } catch { said.push(1) } said.push(2)', c, { timeout: 200 })",
+        "runInNewContext('Promise.resolve().then(() => end())', { end }, { timeout: 200, microtaskMode: 'afterEvaluate' })",
+    };
+    give("end", lk_own(ctx, lk_new_host_function(ctx, "end", 1, end_everything, false)));
+    js("var said = [], c = createContext({ end, said, interrupt, runInContext, other: createContext({ end, sleep, interrupt }) })");
+    for (int i = 0; i < countof(runs); i++) {
+        char source[400];
+        snprintf(source, sizeof(source), "for (;;) { said.length = 0; try { %s } catch (e) { said.push(e.code) } finally { said.push('finally') } }", runs[i]);
+        CHECK(js(source) == LK_EMPTY && JSC__JSGlobalObject__hasPendingTerminationException(ctx));
+        if (i % 2)
+            Bun__GlobalObject__clearExceptionsForExit(ctx);
+        else
+            JSGlobalObject__clearTerminationException(ctx);
+        CHECK(!JS_HasException(ctx));
+        IS("said.join()", "");
+        IS("failure(() => runInContext('for (;;) {}', c, { timeout: 5 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+    }
+    js("var both = (outer, inner, code) => { said.length = 0; const e = failure(() => runInContext(`try { runInContext(${JSON.stringify(code)}, other, { timeout: ${inner} }) } catch (e) { said[0] = e.message } for (;;) {}`, c, outer)); return said.concat(e.message).join() }");
+    IS("both({ timeout: 10 }, 20, 'sleep(40); for (;;) {}')", "Script execution timed out after 10ms");
+    IS("both({ timeout: 400 }, 10, 'for (;;) {}')", "Script execution timed out after 10ms,Script execution timed out after 400ms");
+    IS("both({ breakOnSigint: true }, 10, 'interrupt(); sleep(40); for (;;) {}')", "Script execution was interrupted by `SIGINT`");
+    js("delete globalThis.end; delete globalThis.both; delete globalThis.said");
+#endif
 }
 
 static void own_queue(void)
@@ -1100,7 +1151,7 @@ static void a_stop_while_reading_leaves_no_code(void)
 RUN_TESTS({ "setup", setup }, { "eval is named without node:vm", eval_is_named_without_node_vm }, { "compiled text is told from files", compiled_text_is_told_from_files }, { "names", names },
     { "scripts are counted while blocks are", scripts_are_counted_while_blocks_are }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
     { "shadow realms of contexts", shadow_realms_of_contexts },
-    { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "spy targets", spy_targets }, { "time limits", time_limits }, { "own queue", own_queue },
+    { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "spy targets", spy_targets }, { "time limits", time_limits }, { "a run takes no stop that is not its own", a_run_takes_no_stop_that_is_not_its_own }, { "own queue", own_queue },
     { "imports with an own queue", imports_with_an_own_queue }, { "a then that waits is not the one of the engine", a_then_that_waits_is_not_the_one_of_the_engine },
     { "errors without frames", errors_without_frames },
     { "errors out of loops", errors_out_of_loops },

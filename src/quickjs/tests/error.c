@@ -756,6 +756,7 @@ static void says_whether_a_call_has_thrown(void)
     CHECK(!Bun__RETURN_IF_EXCEPTION(ctx));
     js("throw new RangeError('no')");
     CHECK(Bun__RETURN_IF_EXCEPTION(ctx) && Bun__RETURN_IF_EXCEPTION(ctx));
+    CHECK(JS_IsException(JS_Throw(ctx, JS_EXCEPTION)));
     CHECK(threw("RangeError"));
     CHECK(!Bun__RETURN_IF_EXCEPTION(ctx));
     JSC__VM__notifyNeedTermination(rt);
@@ -788,6 +789,35 @@ static void a_termination_cannot_be_caught(void)
     JSGlobalObject__clearTerminationException(ctx);
     CHECK(JSGlobalObject__hasException(ctx));
     JSGlobalObject__clearException(ctx);
+}
+
+static LkValue ask_to_stop(JSContext *context, LkCallFrame *frame)
+{
+    JSC__VM__notifyNeedTermination(rt);
+    return LK_UNDEFINED;
+}
+
+static LkValue drop_error(JSContext *context, LkCallFrame *frame)
+{
+    JSValue result = JS_Call(context, lk_decode(frame->argv[0]), JS_UNDEFINED, 0, NULL);
+    if (JS_IsException(result))
+        JS_FreeValue(context, JS_GetException(context));
+    JS_FreeValue(context, result);
+    return LK_UNDEFINED;
+}
+
+/// The request to stop stands until the host has taken the termination. Here somebody drops the first one, as many places of the glue may: the next step
+/// of the script is stopped again.
+static void a_termination_comes_again_until_it_is_seen(void)
+{
+    give_function("askToStop", ask_to_stop);
+    give_function("dropError", drop_error);
+    js("globalThis.steps = 0; dropError(() => { askToStop(); for (;;); }); for (let i = 0; i < 30000; i++) steps++");
+    CHECK(JSC__JSGlobalObject__hasPendingTerminationException(ctx));
+    JSGlobalObject__clearTerminationException(ctx);
+    IS("steps", "0");
+    IS("(() => { let n = 0; for (let i = 0; i < 30000; i++) n++; return n })()", "30000");
+    js("delete globalThis.steps; delete globalThis.askToStop; delete globalThis.dropError");
 }
 
 static void *notify(void *opaque)
@@ -2112,6 +2142,7 @@ RUN_TESTS(
     { "scopes see what is pending", scopes_see_what_is_pending },
     { "says whether a call has thrown", says_whether_a_call_has_thrown },
     { "a termination cannot be caught", a_termination_cannot_be_caught },
+    { "a termination comes again until it is seen", a_termination_comes_again_until_it_is_seen },
     { "a script ends where it asks to", a_script_ends_where_it_asks_to },
     { "another thread stops a loop", another_thread_stops_a_loop },
     { "another thread ends a wait", another_thread_ends_a_wait },
