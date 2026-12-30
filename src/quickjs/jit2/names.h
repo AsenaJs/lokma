@@ -104,10 +104,10 @@ static void j2_forget_names(JSRuntime *rt)
     }
 }
 
-/// Whether `for (name in object)` finds only what the layout of the object says: a plain object, and nothing to go through in any of its prototypes.
+/// Whether `for (name in object)` finds only what the layout of a plain object says: there is nothing to go through in any of its prototypes.
 static bool j2_has_plain_names(const JSObject *p)
 {
-    if (p->class_id != JS_CLASS_OBJECT || p->is_exotic || !p->shape->is_hashed)
+    if (!p->shape->is_hashed)
         return false;
     for (const JSObject *up = p->shape->proto; up; up = up->shape->proto) {
         const JSShapeProperty *prs = get_shape_prop(up->shape);
@@ -192,7 +192,7 @@ static no_inline int j2_for_in_start(JSContext *ctx, JSStackFrame *sf, JSValue *
     J2Runtime *own = rt->j2;
 
     sf->cur_pc = (uint8_t *)pc + 1;
-    if (T2_TAG(sp[-1]) != JS_TAG_OBJECT)
+    if (T2_TAG(sp[-1]) != JS_TAG_OBJECT || JS_VALUE_GET_OBJ(sp[-1])->class_id != JS_CLASS_OBJECT || JS_VALUE_GET_OBJ(sp[-1])->is_exotic)
         return js_for_in_start(ctx, sp) != 0;
     JSShape *shape = JS_VALUE_GET_OBJ(sp[-1])->shape;
     J2Names *names = &own->names[(uint32_t)((uintptr_t)shape >> 5) * 0x9e3779b1u >> 26];

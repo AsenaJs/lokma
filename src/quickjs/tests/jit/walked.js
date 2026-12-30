@@ -35,8 +35,27 @@ const kinds = [
 for (let i = 0; i < warm; i++) { check("a plain object between others", walk(plain(), calm), "a=1+ b=two+ c=3+ "); for (const [o, seen] of kinds) check("one of many kinds", walk(o, calm), seen); }
 for (const [o, seen] of kinds) for (let i = 0; i < warm; i++) check("one kind", walk(o, calm), seen);
 
+/** Objects that are more than their layout says, each beside a plain one that looks as alike as a script can make it. */
+const names = o => { let s = ""; for (const k in o) s += k; return s; }, given = new Function("return arguments");
+const alike = Object.fromEntries([[Map, []], [Array, [1, 2]], [String, ["ab"]], [Uint8Array, [2]], [Error, ["x"]], [Date, []]].map(([C, list]) => [C.name, () => Reflect.construct(C, list, Object)]));
+const like = () => Object.defineProperties({}, { length: { value: 2, writable: true, configurable: true }, [Symbol.iterator]: { value: [].values, writable: true, configurable: true }, callee: { value: given, writable: true, configurable: true } });
+const elements = { Array: "01", String: "01", Uint8Array: "01" };
+for (let i = 0; i < warm; i++) {
+  check("a plain object that looks like arguments", names(like()), ""); check("arguments", names(given(5, 6)), "01");
+  for (const name in alike) { const o = alike[name](); check(`no names, beside ${name}`, names({}), ""); check(name, names(o), elements[name] ?? ""); o.x = 1; check(`a name, beside ${name}`, names({ x: 1 }), "x"); check(`${name} with a name`, names(o), (elements[name] ?? "") + "x"); }
+}
+
+/** What is done with a name but reading: calls, deletes, writes to another object, a script that runs between the name and its use. */
+const called = o => { let s = ""; for (const k in o) s += o[k](k); return s; }, emptied = o => { let c = 0; for (const k in o) { c += delete o[k]; o[k] ??= 5; delete o[k]; } return c + names(o); };
+const asked = (o, at) => { let s = ""; for (const k in o) s += o[(at(o, k), k)] + "" + o[k]; return s; }, twice = (o, p) => { let s = ""; for (const k in o) s += o[k]; for (const m in p) s += o[m] + p[m]; return s; };
+for (let i = 0; i < warm; i++) {
+  check("methods", called({ f: k => k + 1, g(k) { return k + Object.keys(this).length; } }), "f1g2"); check("every name is taken away", emptied(plain()), "3"); check("numbers as names", called({ 3: k => k + "!", 1: k => k + "?" }), "1?3!");
+  check("a script in between", asked(plain(), (o, k) => { if (k === "b" && i % 7 === 6) { delete o.b; o.d = 1; } }), i % 7 === 6 ? "11undefinedundefined33" : "11twotwo33"); check("one walk behind another", twice(plain(), { c: 5, a: 6 }), "1two387");
+}
+const wide = Object.fromEntries(Array.from({ length: 70000 }, (_, i) => ["w" + i, i]));
+for (let i = 0; i < 3; i++) { let c = 0, last; for (const k in wide) { c += wide[k]; last = k; } check("more names than 16 bits count", c + last, "2449965000w69999"); }
+
 /** The prototypes are not in the layout. */
-const names = o => { let s = ""; for (const k in o) s += k; return s; };
 for (let i = 0; i < warm; i++) check("before a prototype has a name", names(plain()), "abc");
 Object.prototype.root = 1;
 for (let i = 0; i < warm; i++) check("a prototype has a name", names(plain()), "abcroot");
