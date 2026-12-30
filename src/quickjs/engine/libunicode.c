@@ -1254,6 +1254,10 @@ int unicode_normalize_or_stop(uint32_t **pdst, const uint32_t *src, int src_len,
     /* common case: latin1 is unaffected by NFC */
     if (n_type == UNICODE_NFC) {
         for(i = 0; i < src_len; i++) {
+            if (is_stop_wanted(is_stopped, opaque, i)) {
+                ret = -2;
+                goto fail;
+            }
             if (src[i] >= 0x100)
                 goto not_latin1;
         }

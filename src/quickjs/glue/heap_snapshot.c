@@ -200,6 +200,7 @@ static void heap_snapshot_walk(JSRuntime *rt, HeapSnapshot *heap)
     HeapSnapshotState *state = lk_runtime_state(rt, LK_UNIT_HEAP_SNAPSHOT, &heap_snapshot_state_ops);
     state->kept++;
     state->current = heap;
+    rt->collections++;
     for (heap->from = 1; heap->from < heap->count; heap->from++)
         mark_children(rt, heap->nodes[heap->from].cell, heap_snapshot_add_edge);
     state->current = NULL;
@@ -250,6 +251,8 @@ static size_t heap_snapshot_size(const JSGCObjectHeader *cell)
         return sizeof(JSVarRef);
     case JS_GC_OBJ_TYPE_ASYNC_FUNCTION:
         return sizeof(JSAsyncFunctionData);
+    case JS_GC_OBJ_TYPE_KEY_SYMBOL:
+        return sizeof(JSKeySymbol) + heap_snapshot_string_size(JS_MKPTR(JS_TAG_SYMBOL, ((const JSKeySymbol *)cell)->symbol));
     default:
         return sizeof(JSContext);
     }
@@ -258,7 +261,7 @@ static size_t heap_snapshot_size(const JSGCObjectHeader *cell)
 enum {
     HEAP_SNAPSHOT_IS_INTERNAL = 1,
     HEAP_SNAPSHOT_IS_OBJECT_SUBTYPE = 2,
-    HEAP_SNAPSHOT_KINDS = JS_GC_OBJ_TYPE_JS_CONTEXT + 1,
+    HEAP_SNAPSHOT_KINDS = JS_GC_OBJ_TYPE_KEY_SYMBOL + 1,
 };
 
 /// The names of constructors that no class has.
@@ -422,6 +425,7 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
         [JS_GC_OBJ_TYPE_VAR_REF] = "VarRef",
         [JS_GC_OBJ_TYPE_ASYNC_FUNCTION] = "AsyncFunctionState",
         [JS_GC_OBJ_TYPE_JS_CONTEXT] = "Context",
+        [JS_GC_OBJ_TYPE_KEY_SYMBOL] = "Symbol",
     };
     static const char *const reasons[HEAP_SNAPSHOT_LABEL_COUNT] = { "", "StrongHandles", "NativeReferences", "ProtectedValues" };
     JSRuntime *rt = ctx->rt;
