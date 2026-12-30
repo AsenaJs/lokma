@@ -11297,6 +11297,16 @@ static int build_backtrace(JSContext *ctx, JSValueConst error_val,
     return -1;
 }
 
+static JSValue js_function_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+
+/// `Function.prototype.call` and `apply` only hand on to the function that is meant. A stack never shows them, so machine code can leave them out.
+static bool js_only_hands_on(JSValueConst function)
+{
+    const JSObject *p = JS_VALUE_GET_OBJ(function);
+    return JS_VALUE_GET_TAG(function) == JS_TAG_OBJECT && p->class_id == JS_CLASS_C_FUNCTION
+        && (p->u.cfunc.c_function.generic == js_function_call || (p->u.cfunc.c_function.generic_magic == js_function_apply && !p->u.cfunc.magic));
+}
+
 /* if filename != NULL, an additional level is added with the filename
    and line number information (used for parse error). */
 static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
@@ -11389,7 +11399,7 @@ static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
        function will be the first, but we also specify we want to skip the first one. */
     if (has_filter_func) {
         for (JSWalk at = walk; at.frame && i < stack_trace_limit; js_walk_next(&at)) {
-            if (js_same_value(ctx, at.function, filter_func)) {
+            if (js_same_value(ctx, at.function, filter_func) && !js_only_hands_on(filter_func)) {
                 walk = at;
                 break;
             }
@@ -11419,6 +11429,8 @@ static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
             backtrace_flags &= ~JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL;
             continue;
         }
+        if (js_only_hands_on(walk.function))
+            continue;
 
         b = walk.code;
         backtrace_barrier = b && b->backtrace_barrier;
