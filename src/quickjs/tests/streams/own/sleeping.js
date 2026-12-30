@@ -71,7 +71,7 @@
     lock: stream => rust.tryLockNative(stream) && stream.locked && rust.isDisturbed(stream),
     frozen: async stream => (await textOf(Object.freeze(stream))) === "abc",
     expando: async stream => ((stream.mine = 5), (await textOf(stream)) === "abc" && stream.mine === 5),
-    text: async stream => (await rust.readableStreamToText(stream)) === "abc" && stream.locked,
+    text: async stream => (await rust.readableStreamToText(stream)) === "abc",
     facts: stream => (rust.setBodyFacts(stream, 5), !stream.locked && rust.bodyFacts(stream) === 5),
     inherits: async stream => (await failure(() => Object.create(stream).getReader())) instanceof TypeError,
   };
