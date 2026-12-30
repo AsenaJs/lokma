@@ -208,8 +208,7 @@ static P_SMALL PEngine p_which_engine(PDesk *d, const JSObject *p)
         { js_create_array_iterator, JS_ITERATOR_KIND_KEY, P_WALKS_KEYS }, { js_create_array_iterator, JS_ITERATOR_KIND_VALUE, P_WALKS_VALUES }, { js_create_array_iterator, JS_ITERATOR_KIND_KEY_AND_VALUE, P_WALKS_ENTRIES },
         { js_array_push, 0, P_PUSHES }, { js_array_join, 0, P_JOINS }, { js_array_map, 0, P_MAPS }, { js_array_flatten, 1, P_FLAT_MAPS }, { js_array_every, special_filter, P_FILTERS }, { js_array_every, special_some, P_SOME },
         { js_array_every, special_every, P_EVERY }, { js_array_every, special_forEach, P_FOR_EACH }, { js_array_reduce, special_reduce, P_REDUCES }, { js_get_this, 0, P_GIVES_THIS },
-        { js_string_replace, 0, P_REPLACES }, { js_string_includes, 0, P_SIMPLY }, { js_string_includes, 1, P_SIMPLY }, { js_string_slice, 0, P_SIMPLY }, { js_string_toLowerCase, 0, P_SIMPLY }, { js_string_toLowerCase, 1, P_SIMPLY },
-        { js_string_indexOf, 0, P_SIMPLY }, { js_string_trim, 3, P_SIMPLY }, { js_string_split, 0, P_SIMPLY },
+        { js_create_map_iterator, MAGIC_SET, P_WALKS_SET }, { js_map_iterator_next, MAGIC_SET, P_STEPS_OF_SET }, { js_string_replace, 0, P_REPLACES },
     };
 
     for (size_t i = 0; i < countof(rows) && p->u.cfunc.realm == d->ctx; i++)
@@ -308,6 +307,7 @@ static P_SMALL PPass p_let_in(PDesk *d, const JSObject *p)
     case JS_CLASS_ARRAY: return P_LIST;
     case JS_CLASS_BYTECODE_FUNCTION: return P_SCRIPT;
     case JS_CLASS_C_FUNCTION: return P_ENGINE;
+    case JS_CLASS_SET: return P_SET;
     default: door_refuse(d, P_WHY("an object of a rare class"));
     }
 }
@@ -508,6 +508,17 @@ static P_SMALL int door_count(PDesk *d, PTicket t)
     return door_is_made(d, t) ? d->papers[d->known[t].paper].count : d->known[t].count;
 }
 
+/// The replay walks to each member from the first one, so there are only a few.
+static P_SMALL int door_members(PDesk *d, PTicket set)
+{
+    if (door_pass(d, set) != P_SET || p_open(d, set)->u.map_state->record_count > 16)
+        door_refuse(d, P_WHY("no set, or a large one"));
+    const int count = p_open(d, set)->u.map_state->record_count;
+    p_insist(d, P_MEMBERS, set, count, 0, false);
+    return count;
+}
+static P_SMALL PTicket door_member(PDesk *d, PTicket set, int i) { return p_read(d, P_MEMBER, set, i); }
+
 static P_SMALL PFound door_own(PDesk *d, PTicket t, PName name, PTicket *value)
 {
     if (d->known[t].pass == P_LIST && name == JS_ATOM_length) {
@@ -592,59 +603,36 @@ static P_SMALL PTicket p_make_odd(PDesk *d, PPass pass, uint16_t one, uint16_t o
 }
 static P_SMALL PTicket door_expression(PDesk *d, PTicket pattern, PTicket bytecode) { return p_make_odd(d, P_EXPRESSION, pattern, bytecode); }
 /// What was found last is put aside meanwhile, and nothing of it changes.
-static P_SMALL PTicket door_run(PDesk *d, PTicket function, PTicket this_value, int argc, const PTicket *argv)
+static P_SMALL PTicket door_replace(PDesk *d, PTicket function, PTicket text, PTicket what, PTicket by)
 {
     JSContext *ctx = d->ctx;
     const struct { JSValue input, bytecode, assigned; } nothing = { JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED }, found = { ctx->legacy_input, ctx->legacy_bytecode, ctx->legacy_assigned_input };
     const int start = ctx->legacy_start;
-    JSValue given[4], v, expression = JS_UNDEFINED;
-    bool is_known = argc <= (int)countof(given);
 
-    for (int i = -1; i < argc && is_known; i++) {
-        const PKnown *known = &d->known[i < 0 ? this_value : argv[i]];
-        const bool is_expression = !i && known->paper != P_NOTHING && known->pass == P_EXPRESSION;
-        is_known = is_expression || (known->constant && p_is_simple(known->v));
-        if (i >= 0)
-            given[i] = known->v;
-        if (is_expression) {
-            const PPaper *paper = &d->papers[known->paper];
-            if (!d->finds)
-                p_insist(d, P_FINDS, function, 0, 0, false);
-            d->finds = true;
-            given[i] = expression = js_regexp_constructor_internal(ctx, JS_UNDEFINED, js_dup(d->known[paper->proto].v), js_dup(d->known[paper->home].v));
-        }
-    }
-    if (!is_known || d->held_count == P_MOST_HELD) {
-        JS_FreeValue(ctx, expression);
-        door_refuse(d, P_WHY("a function of the engine for something that is not simple"));
-    }
+    if (!door_is_made(d, what) || d->known[what].pass != P_EXPRESSION || !d->known[text].constant || !d->known[by].constant)
+        door_refuse(d, P_WHY("something else than an expression is replaced"));
+    if (!d->finds)
+        p_insist(d, P_FINDS, function, 0, 0, false);
+    d->finds = true;
+    p_need_room_to_hold(d);
+    const PPaper *paper = &d->papers[d->known[what].paper];
+    JSValue given[] = { js_regexp_constructor_internal(ctx, JS_UNDEFINED, js_dup(d->known[paper->proto].v), js_dup(d->known[paper->home].v)), d->known[by].v };
     _Static_assert(offsetof(JSContext, legacy_assigned_input) - offsetof(JSContext, legacy_input) == 2 * sizeof(JSValue), "they lie side by side");
     memcpy(&ctx->legacy_input, &nothing, sizeof(nothing));
-    v = JS_IsException(expression) ? expression : JS_Call(ctx, d->known[function].v, d->known[this_value].v, argc, vc(given));
+    JSValue v = JS_IsException(given[0]) ? given[0] : JS_Call(ctx, d->known[function].v, d->known[text].v, 2, vc(given));
     const bool has_found = !JS_IsUndefined(ctx->legacy_bytecode);
     JS_FreeValue(ctx, ctx->legacy_input);
     JS_FreeValue(ctx, ctx->legacy_bytecode);
     memcpy(&ctx->legacy_input, &found, sizeof(found));
     ctx->legacy_start = start;
-    JS_FreeValue(ctx, expression);
+    JS_FreeValue(ctx, given[0]);
     if (has_found) {
         JS_FreeValue(ctx, v);
         door_refuse(d, P_WHY("something was found"));
     }
-    if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT)
-        return p_keep(d, v);
-    const uint32_t from = d->held_count, count = JS_VALUE_GET_OBJ(v)->u.array.count;
-    for (uint32_t i = 0; i < count && d->held_count < P_MOST_HELD; i++)
-        d->held[d->held_count++] = js_dup(JS_VALUE_GET_OBJ(v)->u.array.u.values[i]);
-    JS_FreeValue(ctx, v);
-    if (d->held_count - from < count)
-        door_refuse(d, P_WHY("too large"));
-    const PTicket list = door_make(d, P_LIST, door_usual(d, P_LIST));
-    for (uint32_t i = 0; i < count; i++)
-        door_put(d, list, door_index(d, i), p_constant(d, d->held[from + i]));
-    return list;
+    return p_keep(d, v);
 }
-static P_SMALL PTicket door_usual(PDesk *d, PPass pass) { return p_constant(d, d->ctx->class_proto[pass == P_LIST ? JS_CLASS_ARRAY : JS_CLASS_OBJECT]); }
+static P_SMALL PTicket door_usual(PDesk *d, PPass pass) { return p_constant(d, d->ctx->class_proto[pass == P_LIST ? JS_CLASS_ARRAY : pass == P_SET ? JS_CLASS_SET_ITERATOR : JS_CLASS_OBJECT]); }
 static P_SMALL void door_walks(PDesk *d)
 {
     if (!d->walks)
@@ -737,7 +725,7 @@ static P_SMALL PName door_name(PDesk *d, PTicket t)
 }
 static P_SMALL PName door_word(PDesk *d, PWord word)
 {
-    static const JSAtom words[] = { [P_WORD_EMPTY] = JS_ATOM_empty_string, [P_WORD_LENGTH] = JS_ATOM_length, [P_WORD_PROTOTYPE] = JS_ATOM_prototype, [P_WORD_HAS_INSTANCE] = JS_ATOM_Symbol_hasInstance, [P_WORD_ITERATOR] = JS_ATOM_Symbol_iterator, [P_WORD_CONSTRUCTOR] = JS_ATOM_constructor, [P_WORD_BRAND] = JS_ATOM_Private_brand,
+    static const JSAtom words[] = { [P_WORD_EMPTY] = JS_ATOM_empty_string, [P_WORD_LENGTH] = JS_ATOM_length, [P_WORD_PROTOTYPE] = JS_ATOM_prototype, [P_WORD_HAS_INSTANCE] = JS_ATOM_Symbol_hasInstance, [P_WORD_ITERATOR] = JS_ATOM_Symbol_iterator, [P_WORD_CONSTRUCTOR] = JS_ATOM_constructor, [P_WORD_NEXT] = JS_ATOM_next, [P_WORD_RETURN] = JS_ATOM_return, [P_WORD_BRAND] = JS_ATOM_Private_brand,
         [P_WORD_OBJECT] = JS_ATOM_object, [P_WORD_FUNCTION] = JS_ATOM_function, [P_WORD_STRING] = JS_ATOM_string, [P_WORD_NUMBER] = JS_ATOM_number, [P_WORD_BOOLEAN] = JS_ATOM_boolean,
         [P_WORD_UNDEFINED] = JS_ATOM_undefined, [P_WORD_SYMBOL] = JS_ATOM_symbol };
     return words[word];

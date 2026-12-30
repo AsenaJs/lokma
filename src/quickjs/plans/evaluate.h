@@ -237,10 +237,26 @@ static P_SMALL void ev_usual(PDesk *d, PTicket list, PWord own)
     if (door_kind(d, list) != P_OBJECT || door_pass(d, list) != P_LIST || door_proto(d, list) != door_usual(d, P_LIST) || door_own(d, list, door_word(d, own), &held) != P_NOT_THERE)
         door_refuse(d, P_WHY("no usual list"));
 }
+static P_SMALL PTicket ev_make(PDesk *d, PPass pass) { return door_make(d, pass, door_usual(d, pass)); }
+/// The members of a set as a list. Nobody can change it meanwhile, because it was there before.
+static P_SMALL PTicket ev_members(PDesk *d, PTicket set)
+{
+    const PTicket steps = door_usual(d, P_SET), list = ev_make(d, P_LIST);
+    const PTicket walks = ev_find(d, set, door_word(d, P_WORD_ITERATOR), set), next = ev_find(d, steps, door_word(d, P_WORD_NEXT), steps);
+
+    if (walks == P_NO_TICKET || door_code(d, walks).engine != P_WALKS_SET || next == P_NO_TICKET || door_code(d, next).engine != P_STEPS_OF_SET || ev_find(d, steps, door_word(d, P_WORD_RETURN), steps) != P_NO_TICKET)
+        door_refuse(d, P_WHY("a set that is walked in another way"));
+    const int count = door_members(d, set);
+    for (int i = 0; i < count; i++)
+        door_put(d, list, door_index(d, i), door_member(d, set, i));
+    return list;
+}
 /// How many elements the list has that is walked, which takes the place of `over`. `which` says what each step gives.
 static P_SMALL int ev_walk(PDesk *d, PTicket *over, PEngine *which)
 {
     *which = P_WALKS_VALUES;
+    if (door_kind(d, *over) == P_OBJECT && door_pass(d, *over) == P_SET)
+        *over = ev_members(d, *over);
     if (door_is_made(d, *over) && door_pass(d, *over) == P_STEPS)
         *over = door_stepped(d, *over, which);
     else
@@ -257,7 +273,6 @@ static P_SMALL PTicket ev_item(PDesk *d, PTicket list, int i)
         door_refuse(d, P_WHY("a list with holes"));
     return value;
 }
-static P_SMALL PTicket ev_make(PDesk *d, PPass pass) { return door_make(d, pass, door_usual(d, pass)); }
 /// A list of `count` elements.
 static P_SMALL PTicket ev_list(PDesk *d, int count, const PTicket *values)
 {
@@ -508,17 +523,6 @@ static P_SMALL PTicket ev_join(PDesk *d, PTicket list, PTicket between)
     return text;
 }
 
-/// Calls a function of the engine that a script cannot see at work, with values that are the same in every call.
-static P_SMALL PTicket ev_run(PDesk *d, PTicket function, PTicket this_value, int argc, const PTicket *argv, bool has_expression)
-{
-    if (door_kind(d, this_value) != P_STRING)
-        door_refuse(d, P_WHY("a function for texts"));
-    for (int i = 0; i < argc; i++)
-        if (i || !has_expression)
-            door_same(d, argv[i]);
-    return door_run(d, function, door_same(d, this_value), argc, argv);
-}
-
 /// Does what a function of the engine does. Each one says itself which values it takes, and refuses the others.
 static P_SMALL PTicket ev_engine(PDesk *d, PEngine which, PTicket function, PTicket this_value, int argc, const PTicket *argv)
 {
@@ -550,10 +554,10 @@ static P_SMALL PTicket ev_engine(PDesk *d, PEngine which, PTicket function, PTic
         return door_number(d, door_count(d, this_value));
     case P_JOINS: return ev_join(d, this_value, first);
     case P_MAPS: case P_FLAT_MAPS: case P_FILTERS: case P_SOME: case P_EVERY: case P_FOR_EACH: case P_REDUCES: return ev_each(d, which, this_value, first, second, argc > 1);
-    case P_REPLACES: case P_SIMPLY: {
-        const bool has_expression = which == P_REPLACES && argc > 1 && door_kind(d, second) == P_STRING && door_is_made(d, first);
-        return ev_run(d, function, this_value, argc, argv, has_expression);
-    }
+    case P_REPLACES:
+        if (door_kind(d, this_value) != P_STRING || door_kind(d, second) != P_STRING)
+            door_refuse(d, P_WHY("something else than texts"));
+        return door_replace(d, function, door_same(d, this_value), first, door_same(d, second));
     default: door_refuse(d, P_WHY("a function of the engine that is not called"));
     }
 }

@@ -1125,6 +1125,36 @@ const bare = {
         hot(f, 7, 0);
         return [f(7, 1), f(8, 2), f(9, 4), f(1, 0)];
     },
+    call_new_with_another_prototype() {
+        function K() {}
+        function L(a) { this.a = a; }
+        K.prototype = { z: 5 };
+        L.prototype = { z: 5 };
+        const f = () => [new K()], g = x => new L(x);
+        hot(f), hot(g, 1);
+        K.prototype = { z: 6 };
+        L.prototype = { z: 6 };
+        return [f()[0].z, g(1).z, Object.getPrototypeOf(f()[0]) === K.prototype];
+    },
+    call_of_another_realm() {
+        const far = realm(), g = far.eval("(x => ({ x, l: [] }))"), f = x => g(x);
+        hot(f, 1);
+        const r = f(1);
+        return [Object.getPrototypeOf(r) === far.Object.prototype, Object.getPrototypeOf(r) === Object.prototype, Object.getPrototypeOf(r.l) === far.Array.prototype, Array.isArray(r.l)];
+    },
+    class_below_gives_something_else() {
+        class A { constructor() { this.x = 1; } }
+        class B extends A { constructor(a) { super(); if (a) return { other: a }; } }
+        const f = a => [new B(a)];
+        hot(f, 1), hot(f, 0);
+        return [f(1), f(0), f(2), f(1)[0] instanceof B, f(0)[0] instanceof B];
+    },
+    throws_private_twice() {
+        class R { constructor(o) { return o; } }
+        class Q extends R { #z = 1; static has(o) { return #z in o; } }
+        const f = () => { const o = {}; new Q(o); new Q(o); return [1]; }, once = () => { const o = { a: 1 }; new Q(o); return [Q.has(o)]; };
+        return [always(f), always(once)];
+    },
     N_call_and_apply() {
         const g = function (a, b) { return [this.n, a, b]; }, has = Object.prototype.hasOwnProperty;
         const c = (o, x) => ({ r: g.call(o, x) }), a = (o, l) => ({ r: g.apply(o, l) }), h = (o, k) => [has.call(o, k), k], none = o => [g.call(o), g.apply(o), g.apply(o, null)];
@@ -1420,7 +1450,7 @@ const bare = {
 };
 
 /// Programs of `bare` in which no plan has to answer: what they show is that nothing is made in a plan that writes, or that knows itself.
-const may_be_silent = ["throws_", "N_join_asks", "N_texts_of_objects", "N_names_of", "E7", "F5", "C7_copy_of_getter"];
+const may_be_silent = ["throws_", "N_join_asks", "N_texts_of_objects", "N_names_of", "call_of_another_realm", "E7", "F5", "C7_copy_of_getter"];
 const run = (name, f, isBare) => {
     const before = answers();
     let text;

@@ -262,7 +262,7 @@ static void a_birth_can_fail(void)
     JS_FreeValue(ctx, answer);
 }
 
-/// A program that makes everything in plans collects as well, before a plan has borrowed anything.
+/// A program that makes everything in plans collects as well, before a plan has borrowed anything. The collection lets go of plans that nobody has asked, but not of the one that is at work.
 static void births_let_others_collect(void)
 {
     begin();
@@ -274,6 +274,12 @@ static void births_let_others_collect(void)
     CHECK(p_replay(ctx, made, function, JS_UNDEFINED, vc(&argument), &answer));
     CHECK(rt->plans->collections > collections);
     CHECK(rt->malloc_gc_threshold > 1 && rt->malloc_gc_threshold != SIZE_MAX);
+    JS_FreeValue(ctx, answer);
+    made->used = 0;
+    rt->plans->collections = P_COLLECTIONS - 1;
+    rt->malloc_gc_threshold = 1;
+    CHECK(p_replay(ctx, made, function, JS_UNDEFINED, vc(&argument), &answer));
+    CHECK(rt->plans->collections == P_COLLECTIONS && plans->first == made);
     JS_FreeValue(ctx, answer);
     rt->malloc_gc_threshold = threshold;
 }

@@ -146,10 +146,10 @@ static void marks_are_no_values(const Question *q, const JSValue *argv)
 
     for (int i = 0; i < q->plan->line_count; i++) {
         const PLine *line = &q->plan->lines[i];
-        if (line->op != P_LOAD && line->op != P_BOUND && line->op != P_ITEM && line->op != P_CELL)
+        if (line->op != P_LOAD && line->op != P_BOUND && line->op != P_ITEM && line->op != P_CELL && line->op != P_MEMBER)
             continue;
         JSObject *p = JS_VALUE_GET_OBJ(s[line->a]);
-        JSValue *place = line->op == P_LOAD ? &p->prop[line->b].u.value : line->op == P_BOUND ? p->prop[line->b].u.var_ref->pvalue : line->op == P_ITEM ? &p->u.array.u.values[line->b]
+        JSValue *place = line->op == P_LOAD ? &p->prop[line->b].u.value : line->op == P_BOUND ? p->prop[line->b].u.var_ref->pvalue : line->op == P_ITEM ? &p->u.array.u.values[line->b] : line->op == P_MEMBER ? p_member(p->u.map_state, line->b)
             : p->u.func.var_refs[line->b]->pvalue;
         const JSValue was = *place;
         for (size_t k = 0; k < countof(marks); k++) {

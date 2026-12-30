@@ -17,17 +17,17 @@ typedef uint16_t PTicket;
 typedef uint32_t PName;
 enum { P_NO_TICKET = 0xffff };
 
-/// The only objects that anybody looks into: a plain one, a list without holes, a function of a script, a function of the engine, and what texts, numbers, true and false have as their prototype.
+/// The only objects that anybody looks into: a plain one, a list without holes, a function of a script, a function of the engine, a set, and what texts, numbers, true and false have as their prototype.
 /// The last two are only made, and have no names that anybody could ask for: what `list.entries()` gives, and a regular expression.
-typedef enum PPass { P_PLAIN, P_LIST, P_SCRIPT, P_ENGINE, P_ABOVE_SIMPLE, P_STEPS, P_EXPRESSION } PPass;
+typedef enum PPass { P_PLAIN, P_LIST, P_SCRIPT, P_ENGINE, P_SET, P_ABOVE_SIMPLE, P_STEPS, P_EXPRESSION } PPass;
 typedef enum PFound { P_NOT_THERE, P_VALUE, P_GETS } PFound;
 /// Functions of the engine that the evaluator knows, or P_NO_ENGINE.
 typedef enum PEngine { P_NO_ENGINE, P_HAS_INSTANCE, P_CALLS, P_APPLIES, P_HAS_OWN_PROPERTY, P_HAS_OWN, P_PROTOTYPE_OF, P_IS_LIST, P_KEYS, P_VALUES, P_ENTRIES, P_ASSIGNS,
-    P_WALKS_KEYS, P_WALKS_VALUES, P_WALKS_ENTRIES, P_PUSHES, P_JOINS, P_MAPS, P_FLAT_MAPS, P_FILTERS, P_SOME, P_EVERY, P_FOR_EACH, P_REDUCES, P_GIVES_THIS, P_REPLACES, P_SIMPLY } PEngine;
+    P_WALKS_KEYS, P_WALKS_VALUES, P_WALKS_ENTRIES, P_PUSHES, P_JOINS, P_MAPS, P_FLAT_MAPS, P_FILTERS, P_SOME, P_EVERY, P_FOR_EACH, P_REDUCES, P_GIVES_THIS, P_REPLACES, P_WALKS_SET, P_STEPS_OF_SET } PEngine;
 /// What a function can know of its own call, by the numbers of the bytecode.
 typedef enum PSpecial { P_THIS_FUNCTION = 2, P_NEW_TARGET, P_HOME_OBJECT } PSpecial;
 /// Names that the language itself asks for.
-typedef enum PWord { P_WORD_EMPTY, P_WORD_LENGTH, P_WORD_PROTOTYPE, P_WORD_HAS_INSTANCE, P_WORD_ITERATOR, P_WORD_CONSTRUCTOR, P_WORD_BRAND,
+typedef enum PWord { P_WORD_EMPTY, P_WORD_LENGTH, P_WORD_PROTOTYPE, P_WORD_HAS_INSTANCE, P_WORD_ITERATOR, P_WORD_CONSTRUCTOR, P_WORD_NEXT, P_WORD_RETURN, P_WORD_BRAND,
     P_WORD_OBJECT, P_WORD_FUNCTION, P_WORD_STRING, P_WORD_NUMBER, P_WORD_BOOLEAN, P_WORD_UNDEFINED, P_WORD_SYMBOL } PWord;
 
 typedef struct PCode {
@@ -69,7 +69,7 @@ PLANS_DOOR PTicket door_comma(PDesk *d);
 PLANS_DOOR PTicket door_constant(PDesk *d, const PCode *in, uint32_t i);
 /// The object that has the global names, or the one that has those of `let` and `class`.
 PLANS_DOOR PTicket door_globals(PDesk *d, bool declared);
-/// The prototype that a plain object or a list is born with.
+/// The prototype that a plain object or a list is born with, and what walks a set.
 PLANS_DOOR PTicket door_usual(PDesk *d, PPass pass);
 /// Where the names of a simple value are looked for.
 PLANS_DOOR PTicket door_above_simple(PDesk *d, PKind kind, PName name);
@@ -106,6 +106,9 @@ PLANS_DOOR PPass door_pass(PDesk *d, PTicket t);
 PLANS_DOOR PFound door_own(PDesk *d, PTicket t, PName name, PTicket *value);
 /// How many elements a list has.
 PLANS_DOOR int door_count(PDesk *d, PTicket t);
+/// How many members a set has that was there, and one of them.
+PLANS_DOOR int door_members(PDesk *d, PTicket set);
+PLANS_DOOR PTicket door_member(PDesk *d, PTicket set, int i);
 PLANS_DOOR PName door_index(PDesk *d, int i);
 /// What a copy of an object takes: property `i`, in their order. P_NOT_THERE behind the last one, and a name of 0 where there is nothing to take. Refuses what has an order of its own. Without `value` nobody wants to know what is in it.
 PLANS_DOOR PFound door_next(PDesk *d, PTicket t, int i, PName *name, PTicket *value);
@@ -120,9 +123,9 @@ PLANS_DOOR PTicket door_steps(PDesk *d, PTicket list, PEngine which);
 PLANS_DOOR PTicket door_stepped(PDesk *d, PTicket steps, PEngine *which);
 /// A regular expression that stands in the program.
 PLANS_DOOR PTicket door_expression(PDesk *d, PTicket pattern, PTicket bytecode);
-/// Calls a function of the engine that does nothing but give a value for simple values. All of them have to be the same in every call (door_same), so what comes out is a constant. `argv[0]` may be a
-/// regular expression, but only if it finds nothing: the engine remembers what was found.
-PLANS_DOOR PTicket door_run(PDesk *d, PTicket function, PTicket this_value, int argc, const PTicket *argv);
+/// `text.replace(what, by)` by the function of the engine itself. All texts have to be the same in every call (door_same), so what comes out is a constant. `what` may be a regular expression, but only
+/// if it finds nothing: the engine remembers what was found.
+PLANS_DOOR PTicket door_replace(PDesk *d, PTicket function, PTicket text, PTicket what, PTicket by);
 /// P_NO_TICKET at the end of the chain.
 PLANS_DOOR PTicket door_proto(PDesk *d, PTicket t);
 /// The value of captured variable `i`.
