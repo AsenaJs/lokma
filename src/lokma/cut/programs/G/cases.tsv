@@ -27,3 +27,4 @@ files-of-zones-without-english	g26.js	g26-driver.js	-	same	P1
 type-of-intl	g27.js	-	65	same	P1
 global-object-as-a-whole	g28.js	-	65	same	P1
 names-of-a-global-of-vm	g29.mjs	-	65	same	P2
+exports-of-built-in-modules-anew	g30.mjs	-	62	same	P1
