@@ -106,7 +106,7 @@ What no guard can see is a difference that nobody asks for, such as another name
 | | |
 |---|---|
 | `--no-cut` | The whole runtime, trimmed as `--trim` does it, for this one build |
-| Another system than Linux x64, or a build for one | The same. The cut is only there for Linux x64 |
+| `--target` names another system than the one that builds | The same, and the build says so. A runtime of its own is only made on the system that the program is for |
 | `--trim-locales`, `--trim-without`, `--trim-template` | The same, and the build says so |
 | A program whose bytecode cannot be followed | The same, and the build says why |
 | `Bun.build` with `compile` | The same. Only the command line cuts |

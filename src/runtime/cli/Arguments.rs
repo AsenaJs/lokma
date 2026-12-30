@@ -751,7 +751,7 @@ pub(crate) const BUILD_ONLY_PARAMS: &[ParamType] = concat_params!(
             "--sealed                         (EXPERIMENTAL) The program loads no code from disk and builds none from text, so parts it does not use are removed. Implies --trim and --bytecode"
         ),
         parse_param!(
-            "--no-cut                         With --sealed, which on Linux x64 writes a runtime of its own for each program: take the whole runtime and only trim it"
+            "--no-cut                         With --sealed, which writes a runtime of its own for each program: take the whole runtime and only trim it"
         ),
         parse_param!(
             "--trim-locales <STR>...          Keep only these locales, such as en,de-AT. Implies --trim"
