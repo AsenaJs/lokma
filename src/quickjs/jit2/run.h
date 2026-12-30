@@ -668,6 +668,9 @@ static B2_CALLED no_inline JSValue j2_private_get_all(JSContext *ctx, uint64_t p
     return t2_private_get_slow(ctx, ctx->rt->current_stack_frame, (JSValue){ .u.uint64 = payload, .tag = tag }, (JSValue){ .u.uint64 = name, .tag = name_tag }, ic);
 }
 
+/// Where the private field `name` of an object lies when the place does not say it, or NULL if it has none or `name` is no name yet. No script runs here.
+static B2_CALLED no_inline const JSValue *j2_find_private(JSContext *ctx, JSObject *p, void *name, T2IC *ic) { return name ? t2_find_private(ctx, p, name, ic) : NULL; }
+
 /// `object.#name = value` of an object. `ic` is one more for a new field. The value goes over. A variable that has no private name yet has no payload either.
 static B2_CALLED no_inline int j2_private_set_all(JSContext *ctx, JSObject *p, uint64_t name, uintptr_t ic, uint64_t payload, int64_t tag)
 {

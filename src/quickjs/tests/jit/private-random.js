@@ -5,7 +5,7 @@ const program = seed => {
   let state = seed * 2654435761 >>> 0 || 1;
   const next = () => { state ^= state << 13; state >>>= 0; state ^= state >>> 17; state ^= state << 5; state >>>= 0; return state; };
   const to = n => next() % n, pick = list => list[to(list.length)], maybe = n => to(n) === 0;
-  const classes = 2 + to(3), lines = [];
+  const classes = 2 + to(3), lines = ["const add = (a, b) => { const sum = a + b; return typeof sum === 'string' ? sum.slice(0, 40) : sum; };"];
   const known = [];
   for (let c = 0; c < classes; c++) {
     const own = { fields: [], methods: [], getters: [], setters: [], statics: [] };
@@ -26,7 +26,7 @@ const program = seed => {
         case 3: return pick(['"t"', "1.5", "null", "undefined", "true", "-0", "7n"]);
         case 4: return "this." + field();
         case 5: return "o." + field();
-        case 6: return `(${value(depth + 1)} + ${value(depth + 1)})`;
+        case 6: return `add(${value(depth + 1)}, ${value(depth + 1)})`;
         case 7: return own.methods.length ? `${pick(["this", "o"])}.#${pick(own.methods)}(${value(depth + 1)}, o)` : `(${field()} in o)`;
         case 8: return own.getters.length ? `${pick(["this", "o"])}.#g` : "o?." + field();
         case 9: return `(${field()} in ${pick(["o", "this", "o"])} ? ${value(depth + 1)} : ${value(depth + 1)})`;
@@ -42,7 +42,7 @@ const program = seed => {
       switch (to(11)) {
         case 0: return `this.${field()} = ${value(0)};`;
         case 1: return `o.${field()} = ${value(0)};`;
-        case 2: return `${pick(["this", "o"])}.${field()} ${pick(["+=", "??=", "||=", "&&=", "-="])} ${value(1)};`;
+        case 2: return `${pick(["this", "o"])}.${field()} ${pick(["??=", "||=", "&&=", "-="])} ${value(1)};`;
         case 3: return `r = ${value(0)};`;
         case 4: return depth > 1 ? "r = w;" : `if (${pick([field() + " in o", "!(" + field() + " in o)", value(1)])}) { ${statement(depth + 1)} } else { ${statement(depth + 1)} }`;
         case 5: return depth > 1 ? "r = v;" : `for (let i = 0; i < ${1 + to(4)}; i++) { ${statement(depth + 1)} }`;

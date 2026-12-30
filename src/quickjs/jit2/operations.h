@@ -1324,8 +1324,9 @@ static void j2_add_property(J2 *j, B2V object, JSShape *shape, JSShape *next, in
 
 /// What the first JIT asks in machine code before it calls C for a write: whether the object has the layout that the place knows at this moment, and then the value
 /// goes to its property, or the object takes the step to the new name if it has room. Nothing leaves here, so a place whose layouts change now and then stays
-/// quick. The code goes on where none of this holds. `sets` gets what the two ways that are done give to `next`.
-static void j2_write_by_place(J2 *j, const J2Val *object, const J2Val *v, uint32_t *sets, uint32_t next)
+/// quick. The code goes on where none of this holds. `sets` gets what the two ways that are done give to `next`. `name` is 0, or a private
+/// name, which has to be the one of the place.
+static void j2_write_by_place(J2 *j, const J2Val *object, const J2Val *v, B2V name, uint32_t *sets, uint32_t next)
 {
     B2 *b = &j->b;
     const int32_t count_at = (int)offsetof(JSMallocBlockHeader, ref_count) - (int)offsetof(JSMallocBlockHeader, user_data);
@@ -1337,6 +1338,11 @@ static void j2_write_by_place(J2 *j, const J2Val *object, const J2Val *v, uint32
         b2_begin(b, asks);
     }
     const B2V shape = b2_load(b, B2_M64, p, offsetof(JSObject, shape));
+    if (name) {
+        const uint32_t named = b2_new_block(b, false);
+        b2_branch(b, B2_I64, B2_EQ, name, b2_load(b, B2_M64, way, (int)offsetof(T2IC, key) - (int)offsetof(T2IC, way)), named, other);
+        b2_begin(b, named);
+    }
     b2_branch(b, B2_I64, B2_EQ, shape, b2_load(b, B2_M64, way, offsetof(T2Way, shape)), known, other);
     b2_begin(b, known);
     const B2V to = b2_load(b, B2_M64, way, offsetof(T2Way, next_shape));
@@ -1390,7 +1396,7 @@ static void j2_write_all(J2 *j, bool defines)
     }
     if (j2_ic(j)->key && !j2_ic(j)->back && (object.tag == J2_ANYTHING || object.tag == JS_TAG_OBJECT)) {
         next = next ? next : b2_new_block(b, false);
-        j2_write_by_place(j, &object, &v, sets, next);
+        j2_write_by_place(j, &object, &v, 0, sets, next);
         count = 2;
     }
     j2_ask_frame(j);
@@ -1541,6 +1547,41 @@ static void j2_ask_private(J2 *j, int slot)
     j2_ask_name(j, j2_bits_of(j, &name));
 }
 
+/// The value of a private field, which lies at `base` + `at`.
+static void j2_give_private(J2 *j, B2V base, int32_t at)
+{
+    const int a = J2_SLOT(J2_A), name = J2_SLOT(J2_B), d = J2_SLOT(J2_D);
+    J2Val v = j2_read(j, base, at, d);
+    if ((J2_X & T2_X_OWNS_A && j->v[a].own == J2_OWNED) || (J2_X & T2_X_OWNS_B && j->v[name].own == J2_OWNED))
+        j2_count_value(j, &v, d);
+    j2_release_operands(j);
+    j2_give(j, d, v);
+}
+
+/// Where a private field lies in an object whose layout is not always the same: where the place says at this moment, or else C looks. Leaves if there is none.
+static B2V j2_place_of_field(J2 *j, B2V object, int name)
+{
+    B2 *b = &j->b;
+    const J2Val key = *j2_bring(j, name);
+    const uint32_t same = b2_new_block(b, false), named = b2_new_block(b, false), look = b2_new_block(b, true), next = b2_new_block(b, false);
+    const B2V bits = j2_bits_of(j, &key), ic = b2_address(b, j2_ic(j));
+    uint32_t sets[2];
+    b2_branch(b, B2_I64, B2_EQ, b2_load(b, B2_M64, object, offsetof(JSObject, shape)), b2_load(b, B2_M64, ic, offsetof(T2IC, way.shape)), same, look);
+    b2_begin(b, same);
+    b2_branch(b, B2_I64, B2_EQ, bits, b2_load(b, B2_M64, ic, offsetof(T2IC, key)), named, look);
+    b2_begin(b, named);
+    sets[0] = j2_set_later(j, b2_two(b, B2_ADD, B2_I64, b2_load(b, B2_M64, object, offsetof(JSObject, prop)), b2_one(b, B2_ZEXT, B2_I64, b2_load(b, B2_M32, ic, offsetof(T2IC, way.offset)))));
+    b2_jump(b, next);
+    b2_begin(b, look);
+    const B2V args[] = { j2_ctx(j), object, bits, ic };
+    const B2V place = b2_call(b, B2_I64, b2_address(b, j2_find_private), 4, args, true);
+    b2_guard(b, B2_I64, B2_NE, place, b2_constant(b, 0), j2_exit(j));
+    sets[1] = j2_set_later(j, place);
+    b2_jump(b, next);
+    b2_begin(b, next);
+    return j2_phi(j, B2_I64, 2, sets);
+}
+
 /// `object.#name`.
 static void j2_private_get(J2 *j)
 {
@@ -1555,11 +1596,11 @@ static void j2_private_get(J2 *j)
         const B2V object = j2_payload(j, a, JS_TAG_OBJECT);
         j2_ask_private(j, name);
         j2_ask_shape(j, object, ic->way.shape, NULL, ic->atom, ic->way.offset, J2_READS);
-        J2Val v = j2_read(j, b2_load(b, B2_M64, object, offsetof(JSObject, prop)), ic->way.offset, d);
-        if ((J2_X & T2_X_OWNS_A && j->v[a].own == J2_OWNED) || (J2_X & T2_X_OWNS_B && j->v[name].own == J2_OWNED))
-            j2_count_value(j, &v, d);
-        j2_release_operands(j);
-        j2_give(j, d, v);
+        j2_give_private(j, b2_load(b, B2_M64, object, offsetof(JSObject, prop)), ic->way.offset);
+        return;
+    }
+    if (J2_STEP < 2 && j2_want_kind(j, a, JS_TAG_OBJECT) == JS_TAG_OBJECT) {
+        j2_give_private(j, j2_place_of_field(j, j2_payload(j, a, JS_TAG_OBJECT), name), 0);
         return;
     }
     j2_bring(j, a);
@@ -1600,10 +1641,16 @@ static void j2_private_set(J2 *j, bool defines)
     j2_settle(j);
     j2_part_with(j, value);
     j2_count(j, value);
-    const J2Val key = *j2_bring(j, name), v = *j2_bring(j, value);
+    const J2Val key = *j2_bring(j, name), v = *j2_bring(j, value), whole = *j2_bring(j, a);
     const B2V args[] = { j2_ctx(j), object, j2_bits_of(j, &key), b2_constant(b, (int64_t)(uintptr_t)ic + defines), j2_bits_of(j, &v), j2_tag_of(j, &v) };
+    const uint32_t behind = b2_new_block(b, false);
+    uint32_t sets[3];
+    j2_write_by_place(j, &whole, &v, args[2], sets, behind);
     j2_ask_frame(j);
-    const B2V done = b2_call(b, B2_I32, b2_address(b, j2_private_set_all), 6, args, false);
+    sets[2] = j2_set_later(j, b2_call(b, B2_I32, b2_address(b, j2_private_set_all), 6, args, false));
+    b2_jump(b, behind);
+    b2_begin(b, behind);
+    const B2V done = j2_phi(j, B2_I32, 3, sets);
     j->v[value] = (J2Val){ .is_gone = true };
     j2_effect(j);
     j2_release_operands(j);

@@ -210,7 +210,7 @@ static bool t2s_may_go(const JSFunctionBytecode *b, const uint8_t *pc)
     case OP_call: case OP_call0: case OP_call1: case OP_call2: case OP_call3: case OP_call_method: case OP_tail_call: case OP_tail_call_method: case OP_call_constructor: case OP_apply:
     case OP_return: case OP_return_undef: case OP_throw: case OP_if_true: case OP_if_false: case OP_if_true8: case OP_if_false8: case OP_goto: case OP_goto8: case OP_goto16:
     case OP_get_var: case OP_get_var_undef: case OP_put_var:
-    case OP_get_field: case OP_get_field2: case OP_get_length: case OP_put_field: case OP_get_private_field: case OP_put_private_field: case OP_private_in:
+    case OP_get_field: case OP_get_field2: case OP_get_length: case OP_put_field: case OP_get_private_field: case OP_put_private_field: case OP_private_in: case OP_define_private_field: case OP_check_brand: case OP_add_brand:
     case OP_get_array_el: case OP_get_array_el2: case OP_put_array_el: case OP_define_field: case OP_define_array_el: case OP_append: case OP_copy_data_properties:
     case OP_set_name: case OP_set_name_computed: case OP_set_proto: case OP_delete: case OP_in: case OP_instanceof:
     case OP_get_loc: case OP_put_loc: case OP_set_loc: case OP_get_loc8: case OP_put_loc8: case OP_set_loc8: case OP_get_loc0_loc1:

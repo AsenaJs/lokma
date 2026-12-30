@@ -1241,22 +1241,29 @@ static T2IC *t2_place_of_private(JSRuntime *rt, T2IC *ic, void *name, JSAtom ato
     return ic;
 }
 
+/// Where the private field `name`, the address of a symbol, lies in an object, or NULL if it has none.
+static const JSValue *t2_find_private(JSContext *ctx, JSObject *p, void *name, T2IC *ic)
+{
+    JSAtom atom = js_symbol_to_atom(ctx, JS_MKPTR(JS_TAG_SYMBOL, name));
+    T2IC *place = t2_place_of_private(ctx->rt, ic, name, atom);
+    const bool wants = place && t2_wants_way(place);
+    T2Way way;
+    const JSValue *found = t2_find_shared(ctx, p, atom, name, &way, !wants);
+    if (unlikely(way.holder != NULL))
+        return NULL;
+    if (wants)
+        t2_place_way(ctx->rt, place, p->shape, NULL, NULL, way.offset);
+    return found;
+}
+
 /// `object.#name`. Nothing is let go of.
 static no_inline JSValue t2_private_get_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValueConst name, T2IC *ic)
 {
     sf->cur_pc = (uint8_t *)ic->pc;
     if (likely(T2_TAG(object) == JS_TAG_OBJECT && T2_TAG(name) == JS_TAG_SYMBOL)) {
-        JSObject *p = JS_VALUE_GET_OBJ(object);
-        JSAtom atom = js_symbol_to_atom(ctx, name);
-        T2IC *place = t2_place_of_private(ctx->rt, ic, JS_VALUE_GET_PTR(name), atom);
-        const bool wants = place && t2_wants_way(place);
-        T2Way way;
-        const JSValue *found = t2_find_shared(ctx, p, atom, JS_VALUE_GET_PTR(name), &way, !wants);
-        if (likely(!way.holder)) {
-            if (wants)
-                t2_place_way(ctx->rt, place, p->shape, NULL, NULL, way.offset);
+        const JSValue *found = t2_find_private(ctx, JS_VALUE_GET_OBJ(object), JS_VALUE_GET_PTR(name), ic);
+        if (likely(found != NULL))
             return js_dup(*found);
-        }
     }
     return JS_GetPrivateField(ctx, object, name);
 }
