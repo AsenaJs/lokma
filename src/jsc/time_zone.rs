@@ -177,8 +177,10 @@ pub fn name_in_path(path: &[u8]) -> Option<&[u8]> {
 }
 
 /// The zone name in the target of the link `/etc/localtime`. `None` if it is a file of its own: its history is then whatever
-/// was copied there, so the file is read and no carried zone takes its place.
+/// was copied there, so the file is read and no carried zone takes its place. `None` too for a link that leads to no zone
+/// file that can be read: the system is then at UTC, whatever the link is called.
 fn name_of_system_link() -> Option<Vec<u8>> {
+    read(SYSTEM_ZONE)?;
     let mut buffer = [0u8; 512];
     let length = bun_sys::readlink(bun_core::zstr!("/etc/localtime"), &mut buffer).ok()?;
     name_in_path(&buffer[..length]).map(<[u8]>::to_vec)

@@ -48,7 +48,7 @@ const unshare = ["unshare", "--user", "--map-root-user", "--mount"];
 const canMount =
   isLinux &&
   Bun.which("unshare") !== null &&
-  Bun.spawnSync([...unshare, "mount", "--bind", "/tmp", "/mnt"]).exitCode === 0;
+  Bun.spawnSync([...unshare, "mount", "-t", "tmpfs", "tmpfs", "/mnt"]).exitCode === 0;
 
 describe.skipIf(!isLinux)("the zones that the program carries go before the files of the system", () => {
   test.each(zones)("a path in TZ to another file of %s", async zone => {
@@ -131,6 +131,25 @@ describe.skipIf(!isLinux)("the zones that the program carries go before the file
     },
     120_000,
   );
+
+  test.skipIf(!canMount).each([
+    ["whose target does not exist", "mount -t tmpfs tmpfs /usr/share/zoneinfo"],
+    ["that leads back to itself", "mkdir -p /etc/zoneinfo/Asia && ln -sfn /etc/zoneinfo/Asia/Tokyo /etc/localtime && ln -s /etc/localtime /etc/zoneinfo/Asia/Tokyo"],
+  ])("a link as /etc/localtime %s is UTC, whatever it is called", async (_, breakIt) => {
+    const script = `mount -t tmpfs tmpfs /etc && ln -s /usr/share/zoneinfo/Asia/Tokyo /etc/localtime && ${breakIt} && exec env -u TZ "$1" -e "$2"`;
+    const program = `console.log(new Date(0).getTimezoneOffset(), Temporal.Now.timeZoneId(), new Intl.DateTimeFormat("en-US", { timeZoneName: "longOffset" }).format(0))`;
+    await using proc = Bun.spawn([...unshare, "sh", "-c", script, "sh", bunExe(), program], {
+      env: bunEnv,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [out, err, code] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited]);
+    expect({ out: out.trim(), code, err: code === 0 ? "" : err }).toEqual({
+      out: "0 UTC 1/1/1970, GMT+00:00",
+      code: 0,
+      err: "",
+    });
+  });
 
   test.skipIf(!canMount).each(zones)("another /usr/share/zoneinfo/%s", async zone => {
     using folder = tempDir("own-time-zones", { "program.js": program, ...files });
