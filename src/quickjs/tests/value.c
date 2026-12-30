@@ -1130,23 +1130,34 @@ static int count_json_polls(JSContext *asked, void *opaque)
     return ++json_polls == json_stops_at;
 }
 
-/// The host can stop it in the middle of a long list, with a timeout or because the thread ends: of values, of holes, and of names that are read one by one.
+#ifdef FORCE_GC_AT_MALLOC
+#define JSON_LONG "3000"
+#define JSON_LEAST(count) 1
+#else
+#define JSON_LONG "20000"
+#define JSON_LEAST(count) (count)
+#endif
+
+/// The host can stop it in the middle of a long list, with a timeout or because the thread ends: of values, of holes, of names in order and not, and of names that are left out. How often each asks
+/// says that every one of the loops does.
 static void native_json_can_be_stopped(void)
 {
-    static const char *const long_ones[] = {
-        "Array(40000).fill(1)", "Array(40000)", "Array.from({ length: 20000 }, (_, i) => ({ i }))", "Object.fromEntries(Array.from({ length: 20000 }, (_, i) => [i, i]))",
+    static const struct { const char *source; int least; } long_ones[] = {
+        { "Array(" JSON_LONG ").fill(1)", 2 }, { "Array(" JSON_LONG ")", 2 }, { "Array.from({ length: " JSON_LONG " }, (_, i) => ({ i }))", 2 }, { "Object.fromEntries(Array.from({ length: " JSON_LONG " }, (_, i) => [i, i]))", 4 },
+        { "Object.fromEntries(Array.from({ length: " JSON_LONG " }, (_, i) => ['k' + i, i]))", 2 }, { "(() => { const o = {}; for (let i = 0; i < " JSON_LONG "; i++) Object.defineProperty(o, i, { value: i }); return o; })()", 2 },
     };
     for (size_t i = 0; i < countof(long_ones); i++) {
         BunString out = { .tag = LK_BUN_STRING_DEAD };
-        LkValue long_one = js(long_ones[i]);
+        LkValue long_one = js(long_ones[i].source);
         json_polls = json_stops_at = 0;
         JS_SetInterruptHandler(rt, count_json_polls, NULL);
         ctx->interrupt_counter = 1;
         JSC__JSValue__jsonStringifyFast(long_one, ctx, &out);
-        CHECK(json_polls > 1 && out.tag == LK_BUN_STRING_IMPL);
+        CHECK(json_polls >= JSON_LEAST(long_ones[i].least) && out.tag == LK_BUN_STRING_IMPL);
         lk_impl_deref(out.impl.wtf);
         out.tag = LK_BUN_STRING_DEAD;
-        json_stops_at = json_polls + 2;
+        json_stops_at = json_polls + 1;
+        ctx->interrupt_counter = 1;
         JSC__JSValue__jsonStringifyFast(long_one, ctx, &out);
         CHECK(json_polls == json_stops_at && out.tag == LK_BUN_STRING_DEAD && JS_HasException(ctx));
         JSValue stop = JS_GetException(ctx);
@@ -1185,13 +1196,18 @@ static void native_json_is_our_own(void)
     JSC__JSValue__jsonStringifyFast(js("new Proxy({}, { ownKeys() { throw new RangeError('mine') } })"), ctx, &out);
     CHECK(out.tag == LK_BUN_STRING_DEAD && threw("RangeError"));
 
+    JSC__JSValue__jsonStringifyFast(js("({ get a() { delete this.b; this.d = 4; return 1; }, b: 2, c: 3 })"), ctx, &out);
+    CHECK(is_text(out, "{\"a\":1,\"c\":3}"));
+    JSC__JSValue__jsonStringifyFast(js("(() => { const list = [1, { toJSON() { list.length = 3; return 's'; } }, 3, 4]; return list; })()"), ctx, &out);
+    CHECK(is_text(out, "[1,\"s\",3,null]"));
+
     CHECK(holds("globalThis.asked = [], globalThis.shown = ["
                 "  0, -0, 1.5, 1e21, 5e-324, NaN, -Infinity, 2 ** 31, 2 ** 53, true, null, '', 'plain', '\\u015f \\ud83d\\ude00 \\ud800', '\\0\\b\\n\\x7f\"\\\\',"
                 "  [], {}, [[]], [{}], [undefined, () => 1, Symbol('s')], { a: undefined, b: () => 1, c: Symbol('c'), d: 1 }, [, 1, , 2],"
                 "  { b: 1, a: 2, 10: 3, 9: 4 }, { '': 1, '\\u015f': [{ '\\n': '\\u2028' }] }, Object('boxed'), Object(4), Object(false), [Object('x')],"
                 "  new Date(0), new Date(NaN), new Map([[1, 2]]), /x/g, new Uint8Array(3), new Error('no'), Object.create({ inherited: 1 }, { own: { value: 1, enumerable: true }, hidden: { value: 2 } }),"
                 "  new (class A { x = 1; #y = 2; get z() { return 3; } }), new Proxy({ a: 1, b: [2] }, {}), new Proxy([1, 2], {}), JSON.rawJSON('1e1000'),"
-                "  { get a() { delete this.b; return 1; }, b: 2, c: 3 }, { toJSON(key) { asked.push(key); return { key, again: [this.mine] }; }, mine: 5 },"
+                "  { toJSON(key) { asked.push(key); return { key, again: [this.mine] }; }, mine: 5 },"
                 "  { inner: { toJSON(key) { asked.push(key); return key; } }, list: [{ toJSON(key) { asked.push(typeof key + key); return key; } }] },"
                 "  Array.from({ length: 300 }, (_, i) => ({ id: i, name: 'n' + i, price: i / 8, tags: ['a', i % 2 ? '\\u0131' : 'b'] })),"
                 "  'a'.repeat(700) + '\\u015f' + 'b'.repeat(900), ['x'.repeat(5000)] ], shown.length > 40"));

@@ -2261,6 +2261,10 @@ static bool json_put_shape(JsonWriter *w, JSValueConst v, const JsonParent *self
     }
     bool written = i >= 0;
     for (; written && i < shape->prop_count; i++) {
+        if (js_poll_round(ctx, i)) {
+            written = false;
+            break;
+        }
         JSShapeProperty property = get_shape_prop(shape)[i];
         if (property.atom == JS_ATOM_NULL || !(property.flags & JS_PROP_ENUMERABLE))
             continue;
@@ -2304,6 +2308,8 @@ static bool json_put_own_keys(JsonWriter *w, JSValueConst v, const JsonParent *s
         goto done;
     for (uint32_t i = 0; i < count; i++) {
         int flags;
+        if (js_poll_round(ctx, i))
+            goto done;
         int found = JS_GetOwnPropertyFlagsInternal(ctx, &flags, p, own[i].atom);
         if (found < 0)
             goto done;
