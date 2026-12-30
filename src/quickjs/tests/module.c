@@ -4322,11 +4322,19 @@ static void an_export_that_a_program_has_bound_is_read_at_once(void)
     js("delete globalThis.Held; delete globalThis.held");
 }
 
+/// The stack for the long chain, and twice as much for its thread. Without optimization and with the address sanitizer one call of the interpreter takes
+/// 45 KB on arm64 and 35 KB on x64, and the test itself needs a few of them to hear of the error.
+#ifdef __aarch64__
+enum { CHAIN_STACK = 192 << 10 };
+#else
+enum { CHAIN_STACK = 128 << 10 };
+#endif
+
 static void *load_a_long_chain(void *unused)
 {
     static char paths[1000][32], texts[1000][48];
     JS_UpdateStackTop(rt);
-    JS_SetMaxStackSize(rt, 128 << 10);
+    JS_SetMaxStackSize(rt, CHAIN_STACK);
     for (int i = 0; i < 1000; i++) {
         snprintf(paths[i], sizeof(paths[i]), "/app/chain%d.js", i);
         if (i < 999)
@@ -4345,7 +4353,7 @@ static void a_chain_longer_than_the_stack_is_refused(void)
     size_t limit = rt->stack_size;
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
-    pthread_attr_setstacksize(&attributes, 256 << 10);
+    pthread_attr_setstacksize(&attributes, 2 * CHAIN_STACK);
     pthread_t thread;
     CHECK(!pthread_create(&thread, &attributes, load_a_long_chain, NULL));
     pthread_join(thread, NULL);

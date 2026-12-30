@@ -19,36 +19,61 @@
 /// `a` and `b` are slots, unless a line says something else. The first slots are the function, `this` and the arguments.
 typedef enum PLineOp {
     /// Questions. The answer has to be `k`.
-    P_KIND,    /// which kind of value, a PKind
-    P_TRUTH,   /// whether it counts as true
-    P_PASS,    /// whether it is an object like passport `b`: layout, class and flags
-    P_COUNT,   /// whether the list, which has its passport, has `b` elements and no other length
-    P_SAME,    /// whether it is the held value `b`
-    P_TEXT,    /// whether it is the text in the held value `b`
-    P_CODE,    /// whether it is a function of a script with the held bytecode `b`
-    P_GETTER,  /// whether the getter of property `b` is the held function `to`, or none if that is P_NOTHING
-    P_WALKS,   /// whether lists are walked in the usual way
-    P_MEMBERS, /// whether the set, which has its passport, has `b` members
-    P_ALONE,   /// whether no list is being joined, because one that is met again inside of that gives an empty text
-    P_COMPARE, /// what the comparison `to`, a PCompare or an opcode, says to `a` and `b`
-    P_FINDS,   /// whether regular expressions match in the way that the engine knows
+    /// Which kind of value, a PKind.
+    P_KIND,
+    /// Whether it counts as true.
+    P_TRUTH,
+    /// Whether it is an object like passport `b`: layout, class and flags.
+    P_PASS,
+    /// Whether the list, which has its passport, has `b` elements and no other length.
+    P_COUNT,
+    /// Whether it is the held value `b`.
+    P_SAME,
+    /// Whether it is the text in the held value `b`.
+    P_TEXT,
+    /// Whether it is a function of a script with the held bytecode `b`.
+    P_CODE,
+    /// Whether the getter of property `b` is the held function `to`, or none if that is P_NOTHING.
+    P_GETTER,
+    /// Whether lists are walked in the usual way.
+    P_WALKS,
+    /// Whether the set, which has its passport, has `b` members.
+    P_MEMBERS,
+    /// Whether no list is being joined, because one that is met again inside of that gives an empty text.
+    P_ALONE,
+    /// What the comparison `to`, a PCompare or an opcode, says to `a` and `b`.
+    P_COMPARE,
+    /// Whether regular expressions match in the way that the engine knows.
+    P_FINDS,
     /// From here on a line fills slot `to`, and goes on as long as there is a value.
     P_FILLS,
-    P_LET = P_FILLS, /// the held value `b`
-    P_LOAD,    /// the value of property `b`
-    P_BOUND,   /// the value of the captured variable that is property `b`
-    P_ITEM,    /// element `b` of a list
-    P_CELL,    /// the captured variable `b` of a function
-    P_MEMBER,  /// member `b` of a set, in the order in which they came
-    P_COMPUTE, /// the operation `k` on `a` and `b`. The slot owns what comes out
+    /// The held value `b`.
+    P_LET = P_FILLS,
+    /// The value of property `b`.
+    P_LOAD,
+    /// The value of the captured variable that is property `b`.
+    P_BOUND,
+    /// Element `b` of a list.
+    P_ITEM,
+    /// The captured variable `b` of a function.
+    P_CELL,
+    /// Member `b` of a set, in the order in which they came.
+    P_MEMBER,
+    /// The operation `k` on `a` and `b`. The slot owns what comes out.
+    P_COMPUTE,
     /// From here on nothing is asked any more. A birth fills slot `to`, which owns it, and takes its values from the sources of the plan, beginning with number `b`. With 1 in `k` it is
     /// frozen, by the function of the engine itself.
     P_BEAR,
-    P_BEAR_OBJECT = P_BEAR, /// a plain object like passport `a`
-    P_BEAR_LIST,            /// a list of `a` elements
-    P_DROP,    /// slot `a` owns something that nobody has taken
-    P_GIVE,    /// the end: the function gives back the source `a`
-    P_END,     /// the end of lines that only ask or read
+    /// A plain object like passport `a`.
+    P_BEAR_OBJECT = P_BEAR,
+    /// A list of `a` elements.
+    P_BEAR_LIST,
+    /// Slot `a` owns something that nobody has taken.
+    P_DROP,
+    /// The end: the function gives back the source `a`.
+    P_GIVE,
+    /// The end of lines that only ask or read.
+    P_END,
 } PLineOp;
 typedef struct PLine {
     uint8_t op, k;
@@ -229,14 +254,20 @@ static P_SMALL void p_drop_exception(JSContext *ctx)
 static bool p_is_unary(int op) { return op == OP_neg || op == OP_plus || op == OP_inc || op == OP_dec || op == OP_not; }
 
 /// Runs an operation of the engine that finds its operands on a stack and leaves the result in place of the first one.
-/// `a` is held once more meanwhile. An addition lets a text grow where it lies if the operation that comes next puts the sum into the variable that has it (js_grow_captured), and it finds that
-/// out in the frame that runs. Here that is the frame of the caller, which only waits for an answer: the text would have grown already when the plan ends without one.
+/// Texts are joined here and never by js_add_slow(): that lets a text grow where it lies if the operation that comes next puts the sum into the variable that has it (js_grow_captured), and it
+/// finds that out in the frame that runs. Here that is the frame of the caller, which only waits for an answer: the text would have grown already when the plan ends without one.
 static no_inline JSValue p_operate(JSContext *ctx, int op, JSValueConst a, JSValueConst b)
 {
-    const JSValue held = js_dup(a);
     JSValue two[2] = { js_dup(a), p_is_unary(op) ? JS_UNDEFINED : js_dup(b) };
     int failed;
 
+    if (op == OP_add && (tag_is_string(JS_VALUE_GET_TAG(a)) || tag_is_string(JS_VALUE_GET_TAG(b)))) {
+        two[0] = JS_ConcatString(ctx, two[0], two[1]);
+        if (likely(!JS_IsException(two[0])))
+            return two[0];
+        p_drop_exception(ctx);
+        return JS_EXCEPTION;
+    }
     switch (op) {
     case OP_neg: case OP_plus: case OP_inc: case OP_dec: failed = js_unary_arith_slow(ctx, two + 1, op); break;
     case OP_not: failed = js_not_slow(ctx, two + 1); break;
@@ -246,7 +277,6 @@ static no_inline JSValue p_operate(JSContext *ctx, int op, JSValueConst a, JSVal
     case OP_lt: case OP_lte: case OP_gt: case OP_gte: failed = js_relational_slow(ctx, two + 2, op); break;
     default: failed = js_binary_arith_slow(ctx, two + 2, op); break;
     }
-    JS_FreeValue(ctx, held);
     if (likely(!failed))
         return two[0];
     p_drop_exception(ctx);
