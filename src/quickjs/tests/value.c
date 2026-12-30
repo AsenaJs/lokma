@@ -1132,19 +1132,22 @@ static int count_json_polls(JSContext *asked, void *opaque)
 
 #ifdef FORCE_GC_AT_MALLOC
 #define JSON_LONG "3000"
+#define JSON_DEEP "8"
 #define JSON_LEAST(count) 1
 #else
 #define JSON_LONG "20000"
+#define JSON_DEEP "15"
 #define JSON_LEAST(count) (count)
 #endif
 
-/// The host can stop it in the middle of a long list, with a timeout or because the thread ends: of values, of holes, of names in order and not, and of names that are left out. How often each asks
+/// The host can stop it in the middle of a long list, with a timeout or because the thread ends: of values, of holes, of names in order and not, of names that are left out, and of few objects that hold each other many times. How often each asks
 /// says that every one of the loops does.
 static void native_json_can_be_stopped(void)
 {
     static const struct { const char *source; int least; } long_ones[] = {
         { "Array(" JSON_LONG ").fill(1)", 2 }, { "Array(" JSON_LONG ")", 2 }, { "Array.from({ length: " JSON_LONG " }, (_, i) => ({ i }))", 2 }, { "Object.fromEntries(Array.from({ length: " JSON_LONG " }, (_, i) => [i, i]))", 4 },
         { "Object.fromEntries(Array.from({ length: " JSON_LONG " }, (_, i) => ['k' + i, i]))", 2 }, { "(() => { const o = {}; for (let i = 0; i < " JSON_LONG "; i++) Object.defineProperty(o, i, { value: i }); return o; })()", 2 },
+        { "(() => { let tree = { left: 1, right: 2 }; for (let i = 0; i < " JSON_DEEP "; i++) tree = { left: tree, right: tree }; return tree; })()", 7 },
     };
     for (size_t i = 0; i < countof(long_ones); i++) {
         BunString out = { .tag = LK_BUN_STRING_DEAD };

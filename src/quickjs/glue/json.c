@@ -2333,10 +2333,13 @@ static bool json_put_unwrapped(JsonWriter *w, JSValue v)
     return written;
 }
 
+/// Each object and each list counts as one step. Few that hold each other many times can make a long text, and no loop here would ever ask.
 static bool json_put_object(JsonWriter *w, JSValueConst v, const JsonParent *parent)
 {
     JSContext *ctx = w->ctx;
     JSObject *p = JS_VALUE_GET_OBJ(v);
+    if (js_poll_interrupts(ctx))
+        return false;
     if (lk_quadratic_work_is_too_deep(ctx->rt, &w->stack_start)) {
         JS_ThrowStackOverflow(ctx);
         return false;
