@@ -78,6 +78,15 @@ void Bun__reportError(JSContext *context, LkValue error)
     Bun__reportUnhandledError(context, error);
 }
 
+uintptr_t lk_lend_stack_to_report(JSRuntime *engine)
+{
+    return 0;
+}
+
+void lk_take_back_stack(JSRuntime *engine, uintptr_t limit)
+{
+}
+
 void Bun__remapStackFramePositions(void *bun_vm, ErrorZigFrame *frames, size_t count)
 {
 }

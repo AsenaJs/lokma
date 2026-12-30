@@ -98,6 +98,19 @@ void Bun__reportError(JSContext *context, LkValue error)
     Bun__reportUnhandledError(context, error);
 }
 
+static int stacks_lent, stacks_taken_back;
+
+uintptr_t lk_lend_stack_to_report(JSRuntime *engine)
+{
+    stacks_lent++;
+    return 7;
+}
+
+void lk_take_back_stack(JSRuntime *engine, uintptr_t limit)
+{
+    stacks_taken_back += limit == 7;
+}
+
 BunString Bun__inspect_singleline(JSContext *context, LkValue value)
 {
     JSValueConst arguments[] = { lk_decode(value) };
@@ -926,6 +939,7 @@ static void reports_what_a_callback_throws(void)
     IS("reported", "7");
     report_stops = true;
     CHECK(!WebCore__reportException(ctx, js("8")) && !JSGlobalObject__hasException(ctx));
+    CHECK(reports == 4 && stacks_lent == reports && stacks_taken_back == stacks_lent);
     report_stops = false;
     JSGlobalObject__clearTerminationException(ctx);
 }

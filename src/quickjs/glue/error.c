@@ -72,6 +72,8 @@ _Static_assert(sizeof(ErrorSystemError) == 160, "the layout of SystemError in sr
 void Bun__remapStackFramePositions(void *bun_vm, ErrorZigFrame *frames, size_t count);
 void Bun__reportUnhandledError(JSContext *ctx, LkValue error);
 void Bun__reportError(JSContext *ctx, LkValue error);
+uintptr_t lk_lend_stack_to_report(JSRuntime *rt);
+void lk_take_back_stack(JSRuntime *rt, uintptr_t limit);
 BunString Bun__inspect_singleline(JSContext *ctx, LkValue value);
 LkValue Bun__Process__getExecArgv(JSContext *ctx);
 bool Bun__isCodeGenerationDisallowedByTrimming(void);
@@ -2434,7 +2436,9 @@ static bool error_report(JSContext *ctx, LkValue cell)
     bool is_termination = error_is_termination(ctx->rt, lk_decode(cell));
     if (!is_termination) {
         error_clear_unless_termination(ctx);
+        uintptr_t limit = lk_lend_stack_to_report(ctx->rt);
         Bun__reportUnhandledError(ctx, cell);
+        lk_take_back_stack(ctx->rt, limit);
     }
     if (JS_HasException(ctx)) {
         is_termination = is_termination || error_termination_is_pending(ctx->rt);
