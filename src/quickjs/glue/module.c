@@ -293,6 +293,9 @@ struct ModuleLoad {
     JSImportPhase phase;
     JSAtom importer;
     uint32_t pending;
+    /// The calls of `module_load_take_steps` that are running for it: the step that one of them takes is in neither `stack`
+    /// nor `pending`, so the load is not complete before the outermost returns.
+    uint32_t taking;
     ModuleEntry *root;
     ModuleStep *stack;
     int stack_count;
@@ -4609,6 +4612,7 @@ static void module_note_import(JSContext *ctx, const ModuleState *state, const M
 
 static void module_load_take_steps(JSContext *ctx, ModuleState *state, ModuleLoad *load)
 {
+    load->taking++;
     while (!load->is_done && (load->stack_count || module_load_take_turn(ctx, load))) {
         ModuleStep step = load->stack[--load->stack_count];
         ModuleEntry *entry = step.is_wakeup && step.entry->status == MODULE_READY ? module_load_arrived(ctx, state, load, step.entry) : step.entry;
@@ -4671,7 +4675,8 @@ static void module_load_take_steps(JSContext *ctx, ModuleState *state, ModuleLoa
             load->pending++;
         }
     }
-    if (load->is_done || load->pending || load->is_synchronous || load->is_ready)
+    load->taking--;
+    if (load->taking || load->is_done || load->pending || load->is_synchronous || load->is_ready)
         return;
     load->is_ready = true;
     load->references++;
