@@ -339,6 +339,12 @@ typedef struct ModuleOldMeta {
     JSValue meta;
 } ModuleOldMeta;
 
+/// An export of a lazy module that is to be read, or is being read.
+typedef struct ModuleUnread {
+    ModuleEntry *entry;
+    int index;
+} ModuleUnread;
+
 typedef struct ModuleState {
     bool is_ready;
     /// Set for good by lk_module_linked(): a mock has asked for a module and may bring it back.
@@ -346,9 +352,12 @@ typedef struct ModuleState {
     /// Set for good by lk_module_let_go_of_old() when it has freed a module.
     bool has_let_go;
     bool has_mock_modules;
-    /// The export that has stopped a linking, because reading it runs code of the program.
-    ModuleEntry *read_first;
-    int read_first_index;
+    /// What has stopped a linking: the exports that its imports are bound to and nobody has read.
+    ModuleUnread *unread;
+    int unread_count, unread_size;
+    /// The exports that are being read for a linking, the innermost last.
+    ModuleUnread *reading;
+    int reading_count, reading_size;
     bool has_left_mocks;
     bool must_restore_loaded;
     uint32_t factories;
@@ -817,6 +826,8 @@ static void module_state_destroy(JSRuntime *rt, void *opaque)
     for (int i = 0; i < state->old_meta_count; i++)
         JS_FreeAtomRT(rt, state->old_metas[i].name);
     js_free_rt(rt, state->old_metas);
+    js_free_rt(rt, state->unread);
+    js_free_rt(rt, state->reading);
     free(state->table);
 }
 
@@ -1411,48 +1422,49 @@ static int module_namespace_read(JSContext *ctx, JSValueConst namespace, JSAtom 
     return 0;
 }
 
-static bool module_getter_is_ours(JSContext *ctx, const JSObject *getter);
-
-/// Whether reading the export now can run code of the program, which must not happen in the middle of a linking. Only a
-/// property that was redefined or deleted after its module was made can.
-static int module_read_runs_program_code(JSContext *ctx, const ModuleEntry *entry, int index)
-{
-    JSPropertyDescriptor property;
-    int found = JS_GetOwnProperty(ctx, &property, entry->definition->private_value, entry->definition->export_entries[index].export_name);
-    if (found <= 0)
-        return found < 0 ? -1 : 1;
-    bool runs = (property.flags & JS_PROP_GETSET) && JS_IsObject(property.getter) && !module_getter_is_ours(ctx, JS_VALUE_GET_OBJ(property.getter));
-    js_free_desc(ctx, &property);
-    return runs;
-}
-
-/// The linker has bound an import to an export of a lazy module that nobody has read: it is read here, so that a getter
-/// that throws fails the linking. One that runs code of the program stops the linking instead, is read with nothing in
-/// progress, and the linking is done again.
+/// The linker has bound an import to an export of a lazy module that nobody has read. No getter and no lazy value runs in
+/// the middle of a linking: it stops the linking. An import that the reading of its own export has led to stays unread,
+/// as a binding that is not initialized yet.
 static int module_import_read(JSContext *ctx, JSModuleDef *definition, int index)
 {
     ModuleState *state = module_state(ctx);
     ModuleEntry *entry = module_entry_of_definition(state, definition);
     if (!entry || !entry->is_lazy)
         return 0;
-    int runs = module_read_runs_program_code(ctx, entry, index);
-    if (runs <= 0)
-        return runs < 0 ? -1 : module_read_export(ctx, entry, index);
-    state->read_first = entry;
-    state->read_first_index = index;
-    JS_ThrowInternalError(ctx, "an export has to be read before the linking");
-    return -1;
+    for (int i = 0; i < state->reading_count; i++)
+        if (state->reading[i].entry == entry && state->reading[i].index == index)
+            return 0;
+    if (js_resize_array(ctx, (void **)&state->unread, sizeof(*state->unread), &state->unread_size, state->unread_count + 1))
+        return -1;
+    state->unread[state->unread_count++] = (ModuleUnread){ entry, index };
+    return 1;
 }
 
+static int module_read_for_linking(JSContext *ctx, ModuleState *state, ModuleUnread unread)
+{
+    if (js_resize_array(ctx, (void **)&state->reading, sizeof(*state->reading), &state->reading_size, state->reading_count + 1))
+        return -1;
+    state->reading[state->reading_count++] = unread;
+    int result = module_read_export(ctx, unread.entry, unread.index);
+    state->reading_count--;
+    return result;
+}
+
+/// `js_link_module`, again for every time that it stops for exports to be read.
 static int module_link(JSContext *ctx, ModuleState *state, JSModuleDef *definition)
 {
     while (js_link_module(ctx, definition) < 0) {
-        ModuleEntry *entry = state->read_first;
-        if (!entry)
+        if (!state->unread_count)
             return -1;
-        state->read_first = NULL;
         JS_FreeValue(ctx, JS_GetException(ctx));
-        if (module_read_export(ctx, entry, state->read_first_index) < 0)
+        ModuleUnread *unread = state->unread;
+        int count = state->unread_count, result = 0;
+        state->unread = NULL;
+        state->unread_count = state->unread_size = 0;
+        for (int i = 0; i < count && result >= 0; i++)
+            result = module_read_for_linking(ctx, state, unread[i]);
+        js_free(ctx, unread);
+        if (result < 0)
             return -1;
     }
     return 0;

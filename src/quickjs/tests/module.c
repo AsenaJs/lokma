@@ -2179,6 +2179,23 @@ static void throws_what_a_getter_of_the_program_throws_at_every_import(void)
     js("Object.defineProperty(require('lazy'), 'later', own); own = undefined");
 }
 
+static void a_getter_can_require_who_imports_its_export(void)
+{
+    reset();
+    file("/app/first.js", ESM, "export const load = () => import('lazy')");
+    load("/app/first.js");
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    require_from("/app/x.js");
+    js("globalThis.own = Object.getOwnPropertyDescriptor(require('lazy'), 'later'); globalThis.tries = 0;"
+       "Object.defineProperty(require('lazy'), 'later', { configurable: true, get() {"
+       "  if (!tries++) { try { require('/app/main.js') } catch (e) { log.push(e.name) } } return 3 } })");
+    file("/app/main.js", ESM, "import { later } from 'lazy'; log.push(typeof later); export const got = 1");
+    load("/app/main.js");
+    CHECK(holds("tries === 1 && log.join() === 'ReferenceError'"));
+    js("Object.defineProperty(require('lazy'), 'later', own); own = undefined");
+}
+
 static void fails_an_import_of_a_throwing_export_again(void)
 {
     reset();
@@ -3977,6 +3994,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a namespace that nobody reads reads nothing", a_namespace_that_nobody_reads_reads_nothing },
     { "reads a lazy export through a chain of modules", reads_a_lazy_export_through_a_chain_of_modules },
     { "reads a getter of the program outside of the linking", reads_a_getter_of_the_program_outside_of_the_linking },
+    { "a getter can require who imports its export", a_getter_can_require_who_imports_its_export },
     { "fails an import of a throwing export again", fails_an_import_of_a_throwing_export_again },
     { "throws what a getter of the program throws at every import", throws_what_a_getter_of_the_program_throws_at_every_import },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
