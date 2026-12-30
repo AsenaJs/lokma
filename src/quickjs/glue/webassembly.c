@@ -374,15 +374,16 @@ typedef struct WebAssemblyTurn {
 
 static _Thread_local WebAssemblyTurn web_assembly_turn;
 
-static void web_assembly_came_around(JSContext *ctx, void *data)
-{
-}
-
 static void web_assembly_start_turn(void *data)
 {
     web_assembly_turn.settled = 0;
     web_assembly_turn.has_run = false;
     web_assembly_turn.is_marked = false;
+}
+
+static void web_assembly_came_around(JSContext *ctx, void *data)
+{
+    web_assembly_start_turn(data);
 }
 
 static void web_assembly_task_free(void *data)
@@ -415,7 +416,7 @@ static void web_assembly_task_run(JSContext *ctx, void *data)
     JSValue previous = JS_GetAsyncContext(rt);
     JS_SetAsyncContext(rt, js_dup(task->async_context));
     JSValue answer = task->job(task->ctx, task->argc, vc(task->argv));
-    if (JS_IsException(answer))
+    if (JS_IsException(answer) && !JS_IsUncatchableError(rt->current_exception))
         JS_FreeValue(task->ctx, JS_GetException(task->ctx));
     JS_FreeValue(task->ctx, answer);
     JS_SetAsyncContext(rt, previous);
@@ -429,13 +430,9 @@ static void web_assembly_task_run(JSContext *ctx, void *data)
 /// context of the running `Bun.ModuleGraph`, if it is one's. What a disposed graph asks for is taken and never run.
 bool lk_web_assembly_run_later(JSContext *ctx, JSJobFunc *job, int argc, JSValueConst *argv)
 {
-    WebAssemblyTask *task = malloc(sizeof(*task) + argc * sizeof(JSValue));
-    if (!task)
-        return false;
     JSValue async_context = JS_GetAsyncContext(JS_GetRuntime(ctx));
     if (web_assembly_is_over(ctx, async_context)) {
         JS_FreeValue(ctx, async_context);
-        free(task);
         return true;
     }
     WebAssemblyTurn *turn = &web_assembly_turn;
@@ -443,7 +440,11 @@ bool lk_web_assembly_run_later(JSContext *ctx, JSJobFunc *job, int argc, JSValue
     turn->settled += is_early;
     if (is_early && turn->has_run && !turn->waiting) {
         JS_FreeValue(ctx, async_context);
-        free(task);
+        return false;
+    }
+    WebAssemblyTask *task = malloc(sizeof(*task) + argc * sizeof(JSValue));
+    if (!task) {
+        JS_FreeValue(ctx, async_context);
         return false;
     }
     *task = (WebAssemblyTask){ .ctx = JS_DupContext(ctx), .job = job, .async_context = async_context, .argc = argc };
