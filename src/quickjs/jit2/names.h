@@ -22,14 +22,14 @@ static B2_CALLED no_inline JSValue j2_add(JSContext *ctx, uint64_t a, int64_t ta
 }
 
 /// A text of one letter. Whoever goes through a text letter by letter meets few different ones.
-static JSValue j2_letter(JSContext *ctx, uint32_t letter)
+static JSValue j2_letter(JSContext *ctx, uint32_t letter, const uint8_t *pc)
 {
-    if (letter >= countof(ctx->rt->j2->letters))
-        return js_new_string_char(ctx, letter);
-    JSString **known = &ctx->rt->j2->letters[letter];
-    if (!*known) {
+    JSString **known = letter < countof(ctx->rt->j2->letters) ? &ctx->rt->j2->letters[letter] : NULL;
+    if (!known || !*known) {
         const JSValue made = js_new_string_char(ctx, letter);
         if (JS_IsException(made))
+            t2_not_born(ctx, pc);
+        if (JS_IsException(made) || !known)
             return made;
         *known = JS_VALUE_GET_STRING(made);
     }
