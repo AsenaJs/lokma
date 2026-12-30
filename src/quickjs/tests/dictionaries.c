@@ -67,6 +67,10 @@ static const char *const objects[] = {
 /// An object gets `NAMES` names, and is asked something twice after each. A question copies one name on average, and there are at most ten in a turn.
 /// What may be copied at once and the growth of the layout itself come to 20 more, and there is room for bad luck. So a new name copies a fixed number of others, however many the
 /// object has.
+///
+/// The luck lies in the addresses: the JIT remembers which large layouts it has counted in 64 places by their address, and layouts that share one push each other out. In one
+/// run all questions to a kind of object can have bad luck together, and then a single one copies up to 60 names. So each question is judged by the mean of all kinds of objects:
+/// that was 31 at most in 53 runs. One kind that copies its whole layout for each name adds hundreds to it.
 #ifdef FORCE_GC_AT_MALLOC
 /// With a collection at every allocation the sizes are small, or it takes ten minutes. Each collection gives the names back that go at once, so the
 /// bounds say nothing there, and nothing stays learned.
@@ -78,6 +82,7 @@ static const int sizes[] = { 0, 500, 1000, 8000, 30000, 50000 };
 #endif
 static void a_new_name_costs_the_same(void)
 {
+    uint64_t by_object[countof(questions)][countof(objects)];
     prepare();
     for (size_t i = 0; i < countof(objects); i++)
         for (size_t j = 0; j < countof(questions); j++) {
@@ -91,10 +96,17 @@ static void a_new_name_costs_the_same(void)
             last = NULL;
             js(code);
             CHECK(!JS_HasException(ctx));
-            CHECK(copied < (uint64_t)NAMES * MOST_COPIES);
-            if (copied >= (uint64_t)NAMES * MOST_COPIES)
-                printf("     %s, %s: %.0f names copied for each new one\n", objects[i], questions[j], (double)copied / NAMES);
+            by_object[j][i] = copied;
         }
+    for (size_t j = 0; j < countof(questions); j++) {
+        uint64_t all = 0;
+        for (size_t i = 0; i < countof(objects); i++)
+            all += by_object[j][i];
+        bool is_right = all < (uint64_t)NAMES * MOST_COPIES * countof(objects);
+        CHECK(is_right);
+        for (size_t i = 0; !is_right && i < countof(objects); i++)
+            printf("     %s, %s: %.0f names copied for each new one\n", objects[i], questions[j], (double)by_object[j][i] / NAMES);
+    }
 }
 
 /// What a new name behind a full collection may copy: the names that go at once, ten questions of one name each on average with room for bad luck, and
