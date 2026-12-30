@@ -3899,6 +3899,10 @@ static void loads_a_file_url_with_a_query(void)
     load("/app/a.cjs?w=1/2");
     CHECK(holds("ns.f === '/app/a.cjs?w=1/2' && ns.d === '/app'"));
     CHECK(path_length_of("/app/a.cjs?w=1/2") == 0 && path_length_of("/app/b.js") == 0);
+    file("/app/c.cjs", CJS, "exports.f = __filename");
+    file("/app/both.js", ESM, "const [a, b] = await Promise.all([import('/app/c.cjs?1'), import('file:///app/c.cjs?1')]); export const f = [a.f, b.f, a === b].join()");
+    load("/app/both.js");
+    CHECK(holds("ns.f === '/app/c.cjs,/app/c.cjs,true'"));
 }
 
 static void an_import_call_comes_from_the_file_without_its_query(void)
