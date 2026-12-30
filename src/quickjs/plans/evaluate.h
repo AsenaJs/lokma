@@ -550,6 +550,7 @@ static P_SMALL PTicket ev_engine(PDesk *d, PEngine which, PTicket function, PTic
     case P_PUSHES:
         if (!door_is_made(d, this_value) || door_pass(d, this_value) != P_LIST)
             door_refuse(d, P_WHY("a write to something that was there"));
+        door_takes(d, this_value);
         for (int i = 0; i < argc; i++)
             ev_set(d, this_value, door_index(d, door_count(d, this_value)), argv[i]);
         return door_number(d, door_count(d, this_value));
@@ -582,6 +583,8 @@ static P_SMALL PTicket ev_call(PDesk *d, PTicket function, PTicket this_value, P
 
     door_enter(d);
     f->code = door_code(d, function);
+    if (!f->code.code && !f->code.engine)
+        door_refuse(d, P_WHY("a function whose body nobody has read"));
     f->function = function;
     if (f->code.engine) {
         if (new_target != P_NO_TICKET || this_value == P_NO_TICKET)

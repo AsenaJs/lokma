@@ -1461,6 +1461,10 @@ const bare = {
         hot(f, new Set([1, "a"])), hot(g, new Set([{ a: 1 }])), hot(h, new Set(["a"]), { a: 1, b: 2 }), hot(t, new Set(["a"]), "cat");
         return [f(new Set([0, "a"])), f(new Set(["", 1])), f(new Set([null, {}])), g(new Set([{ a: 2 }])), g(new Set([{ b: 2, a: 3 }])), g(new Set(["text"])), h(new Set(["b"]), { a: 1, b: 2 }), t(new Set(["z"]), "cat")];
     },
+    N_a_frozen_list_takes_not_even_nothing() {
+        const f = l => { const r = Object.freeze([1]); r.push(...l); return r; }, g = () => Object.freeze([]).push(), h = l => { const r = [1]; r.push(...l); return Object.freeze(r); };
+        return [always(f, []), always(g), always(h, []), always(h, [2]), always(f, [2])];
+    },
     N_texts_that_grow_in_a_captured_variable() {
         const long = "a text of more than thirty-two letters, which can grow where it lies: ", out = [];
         const forms = [
