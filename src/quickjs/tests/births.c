@@ -27,7 +27,7 @@ static void *test_calloc(void *opaque, size_t count, size_t size) { return refus
 static void *test_malloc(void *opaque, size_t size) { return refused() ? NULL : malloc(size); }
 static void test_free(void *opaque, void *ptr) { free(ptr); }
 static void *test_realloc(void *opaque, void *ptr, size_t size) { return refused() ? NULL : realloc(ptr, size); }
-static size_t test_usable_size(const void *ptr) { return malloc_usable_size((void *)ptr); }
+static size_t test_usable_size(const void *ptr) { return js__malloc_usable_size(ptr); }
 static const JSMallocFunctions test_functions = { test_calloc, test_malloc, test_free, test_realloc, test_usable_size };
 
 static JSValue arm(JSContext *c, JSValueConst self, int argc, JSValueConst *argv, int all)
