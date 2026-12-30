@@ -421,7 +421,7 @@ class TableBuilder {
               fail(`the table holds ${hex(held)}, expected ${candidates.map(hex)}`);
             }
             list.push({ offset, kind: Kind.ToUnmoved32, target: target >= 0 ? target : source });
-            if (target >= 0) this.#targetOfEntry.set(entry, target);
+            if (target >= 0) this.#noteReader(entry, target, fail);
           } else if (matches(value)) add(Kind.Relative32, value);
           else if (matches(bytes.readUInt32LE(base + offset))) add(Kind.Absolute32, bytes.readUInt32LE(base + offset));
           else if (matches(value - 1 + bytes.readInt32LE(base + offset - 1) - bytes.readInt32LE(base + offset)))
@@ -597,13 +597,25 @@ class TableBuilder {
           } else if (held !== 0 || candidates.length > 0)
             fail(`the table holds ${hex(held)}, expected ${candidates.map(hex)}`);
           list.push({ offset, kind: Kind.ToUnmovedPage21, target: target >= 0 ? target : source });
-          if (target >= 0) this.#targetOfEntry.set(entry, target);
+          if (target >= 0) this.#noteReader(entry, target, fail);
           break;
         }
         default:
           fail("this type is not known");
       }
     }
+  }
+
+  /**
+   * Whoever loads an entry of the table of addresses has a reference to what the entry leads to. A cut goes by that alone when it
+   * leaves out what an entry leads to (`ReadsNoLeftOutData` in `cut-rules.ts`), so all readers of an entry have to mean the same
+   * section, and the entry itself too: an address can be the end of one and the start of the next.
+   */
+  #noteReader(entry: number, target: number, fail: (reason: string) => void): void {
+    const known = this.#targetOfEntry.get(entry);
+    if (known !== undefined && known !== target)
+      fail(`the entry ${hex(entry)} is ${this.#describe(known)} for another reader, and ${this.#describe(target)} here`);
+    this.#targetOfEntry.set(entry, target);
   }
 
   #isInTable(address: number): boolean {
@@ -699,7 +711,9 @@ class TableBuilder {
         const value = Number(table.bytes.readBigUInt64LE(offset));
         if (!this.#mayMove(value)) continue;
         const known = this.#targetOfEntry.get(table.address + offset);
-        const target = known !== undefined && this.#touches(known, value) ? known : this.nodeAt(value);
+        const target = known ?? this.nodeAt(value);
+        if (known !== undefined && !this.#touches(known, value))
+          this.failures.add(`${table.name} + ${hex(offset)} leads to ${hex(value)}, and its readers mean ${this.#describe(known)}`);
         if (target < 0) this.failures.add(`${table.name} + ${hex(offset)}: no section at ${hex(value)}`);
         else this.references[node]!.push({ offset, kind: Kind.Absolute64, target });
       }
