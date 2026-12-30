@@ -132,6 +132,11 @@ struct Stub {
     called: Vec<usize>,
 }
 
+/// How far behind its own place a distance of four bytes starts: an instruction of x86-64 counts from its end.
+fn distance_start(image: &Image<'_>) -> u64 {
+    if image.is_arm64 { 0 } else { 4 }
+}
+
 fn stub_bytes(image: &Image<'_>) -> usize {
     if image.is_arm64 { arm64::STUB_BYTES } else { STUB_BYTES }
 }
@@ -452,7 +457,7 @@ impl<'c> Layout<'c> {
         let mut wanted = Wanted::default();
         for (source, start) in self.sources(image, tables) {
             for reference in tables.references_of(source) {
-                let is_call = is_call(image.data, start, reference);
+                let is_call = is_call(image, start, reference);
                 if self.aim(tables, source, reference, is_call) == Aim::Stub(0) {
                     let list = match is_call {
                         true => &mut wanted.calls,
@@ -756,7 +761,7 @@ impl<'c> Layout<'c> {
             for reference in tables.references_of(source) {
                 let at = start + reference.offset as usize;
                 let place = self.addresses[source] + u64::from(reference.offset);
-                let is_call = is_call(image.data, old_start, reference);
+                let is_call = is_call(image, old_start, reference);
                 let aim = self.aim(tables, source, reference, is_call);
                 let shift = shift_of(reference.target as usize);
                 if reference.kind.is_in_instruction() {
@@ -791,7 +796,7 @@ impl<'c> Layout<'c> {
                         i64::from(u32_at(file, at)?.cast_signed()) + shift - shift_of(source)
                     }
                     (ReferenceKind::Relative32, Aim::Stub(address)) => {
-                        address as i64 - (place as i64 + 4)
+                        address as i64 - (place + distance_start(image)) as i64
                     }
                     (_, Aim::Stub(address)) => address as i64,
                     (_, Aim::Target) => return Err(Error::MalformedTables),
@@ -1087,7 +1092,7 @@ impl<'c> Layout<'c> {
                 };
                 let before = led_to(image.data, old_start, old_address)?;
                 let actual = led_to(file, new_start, new_address)?;
-                let is_call = is_call(image.data, old_start, reference);
+                let is_call = is_call(image, old_start, reference);
                 let expected = match (reference.kind, self.aim(tables, source, reference, is_call))
                 {
                     (ReferenceKind::Mark, _) => before,
@@ -1111,7 +1116,9 @@ impl<'c> Layout<'c> {
                             .wrapping_sub(tables.sections[target].address)
                             .wrapping_add(self.addresses[target]),
                     ),
-                    (ReferenceKind::Relative32, Aim::Stub(address)) => address - 4,
+                    (ReferenceKind::Relative32, Aim::Stub(address)) => {
+                        address - distance_start(image)
+                    }
                     (_, Aim::Stub(address)) => address,
                     (ReferenceKind::Relative32, Aim::Nothing) => new_address + offset as u64,
                     (_, Aim::Nothing) => 0,
@@ -1134,13 +1141,13 @@ impl<'c> Layout<'c> {
 }
 
 /// Whether the four bytes of a reference are the distance of a call or a jump.
-fn is_call(data: &[u8], start: usize, reference: &Reference) -> bool {
-    if reference.kind == ReferenceKind::Branch26 {
-        return true;
+fn is_call(image: &Image<'_>, start: usize, reference: &Reference) -> bool {
+    if image.is_arm64 {
+        return reference.kind == ReferenceKind::Branch26;
     }
     let before = |bytes: usize| {
         let at = (start + reference.offset as usize).checked_sub(bytes)?;
-        data.get(at).copied()
+        image.data.get(at).copied()
     };
     let is_far_jump = before(2) == Some(0x0F) && before(1).is_some_and(|byte| byte & 0xF0 == 0x80);
     reference.kind == ReferenceKind::Relative32

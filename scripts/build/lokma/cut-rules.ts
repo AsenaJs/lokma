@@ -483,7 +483,7 @@ class RuleBuilder {
     return /^[\x20-\x7e]+$/.test(text) ? text : undefined;
   }
 
-  /** Where a reference leads. For a distance, as an instruction means it that ends behind its four bytes. */
+  /** Where a reference leads. For a distance, as an instruction of x64 means it that ends behind its four bytes. */
   #addressOf(node: number, { offset, kind, target, addend }: Reference): number | undefined {
     if (kind === 6) return this.#graph.address[target]! + (addend ?? 0);
     const place = this.#graph.address[node]! + offset;
@@ -492,7 +492,7 @@ class RuleBuilder {
     const at = place - section.address;
     if (kind === 0) return Number(section.bytes.readBigUInt64LE(at));
     if (kind === 1) return section.bytes.readUInt32LE(at);
-    if (kind === 2) return place + 4 + section.bytes.readInt32LE(at);
+    if (kind === 2) return place + (this.#graph.isArm64 ? 0 : 4) + section.bytes.readInt32LE(at);
     return undefined;
   }
 
