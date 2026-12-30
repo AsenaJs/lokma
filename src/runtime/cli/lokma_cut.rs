@@ -182,7 +182,8 @@ fn make_runtime(
                     Output::flush();
                     return Ok(None);
                 }
-                words.keep(words_to_keep(&rules, name).ok_or_else(|| {
+                let kept = words_to_keep(&rules, name).or_else(|| words_of_unknown_language(&rules, name));
+                words.keep(kept.ok_or_else(|| {
                     let name = bstr::BStr::new(name);
                     format!("--keep={name} names nothing that can be left out")
                 })?);
@@ -234,6 +235,7 @@ fn make_runtime(
                 ));
             }
             tell_every_language(&rules, &tables, &needs);
+            tell_every_global(output_files, loads.globals, needs.bytes_of_all_globals(&rules, &tables));
             let kept = rules.keep(&tables, needs.words.iter().map(|word| &word[..]));
             if needs.loads_any_module && !options.trim.only_named_modules {
                 let bytes = only_named.finish().map_or(0, |less| needs.bytes_beside(&less, &rules, &tables));
@@ -308,6 +310,44 @@ struct Loads {
     any: Option<Place>,
     /// It is a file: a piece of the name that the program writes out says so.
     file: Option<Place>,
+    /// Not a load: the program hands the global object on, lists it or reads a computed name from it.
+    globals: Option<Place>,
+}
+
+/// The words for `--keep=locale:xx`, which an error of the program can name: that nobody has data of the language `xx` is only
+/// known beside the data of the others. The program falls back to English then, as on the stock Bun.
+fn words_of_unknown_language(rules: &Rules, name: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let tag = name.strip_prefix(b"locale:")?;
+    let language = strings::split_once_char(tag, b'-').map_or(tag, |(language, _)| language);
+    if !matches!(language.len(), 2 | 3) || !language.iter().all(u8::is_ascii_alphabetic) {
+        return None;
+    }
+    let mut words = words_to_keep(rules, b"locale:en")?;
+    words.push(b"locale:any".to_vec());
+    bun_core::note!(
+        "there are no data of the language {}, so the program falls back to English for it, as in Bun",
+        bstr::BStr::new(language)
+    );
+    Output::flush();
+    Some(words)
+}
+
+/// One line on stderr, if every global stays because the program uses the global object as a whole: where, and what that costs.
+fn tell_every_global(output_files: &[OutputFile], place: Option<Place>, bytes: Option<u64>) {
+    let Some(bytes) = bytes else {
+        return;
+    };
+    let uses = "the program uses the global object as a whole";
+    let uses = match place {
+        Some(place) => super::lokma_compile::with_place(uses, output_files, place.file, place.line, place.column),
+        None => uses.to_owned(),
+    };
+    bun_core::note!(
+        "{}, so everything that it leads to stays: {} more. Where the program only reads or sets names that it writes out, as in globalThis.name = value, only those count",
+        uses,
+        bun_core::fmt::size(bytes as usize, Default::default())
+    );
+    Output::flush();
 }
 
 /// One line on stderr, if every built-in module stays because the program computes the name of one: where, what that costs, and
@@ -403,6 +443,7 @@ fn words_of(
         let place = |found: Option<(u32, u32)>| found.map(|(line, column)| Place { file: index, line, column });
         loads.any = loads.any.or(place(found.any));
         loads.file = loads.file.or(place(found.file));
+        loads.globals = loads.globals.or(place(found.globals));
     }
     (words, loads)
 }
@@ -554,6 +595,7 @@ fn may_serve(file: &OutputFile, reads_bunfig: bool) -> bool {
 struct LoadsOfFile {
     any: Option<(u32, u32)>,
     file: Option<(u32, u32)>,
+    globals: Option<(u32, u32)>,
 }
 
 /// What [`note_use`] writes to: the words, and the file whose uses are read.
@@ -605,6 +647,7 @@ unsafe extern "C" fn note_use(
     line: u32,
     column: u32,
 ) {
+    const ALL_OF: u32 = 1;
     const ANY_MODULE: u32 = 3;
     const ANY_IMPORT: u32 = 4;
     const COMPUTED_FILE: u32 = 13;
@@ -617,6 +660,7 @@ unsafe extern "C" fn note_use(
     let first = match kind {
         ANY_MODULE | ANY_IMPORT => Some(&mut uses.loads.any),
         COMPUTED_FILE => Some(&mut uses.loads.file),
+        ALL_OF if name.is_empty() => Some(&mut uses.loads.globals),
         _ => None,
     };
     if let Some(first) = first {

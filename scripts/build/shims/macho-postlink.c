@@ -3,11 +3,9 @@
  * ld64.lld when cross-linking macOS binaries on a non-darwin host.
  *
  *   macho-postlink <file> [--stack-size=0xNNN] [--entitlements=<plist>]
- *                         [--identifier=<name>] [--tables=<file>]
+ *                         [--identifier=<name>]
  *
- * Two jobs, both done in place (and with `--tables` a third: the bytes of
- * the file go into __LINKEDIT, right in front of the signature, where
- * src/lokma/cut looks for the tables of a cut):
+ * Two jobs, both done in place:
  *
  *  1. `--stack-size`: set `LC_MAIN.stacksize`. Apple's ld64 implements
  *     `-stack_size`; lld's Mach-O port parses it and prints "not yet

@@ -288,7 +288,7 @@ static void who_answers_comes_to_the_front(void)
     p_is_strict = false;
 }
 
-/// Who cannot pay a rehearsal waits, and its calls cost nothing. When there is money again it may try once more.
+/// Who cannot pay a rehearsal waits, and its calls cost nothing. When there is money again it may try once more. The counter of interrupts pays when it is at its end, so it begins anew here.
 static void who_cannot_pay_waits(void)
 {
     JSPlans *plans = plan_for_five(0);
@@ -296,6 +296,7 @@ static void who_cannot_pay_waits(void)
     plans->fruitless = plans->refused = plans->price = 0;
     plans->account = 0;
     plans->is_settled = true;
+    ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
     rt->plans->purse = -P_WAGE;
     js("for (let i = 0; i < 500; i++) f(5); undefined");
     CHECK(plans->waits && plans->is_given_up && p_counts.rehearsals == 0 && p_counts.misses == P_PAUSE);
