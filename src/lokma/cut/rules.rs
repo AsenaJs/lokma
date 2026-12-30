@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::compact::TEXT_IN_ROW;
+use crate::placement::TEXT_IN_ROW;
 use crate::tables::Stream;
 use crate::words::Parts;
 use crate::{Error, Tables};

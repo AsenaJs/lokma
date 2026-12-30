@@ -1,6 +1,7 @@
 //! The headers of an ELF executable, as far as a cut reads and writes them.
 
 use crate::Error;
+use crate::placement::Runtime;
 
 pub(crate) const PROGRAM_HEADER_BYTES: usize = 56;
 pub(crate) const SECTION_HEADER_BYTES: usize = 64;
@@ -285,5 +286,20 @@ impl<'a> Image<'a> {
                 .then(|| usize::try_from(program.offset + inside).ok())
                 .flatten()
         })
+    }
+}
+
+impl Runtime for Image<'_> {
+    fn data(&self) -> &[u8] {
+        self.data
+    }
+
+    fn offset_of(&self, address: u64) -> Option<usize> {
+        self.offset_of(address)
+    }
+
+    fn keeps_all_at(&self, address: u64) -> bool {
+        let writable = self.programs.iter().find(|program| program.is_writable());
+        writable.is_some_and(|writable| address >= writable.address)
     }
 }

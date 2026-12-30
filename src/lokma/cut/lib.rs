@@ -21,6 +21,7 @@ mod error;
 mod features;
 mod keep;
 mod languages;
+mod placement;
 mod rules;
 mod shadow;
 mod tables;
