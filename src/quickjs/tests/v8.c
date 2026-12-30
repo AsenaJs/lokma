@@ -461,7 +461,7 @@ static void keeps_the_bytes_of_a_detached_store(void)
     static uint8_t memory[4];
     int deleted = 0;
     V8SharedStore shared = { 0 };
-    _ZN2v811ArrayBuffer15NewBackingStoreEPvmPFvS1_mS1_ES1_(&shared.store, memory, sizeof(memory), count_deletion, &deleted);
+    V8_INTO(_ZN2v811ArrayBuffer15NewBackingStoreEPvmPFvS1_mS1_ES1_)(&shared.store, memory, sizeof(memory), count_deletion, &deleted);
     int before = untransferable;
     for (int i = 0; i < 3; i++) {
         V8Local buffer = _ZN2v811ArrayBuffer3NewEPNS_7IsolateESt10shared_ptrINS_12BackingStoreEE(isolate, &shared);
