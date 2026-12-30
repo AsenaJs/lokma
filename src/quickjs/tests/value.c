@@ -1162,7 +1162,7 @@ static void native_json_can_be_stopped(void)
         CHECK(json_polls >= JSON_LEAST(long_ones[i].least) && out.tag == LK_BUN_STRING_IMPL);
         lk_impl_deref(out.impl.wtf);
         int asked = json_polls;
-        for (int stop = 0; stop < asked; stop++) {
+        for (int stop = 0; stop <= asked; stop++) {
             out.tag = LK_BUN_STRING_DEAD;
             json_polls = 0;
             json_stops_at = max_int(stop, 1);
