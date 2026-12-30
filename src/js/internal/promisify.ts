@@ -71,6 +71,7 @@ var promisify = function promisify(original: (...args: any[]) => unknown) {
   }
   Object.setPrototypeOf(fn, Object.getPrototypeOf(original));
   defineCustomPromisify(fn, fn);
+  delete Object.defineProperty(fn, "prototype", { configurable: true }).prototype;
   return Object.defineProperties(fn, Object.getOwnPropertyDescriptors(original));
 } as Promisify;
 promisify.custom = kCustomPromisifiedSymbol;

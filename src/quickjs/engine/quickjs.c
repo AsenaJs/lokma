@@ -537,6 +537,8 @@ struct JSRuntime {
     bool in_out_of_memory;
     /// How often JS_ThrowOutOfMemory() was called, for code that drops errors on purpose.
     uint32_t out_of_memory_count;
+    void *reserve; /// See JS_SetMemoryReserve().
+    size_t reserve_size;
     /* true if inside build_backtrace, to avoid recursing */
     bool in_build_stack_trace;
     bool frees_dead_weak_values;
@@ -2626,6 +2628,31 @@ static inline JSMallocBlockHeader *arena_get_block(JSArena *ar, unsigned int idx
     return (JSMallocBlockHeader *)((uint8_t *)ar + arena_blocks_at[ar->block_size_idx] + (size_t)idx * arena_block_sizes[ar->block_size_idx]);
 }
 
+static no_inline void js_take_reserve(JSRuntime *rt)
+{
+    rt->reserve = rt->mf.js_malloc(rt->malloc_state.opaque, rt->reserve_size);
+}
+
+static inline bool js_lacks_reserve(const JSRuntime *rt)
+{
+    return unlikely(!rt->reserve && rt->reserve_size);
+}
+
+static void js_free_reserve(JSRuntime *rt)
+{
+    if (rt->reserve)
+        rt->mf.js_free(rt->malloc_state.opaque, rt->reserve);
+    rt->reserve = NULL;
+}
+
+void JS_SetMemoryReserve(JSRuntime *rt, size_t size)
+{
+    js_free_reserve(rt);
+    rt->reserve_size = size;
+    if (size)
+        js_take_reserve(rt);
+}
+
 static no_inline JSArena *arena_new(JSRuntime *rt, int block_size_idx)
 {
     JSMallocBlockHeader *b;
@@ -2636,6 +2663,8 @@ static no_inline JSArena *arena_new(JSRuntime *rt, int block_size_idx)
                           arena_blocks_at[block_size_idx] + (size_t)n_blocks * arena_block_sizes[block_size_idx]);
     if (!ar)
         return NULL;
+    if (js_lacks_reserve(rt))
+        js_take_reserve(rt);
     ar->block_size_idx = block_size_idx;
     ar->n_blocks = n_blocks;
     ar->n_used_blocks = 0;
@@ -4130,6 +4159,7 @@ void JS_FreeRuntime(JSRuntime *rt)
     int i;
 
     rt->in_free = true;
+    JS_SetMemoryReserve(rt, 0);
     js_forget_self_held(rt);
 #ifdef LOKMA_PLANS
     p_close(rt);
@@ -10510,6 +10540,8 @@ void JS_RunGC(JSRuntime *rt)
 
     /* free the GC objects in a cycle */
     gc_free_cycles(rt);
+    if (js_lacks_reserve(rt))
+        js_take_reserve(rt);
     js_flush_block_caches(rt);
     js_plan_young(rt);
 }
@@ -11988,6 +12020,7 @@ JSValue JS_ThrowOutOfMemory(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
     rt->out_of_memory_count++;
+    js_free_reserve(rt);
     if (!rt->in_out_of_memory) {
         rt->in_out_of_memory = true;
         JS_ThrowRangeError(ctx, "Out of memory");
@@ -30794,6 +30827,23 @@ static __exception int json_next_token(JSParseState *s)
     return -1;
 }
 
+/* Note: all the fields are already sealed except length */
+static int seal_template_obj(JSContext *ctx, JSValue obj)
+{
+    JSObject *p;
+    JSShapeProperty *prs;
+
+    p = JS_VALUE_GET_OBJ(obj);
+    prs = find_own_property1(p, JS_ATOM_length);
+    if (prs) {
+        if (js_update_property_flags(ctx, p, &prs,
+                                     prs->flags & ~(JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE)))
+            return -1;
+    }
+    p->extensible = false;
+    return 0;
+}
+
 #ifndef QJS_DISABLE_PARSER
 
 /* only used for ':' and '=>', 'let' or 'function' look-ahead. *pp is
@@ -31998,23 +32048,6 @@ static void pop_break_entry(JSFunctionDef *fd);
 static JSExportEntry *add_export_entry(JSParseState *s, JSModuleDef *m,
                                        JSAtom local_name, JSAtom export_name,
                                        JSExportTypeEnum export_type);
-
-/* Note: all the fields are already sealed except length */
-static int seal_template_obj(JSContext *ctx, JSValue obj)
-{
-    JSObject *p;
-    JSShapeProperty *prs;
-
-    p = JS_VALUE_GET_OBJ(obj);
-    prs = find_own_property1(p, JS_ATOM_length);
-    if (prs) {
-        if (js_update_property_flags(ctx, p, &prs,
-                                     prs->flags & ~(JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE)))
-            return -1;
-    }
-    p->extensible = false;
-    return 0;
-}
 
 static __exception int js_parse_template(JSParseState *s, int call, int *argc)
 {
@@ -49813,7 +49846,8 @@ static JSValue JS_ReadArray(BCReaderState *s, int tag)
             if (ret < 0)
                 goto fail;
         }
-        JS_PreventExtensions(ctx, obj);
+        if (seal_template_obj(ctx, obj))
+            goto fail;
     }
     return obj;
  fail:
@@ -53388,13 +53422,16 @@ static JSValue js_array_constructor(JSContext *ctx, JSValueConst new_target,
     JSValue obj;
     int i;
 
-    if (argc == 1 && JS_VALUE_GET_TAG(argv[0]) == JS_TAG_INT && JS_VALUE_GET_INT(argv[0]) >= 0
-        && (JS_IsUndefined(new_target) || (JS_VALUE_GET_TAG(new_target) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(ctx->array_ctor) == JS_TAG_OBJECT
-                                           && JS_VALUE_GET_OBJ(new_target) == JS_VALUE_GET_OBJ(ctx->array_ctor)))) {
-        obj = JS_NewArray(ctx);
-        if (!JS_IsException(obj))
-            JS_VALUE_GET_OBJ(obj)->prop[0].u.value = js_dup(argv[0]);
-        return obj;
+    if (JS_IsUndefined(new_target) || (JS_VALUE_GET_TAG(new_target) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(ctx->array_ctor) == JS_TAG_OBJECT
+                                       && JS_VALUE_GET_OBJ(new_target) == JS_VALUE_GET_OBJ(ctx->array_ctor))) {
+        if (argc != 1 || !JS_IsNumber(argv[0]))
+            return js_create_array(ctx, argc, argv);
+        if (JS_VALUE_GET_TAG(argv[0]) == JS_TAG_INT && JS_VALUE_GET_INT(argv[0]) >= 0) {
+            obj = JS_NewArray(ctx);
+            if (!JS_IsException(obj))
+                JS_VALUE_GET_OBJ(obj)->prop[0].u.value = js_dup(argv[0]);
+            return obj;
+        }
     }
     obj = js_create_from_ctor(ctx, new_target, JS_CLASS_ARRAY);
     if (JS_IsException(obj))
@@ -53412,7 +53449,7 @@ static JSValue js_array_constructor(JSContext *ctx, JSValueConst new_target,
             goto fail;
     } else {
         for(i = 0; i < argc; i++) {
-            if (JS_SetPropertyUint32(ctx, obj, i, js_dup(argv[i])) < 0)
+            if (JS_CreateDataPropertyUint32(ctx, obj, i, js_dup(argv[i]), JS_PROP_THROW) < 0)
                 goto fail;
         }
     }

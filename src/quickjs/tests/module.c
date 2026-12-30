@@ -186,6 +186,7 @@ static bool resolve_path(const char *specifier, const char *from, char *out, siz
 }
 
 static char imported_by[4096];
+static uint32_t fetched_for_graph;
 
 static bool resolves_statement;
 static char statements[256];
@@ -259,7 +260,7 @@ LkValue Resolver__nodeModulePathsJSValue(const BunString *path, JSContext *realm
 
 bool ModuleLoader__isBuiltin(const char *name, size_t length)
 {
-    static const char *const names[] = { "fs", "node:fs", "node:native", "node:process", "node:buffer", "bun", "bun:test" };
+    static const char *const names[] = { "fs", "node:fs", "node:native", "node:process", "node:buffer", "bun", "bun:test", "bun:db" };
     for (size_t i = 0; i < countof(names); i++)
         if (strlen(names[i]) == length && memcmp(names[i], name, length) == 0)
             return true;
@@ -476,6 +477,7 @@ const LkBuiltin lk_builtin_modules[] = {
     { "node:lazy", 1, 0, "(function(){ return { get eager() { log.push('eager'); return 1 }, get later() { log.push('later'); return 2 }, get bad() { throw new Error('bad') } } })" },
     { "internal:html", 2, 0, "(function(){ return function() { log.push('html'); return new Promise(done => { finishHtml = done }) } })" },
     { "internal:bake", 3, 0, "(function(){ return function() { throw new Error('bake') } })" },
+    { "bun:db", 4, 0, "(function(){ const Database = function Database() {}; return { __esModule: true, Database, default: Database } })" },
 };
 const uint32_t lk_builtin_module_count = countof(lk_builtin_modules);
 
@@ -705,7 +707,7 @@ static void fill_result(const char *path, const char *type, ModuleSourceResult *
     found->loads++;
     *result = (ModuleSourceResult){ .success = true };
     ModuleResolvedSource *value = &result->result.value;
-    FileKind kind = type && strcmp(type, "text") == 0 ? TEXT : found->kind;
+    FileKind kind = type && (strcmp(type, "text") == 0 || strcmp(type, "file") == 0) ? TEXT : found->kind;
     char clean[512];
     snprintf(clean, sizeof(clean), "%.*s", (int)strcspn(path, "?"), path);
     value->source_url = owned(clean);
@@ -860,6 +862,7 @@ static int fetches_open;
 void Bun__willFetch(void *bun_vm, uint32_t graph, const BunString *importer)
 {
     fetches_open++;
+    fetched_for_graph = graph;
 }
 
 void Bun__didFetch(void *bun_vm)
@@ -942,6 +945,11 @@ JSValue lk_module_mock_require(JSContext *realm, JSValueConst name)
     LkValue answer = js("globalThis.mocks && mockedBuiltin in mocks ? mocks[mockedBuiltin]() : undefined");
     js("delete globalThis.mockedBuiltin");
     return answer == LK_UNDEFINED ? JS_UNINITIALIZED : lk_dup(answer);
+}
+
+bool lk_module_mock_is_original_builtin(JSContext *realm, JSValueConst key)
+{
+    return false;
 }
 
 bool lk_module_mock_is_uncalled_factory(JSContext *realm, JSValueConst key)
@@ -1822,6 +1830,21 @@ static void makes_modules_of_data(void)
     CHECK(holds("error instanceof SyntaxError"));
 }
 
+static void require_gives_what_an_import_of_a_file_or_a_text_has_got(void)
+{
+    reset();
+    file("/app/a.json", JSON, "{ \"a\": 1 }");
+    file("/app/b.json", JSON, "{ \"b\": 2 }");
+    file("/app/c.json", JSON, "{ \"c\": 3 }");
+    file("/app/main.js", ESM, "import raw from './a.json' with { type: 'text' }; import asset from './b.json' with { type: 'file' }; import both from './c.json' with { type: 'text' }; import parsed from './c.json'; export { raw, asset, both, parsed }");
+    load("/app/main.js");
+    require_from("/app/x.js");
+    CHECK(holds("require('/app/a.json').default === '{ \"a\": 1 }' && require('/app/b.json').default === '{ \"b\": 2 }'"));
+    CHECK(holds("require('/app/a.json') === require('/app/a.json') && require.cache['/app/a.json'].exports.default[0] === '{'"));
+    CHECK(holds("require('/app/c.json').c === 3"));
+    CHECK(holds("delete require.cache['/app/a.json']; require('/app/a.json').a === 1"));
+}
+
 static void loads_builtins(void)
 {
     reset();
@@ -2456,6 +2479,7 @@ static void has_the_fields_of_a_module(void)
     CHECK(holds("m.parent = m, m.parent === m"));
     CHECK(holds("m.children = 'x', m.children === 'x'"));
     CHECK(holds("m._compile('exports.zz = [arguments.length, __filename, __dirname]', '/q/w.js') === undefined && m.exports.zz.join() === '5,/q/w.js,/q'"));
+    CHECK(holds("m._compile('\\nexports.at = new Error(1).stack', '/q/w.js'), m.exports.at.includes('/q/w.js:2:23)')"));
     js("m._compile('log.push(1)', 42)");
     CHECK(threw("TypeError"));
     CHECK(holds("log.length === 0 && (m._compile('exports.boxed = __dirname', new String('/r/s.js')), m.exports.boxed === '/r')"));
@@ -3899,6 +3923,10 @@ static void loads_a_file_url_with_a_query(void)
     load("/app/a.cjs?w=1/2");
     CHECK(holds("ns.f === '/app/a.cjs?w=1/2' && ns.d === '/app'"));
     CHECK(path_length_of("/app/a.cjs?w=1/2") == 0 && path_length_of("/app/b.js") == 0);
+    file("/app/c.cjs", CJS, "exports.f = __filename");
+    file("/app/both.js", ESM, "const [a, b] = await Promise.all([import('/app/c.cjs?1'), import('file:///app/c.cjs?1')]); export const f = [a.f, b.f, a === b].join()");
+    load("/app/both.js");
+    CHECK(holds("ns.f === '/app/c.cjs,/app/c.cjs,true'"));
 }
 
 static void an_import_call_comes_from_the_file_without_its_query(void)
@@ -4137,6 +4165,7 @@ static void looks_again_at_a_file_that_a_graph_has_loaded(void)
     lk_module_set_graph(ctx, 5, NULL, NULL);
     file("/app/graph.js", ESM, "log.push('one')");
     load("/app/graph.js");
+    CHECK(fetched_for_graph == 5);
     file("/app/graph.js", ESM, "log.push('two')");
     lk_module_clear(ctx);
     is_unchanged = true;
@@ -4334,6 +4363,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "lists what never ends", lists_what_never_ends },
     { "evicts what never ends", evicts_what_never_ends },
     { "makes modules of data", makes_modules_of_data },
+    { "require gives what an import of a file or a text has got", require_gives_what_an_import_of_a_file_or_a_text_has_got },
     { "loads builtins", loads_builtins },
     { "process exports what it inherits", process_exports_what_it_inherits },
     { "an export of a native module is read with the module", an_export_of_a_native_module_is_read_with_the_module },

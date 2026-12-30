@@ -29,6 +29,15 @@ void Bun__reportError(JSContext *context, LkValue error)
     Bun__reportUnhandledError(context, error);
 }
 
+uintptr_t lk_lend_stack_to_report(JSRuntime *engine)
+{
+    return 0;
+}
+
+void lk_take_back_stack(JSRuntime *engine, uintptr_t limit)
+{
+}
+
 BunString Bun__inspect_singleline(JSContext *context, LkValue value)
 {
     JSValue text = JS_JSONStringify(context, lk_decode(value), JS_UNDEFINED, JS_UNDEFINED);
@@ -418,6 +427,8 @@ static void eval_is_named_without_node_vm(void)
     CHECK(holds("(() => { const here = 1; return eval('here + 1\\n//# sourceURL=two.js') })() === 2"));
     CHECK(holds("['', '\\n', '\\r', '\\r//x', '\\u2028', '\\u2028//x', ' \\u2029'].every(end => (0, eval)('(() => new Error().stack)\\n//# sourceURL=ls.js' + end)().includes('(ls.js:1:'))"));
     CHECK(holds("!(0, eval)('(() => new Error().stack)\\n//# sourceURL=ls.js x')().includes('(ls.js:1:')"));
+    CHECK(holds("['\\u00a0', '\\ufeff', '\\u2003', '\\u3000', '\\v', '\\f'].every(blank => (0, eval)('(() => new Error().stack)\\n//# sourceURL=sp.js' + blank)().includes('(sp.js:1:'))"));
+    CHECK(holds("['\\u00a0', '\\ufeff', '\\u2003'].every(blank => !(0, eval)('(() => new Error().stack)\\n//# sourceURL=sp.js' + blank + 'x')().includes('sp.js'))"));
 }
 
 static void errors_of_scripts(void)
@@ -661,6 +672,14 @@ static void own_queue(void)
     IS("failure(() => runInContext('Promise.resolve().then(() => { for (;;) {} }); 1', c, { timeout: 5 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
     jobs();
     IS("text(c.order)", "[0,1,2,\"outside\"]");
+
+    js("var after = code => { const seen = [], own = createContext({ seen }, { microtaskMode: 'afterEvaluate' });"
+       "  const { code: said } = failure(() => runInContext(code, own, { timeout: 30 }));"
+       "  runInContext('Promise.resolve().then(() => seen.push(\"job\")); seen.push(\"next run\")', own); return said.at(-1) + seen.join() }");
+    IS("after('Promise.resolve().then(() => { seen.push(1); for (;;); }); Promise.resolve().then(() => seen.push(2)); Promise.resolve().then(() => seen.push(3))')",
+       "T1,next run,job");
+    IS("after('(async () => { await 0; seen.push(1); for (;;); })(); (async () => { await 0; seen.push(2) })()')", "T1,next run,job");
+    IS("after('Promise.resolve().then(() => seen.push(1)); Promise.resolve().then(() => seen.push(2)); for (;;);')", "Tnext run,1,2,job");
 
     js("var ticks = 'Promise.resolve().finally(() => {}).then(() => order.push(\"finally\")); { let c = Promise.resolve(); for (let i = 1; i < 6; i++) c = c.then(() => order.push(i)) }';"
        "var f = createContext({ order: [] }, { microtaskMode: 'afterEvaluate' }); runInContext(ticks, f); var g = createContext({ order: [] }); runInContext(ticks, g)");

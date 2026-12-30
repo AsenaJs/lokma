@@ -98,6 +98,19 @@ void Bun__reportError(JSContext *context, LkValue error)
     Bun__reportUnhandledError(context, error);
 }
 
+static int stacks_lent, stacks_taken_back;
+
+uintptr_t lk_lend_stack_to_report(JSRuntime *engine)
+{
+    stacks_lent++;
+    return 7;
+}
+
+void lk_take_back_stack(JSRuntime *engine, uintptr_t limit)
+{
+    stacks_taken_back += limit == 7;
+}
+
 BunString Bun__inspect_singleline(JSContext *context, LkValue value)
 {
     JSValueConst arguments[] = { lk_decode(value) };
@@ -432,7 +445,14 @@ static void frames_are_named_as_in_node(void)
     IS("(() => { function zz() { return at(new Error('x').stack) } Object.defineProperty(zz, 'name', { get() { throw 1 } }); return zz() })()", "at zz (test.js)");
     IS("(() => { const f = (() => () => at(new Error('x').stack))(); f.displayName = 'shown'; return f() })()", "at shown (test.js)");
     IS("at(eval(\"new Error('x')\").stack)", "at <anonymous> (<input>)");
-    IS("at((0, eval)(\"new Error('x')\").stack, 2)", "at eval (native)");
+    IS("at((0, eval)(\"new Error('x')\").stack, 2)", "at eval (unknown)");
+    IS("at(eval(\"new Error('x')\").stack, 2)", "at eval (unknown)");
+    IS("eval(\"new Error('x')\").stack.split('\\n').filter(l => l.includes('at eval ')).length", "1");
+    IS("eval('eval(\"new Error(1)\")').stack.split('\\n').filter(l => l.includes('at eval ')).length", "2");
+    IS("(0, eval)(\"new Error('x')\").stack.split('\\n').filter(l => l.includes('at eval ')).length", "1");
+    IS("new Function(\"return new Error('x')\")().stack.includes('at eval ')", "false");
+    IS("(() => { const old = Error.stackTraceLimit; const f = n => { Error.stackTraceLimit = n; return eval(\"new Error('x')\").stack.split('\\n').length - 1 }; const r = [f(1), f(2)]; Error.stackTraceLimit = old; return r.join() })()", "1,2");
+    IS("(() => { const old = Error.stackTraceLimit; Error.stackTraceLimit = 100; const down = n => eval(n ? 'down(n - 1)' : 'new Error(1)'); const lines = down(20).stack.split('\\n'); Error.stackTraceLimit = old; return [lines.filter(l => l.includes('at eval ')).length, lines.filter(l => l.includes('at down ')).length].join() })()", "21,21");
     IS("at(new Function(\"return new Error('x')\")().stack)", "at anonymous (<input>)");
     IS("(() => { try { new Function('a b') } catch (e) { return [at(e.stack), e.sourceURL].join() } })()", "at <parse> (<input>),test.js");
 }
@@ -584,6 +604,9 @@ static void gives_call_sites_every_method_of_v8(void)
         ",undefined,maker,,test.js,true,false,false,false,false,");
     IS("sites(function maker() { 'use strict'; return new Error('x') })[0].isToplevel()", "true");
     IS("(() => { const s = sites(() => eval('new Error(1)'))[0]; return [s.isEval(), s.isToplevel()].join() })()", "true,true");
+    IS("(() => { const s = sites(() => eval('new Error(1)'))[1]; return [s.getFunctionName(), s.getFileName(), s.getScriptNameOrSourceURL(), s.isNative(), s.isEval(), String(s)].join() })()",
+        "eval,[native code],[native code],true,false,eval (native)");
+    IS("(() => { const s = sites(() => (0, eval)('new Error(1)'))[1]; return [s.getFileName(), String(s)].join() })()", "[native code],eval (native)");
     IS("(() => { const s = sites(() => [1].map(() => new Error('x'))[0])[1]; return [s.isNative(), s.getScriptId(), s.isToplevel(), String(s)].join() })()", "true,0,true,map (native)");
     IS("/^maker \\(test\\.js:\\d+:\\d+\\)$/.test(String(sites(function maker() { return new Error('x') })[0]))", "true");
     IS("/^new Made \\(test\\.js:\\d+:\\d+\\)$/.test(String(sites(() => { function Made() { this.e = new Error('x') } return new Made().e })[0]))", "true");
@@ -916,6 +939,7 @@ static void reports_what_a_callback_throws(void)
     IS("reported", "7");
     report_stops = true;
     CHECK(!WebCore__reportException(ctx, js("8")) && !JSGlobalObject__hasException(ctx));
+    CHECK(reports == 4 && stacks_lent == reports && stacks_taken_back == stacks_lent);
     report_stops = false;
     JSGlobalObject__clearTerminationException(ctx);
 }
@@ -2108,6 +2132,31 @@ static void an_error_is_named_as_in_bun(void)
     lk_context_destroy(other);
 }
 
+static void the_inside_of_streams_is_not_in_a_stack(void)
+{
+    static const char source[] = "(function pullIfNeeded(source) { const stack = source(); return stack })";
+    static const struct { const char *file; bool is_builtin, is_shown; } files[] = {
+        { "internal:webstreams/readable", true, false },
+        { "internal:webstreams/readable", false, true },
+        { "internal:streams/readable", true, true },
+    };
+    js("globalThis.pull = function pull() { return new Error('mid').stack }; undefined");
+    for (int i = 0; i < countof(files); i++) {
+        JSValue function = JS_Eval(ctx, source, sizeof(source) - 1, files[i].file, JS_EVAL_TYPE_GLOBAL);
+        JS_GetFunctionBytecode(function)->is_builtin = files[i].is_builtin;
+        give("pullIfNeeded", lk_own(ctx, function));
+        CHECK(holds("pullIfNeeded(pull).includes('at pull (')"));
+        CHECK(holds("pullIfNeeded(pull).includes('pullIfNeeded')") == files[i].is_shown);
+    }
+    static const char closing[] = "(function close(depth, source) { const stack = depth ? close(depth - 1, source) : source(); return stack })";
+    JSValue close = JS_Eval(ctx, closing, sizeof(closing) - 1, "internal:webstreams/readable", JS_EVAL_TYPE_GLOBAL);
+    JS_GetFunctionBytecode(close)->is_builtin = true;
+    give("close", lk_own(ctx, close));
+    CHECK(holds("(function program() { const stack = close(20, pull); return stack })().includes('at program (')"));
+    CHECK(holds("(function program() { const stack = close(100, pull); return stack })().split('\\n').length === 2"));
+    js("delete globalThis.pull; delete globalThis.pullIfNeeded; delete globalThis.close; undefined");
+}
+
 RUN_TESTS(
     { "installs", installs },
     { "throws for an argument of the wrong type", throws_for_an_argument_of_the_wrong_type },
@@ -2189,4 +2238,5 @@ RUN_TESTS(
     { "applies the option of the command line", applies_the_option_of_the_command_line },
     { "makes a stand-in", makes_a_stand_in },
     { "a stop runs no function of the script", a_stop_runs_no_function_of_the_script },
+    { "the inside of streams is not in a stack", the_inside_of_streams_is_not_in_a_stack },
     { "errors hold nothing back", errors_hold_nothing_back })

@@ -2445,12 +2445,12 @@ static void module_cache_report(uint8_t line)
         fprintf(stderr, "[Disk Cache] Cache %s for sourceCode\n", line == MODULE_CACHE_HIT ? "hit" : "miss");
 }
 
-static JSValue module_evaluate_text(JSContext *ctx, JSValueConst code, JSValueConst name)
+static JSValue module_evaluate_text(JSContext *ctx, JSValueConst code, JSValueConst name, int flags)
 {
     size_t length;
     const char *text = JS_ToCStringLen(ctx, &length, code);
     const char *file = text ? JS_ToCString(ctx, name) : NULL;
-    JSValue result = file ? JS_Eval(ctx, text, length, file, JS_EVAL_TYPE_GLOBAL | lk_eval_flags_of_file(file, text, length)) : JS_EXCEPTION;
+    JSValue result = file ? JS_Eval(ctx, text, length, file, JS_EVAL_TYPE_GLOBAL | flags | lk_eval_flags_of_file(file, text, length)) : JS_EXCEPTION;
     JS_FreeCString(ctx, file);
     JS_FreeCString(ctx, text);
     return result;
@@ -2491,7 +2491,7 @@ static bool module_run_as_eval_entry(JSContext *ctx, JSValueConst module, JSValu
         || !module_define_global(ctx, "require", js_dup(require)) || !module_define_global(ctx, "module", js_dup(module))
         || !module_define_global(ctx, "__filename", js_dup(filename)) || !module_define_global(ctx, "__dirname", js_dup(dirname)))
         return false;
-    JSValue result = module_evaluate_text(ctx, code, filename);
+    JSValue result = module_evaluate_text(ctx, code, filename, 0);
     if (JS_IsException(result))
         return false;
     Bun__VM__setEntryPointEvalResultCJS(lk_context(ctx)->bun_vm, lk_own(ctx, result));
@@ -2535,7 +2535,7 @@ static bool module_object_evaluate(JSContext *ctx, ModuleState *state, JSValueCo
     if (bytecode && bytecode->bytes)
         function = lk_compiled_script(ctx, bytecode->bytes, bytecode->length, name, &source->code);
     else if (!is_eval_entry)
-        function = module_evaluate_text(ctx, code, name);
+        function = module_evaluate_text(ctx, code, name, source ? 0 : JS_EVAL_FLAG_COLUMNS_AT_CALLEE_END);
     if (JS_IsException(function))
         return false;
     if (!is_eval_entry)
@@ -4001,7 +4001,7 @@ static void module_entry_fetch(JSContext *ctx, ModuleState *state, ModuleEntry *
         module_entry_ask_everyone(ctx, state, entry, &key, true);
     } else {
         BunString by = importer == JS_ATOM_NULL ? (BunString){ 0 } : module_string_of_atom(ctx, importer);
-        Bun__willFetch(bun_vm, 0, importer == JS_ATOM_NULL ? NULL : &by);
+        Bun__willFetch(bun_vm, state->graph, importer == JS_ATOM_NULL ? NULL : &by);
         module_entry_ask_everyone(ctx, state, entry, &key, false);
         if (importer != JS_ATOM_NULL && entry->status == MODULE_READY && !entry->definition->init_func)
             Bun__didFetchImport(bun_vm, &key);
@@ -4285,7 +4285,7 @@ static ModuleEntry *module_entry_resolve(JSContext *ctx, ModuleState *state, JSV
         return NULL;
     JSAtom type = module_type_of(ctx, attributes);
     ModuleEntry *entry = type == JS_ATOM_NULL ? NULL : module_entry_get(ctx, state, key, type);
-    if (entry && entry->status == MODULE_NEW)
+    if (entry && path_length && (entry->status == MODULE_NEW || entry->status == MODULE_FETCHING))
         entry->path_length = path_length;
     JS_FreeAtom(ctx, type);
     JS_FreeAtom(ctx, key);
@@ -8324,6 +8324,31 @@ static void module_forget_after_throw(JSContext *ctx, ModuleState *state, JSValu
     JS_FreeAtom(ctx, atom);
 }
 
+/// Whether an `import` with the type "file" or "text", and none without a type, has loaded the file. The stock `bun` gives
+/// `require` what that import has got, whatever the extension says.
+static bool module_is_imported_as_asset(JSContext *ctx, ModuleState *state, JSValueConst id)
+{
+    JSAtom key = JS_ValueToAtom(ctx, id);
+    if (key == JS_ATOM_NULL)
+        return false;
+    bool is_asset = false;
+    for (ModuleEntry *entry = state->table[key & (state->table_size - 1)]; entry; entry = entry->hash_next) {
+        if (entry->key != key || entry->is_source)
+            continue;
+        if (entry->type == JS_ATOM_empty_string) {
+            is_asset = false;
+            break;
+        }
+        if (module_entry_is_evaluated(entry)) {
+            char buffer[ATOM_GET_STR_BUF_SIZE];
+            const char *type = JS_AtomGetStr(ctx, buffer, sizeof(buffer), entry->type);
+            is_asset |= !strcmp(type, "file") || !strcmp(type, "text");
+        }
+    }
+    JS_FreeAtom(ctx, key);
+    return is_asset;
+}
+
 static JSValue module_require_new(JSContext *ctx, ModuleState *state, JSValueConst id, JSValueConst parent, JSValueConst parent_filename, JSValueConst options)
 {
     JSValue module = module_object_for_key(ctx, id, JS_NewObject(ctx), false, parent);
@@ -8333,7 +8358,9 @@ static JSValue module_require_new(JSContext *ctx, ModuleState *state, JSValueCon
     JSValue type = is_listed && JS_IsObject(options) ? JS_GetPropertyStr(ctx, options, "type") : JS_UNDEFINED;
     ModuleRequired required = MODULE_REQUIRED_NOTHING;
     if (is_listed && !JS_IsException(type))
-        required = module_fetch_for_require(ctx, state, module, id, parent_filename, type);
+        required = JS_IsUndefined(type) && module_is_imported_as_asset(ctx, state, id)
+            ? MODULE_REQUIRED_ESM
+            : module_fetch_for_require(ctx, state, module, id, parent_filename, type);
     JS_FreeValue(ctx, type);
     JSValue exports = JS_EXCEPTION;
     if (required == MODULE_REQUIRED_ESM) {
@@ -8399,7 +8426,7 @@ static JSValue module_require(JSContext *ctx, ModuleState *state, JSValueConst p
             exports = module_exports_of_existing(ctx, existing, parent);
         } else {
             JS_FreeValue(ctx, existing);
-            if (is_node)
+            if (is_node || (isBunTest && lk_module_mock_is_original_builtin(ctx, id)))
                 exports = module_require_builtin(ctx, id);
             else if (module_has_suffix(&view, path_length, ".node"))
                 exports = module_require_addon(ctx, state, id, path_length, parent);

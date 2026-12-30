@@ -1036,6 +1036,11 @@ static int32_t module_mock_original_builtin_id(JSContext *ctx, JSValueConst key)
     return id;
 }
 
+bool lk_module_mock_is_original_builtin(JSContext *ctx, JSValueConst key)
+{
+    return module_mock_original_builtin_id(ctx, key) >= 0;
+}
+
 JSValue lk_module_mock_original_builtin(JSContext *ctx, JSValueConst key)
 {
     LkRuntime *runtime = lk_runtime(ctx);

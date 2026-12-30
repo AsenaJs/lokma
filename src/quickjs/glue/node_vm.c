@@ -1108,15 +1108,25 @@ static bool node_vm_line_ends(const char *text, size_t length, size_t at)
     return length - at >= 3 && !memcmp(text + at, "\xe2\x80", 2) && (text[at + 2] == '\xa8' || text[at + 2] == '\xa9');
 }
 
+/// How many bytes the blank at `at` takes, 0 for anything else. A blank is white space of JavaScript that ends no line.
+static size_t node_vm_blank(const char *text, size_t length, size_t at)
+{
+    if (node_vm_line_ends(text, length, at))
+        return 0;
+    const uint8_t *next = (const uint8_t *)text + at;
+    uint32_t c = utf8_decode(next, &next);
+    return lre_is_space(c) ? (size_t)(next - (const uint8_t *)text) - at : 0;
+}
+
 /// The value that starts at `start`, if only blanks follow it in its line.
 static LkStringView node_vm_directive_value(const char *text, size_t length, size_t start)
 {
     size_t end = start;
-    while (end < length && !strchr(" \t\r\n\"'`", text[end]) && !node_vm_line_ends(text, length, end))
+    while (end < length && !strchr("\"'`", text[end]) && !node_vm_line_ends(text, length, end) && !node_vm_blank(text, length, end))
         end++;
     size_t rest = end;
-    while (rest < length && (text[rest] == ' ' || text[rest] == '\t'))
-        rest++;
+    for (size_t blank; rest < length && (blank = node_vm_blank(text, length, rest));)
+        rest += blank;
     if (end > start && node_vm_line_ends(text, length, rest))
         return (LkStringView){ text + start, end - start, false };
     return (LkStringView){ NULL, 0, false };
@@ -1749,7 +1759,17 @@ static bool node_vm_run_finish(JSContext *ctx, NodeVmRun *run)
     return true;
 }
 
-/// `microtaskMode: "afterEvaluate"`: runs the jobs of the context, and those that they add, before the run ends.
+static void node_vm_drop_own_jobs(JSContext *ctx)
+{
+    while (!list_empty(&ctx->held_jobs)) {
+        JSJobEntry *job = list_entry(ctx->held_jobs.next, JSJobEntry, link);
+        list_del(&job->link);
+        js_free_job(ctx->rt, job);
+    }
+}
+
+/// `microtaskMode: "afterEvaluate"`: runs the jobs of the context, and those that they add, before the run ends. A stop in one of them drops
+/// the others, a stop before the first one leaves them all to the next run.
 static void node_vm_run_own_jobs(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
@@ -1760,6 +1780,8 @@ static void node_vm_run_own_jobs(JSContext *ctx)
         LkValue error = JSGlobalObject__tryTakeException(ctx);
         Bun__reportUnhandledError(lk_realm_default(ctx), error);
     }
+    if (JS_HasException(ctx))
+        node_vm_drop_own_jobs(ctx);
 }
 
 static bool node_vm_is_line_end(uint32_t unit)

@@ -72,6 +72,8 @@ _Static_assert(sizeof(ErrorSystemError) == 160, "the layout of SystemError in sr
 void Bun__remapStackFramePositions(void *bun_vm, ErrorZigFrame *frames, size_t count);
 void Bun__reportUnhandledError(JSContext *ctx, LkValue error);
 void Bun__reportError(JSContext *ctx, LkValue error);
+uintptr_t lk_lend_stack_to_report(JSRuntime *rt);
+void lk_take_back_stack(JSRuntime *rt, uintptr_t limit);
 BunString Bun__inspect_singleline(JSContext *ctx, LkValue value);
 LkValue Bun__Process__getExecArgv(JSContext *ctx);
 bool Bun__isCodeGenerationDisallowedByTrimming(void);
@@ -600,9 +602,20 @@ static bool error_is_maker_of_errors(JSValueConst function)
         && ((const LkHostFunctionData *)object->u.opaque)->function == jsFunctionMakeErrorWithCode;
 }
 
+/// The streams of the web are native code in Bun. What a program calls of them has a host function in front, which is shown as such.
+static bool error_is_inside_of_streams(const JSWalk *walk)
+{
+    static const char folder[] = "internal:webstreams/";
+    char buffer[ATOM_GET_STR_BUF_SIZE];
+    return walk->code && walk->code->is_builtin && walk->code->filename != JS_ATOM_NULL
+        && !strncmp(JS_AtomGetStrRT(lk_thread_runtime->rt, buffer, sizeof(buffer), walk->code->filename), folder, sizeof(folder) - 1);
+}
+
 /// The engine's own closures have no name and are nothing that a program called.
 static bool error_is_shown(const JSWalk *walk)
 {
+    if (error_is_inside_of_streams(walk))
+        return false;
     if (walk->code && JS_IsUndefined(walk->function))
         return true;
     if (!JS_IsObject(walk->function) || error_only_forwards(walk->function) || error_is_emit_of_native_code(walk))
@@ -653,12 +666,31 @@ static int error_role_of_frame(const JSWalk *walk)
     return walk->code->is_builtin || error_implicit_column(walk->code) ? JS_FRAME_OF_HOST : JS_FRAME_OF_SCRIPT;
 }
 
+static bool error_is_eval_function(JSValueConst function)
+{
+    if (!JS_IsObject(function))
+        return false;
+    const JSObject *object = JS_VALUE_GET_OBJ(function);
+    return object->class_id == JS_CLASS_C_FUNCTION && object->u.cfunc.c_function.generic == js_global_eval;
+}
+
+/// Whether the frame runs code of a direct `eval`. The engine runs it without a frame of `eval`, and the stock `bun` lists one
+/// after it.
+static bool error_runs_in_direct_eval(JSContext *ctx, const JSWalk *walk)
+{
+    if (!walk->code || walk->code->func_name != JS_ATOM__eval_ || error_code_type(ctx, walk) != ERROR_CODE_EVAL || !walk->frame->prev_frame)
+        return false;
+    JSWalk caller;
+    js_walk_to(&caller, walk->frame->prev_frame);
+    return caller.code != NULL;
+}
+
 /// What a trace keeps of a function that runs. The function is not counted yet.
 static ErrorFrame error_frame_of(JSContext *ctx, const ErrorWalk *walk)
 {
     JSFunctionBytecode *code = walk->at.code;
     ErrorFrame frame = { .function = code && JS_IsUndefined(walk->at.function) ? JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, code) : walk->at.function, .is_async = walk->is_async };
-    frame.is_host = JS_GetOpaque(frame.function, lk_runtime(ctx)->host_function_class) != NULL;
+    frame.is_host = error_is_eval_function(frame.function) || JS_GetOpaque(frame.function, lk_runtime(ctx)->host_function_class) != NULL;
     if (!code)
         return frame;
     frame.code_type = error_code_type(ctx, &walk->at);
@@ -673,27 +705,41 @@ static ErrorFrame error_frame_of(JSContext *ctx, const ErrorWalk *walk)
     return frame;
 }
 
+static ErrorFrame error_frame_at(JSContext *ctx, const ErrorWalk *walk, size_t index)
+{
+    if (!index)
+        return error_frame_of(ctx, walk);
+    return (ErrorFrame){ .function = walk->at.code->realm->eval_obj, .is_host = true };
+}
+
 static void error_trace_add(ErrorTrace *trace, ErrorFrame frame)
 {
     js_dup(frame.function);
     trace->frames[trace->count++] = frame;
 }
 
-/// The first frames are kept while they are counted. Only what lies below them is walked again.
+/// The first frames are kept while they are counted. Only what lies below them is walked again. A trace ends after so many frames of the inside of
+/// streams: thousands of streams that read from each other close in one recursion, and each of them makes an error.
 static JSValue error_trace_create(JSContext *ctx, ErrorWalk start, size_t limit)
 {
-    enum { ERROR_USUAL_FRAMES = 16 };
+    enum { ERROR_USUAL_FRAMES = 16, ERROR_MOST_INSIDE_OF_STREAMS = 64 };
     ErrorFrame usual[ERROR_USUAL_FRAMES];
     ErrorWalk below = { 0 };
-    size_t count = 0;
-    for (ErrorWalk walk = start; walk.at.frame && count < limit; error_walk_next(&walk)) {
-        if (!error_is_shown(&walk.at))
+    size_t count = 0, below_index = 0, inside = 0;
+    for (ErrorWalk walk = start; walk.at.frame && count < limit && inside <= ERROR_MOST_INSIDE_OF_STREAMS; error_walk_next(&walk)) {
+        if (!error_is_shown(&walk.at)) {
+            inside += error_is_inside_of_streams(&walk.at);
             continue;
-        if (count < ERROR_USUAL_FRAMES)
-            usual[count] = error_frame_of(ctx, &walk);
-        else if (count == ERROR_USUAL_FRAMES)
-            below = walk;
-        count++;
+        }
+        size_t frames = error_runs_in_direct_eval(ctx, &walk.at) ? 2 : 1;
+        for (size_t i = 0; i < frames && count < limit; i++, count++) {
+            if (count < ERROR_USUAL_FRAMES) {
+                usual[count] = error_frame_at(ctx, &walk, i);
+            } else if (count == ERROR_USUAL_FRAMES) {
+                below = walk;
+                below_index = i;
+            }
+        }
     }
     ErrorTrace *trace = js_mallocz(ctx, sizeof(*trace) + sizeof(ErrorFrame) * count);
     if (!trace)
@@ -707,9 +753,14 @@ static JSValue error_trace_create(JSContext *ctx, ErrorWalk start, size_t limit)
     }
     while (trace->count < count && trace->count < ERROR_USUAL_FRAMES)
         error_trace_add(trace, usual[trace->count]);
-    for (ErrorWalk walk = below; walk.at.frame && trace->count < count; error_walk_next(&walk))
-        if (error_is_shown(&walk.at))
-            error_trace_add(trace, error_frame_of(ctx, &walk));
+    for (ErrorWalk walk = below; walk.at.frame && trace->count < count; error_walk_next(&walk)) {
+        if (!error_is_shown(&walk.at))
+            continue;
+        size_t frames = error_runs_in_direct_eval(ctx, &walk.at) ? 2 : 1;
+        for (size_t i = below_index; i < frames && trace->count < count; i++)
+            error_trace_add(trace, error_frame_at(ctx, &walk, i));
+        below_index = 0;
+    }
     JS_SetOpaque(holder, trace);
     return holder;
 }
@@ -1630,7 +1681,9 @@ static JSValue error_call_sites(JSContext *ctx, const ErrorTrace *trace, const E
             || (code->is_builtin && lk_view(ctx, site->url, &url) && url.length == 6 && error_starts_with(&url, 0, 6, "native"));
         bool is_users = code && error_is_function_or_eval(frame) && frame->code_type != ERROR_CODE_EVAL;
         JSCallSiteData data = {
-            .filename = is_native || JS_IsEmptyString(site->url) ? JS_NewString(ctx, "[unknown]") : js_dup(site->url),
+            .filename = is_native || JS_IsEmptyString(site->url)
+                ? JS_NewString(ctx, error_is_eval_function(frame->function) ? "[native code]" : "[unknown]")
+                : js_dup(site->url),
             .func = is_users && !is_strict ? js_dup(frame->function) : JS_UNDEFINED,
             .func_name = error_has_text(site->name) ? js_dup(site->name) : js_empty_string(ctx->rt),
             .native = is_native,
@@ -2386,7 +2439,9 @@ static bool error_report(JSContext *ctx, LkValue cell)
     bool is_termination = error_is_termination(ctx->rt, lk_decode(cell));
     if (!is_termination) {
         error_clear_unless_termination(ctx);
+        uintptr_t limit = lk_lend_stack_to_report(ctx->rt);
         Bun__reportUnhandledError(ctx, cell);
+        lk_take_back_stack(ctx->rt, limit);
     }
     if (JS_HasException(ctx)) {
         is_termination = is_termination || error_termination_is_pending(ctx->rt);

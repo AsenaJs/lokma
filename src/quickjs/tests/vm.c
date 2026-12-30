@@ -101,9 +101,19 @@ void *Bun__StackCheck__getMaxStack(void)
 #endif
 }
 
+static uintptr_t limit_outside_of_reports;
+
 void Bun__reportError(JSContext *ctx, LkValue error)
 {
-    note("report(%s)", text_of(ctx, error));
+    if (!JS_IsFunction(ctx, lk_decode(error))) {
+        note("report(%s)", text_of(ctx, error));
+        return;
+    }
+    note("lent(%zu);", (size_t)(limit_outside_of_reports - JS_GetRuntime(ctx)->stack_limit));
+    JSValue result = JS_Call(ctx, lk_decode(error), JS_UNDEFINED, 0, NULL);
+    if (JS_IsException(result))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeValue(ctx, result);
 }
 
 size_t Bun__gc(void *bun_vm, bool sync)
@@ -1080,6 +1090,17 @@ static void base64(void)
     CHECK(threw("RangeError"));
 }
 
+static void errors_reported_where_the_stack_is_full(void)
+{
+    noted("");
+    limit_outside_of_reports = rt->stack_limit;
+    js("reportError(() => reportError(() => { throw 1 }))");
+    char expected[64];
+    snprintf(expected, sizeof(expected), "lent(%zu);lent(%zu);", (size_t)VM_STACK_RESERVE / 2, (size_t)VM_STACK_RESERVE / 2);
+    CHECK(noted(expected));
+    CHECK(rt->stack_limit == limit_outside_of_reports);
+}
+
 static void microtasks_and_errors(void)
 {
     js("var ran = 0; queueMicrotask(() => ran++)");
@@ -1984,6 +2005,7 @@ static const LkTest tests[] = {
     { "a value can be made while names are listed", a_value_can_be_made_while_names_are_listed },
     { "natives do not see what the program does", natives_do_not_see_what_the_program_does },
     { "base64", base64 },
+    { "errors reported where the stack is full", errors_reported_where_the_stack_is_full },
     { "microtasks and errors", microtasks_and_errors },
 #ifdef __linux__
     { "reads the limits of control groups", reads_the_limits_of_control_groups },

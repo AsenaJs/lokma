@@ -283,6 +283,7 @@ typedef struct VmRuntime {
     bool forbids_execution;
     bool is_for_eval;
     bool is_small;
+    bool lends_stack;
     JSClassID holder_class;
     JSContext *realm;
     JSContext *lasting_realm;
@@ -1411,6 +1412,28 @@ void lk_measure_stack(JSRuntime *rt)
     JS_SetMaxStackSize(rt, most && most < usable ? most : usable);
 }
 
+/// An uncaught error can be reported where a script has just overflowed. Lends the handlers that the report calls half of
+/// what `lk_measure_stack` keeps for native code; a report inside of a report gets nothing more. Returns what
+/// `lk_take_back_stack` takes.
+uintptr_t lk_lend_stack_to_report(JSRuntime *rt)
+{
+    VmRuntime *vm = vm_runtime(rt);
+    if (vm->lends_stack || !rt->stack_limit || rt->stack_size < VM_STACK_RESERVE)
+        return 0;
+    vm->lends_stack = true;
+    uintptr_t limit = rt->stack_limit;
+    rt->stack_limit = limit - VM_STACK_RESERVE / 2;
+    return limit;
+}
+
+void lk_take_back_stack(JSRuntime *rt, uintptr_t limit)
+{
+    if (!limit)
+        return;
+    vm_runtime(rt)->lends_stack = false;
+    rt->stack_limit = limit;
+}
+
 void JSC__VM__getAPILock(JSRuntime *rt)
 {
     vm_runtime(rt)->locks++;
@@ -1635,8 +1658,11 @@ static LkValue vm_queue_microtask(JSContext *ctx, LkCallFrame *frame)
 
 static LkValue vm_report_error(JSContext *ctx, LkCallFrame *frame)
 {
-    if (frame->argc)
+    if (frame->argc) {
+        uintptr_t limit = lk_lend_stack_to_report(ctx->rt);
         Bun__reportError(ctx, frame->argv[0]);
+        lk_take_back_stack(ctx->rt, limit);
+    }
     return LK_UNDEFINED;
 }
 

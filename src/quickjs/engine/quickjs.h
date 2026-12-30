@@ -545,6 +545,9 @@ JS_EXTERN JSRuntime *JS_NewRuntime(void);
 JS_EXTERN void JS_SetRuntimeInfo(JSRuntime *rt, const char *info);
 /* use 0 to disable memory limit */
 JS_EXTERN void JS_SetMemoryLimit(JSRuntime *rt, size_t limit);
+/// Keeps a block of `size` bytes that nobody writes to. It is freed when memory runs out, so that the error can be made, caught and shown, and taken
+/// again once there is memory. It counts in no number of the runtime. With 0, as at the start, there is none.
+JS_EXTERN void JS_SetMemoryReserve(JSRuntime *rt, size_t size);
 JS_EXTERN void JS_SetDumpFlags(JSRuntime *rt, uint64_t flags);
 JS_EXTERN uint64_t JS_GetDumpFlags(JSRuntime *rt);
 JS_EXTERN size_t JS_GetGCThreshold(JSRuntime *rt);
