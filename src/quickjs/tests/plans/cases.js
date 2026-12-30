@@ -1269,6 +1269,31 @@ const bare = {
         q.k = Object.getPrototypeOf;
         return [...out, g(q)[0] === Object.prototype];
     },
+    N_push_meets_a_setter_far_above() {
+        const f = x => { const l = []; l.push(x); return [l.length, l]; };
+        hot(f, 1);
+        let during, seen = 0;
+        Object.defineProperty(Object.prototype, 0, { set(v) { seen++; }, get() { return "g"; }, configurable: true });
+        try {
+            during = f(2);
+        } finally {
+            delete Object.prototype[0];
+        }
+        return [during, seen, f(3)];
+    },
+    N_texts_of_objects() {
+        let word = "a";
+        const x = { toString: () => word }, f = (t, x) => [t.includes(x)], g = (t, x) => [t.split(x)], h = (t, x) => [t.replace("a", x)];
+        hot(f, "cat", x), hot(g, "cat", x), hot(h, "cat", x);
+        const out = [f("cat", x), g("cat", x), h("cat", x)];
+        word = "c";
+        return [...out, f("dog", x), g("cat", x), h("cat", x), always(f, "cat", Symbol.iterator), always(f, "10", 10n)];
+    },
+    N_names_of_what_has_none_here() {
+        const f = () => [Object.hasOwn(/a/g, "lastIndex")], g = () => [Object.getPrototypeOf(/a/g)], h = l => [Object.getPrototypeOf(l.entries())], i = l => [l.entries().next === undefined, "next" in l.keys()], k = l => ({ ...l.entries() });
+        hot(f), hot(g), hot(h, [1]), hot(i, [1]), hot(k, [1]);
+        return [f(), g()[0] === RegExp.prototype, h([1])[0] === Object.getPrototypeOf([].keys()), i([1]), k([1])];
+    },
     N_join_asks_the_text_between() {
         let asked = 0;
         const f = (l, by) => [l.join(by)], by = { toString() { asked++; return "-"; } };
@@ -1395,7 +1420,7 @@ const bare = {
 };
 
 /// Programs of `bare` in which no plan has to answer: what they show is that nothing is made in a plan that writes, or that knows itself.
-const may_be_silent = ["throws_", "N_join_asks", "E7", "F5", "C7_copy_of_getter"];
+const may_be_silent = ["throws_", "N_join_asks", "N_texts_of_objects", "N_names_of", "E7", "F5", "C7_copy_of_getter"];
 const run = (name, f, isBare) => {
     const before = answers();
     let text;
