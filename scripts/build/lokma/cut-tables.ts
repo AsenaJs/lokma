@@ -1048,10 +1048,16 @@ interface ReadLink {
 
 const lists = ["lk_builtin_modules", "lk_builtin_functions", "lk_natives", "lk_native_modules"];
 
+/** The disassembler of the same LLVM as `demangler`. Only a link of Lokma needs the two, and any other one may come without. */
+function disassemblerBeside(demangler: string | undefined): string {
+  if (demangler === undefined) throw new BuildError("the tables for a cut need llvm-cxxfilt");
+  return demangler.replace(/llvm-cxxfilt(?=[^/]*$)/, "llvm-objdump");
+}
+
 function readElf(
   { executable, log }: Pick<Link, "executable" | "log">,
   graph: SectionGraph,
-  disassembler: string,
+  demangler: string | undefined,
 ): ReadLink | undefined {
   const elf = openElf(executable, "r");
   if (elf === undefined) return undefined;
@@ -1074,7 +1080,7 @@ function readElf(
   builder.readLinkerSections();
   builder.checkSections();
   if (graph.isArm64) builder.checkCodeOfArm64();
-  else builder.checkCodeOfX64(executable, disassembler);
+  else builder.checkCodeOfX64(executable, disassemblerBeside(demangler));
   return { graph, linked, references: builder.references, failures: builder.failures };
 }
 
@@ -1093,15 +1099,14 @@ export function writeCutTables(
   graph: SectionGraph,
   { linker, demangler }: { linker: Pick<Linker, "output">; demangler: string | undefined },
 ): { rules: Rules; references: Reference[][] } | undefined {
-  if (graph.format !== "macho" && graph.format !== "elf") return undefined;
-  if (demangler === undefined) throw new BuildError("the tables for a cut need llvm-cxxfilt");
-  const disassembler = demangler.replace(/llvm-cxxfilt(?=[^/]*$)/, "llvm-objdump");
-  const read = graph.format === "macho" ? readMachO(link, graph) : readElf(link, graph, disassembler);
+  const read =
+    graph.format === "macho" ? readMachO(link, graph) : graph.format === "elf" ? readElf(link, graph, demangler) : undefined;
   if (read === undefined) return undefined;
   read.failures.throwIfAny();
   const { linked, references } = read;
   graph = read.graph;
   const { executable } = link;
+  const disassembler = disassemblerBeside(demangler);
   const names = new Demangler(demangler);
   const rules = buildRules({
     graph,
