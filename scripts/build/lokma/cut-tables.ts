@@ -22,6 +22,7 @@ import type { Link, Linker } from "../trim/linker.ts";
 import { Demangler } from "../trim/report.ts";
 import { Arm64, holdsLowBits, isForThreadLocal, lowBitsIn, pageIn, targetIn, waysWithoutReference } from "./cut-arm64.ts";
 import { plainName, readMachOTables } from "./cut-macho.ts";
+import { lostPlaces, SettledPlaces } from "./cut-places.ts";
 import { buildRules, type Rules } from "./cut-rules.ts";
 import { distancesIn } from "./cut-text.ts";
 import { tablesOf } from "./link-inputs.ts";
@@ -240,6 +241,8 @@ class TableBuilder {
   /** For every entry of the global offset table that code reads, the section whose address it has. */
   readonly #targetOfEntry = new Map<number, number>();
   readonly #isRead: Uint8Array;
+  /** The places of the objects that need no reference. */
+  readonly settled = new SettledPlaces();
 
   constructor(graph: SectionGraph, linked: Linked, folded: Map<string, string>) {
     this.#graph = graph;
@@ -300,14 +303,23 @@ class TableBuilder {
     for (const section of sections) {
       if (section.type !== 4) continue;
       const source = nodes[section.info]!;
-      if (
-        source < 0 ||
-        this.references[source]!.length > 0 ||
-        this.#isFoldedAway(object, sections[section.info]!, source)
-      )
-        continue;
-      this.#readRelocations(object, source, readAt(fd, section.offset, section.size), symbols, nodes, sections);
+      if (source < 0 || this.#isFoldedAway(object, sections[section.info]!, source)) continue;
+      const relocations = readAt(fd, section.offset, section.size);
+      if (this.references[source]!.length === 0)
+        this.#readRelocations(object, source, relocations, symbols, nodes, sections);
+      this.#checkPlaces(source, relocations);
     }
+  }
+
+  /** Every place of a section that its object leaves to the linker has a reference, or a reason why it needs none. */
+  #checkPlaces(source: number, relocations: Buffer): void {
+    const start = this.#graph.address[source]!;
+    const offsets: number[] = [];
+    for (let at = 0; at < relocations.length; at += 24)
+      if (relocations.readUInt32LE(at + 8) !== X64.None) offsets.push(Number(relocations.readBigUInt64LE(at)));
+    const known = { references: this.references[source]!, settled: this.settled, before: this.#graph.isArm64 ? 0 : 1 };
+    for (const offset of lostPlaces(offsets, start, known))
+      this.failures.add(`${this.#describe(source)} + ${hex(offset)} is left to the linker, and no reference says so`);
   }
 
   #isFoldedAway(object: string, section: SectionHeader, node: number): boolean {
@@ -343,18 +355,26 @@ class TableBuilder {
         );
       const isCallForThreadLocal = isAfterThreadLocal && symbols.name(symbol) === "__tls_get_addr";
       isAfterThreadLocal = type === X64.TlsGd || type === X64.TlsLd;
-      if (isCallForThreadLocal) continue;
-      if (type === X64.DtpOff32 || type === X64.TpOff32) continue;
+      if (isCallForThreadLocal) {
+        this.settled.note(place, "the linker wrote other instructions for a thread local");
+        continue;
+      }
+      if (type === X64.DtpOff32 || type === X64.TpOff32) {
+        this.settled.note(place, "a distance in the memory of a thread");
+        continue;
+      }
       if (isAfterThreadLocal) {
         if (this.#isInTable(place + 4 + bytes.readInt32LE(base + offset)))
           fail("a call for a thread local that was kept");
         else if (type === X64.TlsGd && this.#isInTable(place + 12 + bytes.readInt32LE(base + offset + 8)))
           fail("a thread local that became initial-exec");
+        else this.settled.note(place, "the linker wrote other instructions for a thread local");
         continue;
       }
       if (type === X64.GotTpOff) {
         if (this.#isInTable(place + 4 + bytes.readInt32LE(base + offset)))
           list.push({ offset, kind: Kind.ToUnmoved32, target: source });
+        else this.settled.note(place, "the linker wrote other instructions for a thread local");
         continue;
       }
       const candidates = this.#addressesOf(symbol, symbols, nodes);
@@ -371,6 +391,7 @@ class TableBuilder {
         if (target >= 0) list.push({ offset: where, kind, target });
         else if (!this.#isUnmoved(address)) fail(`no section at ${hex(address)}`);
         else if (kind === Kind.Relative32) list.push({ offset: where, kind: Kind.ToUnmoved32, target: source });
+        else this.settled.note(place, "it leads to what never moves");
       };
       switch (type) {
         case X64.None: {
@@ -398,6 +419,7 @@ class TableBuilder {
             list.push({ offset, kind, target: this.nodeAt(value) });
           else if (address !== 0 || candidates.length > 0)
             fail(`stands for ${hex(address)}, expected ${candidates.map(hex)}`);
+          else this.settled.note(place, "the name is not there");
           break;
         }
         case X64.Pc32:
@@ -518,6 +540,7 @@ class TableBuilder {
         else if (kind === Kind.Page21) list.push({ offset, kind: Kind.ToUnmovedPage21, target: source });
         else if (kind !== Kind.Absolute64 && kind !== Kind.Absolute32 && kind !== Kind.Offset12)
           fail(`no branch and no short distance leads to ${hex(address)}, which can be written`);
+        else this.settled.note(place, "it leads to what never moves");
       };
       if (isPage(type) || holdsLowBits(type)) {
         const key = keyOf({ symbol, addend });
@@ -533,7 +556,10 @@ class TableBuilder {
         const possible = new Set(own.length > 0 ? own : joined);
         const both = [...possible].filter(address => joined.includes(address));
         const [address] = both.length === 1 ? both : possible;
-        if (isAbsent(address === undefined ? undefined : address - addend)) continue;
+        if (isAbsent(address === undefined ? undefined : address - addend)) {
+          this.settled.note(place, "the name is not there");
+          continue;
+        }
         if (address === undefined || (possible.size > 1 && both.length !== 1))
           fail(`${hex(value)} fits ${possible.size} of ${candidates.map(hex)}, the other halves are ${[...(others ?? [])].map(hex)}`);
         else add(isPage(type) ? Kind.Page21 : Kind.Offset12, address);
@@ -543,6 +569,7 @@ class TableBuilder {
         const page = type === Arm64.ThreadTablePage21 ? pageIn(wordAt(offset), place) : undefined;
         if (page !== undefined) list.push({ offset, kind: Kind.ToUnmovedPage21, target: source });
         else if (pageIn(wordAt(offset), place) !== undefined) fail("a thread local whose place the dynamic linker says");
+        else this.settled.note(place, "a distance in the memory of a thread");
         continue;
       }
       switch (type) {
@@ -559,14 +586,15 @@ class TableBuilder {
         case Arm64.Absolute32: {
           const is64 = type === Arm64.Absolute64;
           const value = is64 ? Number(bytes.readBigInt64LE(base + offset)) : bytes.readUInt32LE(base + offset);
-          if (value === addend && candidates.length === 0) break;
-          add(is64 ? Kind.Absolute64 : Kind.Absolute32, value);
+          if (value === addend && candidates.length === 0) this.settled.note(place, "the name is not there");
+          else add(is64 ? Kind.Absolute64 : Kind.Absolute32, value);
           break;
         }
         case Arm64.Relative32:
         case Arm64.Plt32: {
           const value = place + bytes.readInt32LE(base + offset);
-          if (!isAbsent(value - addend)) add(Kind.Relative32, value);
+          if (isAbsent(value - addend)) this.settled.note(place, "the name is not there");
+          else add(Kind.Relative32, value);
           break;
         }
         case Arm64.Call26:
@@ -587,6 +615,7 @@ class TableBuilder {
           if (value === undefined) fail(`${hex(wordAt(offset))} is another instruction`);
           else if (!isAbsent(value - addend)) add(kind, value);
           else if (value !== place + 4 && value !== place) fail(`a weak name that is not there leads to ${hex(value)}`);
+          else this.settled.note(place, "the name is not there");
           break;
         }
         case Arm64.TablePage21:
@@ -596,6 +625,7 @@ class TableBuilder {
           const others = (wanted: number) => entries.filter(entry => entry.type === wanted && keyOf(entry) === key);
           if (type === Arm64.TableLoad12) {
             if (others(Arm64.TablePage21).length === 0) fail("no instruction here has the page of its entry of the table");
+            else this.settled.note(place, "the other half of an entry of the table of addresses");
             break;
           }
           const loads = others(Arm64.TableLoad12);
@@ -1040,6 +1070,7 @@ function readElf(
       }
     }
   }
+  console.log(`places that need no reference: ${builder.settled}`);
   builder.readLinkerSections();
   builder.checkSections();
   if (graph.isArm64) builder.checkCodeOfArm64();
