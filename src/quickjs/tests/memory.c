@@ -1,5 +1,6 @@
 #include "harness.h"
 
+#include <pthread.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -197,7 +198,17 @@ static void a_runtime_starts_in_pages_for_all_sizes(void)
     JS_FreeContext(context);
     JS_RunGC(other);
     js_flush_block_caches(other);
-    CHECK(other->malloc_state.malloc_count == bare && start_pages_are_right(other));
+#ifdef LOKMA_SHARES_NAMES
+    CHECK(other->shared_names || other->malloc_state.malloc_count == bare);
+#else
+    CHECK(other->malloc_state.malloc_count == bare);
+#endif
+    size_t after_one = other->malloc_state.malloc_count;
+    context = JS_NewContext(other);
+    JS_FreeContext(context);
+    JS_RunGC(other);
+    js_flush_block_caches(other);
+    CHECK(other->malloc_state.malloc_count == after_one && start_pages_are_right(other));
     context = JS_NewContext(other);
     CHECK(other && context && other->start_pages.count > 4 && start_pages_are_right(other));
     static const char source[] = "globalThis.list = []; for (let i = 0; i < 500; i++) list.push({ i, name: 'n' + i, at: [i] }); list = null; delete globalThis.Math";
@@ -303,6 +314,65 @@ static void layouts_have_no_room_until_one_is_written_down(void)
     JS_FreeRuntime(other);
 }
 
+#ifdef LOKMA_SHARES_NAMES
+/// A limit just above what the runtime holds at its birth is kept when every built-in name is turned into a value. The copies come from
+/// the C library, past the allocator of the runtime; their room is charged at birth, and without the charge the runtime would be born
+/// with less than that room alone.
+static void every_built_in_name_fits_under_the_limit(void)
+{
+    JSRuntime *other = JS_NewRuntimeWithSharedNames(NULL, NULL);
+    size_t held_back = JS_GetHeldBackBytes(other), limit;
+    static JSValue kept[JS_ATOM_END];
+    CHECK(other && other->shared_names && held_back > 8192);
+    CHECK(other->malloc_state.malloc_size > held_back + sizeof(JSRuntime) + other->atom_size * sizeof(*other->atom_array));
+    JSContext *context = JS_NewContext(other);
+    CHECK(context);
+    JS_RunGC(other);
+    limit = other->malloc_state.malloc_size + 4096;
+    JS_SetMemoryLimit(other, limit);
+    for (JSAtom atom = 1; atom < JS_ATOM_END; atom++) {
+        kept[atom] = JS_AtomToValue(context, atom);
+        CHECK(!JS_IsException(kept[atom]) && !js_atom_is_shared(other, atom));
+    }
+    size_t copies = 0;
+    for (JSAtom atom = 1; atom < JS_ATOM_END; atom++)
+        copies += js__malloc_usable_size(js_rc(other->atom_array[atom])) + 8;
+    CHECK(copies <= held_back);
+    CHECK(other->malloc_state.malloc_size <= limit);
+    for (JSAtom atom = 1; atom < JS_ATOM_END; atom++)
+        JS_FreeValue(context, kept[atom]);
+    JS_FreeContext(context);
+    JS_FreeRuntime(other);
+}
+
+static void *use_the_names(void *self)
+{
+    static const char source[] = "Object.keys({ length: 1, name: 2, message: 3 }).join() + typeof Symbol.iterator + Math[Symbol.toStringTag] + Reflect.ownKeys(globalThis).length";
+    bool right = true;
+    for (int round = 0; round < 20; round++) {
+        JSRuntime *other = JS_NewRuntimeWithSharedNames(NULL, NULL);
+        JSContext *context = JS_NewContext(other);
+        JSValue value = JS_Eval(context, source, sizeof(source) - 1, "names.js", JS_EVAL_TYPE_GLOBAL);
+        right &= !JS_IsException(value);
+        JS_FreeValue(context, value);
+        JS_FreeContext(context);
+        JS_FreeRuntime(other);
+    }
+    return right ? self : NULL;
+}
+
+static void threads_share_the_names(void)
+{
+    pthread_t threads[8];
+    for (size_t i = 0; i < countof(threads); i++)
+        CHECK(!pthread_create(&threads[i], NULL, use_the_names, &threads[i]));
+    for (size_t i = 0; i < countof(threads); i++) {
+        void *right = NULL;
+        CHECK(!pthread_join(threads[i], &right) && right);
+    }
+}
+#endif
+
 static void an_empty_list_takes_a_batch(void)
 {
     static const size_t sizes[] = { 8, 16, 48, 72, 104, 248, 504 };
@@ -403,6 +473,10 @@ RUN_TESTS(
     { "the room of start pages counts the open one", the_room_of_start_pages_counts_the_open_one },
     { "a second free of a start block stops the process", a_second_free_of_a_start_block_stops_the_process },
     { "layouts have no room until one is written down", layouts_have_no_room_until_one_is_written_down },
+#ifdef LOKMA_SHARES_NAMES
+    { "every built-in name fits under the limit", every_built_in_name_fits_under_the_limit },
+    { "threads share the names", threads_share_the_names },
+#endif
     { "an empty list takes a batch", an_empty_list_takes_a_batch },
     { "a batch respects the limit", a_batch_respects_the_limit },
     { "the free hook hears of a block that moves", the_free_hook_hears_of_a_block_that_moves },

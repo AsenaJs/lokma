@@ -35,9 +35,12 @@ function headers(): string {
 
 const include = headers();
 
+/** The names of V8 that an addon does not find in itself come from the program that loads it. The linker of macOS has to be told. */
+const undefinedNames = process.platform === "darwin" ? ["-undefined", "dynamic_lookup"] : [];
+
 async function library(source: string, name: string, flags: string[]): Promise<string> {
   const file = path.join(output, name);
-  const command = ["clang++", "-std=c++20", "-shared", "-fPIC", "-g1", "-w", `-I${include}`, ...flags, source, "-o", file];
+  const command = ["clang++", "-std=c++20", "-shared", "-fPIC", "-g1", "-w", `-I${include}`, ...undefinedNames, ...flags, source, "-o", file];
   if ((await Bun.spawn(command, { stdout: "inherit", stderr: "inherit" }).exited) !== 0) process.exit(1);
   return file;
 }

@@ -140,6 +140,8 @@ typedef struct ErrorRuntime {
     JSValue termination_cell;
     _Atomic(bool) trap;
     bool has_termination_request;
+    /// The request came from outside of the script that runs, so no run of `node:vm` may take it for its own.
+    bool must_end;
     bool is_capturing;
     bool is_preparing;
     JSAtom call_site_data;
@@ -629,7 +631,7 @@ static uint8_t error_code_type(JSContext *ctx, const JSWalk *walk)
 static int error_implicit_column(const JSFunctionBytecode *code)
 {
     enum { FIRST_INSTRUCTIONS = 8 };
-    if (code->func_kind != JS_FUNC_NORMAL || code->pc2line_len)
+    if (code->func_kind != JS_FUNC_NORMAL || js_pc2line_len(code))
         return 0;
     uint32_t pc = 0;
     for (int i = 0; i < FIRST_INSTRUCTIONS && pc < code->byte_code_len; i++) {
@@ -663,7 +665,7 @@ static ErrorFrame error_frame_of(JSContext *ctx, const ErrorWalk *walk)
     frame.is_constructor = frame.code_type == ERROR_CODE_CONSTRUCTOR;
     int column = error_implicit_column(code);
     frame.is_implicit = column > 0;
-    frame.has_position = frame.is_implicit || (walk->at.pc && (code->line_num > 0 || code->pc2line_len));
+    frame.has_position = frame.is_implicit || (walk->at.pc && (code->line_num > 0 || js_pc2line_len(code)));
     if (frame.is_implicit)
         frame.pc = column;
     else if (frame.has_position)
@@ -2035,14 +2037,23 @@ static int error_define_function(JSContext *ctx, JSValueConst object, const char
     return JS_DefinePropertyValueStr(ctx, object, property, value, ERROR_HIDDEN);
 }
 
+static bool error_reads_trap(ErrorRuntime *state)
+{
+    if (!atomic_exchange_explicit(&state->trap, false, memory_order_acq_rel))
+        return false;
+    state->must_end = true;
+    return true;
+}
+
+/// The answer stays the same until the host has taken the termination: a script that gets hold of it somewhere is stopped again at its next step.
 static int error_on_interrupt(JSContext *ctx, void *opaque)
 {
     ErrorRuntime *state = opaque;
     if (unlikely(lk_sampler))
         lk_sampler(ctx, false);
-    if (likely(!atomic_load_explicit(&state->trap, memory_order_acquire)))
+    if (likely(!atomic_load_explicit(&state->trap, memory_order_acquire) && !state->has_termination_request))
         return 0;
-    if (!atomic_exchange_explicit(&state->trap, false, memory_order_acq_rel))
+    if (!error_reads_trap(state) && !state->has_termination_request)
         return 0;
     JSC__JSGlobalObject__throwTerminationException(ctx);
     return 1;
@@ -2178,7 +2189,7 @@ static bool error_take_termination_outside_script(JSContext *ctx)
         return false;
     error_drop_pending(ctx);
     if (!atomic_load_explicit(&state->trap, memory_order_acquire))
-        state->has_termination_request = false;
+        state->has_termination_request = state->must_end = false;
     lk_forbid_execution(rt);
     return true;
 }
@@ -2201,7 +2212,7 @@ LkValue TopExceptionScope__pureException(JSContext **scope)
 
 static no_inline void error_take_trap_slow(JSContext *ctx)
 {
-    if (!JS_HasException(ctx) && atomic_exchange_explicit(&error_runtime(ctx->rt)->trap, false, memory_order_acq_rel))
+    if (!JS_HasException(ctx) && error_reads_trap(error_runtime(ctx->rt)))
         JSC__JSGlobalObject__throwTerminationException(ctx);
 }
 
@@ -2277,14 +2288,20 @@ bool JSGlobalObject__clearExceptionExceptTermination(JSContext *ctx)
 
 void JSGlobalObject__clearTerminationException(JSContext *ctx)
 {
-    error_runtime(ctx->rt)->has_termination_request = false;
+    error_runtime(ctx->rt)->has_termination_request = error_runtime(ctx->rt)->must_end = false;
     if (error_termination_is_pending(ctx->rt))
         error_drop_pending(ctx);
 }
 
+/// Whether the whole script has to end, and not only a run of `node:vm` in it.
+bool lk_must_end(JSRuntime *rt)
+{
+    return error_runtime(rt)->must_end;
+}
+
 void Bun__GlobalObject__clearExceptionsForExit(JSContext *ctx)
 {
-    error_runtime(ctx->rt)->has_termination_request = false;
+    error_runtime(ctx->rt)->has_termination_request = error_runtime(ctx->rt)->must_end = false;
     if (JS_HasException(ctx))
         error_drop_pending(ctx);
     error_forget_throw(ctx->rt);
@@ -2319,6 +2336,7 @@ void JSC__VM__notifyNeedTermination(JSRuntime *rt)
 
 void JSC__JSGlobalObject__throwTerminationException(JSContext *ctx)
 {
+    ctx->rt->stopped_host = NULL;
     if (error_termination_is_pending(ctx->rt))
         return;
     error_runtime(ctx->rt)->has_termination_request = true;
@@ -2371,6 +2389,8 @@ static bool error_report(JSContext *ctx, LkValue cell)
         is_termination = is_termination || error_termination_is_pending(ctx->rt);
         error_drop_pending(ctx);
     }
+    if (is_termination && !state->must_end)
+        js_host_takes_stop(ctx->rt);
     return !is_termination && !state->has_termination_request;
 }
 
@@ -2388,10 +2408,16 @@ bool WebCore__reportException(JSContext *ctx, LkValue unthrown)
     return error_report(ctx, lk_own(ctx, cell));
 }
 
+/// A stop that a script has left behind belongs to it, and not to the one that the host calls next.
+static no_inline __attribute__((cold)) bool error_asks_behind_a_call(JSContext *ctx)
+{
+    return ctx->rt->asks_again && __js_poll_interrupts(ctx);
+}
+
 LkValue JSC__JSObject__callOrReport(LkValue function, JSContext *ctx, LkValue this_value, const ErrorArguments *arguments, bool *is_stopped)
 {
     LkValue result = lk_call(ctx, function, this_value, arguments->length, arguments->values);
-    if (result != LK_EMPTY)
+    if (result != LK_EMPTY && (likely(ctx->interrupt_counter > 0) || !error_asks_behind_a_call(ctx)))
         return result;
     LkValue cell = error_pending_cell(ctx);
     *is_stopped = !error_report(ctx, cell);
@@ -2470,8 +2496,10 @@ static JSValue error_create(JSContext *ctx, JSValueConst prototype, JSValue mess
 
 static JSValue error_with_stack(JSContext *ctx, JSValue error)
 {
-    if (!JS_IsException(error))
-        build_backtrace(ctx, error, JS_UNDEFINED, NULL, 0, 0, 0);
+    if (!JS_IsException(error) && build_backtrace(ctx, error, JS_UNDEFINED, NULL, 0, 0, 0)) {
+        JS_FreeValue(ctx, error);
+        return JS_EXCEPTION;
+    }
     return error;
 }
 

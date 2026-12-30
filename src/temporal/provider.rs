@@ -1,6 +1,6 @@
-//! The time zones of the library on the zone files of the system. Names and which of them mean the same are compiled
-//! into the library, the history of a zone is read from `/usr/share/zoneinfo` when it is first asked for. A zone that has no
-//! file there comes from `bun_jsc::own_zones`.
+//! The time zones of the library. Names and which of them mean the same are compiled into the library, the history of a
+//! zone comes from `bun_jsc::own_zones` when it is first asked for, and from `/usr/share/zoneinfo` for one that the program
+//! does not carry. With `ICU_DATA` or `ICU_TIMEZONE_FILES_DIR` set, the history of a zone is the one of those files.
 
 use std::borrow::Cow;
 
@@ -25,7 +25,12 @@ type Result<T> = core::result::Result<T, TimeZoneProviderError>;
 struct Loaded {
     name: NormalizedId,
     zone: Zone,
+    /// For a name that the library does not have, which only data of `ICU_DATA` or `ICU_TIMEZONE_FILES_DIR` can.
+    of_files: Option<&'static str>,
 }
+
+/// The names that only files have are numbered from here, by the place of their zone in `LOADED`.
+const OF_FILES: usize = usize::MAX / 2;
 
 static LOADED: RwLock<Vec<&'static Loaded>> = RwLock::new(Vec::new());
 
@@ -43,17 +48,32 @@ fn load(name: NormalizedId) -> Result<ResolvedId> {
         return Ok(ResolvedId(index));
     }
     let text = CompiledNormalizer.identifier(name)?;
-    let zone = match read(text) {
-        Some(zone) => zone,
-        None if matches!(text, "UTC" | "GMT" | "Etc/UTC" | "Etc/GMT") => Zone::UTC,
-        None => bun_jsc::own_zones::zone_without_file(text.as_bytes()).ok_or(UNKNOWN)?,
+    let zone = match bun_jsc::zone_of_files(text.as_bytes()) {
+        Some(found) => found.ok_or(UNKNOWN)?.1.clone(),
+        None => match bun_jsc::own_zones::carried(text.as_bytes()).or_else(|| read(text)) {
+            Some(zone) => zone,
+            None if matches!(text, "UTC" | "GMT" | "Etc/UTC" | "Etc/GMT") => Zone::UTC,
+            None => bun_jsc::own_zones::zone_without_file(text.as_bytes()).ok_or(UNKNOWN)?,
+        },
     };
     let mut loaded = LOADED.write();
     if let Some(index) = find(&loaded) {
         return Ok(ResolvedId(index));
     }
-    loaded.push(Box::leak(Box::new(Loaded { name, zone })));
+    loaded.push(Box::leak(Box::new(Loaded { name, zone, of_files: None })));
     Ok(ResolvedId(loaded.len() - 1))
+}
+
+fn load_of_files(identifier: &[u8]) -> Option<TimeZoneId> {
+    let (written, zone) = bun_jsc::zone_of_files(identifier)??;
+    let written = written?;
+    let mut loaded = LOADED.write();
+    let index = loaded.iter().position(|loaded| loaded.of_files == Some(written)).unwrap_or_else(|| {
+        let name = NormalizedId(OF_FILES + loaded.len());
+        loaded.push(Box::leak(Box::new(Loaded { name, zone: zone.clone(), of_files: Some(written) })));
+        loaded.len() - 1
+    });
+    Some(TimeZoneId { normalized: NormalizedId(OF_FILES + index), resolved: ResolvedId(index) })
 }
 
 fn zone(id: TimeZoneId) -> Result<&'static Zone> {
@@ -80,14 +100,24 @@ impl TimeZoneProvider for Zones {
         if identifier.eq_ignore_ascii_case(b"factory") {
             return Err(UNKNOWN);
         }
-        id_of(CompiledNormalizer.normalized(identifier)?)
+        match CompiledNormalizer.normalized(identifier) {
+            Ok(name) => id_of(name),
+            Err(unknown) => load_of_files(identifier).ok_or(unknown),
+        }
     }
 
     fn identifier(&self, id: TimeZoneId) -> Result<Cow<'_, str>> {
+        if let Some(index) = id.normalized.0.checked_sub(OF_FILES) {
+            let written = LOADED.read().get(index).and_then(|loaded| loaded.of_files);
+            return written.map(Cow::Borrowed).ok_or(UNKNOWN);
+        }
         Ok(Cow::Borrowed(CompiledNormalizer.identifier(id.normalized)?))
     }
 
     fn canonicalized(&self, id: TimeZoneId) -> Result<TimeZoneId> {
+        if id.normalized.0 >= OF_FILES {
+            return Ok(id);
+        }
         id_of(CompiledNormalizer.canonicalized(id.normalized)?)
     }
 

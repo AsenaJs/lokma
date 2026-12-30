@@ -505,9 +505,16 @@ static size_t v8_open(V8Isolate *isolate)
     return isolate->handles.next - isolate->slots;
 }
 
+/// Gives pages back to the system, and they are empty afterwards. On macOS MADV_DONTNEED does neither, so new pages take their place there.
 static void v8_forget_pages(void *memory, size_t used)
 {
-    madvise(memory, (used + 0xffff) & ~(size_t)0xffff, MADV_DONTNEED);
+    size_t size = (used + 0xffff) & ~(size_t)0xffff;
+#ifdef __APPLE__
+    if (mmap(memory, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED)
+        v8_fatal("no memory for the handles of an addon");
+#else
+    madvise(memory, size, MADV_DONTNEED);
+#endif
 }
 
 static void v8_close(V8Isolate *isolate, size_t mark)
@@ -869,33 +876,37 @@ V8_EXPORT void _ZN2v811HandleScope10InitializeEPNS_7IsolateE(V8Scope *scope, V8I
 }
 
 /// `v8::HandleScope::HandleScope(v8::Isolate*)`.
-V8_EXPORT void _ZN2v811HandleScopeC1EPNS_7IsolateE(V8Scope *scope, V8Isolate *isolate)
+V8_EXPORT V8Scope *_ZN2v811HandleScopeC1EPNS_7IsolateE(V8Scope *scope, V8Isolate *isolate)
 {
     _ZN2v811HandleScope10InitializeEPNS_7IsolateE(scope, isolate);
+    return scope;
 }
 
 /// The same constructor for a class that derives from it.
-V8_EXPORT void _ZN2v811HandleScopeC2EPNS_7IsolateE(V8Scope *scope, V8Isolate *isolate)
+V8_EXPORT V8Scope *_ZN2v811HandleScopeC2EPNS_7IsolateE(V8Scope *scope, V8Isolate *isolate)
 {
     _ZN2v811HandleScope10InitializeEPNS_7IsolateE(scope, isolate);
+    return scope;
 }
 
 /// `v8::HandleScope::~HandleScope()`.
-V8_EXPORT void _ZN2v811HandleScopeD1Ev(V8Scope *scope)
+V8_EXPORT V8Scope *_ZN2v811HandleScopeD1Ev(V8Scope *scope)
 {
     V8Isolate *isolate = scope->isolate;
     if (!isolate)
-        return;
+        return scope;
     isolate->handles.next = scope->previous_next;
     isolate->handles.limit = scope->previous_limit;
     isolate->handles.level--;
     v8_trim(isolate);
+    return scope;
 }
 
 /// The same destructor for a class that derives from it.
-V8_EXPORT void _ZN2v811HandleScopeD2Ev(V8Scope *scope)
+V8_EXPORT V8Scope *_ZN2v811HandleScopeD2Ev(V8Scope *scope)
 {
     _ZN2v811HandleScopeD1Ev(scope);
+    return scope;
 }
 
 /// `v8::HandleScope::CreateHandle(v8::internal::Isolate*, unsigned long)`.
@@ -926,41 +937,47 @@ V8_EXPORT int _ZN2v811HandleScope15NumberOfHandlesEPNS_7IsolateE(V8Isolate *isol
 
 /// `v8::EscapableHandleScopeBase::EscapableHandleScopeBase(v8::Isolate*)`: the slot that `Escape` fills lies outside of
 /// the scope.
-V8_EXPORT void _ZN2v824EscapableHandleScopeBaseC2EPNS_7IsolateE(V8Scope *scope, V8Isolate *isolate)
+V8_EXPORT V8Scope *_ZN2v824EscapableHandleScopeBaseC2EPNS_7IsolateE(V8Scope *scope, V8Isolate *isolate)
 {
     scope->escape_slot = v8_words(isolate, 1);
     *scope->escape_slot = v8_tag(&v8_hole);
     _ZN2v811HandleScope10InitializeEPNS_7IsolateE(scope, isolate);
+    return scope;
 }
 
 /// The same constructor for an object of that very class.
-V8_EXPORT void _ZN2v824EscapableHandleScopeBaseC1EPNS_7IsolateE(V8Scope *scope, V8Isolate *isolate)
+V8_EXPORT V8Scope *_ZN2v824EscapableHandleScopeBaseC1EPNS_7IsolateE(V8Scope *scope, V8Isolate *isolate)
 {
     _ZN2v824EscapableHandleScopeBaseC2EPNS_7IsolateE(scope, isolate);
+    return scope;
 }
 
 /// `v8::EscapableHandleScope::EscapableHandleScope(v8::Isolate*)`, inline in the headers of today.
-V8_EXPORT void _ZN2v820EscapableHandleScopeC1EPNS_7IsolateE(V8Scope *scope, V8Isolate *isolate)
+V8_EXPORT V8Scope *_ZN2v820EscapableHandleScopeC1EPNS_7IsolateE(V8Scope *scope, V8Isolate *isolate)
 {
     _ZN2v824EscapableHandleScopeBaseC2EPNS_7IsolateE(scope, isolate);
+    return scope;
 }
 
 /// The same constructor for a class that derives from it.
-V8_EXPORT void _ZN2v820EscapableHandleScopeC2EPNS_7IsolateE(V8Scope *scope, V8Isolate *isolate)
+V8_EXPORT V8Scope *_ZN2v820EscapableHandleScopeC2EPNS_7IsolateE(V8Scope *scope, V8Isolate *isolate)
 {
     _ZN2v824EscapableHandleScopeBaseC2EPNS_7IsolateE(scope, isolate);
+    return scope;
 }
 
 /// `v8::EscapableHandleScope::~EscapableHandleScope()`.
-V8_EXPORT void _ZN2v820EscapableHandleScopeD1Ev(V8Scope *scope)
+V8_EXPORT V8Scope *_ZN2v820EscapableHandleScopeD1Ev(V8Scope *scope)
 {
     _ZN2v811HandleScopeD1Ev(scope);
+    return scope;
 }
 
 /// The same destructor for a class that derives from it.
-V8_EXPORT void _ZN2v820EscapableHandleScopeD2Ev(V8Scope *scope)
+V8_EXPORT V8Scope *_ZN2v820EscapableHandleScopeD2Ev(V8Scope *scope)
 {
     _ZN2v811HandleScopeD1Ev(scope);
+    return scope;
 }
 
 /// `v8::EscapableHandleScopeBase::EscapeSlot(unsigned long*)`.

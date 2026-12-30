@@ -98,6 +98,16 @@ typedef struct T2Builder {
     int spread;
     /// For each definition of a literal the number of its cache and, in the last bit, whether it is the last one.
     uint32_t *literals;
+    /// How many notes there are for the second compiler, of calls and of values.
+    uint32_t met_count, note_count;
+    /// How deep the stack is behind each instruction and at the start of each block: a number of words, a depth, whether a block starts there, and how
+    /// much of the stack there is up to the mark of the innermost handler. Only if somebody asks for it.
+    uint32_t (*depths)[4];
+    uint32_t depth_count, depth_size;
+    bool wants_depths;
+    /// Whether the second compiler may ever have a use for the listing. Only then it has notes.
+    bool has_notes;
+    int entries;
 } T2Builder;
 
 /// A test looks here at the operations that a function becomes.
@@ -187,6 +197,7 @@ static bool t2_measure(T2Builder *t)
     const uint8_t *code = t->code;
     int *work = js_malloc_rt(t->ctx->rt, sizeof(int) * (t->length + 1)), count = 0;
 
+    assert(code != js_unread_listing);
     if (!work)
         return false;
     memset(t->level, 0xff, sizeof(uint16_t) * t->length);
@@ -460,6 +471,51 @@ static void t2_join_literal(T2Builder *t, int at)
     }
 }
 
+/// Where the kinds of value at `at` are noted. Those of the parameters stand behind the counter and are passed as long as the function is counted: what compiled code finds
+/// out later it notes by itself at its exits. The number of the note plus one stands where its address will be.
+static void t2_note(T2Builder *t, int32_t at)
+{
+    if (t->has_notes)
+        t2_emit(t, OP_WORD(note), at, 0, 0, 0, (const void *)(uintptr_t)++t->note_count);
+}
+
+/// Notes what the instruction has put on the stack.
+static void t2_note_after(T2Builder *t, const uint8_t *pc)
+{
+    int below = 1;
+    switch (*pc) {
+    case OP_for_of_next: case OP_for_in_next: below = t->depth > 1 && t->stack[t->depth - 1].kind == T2_IN_PLACE ? 2 : 1; break;
+    case OP_inlined:
+        if (pc[1] != T2K_captured && pc[1] != T2K_captured_check && pc[1] != T2K_next)
+            return;
+        break;
+    case OP_get_field: case OP_get_field2: case OP_get_length: case OP_get_array_el: case OP_get_array_el2: case OP_get_var: case OP_get_var_undef:
+    case OP_get_var_ref: case OP_get_var_ref_check: case OP_get_var_ref0: case OP_get_var_ref1: case OP_get_var_ref2: case OP_get_var_ref3:
+    case OP_call0: case OP_call1: case OP_call2: case OP_call3: case OP_call: case OP_call_method: case OP_call_constructor: case OP_apply:
+    case OP_add: case OP_sub: case OP_mul: case OP_div: case OP_mod: case OP_push_this: case OP_get_super: case OP_get_super_value: case OP_get_private_field:
+    case OP_special_object: case OP_shr: case OP_neg: case OP_inc: case OP_dec:
+        break;
+    default: return;
+    }
+    if (t->depth < below)
+        return;
+    T2Value *v = &t->stack[t->depth - below];
+    if (v->kind == T2_IN_PLACE || v->kind == T2_LENT)
+        t2_note(t, STACK_AT(t->depth - below));
+}
+
+/// `at` is the instruction that comes next.
+static void t2_note_depth(T2Builder *t, bool is_start, int at)
+{
+    if (t->wants_depths && t2_grow(t, (void **)&t->depths, &t->depth_size, t->depth_count + 1, sizeof(t->depths[0]))) {
+        t->depths[t->depth_count][0] = t->word_count;
+        t->depths[t->depth_count][1] = t->depth;
+        const int handler = at < t->length && t->level[at] != 0xffff ? t->catch_at[at] : -1;
+        t->depths[t->depth_count][3] = handler < 0 ? 0 : t->level[handler] + (t->code[handler] != OP_catch) + 1;
+        t->depths[t->depth_count++][2] = is_start;
+    }
+}
+
 static void t2_place(T2Builder *t, int index)
 {
     T2Value *v = &t->stack[index];
@@ -661,6 +717,8 @@ static void t2_ask_what_is_there(T2Builder *t, int32_t to, uintptr_t mark, bool 
         t->words[at + i] = t->words[at + i - T2_WORDS];
         t->words[at + i - T2_WORDS] = word;
     }
+    for (uint32_t i = t->depth_count; i-- > 0 && t->depths[i][0] == at;)
+        t->depths[i][0] += T2_WORDS;
 #endif
 }
 
@@ -809,6 +867,8 @@ static void t2_call_op(T2Builder *t, uint64_t op, int argc, int below, const uin
     for (int i = at; i < t->depth; i++)
         t2_place(t, i);
     t->has_calls |= op != OP_WORD(construct);
+    if (t->has_notes)
+        t2_emit(t, OP_WORD(note_call), STACK_AT(op == OP_WORD(construct) ? at : t->depth - argc - 1), 0, 0, 0, (const void *)(uintptr_t)++t->met_count);
     t2_emit(t, op, STACK_AT(t->depth - argc), argc, STACK_AT(at), t2_exit_at(t, at), cur_pc);
     t->depth = at;
     t2_push_placed(t);
@@ -921,6 +981,9 @@ static void t2_leave_part(T2Builder *t, const JSPart *part)
         t2_place(t, below);
     }
     t->depth = below + 1;
+#ifndef NDEBUG
+    t2_emit(t, OP_WORD(helper), STACK_AT(t->depth), T2H_left, 0, 0, t->code);
+#endif
 }
 
 /// The `return` at `at` leaves a `try` or a loop over an iterator: what lies above the mark of its handler goes, and the value takes the place
@@ -1086,6 +1149,7 @@ static int t2_captured_element(T2Builder *t, int index, int next)
     }
     t2_emit(t, OP_WORD(ref_element), VARIABLE_AT(slot), distance, STACK_AT(t->depth), t2_exit_at(t, t->depth) | size, t->code + after);
     t2_push_placed(t);
+    t2_note(t, STACK_AT(t->depth - 1));
     return after;
 }
 
@@ -1155,7 +1219,7 @@ static int t2_instruction(T2Builder *t, int at)
     case OP_push_atom_value: case OP_push_empty_string: {
         JSAtom atom = op == OP_push_empty_string ? JS_ATOM_empty_string : get_u32(pc + 1);
         if (!__JS_AtomIsTaggedInt(atom) && t->ctx->rt->atom_array[atom]->atom_type == JS_ATOM_TYPE_STRING) {
-            t2_push(t, (T2Value){ .kind = T2_TEXT, .text = t->ctx->rt->atom_array[atom] });
+            t2_push(t, (T2Value){ .kind = T2_TEXT, .text = js_atom_string(t->ctx->rt, atom) });
             break;
         }
         t2_helper(t, T2H_atom_value, pc);
@@ -1488,6 +1552,7 @@ static int t2_instruction(T2Builder *t, int at)
             uint32_t x = t2_exit_at(t, t->depth);
             t2_push_placed(t);
             t2_jump_if(t, OP_WORD(jdone), OP_WORD(jndone), when, top, -3 - pc[1], x, pc + 2, target, after);
+            t2_note(t, top);
             return after;
         }
         t2_emit(t, OP_WORD(for_of_next), top, -3 - pc[1], 0, t2_exit_at(t, t->depth), pc + 2);
@@ -1635,6 +1700,12 @@ static void t2_ask_later(JSFunctionBytecode *b)
 #else
 static void t2_close(JSRuntime *rt) {}
 #endif
+/// Whether this program has the second compiler. t2_target.h says for which systems there is one, and a form without machine code has none.
+#if defined(J2_HAS_WRITER) && !defined(J2_NONE)
+#define J2_IS_BUILT 1
+#else
+#define J2_IS_BUILT 0
+#endif
 
 /// Whether a loop of the engine stands in a second listing.
 static bool t2_has_loop(const JSFunctionBytecode *b)
@@ -1656,6 +1727,9 @@ static void t2_free_code(JSRuntime *rt, T2Code *code)
     }
     for (uint32_t i = 0; i < code->ic_count; i++)
         t2_empty_way(rt, &code->ics[i].way);
+    for (uint32_t i = 0; i < code->met_count; i++)
+        t2_empty_met(rt, &code->mets[i]);
+    j2_free_past(rt, code);
     list_del(&code->link);
 #ifdef T2_NATIVE
     t2_native_freed(rt, code->block);
@@ -1668,22 +1742,14 @@ static void t2_free_code(JSRuntime *rt, T2Code *code)
 
 #include "t2_looks.h"
 
-static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
+/// Makes the list of operations. The jumps in it still count in words, and what a place beside the code will hold stands in the operation itself.
+static bool t2_list(T2Builder *t)
 {
+    JSContext *ctx = t->ctx;
     JSRuntime *rt = ctx->rt;
-    T2Builder builder = { .ctx = ctx, .b = b, .code = b->byte_code_buf, .length = b->byte_code_len, .first_stack = b->arg_count + b->var_count, .spread = -1 }, *t = &builder;
-    int n = t->length, entries = 0, at;
-    T2Code *code = NULL;
-    uint64_t began = unlikely(t2_log) ? js__hrtime_ns() : 0;
+    JSFunctionBytecode *b = t->b;
+    int n = t->length, at;
 
-    if (!t2_enabled || n > 60000 || b->stack_size > 1000 || b->backtrace_barrier)
-        return;
-#ifdef T2_NATIVE
-    if (rt->t2_native_off || !rt->t2_code_size)
-        return;
-#endif
-    if (!rt->t2_lookups && !(rt->t2_lookups = js_mallocz_rt(rt, sizeof(T2Known) * T2_LOOKUPS + sizeof(T2LookState))))
-        return;
     t->level = js_malloc_rt(rt, sizeof(uint16_t) * n);
     t->catch_at = js_malloc_rt(rt, sizeof(int32_t) * n);
     t->starts = js_calloc_rt(rt, 1, n + 8);
@@ -1692,13 +1758,15 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     t->checked = js_calloc_rt(rt, 1, t->first_stack + b->stack_size + 1);
     t->stack = js_malloc_rt(rt, sizeof(T2Value) * (b->stack_size + 8));
     if (!t->level || !t->catch_at || !t->starts || !t->places || !t->facts || !t->checked || !t->stack || !t2_measure(t))
-        goto done;
+        return false;
     t->starts[0] |= T2_IS_START;
     memset(t->places, 0xff, sizeof(uint32_t) * n);
     t2_find_facts(t);
     bool falls = false;
-    if (!b->parts)
+    if (!b->parts || t->has_notes)
         t2_emit(t, OP_WORD(count), 0, 0, 0, 0, b);
+    for (int i = 0; i < b->arg_count; i++)
+        t2_note(t, VARIABLE_AT(i));
     for (at = 0; at < n && !t->failed;) {
         if (t->level[at] == 0xffff) {
             at += t2_size_of(t->code + at);
@@ -1714,7 +1782,8 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
             t->now = t->starts[at] ? t->facts[at] : (T2Facts){ 0 };
             t->block_word = t->word_count;
             t->starts[at] |= T2_IS_START;
-            entries++;
+            t->entries++;
+            t2_note_depth(t, true, at);
         }
         t->places[at] = t->word_count;
         int next = t2_instruction(t, at), last = at;
@@ -1724,6 +1793,9 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
             if (i != at)
                 t->starts[i] = 0;
         }
+        if (t->has_notes && last == at)
+            t2_note_after(t, t->code + at);
+        t2_note_depth(t, false, next);
         if (t->code[last] == OP_gosub)
             t->now = (T2Facts){ 0 };
         falls = !t2_ends_block(t->code[last]);
@@ -1732,13 +1804,64 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     for (int i = 0; i < t->end_count; i++) {
         T2End *end = &t->ends[i];
         end->place = t->word_count;
+        t->depth = t->level[end->target] - 1;
+        t2_note_depth(t, true, end->target);
         t2_emit(t, OP_WORD(imm), end->value, JS_TAG_BOOL, STACK_AT(t->level[end->target] - 1), 0, NULL);
         t2_emit_jump(t, OP_WORD(goto), 0, 0, 0, NULL, end->target);
     }
     if (t->failed || !t->word_count)
-        goto done;
+        return false;
     t2_emit(t, OP_WORD(leave), STACK_AT(0), 0, 0, 0, t->code);
     T2_MAKES(t);
+    for (uint32_t i = 0; i < t->jump_count; i++) {
+        uint32_t from = t->jumps[i][0], target = t->jumps[i][1], to = target < (uint32_t)n ? t->places[target] : t->ends[target - n].place;
+        assert(to != T2_NO_PLACE);
+        t->words[from + 2] = (t->words[from + 2] & ~0xffffffffull) | (uint32_t)(int32_t)(((int64_t)to - from) * 8);
+    }
+    return !t->failed;
+}
+
+static void t2_list_end(T2Builder *t)
+{
+    void *all[] = { t->literals, t->level, t->catch_at, t->starts, t->places, t->facts, t->checked, t->stack, t->words, t->jumps, t->ics, t->depths };
+    for (int i = 0; i < countof(all); i++)
+        js_free_rt(t->ctx->rt, all[i]);
+}
+
+/// Whether the listing of a function gets notes. They lie beside the machine code, so a form without that has none.
+static bool t2_takes_notes(const JSFunctionBytecode *b)
+{
+#ifdef T2_NATIVE
+    return j2_is_on && b->func_kind == JS_FUNC_NORMAL && !b->backtrace_barrier;
+#else
+    return false;
+#endif
+}
+
+static T2Builder t2_builder_for(JSContext *ctx, JSFunctionBytecode *b)
+{
+    return (T2Builder){ .ctx = ctx, .b = b, .code = b->byte_code_buf, .length = b->byte_code_len, .first_stack = b->arg_count + b->var_count, .spread = -1,
+        .has_notes = t2_takes_notes(b) };
+}
+
+static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
+{
+    JSRuntime *rt = ctx->rt;
+    T2Builder builder = t2_builder_for(ctx, b), *t = &builder;
+    int n = t->length, at;
+    T2Code *code = NULL;
+    uint64_t began = unlikely(t2_log) ? js__hrtime_ns() : 0;
+
+    if (!t2_enabled || n > 60000 || b->stack_size > 1000 || b->backtrace_barrier || js_is_unread(b))
+        return;
+#ifdef T2_NATIVE
+    if (rt->t2_native_off || !rt->t2_code_size)
+        return;
+#endif
+    if (!rt->t2_lookups && !(rt->t2_lookups = js_mallocz_rt(rt, sizeof(T2Known) * T2_LOOKUPS + sizeof(T2LookState))))
+        return;
+    if (!t2_list(t))
+        goto done;
 #ifdef T2_NATIVE
     code = js_malloc_rt(rt, sizeof(T2Code));
 #else
@@ -1747,26 +1870,22 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     if (!code)
         goto done;
     uint32_t refs_at = (b->arg_count + b->var_count + b->stack_size + T2_ROOM) * sizeof(JSValue);
-    *code = (T2Code){ .b = b, .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments, .pure_args = !b->var_ref_count && !t->writes_arg, .small_frame = !b->var_ref_count && b->arg_count + b->var_count + b->stack_size + T2_ROOM <= T2_SMALL_FRAME,
+    *code = (T2Code){ .b = b, .j2_entry = j2_entry_in_c(), .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments, .pure_args = !b->var_ref_count && !t->writes_arg, .small_frame = !b->var_ref_count && b->arg_count + b->var_count + b->stack_size + T2_ROOM <= T2_SMALL_FRAME,
         .held = b->arg_count + b->var_count, .var_at = b->arg_count * sizeof(JSValue), .refs_at = refs_at, .frame_bytes = refs_at + b->var_ref_count * sizeof(JSVarRef *),
         .head = { .var_ref_count = b->var_ref_count, .arg_count = b->arg_count, .is_strict_mode = b->is_strict_mode } };
-    if (!b->parts) {
-        code->runs_left = t2_runs_before;
+    if (!b->parts || t->has_notes) {
+        code->runs_left = b->parts ? j2_runs_before : t2_runs_before;
+        code->waits_for_second = b->parts != NULL;
         t->words[T2_WORDS - 1] = (uint64_t)(uintptr_t)&code->runs_left;
     }
     code->fits_small_frame = code->small_frame;
     code->only_looks = !b->parts && t2_may_only_look(b);
     code->has_calls = t->has_calls;
     code->small_frame &= !code->only_looks;
-    code->entries = js_malloc_rt(rt, sizeof(T2Entry) * (entries + 1));
+    code->entries = js_malloc_rt(rt, sizeof(T2Entry) * (t->entries + 1));
     if (!code->entries) {
         js_free_rt(rt, code);
         goto done;
-    }
-    for (uint32_t i = 0; i < t->jump_count; i++) {
-        uint32_t from = t->jumps[i][0], target = t->jumps[i][1], to = target < (uint32_t)n ? t->places[target] : t->ends[target - n].place;
-        assert(to != T2_NO_PLACE);
-        t->words[from + 2] = (t->words[from + 2] & ~0xffffffffull) | (uint32_t)(int32_t)(((int64_t)to - from) * 8);
     }
     T2IC *ics = t->ics;
 #ifdef T2_NATIVE
@@ -1784,7 +1903,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
         if (t2_takes_cache(t->words[i]))
             t->words[i + 3] = (uint64_t)(uintptr_t)&ics[t->words[i + 3] - 1];
     for (at = 0; at < n; at += t2_size_of(t->code + at))
-        if (t->starts[at] && t->level[at] != 0xffff && code->entry_count < (uint32_t)entries) {
+        if (t->starts[at] && t->level[at] != 0xffff && code->entry_count < (uint32_t)t->entries) {
             assert(t->places[at] != T2_NO_PLACE);
             code->entries[code->entry_count++] = (T2Entry){ at, t->places[at] * 8 };
         }
@@ -1812,21 +1931,11 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
         rt->t2_loop_bytes += code->native_size;
     if (unlikely(t2_log)) {
         char name[128];
-        fprintf(t2_log, "%s\t%d\t%u\t%u\t%u\t%u\t%d\t%u\n", JS_AtomGetStrRT(rt, name, sizeof(name), b->func_name), n, t->word_count / T2_WORDS, code->native_size, code->ic_count, code->entry_count, b->line_num, (uint32_t)(js__hrtime_ns() - began));
+        fprintf(t2_log, "%s\t%d\t%u\t%u\t%u\t%u\t%d\t%u\t%llx\n", JS_AtomGetStrRT(rt, name, sizeof(name), b->func_name), n, t->word_count / T2_WORDS, code->native_size, code->ic_count, code->entry_count, b->line_num, (uint32_t)(js__hrtime_ns() - began), (unsigned long long)(uintptr_t)code->base);
         fflush(t2_log);
     }
 done:
-    js_free_rt(rt, t->literals);
-    js_free_rt(rt, t->level);
-    js_free_rt(rt, t->catch_at);
-    js_free_rt(rt, t->starts);
-    js_free_rt(rt, t->places);
-    js_free_rt(rt, t->facts);
-    js_free_rt(rt, t->checked);
-    js_free_rt(rt, t->stack);
-    js_free_rt(rt, t->words);
-    js_free_rt(rt, t->jumps);
-    js_free_rt(rt, t->ics);
+    t2_list_end(t);
 }
 
 /// The place of the entry for a position in the bytecode, `entry_count` if no block starts there.
@@ -1879,7 +1988,8 @@ static void t2_made(JSContext *ctx, JSFunctionBytecode *b)
 
 /// LOKMA_JIT is the number of calls before a function is translated: 0 for never, 1 at its first call, `all` as soon as it is
 /// there. Without it the build decides (`T2_IS_ON`). LOKMA_JIT_LOG names a file that gets one line for each translated function.
-/// LOKMA_INLINE is the number of runs before a function gets a second listing, 0 for never. Read once for all threads.
+/// LOKMA_INLINE is the number of runs before a function gets a second listing, 0 for never. LOKMA_JIT2 is the number of runs with notes before the second compiler
+/// takes a function, 0 for never, 1 for the usual number; without it the build decides (`J2_IS_ON`). Read once for all threads.
 static void t2_read_switches_once(void)
 {
     t2_check_flags();
@@ -1890,6 +2000,13 @@ static void t2_read_switches_once(void)
         if (t2_runs_before < 100)
             t2_runs_watched = t2_runs_apart = 1, t2_runs_waited = 4;
     }
+    const char *second = getenv("LOKMA_JIT2");
+    if (second) {
+        j2_is_on = J2_IS_BUILT && atoi(second) > 0;
+        if (atoi(second) > 1)
+            j2_runs_before = atoi(second);
+    }
+    j2_read_log();
     if (log)
         t2_log = fopen(log, "a");
     if (calls && !strcmp(calls, "all")) {

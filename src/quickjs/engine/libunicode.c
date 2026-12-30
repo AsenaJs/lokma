@@ -1100,11 +1100,51 @@ static int unicode_get_cc(uint32_t c)
     }
 }
 
-static void sort_cc(int *buf, int len)
+/// Whether the host wants a stop, asked at every 4096th round.
+static bool is_stop_wanted(UnicodeStopFunc *is_stopped, void *opaque, int round)
 {
-    int i, j, k, cc, cc1, start, ch1;
+    return unlikely((round & 4095) == 4095) && is_stopped && is_stopped(opaque);
+}
+
+/// Sorts the marks of one letter by their class, those of one class stay in their order. Every mark is moved once, however many there are.
+/// Returns -1 if there is no memory, and -2 if the host wants a stop.
+static no_inline int sort_many_cc(DynBuf *s, int *buf, int len, UnicodeStopFunc *is_stopped)
+{
+    int i, cc, at, count, first[256] = { 0 };
+    int *sorted = s->realloc_func(s->opaque, NULL, sizeof(*buf) * len);
+
+    if (!sorted)
+        return -1;
+    for(i = 0; i < len; i++) {
+        if (is_stop_wanted(is_stopped, s->opaque, i))
+            goto stopped;
+        first[unicode_get_cc(buf[i])]++;
+    }
+    for(at = cc = 0; cc < 256; cc++) {
+        count = first[cc];
+        first[cc] = at;
+        at += count;
+    }
+    for(i = 0; i < len; i++) {
+        if (is_stop_wanted(is_stopped, s->opaque, i))
+            goto stopped;
+        sorted[first[unicode_get_cc(buf[i])]++] = buf[i];
+    }
+    memcpy(buf, sorted, sizeof(*buf) * len);
+    s->realloc_func(s->opaque, sorted, 0);
+    return 0;
+stopped:
+    s->realloc_func(s->opaque, sorted, 0);
+    return -2;
+}
+
+static int sort_cc(DynBuf *s, int *buf, int len, UnicodeStopFunc *is_stopped)
+{
+    int i, j, k, cc, cc1, start, ch1, ret, round = 0;
 
     for(i = 0; i < len; i++) {
+        if (is_stop_wanted(is_stopped, s->opaque, round++))
+            return -2;
         cc = unicode_get_cc(buf[i]);
         if (cc != 0) {
             start = i;
@@ -1114,6 +1154,16 @@ static void sort_cc(int *buf, int len)
                 cc1 = unicode_get_cc(ch1);
                 if (cc1 == 0)
                     break;
+                if (j - start == 32) {
+                    while (j < len && unicode_get_cc(buf[j]) != 0) {
+                        if (is_stop_wanted(is_stopped, s->opaque, j++))
+                            return -2;
+                    }
+                    ret = sort_many_cc(s, buf + start, j - start, is_stopped);
+                    if (ret < 0)
+                        return ret;
+                    break;
+                }
                 k = j - 1;
                 while (k >= start) {
                     if (unicode_get_cc(buf[k]) <= cc1)
@@ -1127,6 +1177,7 @@ static void sort_cc(int *buf, int len)
             i = j;
         }
     }
+    return 0;
 }
 
 static void to_nfd_rec(DynBuf *dbuf,
@@ -1177,7 +1228,15 @@ int unicode_normalize(uint32_t **pdst, const uint32_t *src, int src_len,
                       UnicodeNormalizationEnum n_type,
                       void *opaque, DynBufReallocFunc *realloc_func)
 {
-    int *buf, buf_len, i, p, starter_pos, cc, last_cc, out_len;
+    return unicode_normalize_or_stop(pdst, src, src_len, n_type, opaque, realloc_func, NULL);
+}
+
+int unicode_normalize_or_stop(uint32_t **pdst, const uint32_t *src, int src_len,
+                              UnicodeNormalizationEnum n_type,
+                              void *opaque, DynBufReallocFunc *realloc_func,
+                              UnicodeStopFunc *is_stopped)
+{
+    int *buf, buf_len, i, p, ret = -1, starter_pos, starter, cc, last_cc, out_len;
     bool is_compat;
     DynBuf dbuf_s, *dbuf = &dbuf_s;
     
@@ -1205,17 +1264,25 @@ int unicode_normalize(uint32_t **pdst, const uint32_t *src, int src_len,
     not_latin1: ;
     }
 
-    to_nfd_rec(dbuf, (const int *)src, src_len, is_compat);
+    for(i = 0; i < src_len; i += 4096) {
+        if (i > 0 && is_stopped && is_stopped(opaque)) {
+            ret = -2;
+            goto fail;
+        }
+        to_nfd_rec(dbuf, (const int *)src + i, src_len - i < 4096 ? src_len - i : 4096, is_compat);
+    }
     if (dbuf_error(dbuf)) {
     fail:
         dbuf_free(dbuf);
         *pdst = NULL;
-        return -1;
+        return ret;
     }
     buf = (int *)dbuf->buf;
     buf_len = dbuf->size / sizeof(int);
 
-    sort_cc(buf, buf_len);
+    ret = sort_cc(dbuf, buf, buf_len, is_stopped);
+    if (ret < 0)
+        goto fail;
 
     if (buf_len <= 1 || (n_type & 1) != 0) {
         /* NFD / NFKD */
@@ -1225,26 +1292,28 @@ int unicode_normalize(uint32_t **pdst, const uint32_t *src, int src_len,
 
     i = 1;
     out_len = 1;
+    cc = unicode_get_cc(buf[0]);
+    starter = cc ? -1 : 0;
     while (i < buf_len) {
         /* find the starter character and test if it is blocked from
            the character at 'i' */
-        last_cc = unicode_get_cc(buf[i]);
-        starter_pos = out_len - 1;
-        while (starter_pos >= 0) {
-            cc = unicode_get_cc(buf[starter_pos]);
-            if (cc == 0)
-                break;
-            if (cc >= last_cc)
-                goto next;
-            last_cc = 256;
-            starter_pos--;
+        if (is_stop_wanted(is_stopped, opaque, i)) {
+            ret = -2;
+            goto fail;
         }
+        last_cc = unicode_get_cc(buf[i]);
+        starter_pos = starter;
+        if (cc != 0 && cc >= last_cc)
+            goto next;
         if (starter_pos >= 0 &&
             (p = compose_pair(buf[starter_pos], buf[i])) != 0) {
             buf[starter_pos] = p;
             i++;
         } else {
         next:
+            cc = last_cc;
+            if (cc == 0)
+                starter = out_len;
             buf[out_len++] = buf[i++];
         }
     }

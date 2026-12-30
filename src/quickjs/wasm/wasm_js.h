@@ -41,8 +41,10 @@ static void JS_PRINTF_FORMAT_ATTR(4, 5) wasm_throw(JSContext *ctx, int class_id,
         JS_FreeValue(ctx, error);
         return;
     }
-    if (!frame || !JS_GetFunctionBytecode(frame->cur_func))
-        build_backtrace(ctx, error, JS_UNDEFINED, NULL, 0, 0, 0);
+    if ((!frame || !JS_GetFunctionBytecode(frame->cur_func)) && build_backtrace(ctx, error, JS_UNDEFINED, NULL, 0, 0, 0)) {
+        JS_FreeValue(ctx, error);
+        return;
+    }
     JS_Throw(ctx, error);
 }
 
@@ -1680,7 +1682,24 @@ static JSValue js_wasm_validate(JSContext *ctx, JSValueConst this_value, int arg
     return js_bool(module != NULL);
 }
 
+/// The host runs `job` later, from its event loop: true if it has taken it. Without a host the promises of `compile` are
+/// settled at once and the second half of `instantiate` is a job of the engine.
+__attribute__((weak)) bool lk_web_assembly_run_later(JSContext *ctx, JSJobFunc *job, int argc, JSValueConst *argv);
+
+/// Calls the first argument with the second.
+static JSValue wasm_call_job(JSContext *ctx, int argc, JSValueConst *argv)
+{
+    return JS_Call(ctx, argv[0], JS_UNDEFINED, 1, argv + 1);
+}
+
+/// What the stock `bun` rejects from its event loop: a `CompileError` of the bytes, unlike a wrong argument.
+static bool wasm_is_compile_error(JSContext *ctx, JSValueConst error)
+{
+    return JS_IsObject(error) && JS_VALUE_GET_OBJ(error)->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_WASM_COMPILE_ERROR]);
+}
+
 /// A promise for `value`, or one that is rejected with the pending exception. What no script may catch goes on as it is.
+/// The host settles a value and a `CompileError` later.
 static JSValue wasm_promise(JSContext *ctx, JSValue value)
 {
     bool is_reject = JS_IsException(value);
@@ -1691,7 +1710,19 @@ static JSValue wasm_promise(JSContext *ctx, JSValue value)
             return JS_EXCEPTION;
         value = JS_GetException(ctx);
     }
-    promise = JS_NewSettledPromise(ctx, is_reject, value);
+    if (lk_web_assembly_run_later && (!is_reject || wasm_is_compile_error(ctx, value))) {
+        JSValue functions[2];
+        promise = JS_NewPromiseCapability(ctx, functions);
+        if (!JS_IsException(promise)) {
+            JSValueConst call[] = { functions[is_reject], value };
+            if (!lk_web_assembly_run_later(ctx, wasm_call_job, countof(call), call))
+                JS_FreeValue(ctx, wasm_call_job(ctx, countof(call), call));
+            JS_FreeValue(ctx, functions[0]);
+            JS_FreeValue(ctx, functions[1]);
+        }
+    } else {
+        promise = JS_NewSettledPromise(ctx, is_reject, value);
+    }
     JS_FreeValue(ctx, value);
     return promise;
 }
@@ -1772,7 +1803,8 @@ static JSValue js_wasm_instantiate(JSContext *ctx, JSValueConst this_value, int 
         return promise;
     }
     JSValueConst args[] = { module, given ? (JSValueConst)store : imports, functions[0], functions[1] };
-    status = JS_EnqueueJob(ctx, wasm_instantiate_job, countof(args), args);
+    status = lk_web_assembly_run_later && lk_web_assembly_run_later(ctx, wasm_instantiate_job, countof(args), args)
+        ? 0 : JS_EnqueueJob(ctx, wasm_instantiate_job, countof(args), args);
     JS_FreeValue(ctx, module);
     JS_FreeValue(ctx, store);
     JS_FreeValue(ctx, functions[0]);

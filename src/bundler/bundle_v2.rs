@@ -1142,7 +1142,7 @@ pub mod bv2_impl {
             }
 
             #[derive(Copy, Clone)]
-            #[cfg_attr(bun_no_code_tools, allow(dead_code))]
+            #[cfg_attr(bun_no_code_tools, expect(dead_code))]
             pub(crate) enum ResolveOwner {
                 Bundle,
                 Waiter(core::ptr::NonNull<crate::aot::plugins::PluginWaiter>),

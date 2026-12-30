@@ -113,6 +113,15 @@ int unicode_normalize(uint32_t **pdst, const uint32_t *src, int src_len,
                       UnicodeNormalizationEnum n_type,
                       void *opaque, void *(*realloc_func)(void *opaque, void *ptr, size_t size));
 
+/// Whether the host wants a stop.
+typedef int UnicodeStopFunc(void *opaque);
+
+/// The same, but asks after every 4096 letters whether to go on, and returns -2 if not.
+int unicode_normalize_or_stop(uint32_t **pdst, const uint32_t *src, int src_len,
+                              UnicodeNormalizationEnum n_type,
+                              void *opaque, void *(*realloc_func)(void *opaque, void *ptr, size_t size),
+                              UnicodeStopFunc *is_stopped);
+
 /* Unicode character range functions */
 
 int unicode_script(CharRange *cr,

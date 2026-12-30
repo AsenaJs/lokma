@@ -1,4 +1,5 @@
 #include "../builtins.h"
+#include "../url.h"
 #include "../module.h"
 #include "../module_live.h"
 #include "../module_mock.h"
@@ -25,10 +26,6 @@ bool Bun__isESModuleByExtensionOrPackageType(JSContext *ctx, const BunString *pa
 #else
 #define MODULE_MOCK_SEPARATOR '/'
 #endif
-
-typedef struct ModuleMockUrl {
-    uint64_t storage[5];
-} ModuleMockUrl;
 
 typedef enum ModuleMockFunction {
     MODULE_MOCK_MODULE,
@@ -307,7 +304,7 @@ static JSValue module_mock_path_of_url(JSContext *ctx, JSValueConst from, JSValu
     module_mock_string_free(&file);
     if (href.tag == LK_BUN_STRING_DEAD)
         return JS_UNDEFINED;
-    ModuleMockUrl url;
+    LkUrl url;
     bool is_url = URL__fromString(&url, &href, NULL);
     module_mock_string_free(&href);
     if (!is_url)

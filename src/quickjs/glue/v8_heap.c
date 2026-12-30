@@ -169,9 +169,10 @@ typedef struct V8ObjectStatistics {
 } V8ObjectStatistics;
 
 /// `v8::HeapObjectStatistics::HeapObjectStatistics()`.
-V8_EXPORT void _ZN2v820HeapObjectStatisticsC1Ev(V8ObjectStatistics *this)
+V8_EXPORT V8ObjectStatistics *_ZN2v820HeapObjectStatisticsC1Ev(V8ObjectStatistics *this)
 {
     *this = (V8ObjectStatistics){ 0 };
+    return this;
 }
 
 /// `v8::Isolate::GetContinuationPreservedEmbedderData()`, as in Bun.

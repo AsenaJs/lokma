@@ -1,0 +1,119 @@
+diff --git a/quickjs.c b/quickjs.c
+index afc7a4e..292f0ca 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -684,6 +684,12 @@ struct JSRuntime {
+     int image_count, image_size;
+     /// A stop was thrown and may still be on its way to the host (js_ask_again).
+     bool asks_again;
++    /// The function of the host that has taken a stop and finishes its work, and how many steps the script may still go for it (js_host_takes_stop).
++    struct JSStackFrame *stopped_host;
++    int stopped_host_steps;
++    /// What is left for all such functions together, in steps or in microseconds, whichever are more, and when that was counted last.
++    int stopped_hosts_left;
++    uint64_t stopped_hosts_time;
+ };
+ 
+ typedef struct JSStackFrame {
+@@ -10832,6 +10838,7 @@ static no_inline __attribute__((cold)) void js_stop_is_taken(JSRuntime *rt, JSVa
+ {
+     if (!rt->current_stack_frame && JS_IsUncatchableError(taken)) {
+         rt->asks_again = false;
++        rt->stopped_host = NULL;
+         js_count_from(rt, JS_INTERRUPT_COUNTER_INIT);
+     }
+ }
+@@ -11851,6 +11858,13 @@ static void js_count_from(JSRuntime *rt, int counter)
+ 
+ static void t2_leave_watched_run(JSContext *ctx);
+ 
++enum {
++    /// How far the script may go for all functions of the host together that finish their work behind one stop (js_host_takes_stop).
++    JS_STOPPED_HOSTS_MOST = 1000 * 1000,
++    /// One step counts no more microseconds than this, so that a computer that stands still for a while takes nothing from the host.
++    JS_STOPPED_HOSTS_STEP_MOST = 10 * 1000,
++};
++
+ /// A stop was thrown. Until the host has taken it (js_stop_is_taken) each next call or jump asks again, and no run is watched any more.
+ static void js_ask_again(JSRuntime *rt)
+ {
+@@ -11860,10 +11874,62 @@ static void js_ask_again(JSRuntime *rt)
+         list_for_each(el, &rt->context_list)
+             t2_leave_watched_run(list_entry(el, JSContext, link));
+     }
++    if (!rt->asks_again)
++        rt->stopped_hosts_left = JS_STOPPED_HOSTS_MOST;
+     rt->asks_again = true;
++    rt->stopped_host = NULL;
+     js_count_from(rt, 0);
+ }
+ 
++/// The function of the host that runs has taken a stop, knows it, and has work left that calls the script: it closes what is open and tells the other
++/// listeners. A stop that is still wanted would end each of these calls at its first step. So the script may go on for them, but only while this
++/// function is on the stack, or one of the host's own in JavaScript that called it. The counters stay at 0, so behind it the next step asks again.
++/// A script could bring one such function after the other, so there is one budget for all of them (JS_STOPPED_HOSTS_MOST): it is given when the host
++/// begins to want a stop, and not again before the host says "go on" or has the stop with nothing of the script on the stack.
++static __maybe_unused void js_host_takes_stop(JSRuntime *rt)
++{
++    if (!rt->asks_again || rt->stopped_hosts_left <= 0)
++        return;
++    rt->stopped_host = rt->current_stack_frame;
++    rt->stopped_host_steps = JS_INTERRUPT_COUNTER_INIT;
++    rt->stopped_hosts_time = js__hrtime_ns();
++    for (JSStackFrame *sf = rt->current_stack_frame; sf; sf = sf->prev_frame) {
++        JSFunctionBytecode *b = JS_GetFunctionBytecode(sf->cur_func);
++        if (b && !b->is_builtin)
++            return;
++        if (b)
++            rt->stopped_host = sf;
++    }
++}
++
++/// Whether the script runs for a host that finishes its work (js_host_takes_stop). A deep stack counts more, because it is looked through.
++static no_inline __attribute__((cold)) bool js_works_for_stopped_host(JSContext *ctx)
++{
++    JSRuntime *rt = ctx->rt;
++    JSStackFrame *sf = rt->current_stack_frame;
++    int depth = 0, steps;
++    uint64_t microseconds;
++
++    if (js_is_stop_wanted(ctx))
++        return false;
++    for (; sf && sf != rt->stopped_host; sf = sf->prev_frame)
++        depth++;
++    if (!sf) {
++        rt->stopped_host = NULL;
++        rt->stopped_hosts_left -= depth / 16;
++        return false;
++    }
++    steps = max_int(1, -ctx->interrupt_counter) + depth / 16;
++    rt->stopped_host_steps -= steps;
++    microseconds = (js__hrtime_ns() - rt->stopped_hosts_time) / 1000;
++    rt->stopped_hosts_left -= max_int(steps, microseconds < JS_STOPPED_HOSTS_STEP_MOST ? (int)microseconds : JS_STOPPED_HOSTS_STEP_MOST);
++    rt->stopped_hosts_time = js__hrtime_ns();
++    if (rt->stopped_host_steps <= 0 || rt->stopped_hosts_left <= 0)
++        return false;
++    ctx->interrupt_counter = 0;
++    return true;
++}
++
+ /// The error of a stop. It is made in the middle of a built-in function, which goes on for a while with what it holds, so no script runs for it: it
+ /// gets its stack in the function of the script that called. It takes the place of an error that is on its way: `throw()` of a generator and an
+ /// `await` whose promise was rejected go into their function with one, and that function has not run then, so its error says nothing true.
+@@ -11912,6 +11978,8 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
+     JSRuntime *rt = ctx->rt;
+     if (rt->t2_watch)
+         t2_leave_watched_run(ctx);
++    if (unlikely(rt->stopped_host) && js_works_for_stopped_host(ctx))
++        return 0;
+     ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+     if (rt->interrupt_handler) {
+         if (js_ask_host(ctx)) {
+@@ -11919,6 +11987,7 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
+             return -1;
+         }
+     }
++    rt->asks_again = false;
+     return 0;
+ }
+ 

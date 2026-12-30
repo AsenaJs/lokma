@@ -1,0 +1,141 @@
+diff --git a/quickjs.c b/quickjs.c
+index f302662..c0743a9 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -3512,9 +3512,10 @@ static void js_mark_job(JSRuntime *rt, JSJobEntry *e, JS_MarkFunc *mark_func)
+ }
+ 
+ /* return 0 if OK, < 0 if exception */
+-static int js_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
+-                          int argc, JSValueConst *argv,
+-                          JSValueConst async_context)
++/// Without memory the answer is -1, and nothing is thrown.
++static int js_try_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
++                              int argc, JSValueConst *argv,
++                              JSValueConst async_context)
+ {
+     JSRuntime *rt = ctx->rt;
+     JSJobEntry *e;
+@@ -3522,7 +3523,7 @@ static int js_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
+ 
+     assert(!rt->in_free);
+ 
+-    e = js_malloc(ctx, sizeof(*e) + argc * sizeof(JSValue));
++    e = js_malloc_rt(rt, sizeof(*e) + argc * sizeof(JSValue));
+     if (!e)
+         return -1;
+     e->job_func = job_func;
+@@ -3541,6 +3542,16 @@ static int js_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
+     return 0;
+ }
+ 
++static int js_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
++                          int argc, JSValueConst *argv,
++                          JSValueConst async_context)
++{
++    if (likely(js_try_enqueue_job(ctx, job_func, argc, argv, async_context) == 0))
++        return 0;
++    JS_ThrowOutOfMemory(ctx);
++    return -1;
++}
++
+ /// Puts the oldest job that `ctx` holds in front of all that wait. False if it holds none.
+ static bool js_release_held_job(JSContext *ctx)
+ {
+@@ -7491,8 +7502,8 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
+     return 0;
+ }
+ 
+-/* remove the deleted properties. */
+-static int compact_properties(JSContext *ctx, JSObject *p)
++/// Removes the deleted properties. Without memory they stay, which no script sees.
++static void compact_properties(JSContext *ctx, JSObject *p)
+ {
+     JSShape *sh, *old_sh;
+     void *sh_alloc;
+@@ -7517,9 +7528,9 @@ static int compact_properties(JSContext *ctx, JSObject *p)
+ 
+     /* resize the hash table and the properties */
+     old_sh = sh;
+-    sh_alloc = js_malloc(ctx, get_shape_size(new_hash_size, new_size));
++    sh_alloc = js_malloc_rt(ctx->rt, get_shape_size(new_hash_size, new_size));
+     if (!sh_alloc)
+-        return -1;
++        return;
+     sh = get_shape_from_alloc(sh_alloc, new_hash_size);
+     list_del(&old_sh->header.link);
+     memcpy(sh, old_sh, sizeof(JSShape));
+@@ -7563,10 +7574,9 @@ static int compact_properties(JSContext *ctx, JSObject *p)
+     js_free(ctx, get_alloc_from_shape(old_sh));
+ 
+     /* reduce the size of the object properties */
+-    new_prop = js_resize_props(ctx, p, new_size, new_size);
++    new_prop = js_props_are_inside(p) ? NULL : js_realloc_rt(ctx->rt, p->prop, sizeof(JSProperty) * new_size);
+     if (new_prop)
+         p->prop = new_prop;
+-    return 0;
+ }
+ 
+ static int add_shape_property(JSContext *ctx, JSShape **psh,
+@@ -16051,7 +16061,7 @@ static JSBigInt *js_bigint_normalize1(JSContext *ctx, JSBigInt *a, int l)
+         JSBigInt *a1;
+         /* realloc to reduce the size */
+         a->len = l;
+-        a1 = js_realloc(ctx, a, sizeof(JSBigInt) + l * sizeof(js_limb_t));
++        a1 = js_realloc_rt(ctx->rt, a, sizeof(JSBigInt) + l * sizeof(js_limb_t));
+         if (a1)
+             a = a1;
+     }
+@@ -16467,14 +16477,18 @@ static JSBigInt *js_bigint_pow(JSContext *ctx, const JSBigInt *a, JSBigInt *b)
+     memcpy(r->tab, a->tab, a->len * sizeof(a->tab[0]));
+     for(i = n_bits - 2; i >= 0; i--) {
+         r1 = js_bigint_mul(ctx, r, r);
+-        if (!r1)
++        if (!r1) {
++            js_free(ctx, r);
+             return NULL;
++        }
+         js_free(ctx, r);
+         r = r1;
+         if ((e >> i) & 1) {
+             r1 = js_bigint_mul(ctx, r, a);
+-            if (!r1)
++            if (!r1) {
++                js_free(ctx, r);
+                 return NULL;
++            }
+             js_free(ctx, r);
+             r = r1;
+         }
+@@ -62687,19 +62701,19 @@ static JSMapRecord *map_find_record(JSContext *ctx, JSMapState *s,
+ 
+ // The table has at least as many buckets as there are records, so that a
+ // bucket holds one record on average and often none.
++/// Without memory the table stays as small as it is, and its lists get longer.
+ static void map_hash_resize(JSContext *ctx, JSMapState *s)
+ {
+     uint32_t new_hash_size, h;
+     JSMapRecord **new_hash_table, *mr;
+     struct list_head *el;
+ 
+-    /* XXX: no reporting of memory allocation failure */
+     if (s->hash_size == 1)
+         new_hash_size = 4;
+     else
+         new_hash_size = s->hash_size * 2;
+-    new_hash_table = js_realloc(ctx, s->hash_table,
+-                                sizeof(new_hash_table[0]) * new_hash_size);
++    new_hash_table = js_realloc_rt(ctx->rt, s->hash_table,
++                                   sizeof(new_hash_table[0]) * new_hash_size);
+     if (!new_hash_table)
+         return;
+ 
+@@ -73781,7 +73795,7 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
+                 JSValueConst args[2];
+                 args[0] = fre->cb;
+                 args[1] = fre->held_val;
+-                js_enqueue_job(fre->ctx, js_finrec_job, 2, args, JS_UNDEFINED);
++                js_try_enqueue_job(fre->ctx, js_finrec_job, 2, args, JS_UNDEFINED);
+             }
+             break;
+         }

@@ -756,6 +756,7 @@ static void says_whether_a_call_has_thrown(void)
     CHECK(!Bun__RETURN_IF_EXCEPTION(ctx));
     js("throw new RangeError('no')");
     CHECK(Bun__RETURN_IF_EXCEPTION(ctx) && Bun__RETURN_IF_EXCEPTION(ctx));
+    CHECK(JS_IsException(JS_Throw(ctx, JS_EXCEPTION)));
     CHECK(threw("RangeError"));
     CHECK(!Bun__RETURN_IF_EXCEPTION(ctx));
     JSC__VM__notifyNeedTermination(rt);
@@ -788,6 +789,35 @@ static void a_termination_cannot_be_caught(void)
     JSGlobalObject__clearTerminationException(ctx);
     CHECK(JSGlobalObject__hasException(ctx));
     JSGlobalObject__clearException(ctx);
+}
+
+static LkValue ask_to_stop(JSContext *context, LkCallFrame *frame)
+{
+    JSC__VM__notifyNeedTermination(rt);
+    return LK_UNDEFINED;
+}
+
+static LkValue drop_error(JSContext *context, LkCallFrame *frame)
+{
+    JSValue result = JS_Call(context, lk_decode(frame->argv[0]), JS_UNDEFINED, 0, NULL);
+    if (JS_IsException(result))
+        JS_FreeValue(context, JS_GetException(context));
+    JS_FreeValue(context, result);
+    return LK_UNDEFINED;
+}
+
+/// The request to stop stands until the host has taken the termination. Here somebody drops the first one, as many places of the glue may: the next step
+/// of the script is stopped again.
+static void a_termination_comes_again_until_it_is_seen(void)
+{
+    give_function("askToStop", ask_to_stop);
+    give_function("dropError", drop_error);
+    js("globalThis.steps = 0; dropError(() => { askToStop(); for (;;); }); for (let i = 0; i < 30000; i++) steps++");
+    CHECK(JSC__JSGlobalObject__hasPendingTerminationException(ctx));
+    JSGlobalObject__clearTerminationException(ctx);
+    IS("steps", "0");
+    IS("(() => { let n = 0; for (let i = 0; i < 30000; i++) n++; return n })()", "30000");
+    js("delete globalThis.steps; delete globalThis.askToStop; delete globalThis.dropError");
 }
 
 static void *notify(void *opaque)
@@ -1884,6 +1914,35 @@ static void makes_a_stand_in(void)
     CHECK(threw("RangeError"));
 }
 
+static int stop_questions, stop_question;
+
+static int is_stop_question(JSContext *c, void *opaque)
+{
+    return ++stop_questions == stop_question;
+}
+
+/// The function that is stopped still goes over its memory when the error of the stop is made. A function that prepares the stack could take the
+/// memory away, so none may run then, neither from the engine nor from here.
+static void a_stop_runs_no_function_of_the_script(void)
+{
+    js("globalThis.prepared_for_a_stop = 0; globalThis.numbers = new Float64Array(1 << 16).map((_, i) => i * 7919 % 65537);"
+       "Error.prepareStackTrace = () => { prepared_for_a_stop++; numbers.buffer.transfer(16) }");
+    int stops = 0;
+    for (stop_question = 1; stop_question < 100; stop_question += 7) {
+        stop_questions = 0;
+        JS_SetInterruptHandler(rt, is_stop_question, NULL);
+        JSValue result = JS_Eval(ctx, "numbers.toSorted()", 18, "sort.js", JS_EVAL_TYPE_GLOBAL);
+        JS_SetInterruptHandler(rt, NULL, NULL);
+        JSValue error = JS_GetException(ctx);
+        stops += JS_IsException(result) && JS_IsUncatchableError(error);
+        JS_FreeValue(ctx, error);
+        JS_FreeValue(ctx, result);
+    }
+    CHECK(stops > 5);
+    IS("prepared_for_a_stop", "0");
+    js("Error.prepareStackTrace = undefined; delete globalThis.numbers; delete globalThis.prepared_for_a_stop");
+}
+
 static void errors_hold_nothing_back(void)
 {
     js("globalThis.weak = (() => { let target = {}; const e = new Error('x'); e.self = e; e.target = target; try { throw e } catch {} return new WeakRef(target) })()");
@@ -2083,6 +2142,7 @@ RUN_TESTS(
     { "scopes see what is pending", scopes_see_what_is_pending },
     { "says whether a call has thrown", says_whether_a_call_has_thrown },
     { "a termination cannot be caught", a_termination_cannot_be_caught },
+    { "a termination comes again until it is seen", a_termination_comes_again_until_it_is_seen },
     { "a script ends where it asks to", a_script_ends_where_it_asks_to },
     { "another thread stops a loop", another_thread_stops_a_loop },
     { "another thread ends a wait", another_thread_ends_a_wait },
@@ -2126,4 +2186,5 @@ RUN_TESTS(
     { "reads the text of functions", reads_the_text_of_functions },
     { "applies the option of the command line", applies_the_option_of_the_command_line },
     { "makes a stand-in", makes_a_stand_in },
+    { "a stop runs no function of the script", a_stop_runs_no_function_of_the_script },
     { "errors hold nothing back", errors_hold_nothing_back })

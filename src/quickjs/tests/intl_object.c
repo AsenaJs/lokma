@@ -8,6 +8,11 @@ size_t Bun__intlLeftOut(uint8_t *out, size_t capacity)
     return 0;
 }
 
+bool Bun__offsetFromZoneFiles(int64_t time, int32_t *seconds)
+{
+    return false;
+}
+
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
     free(impl);

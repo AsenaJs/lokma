@@ -507,6 +507,13 @@ static void time_limits(void)
     IS("var e = failure(() => runInContext('for (;;) {}', c, { timeout: 5 })); e.code + ' ' + e.message", "ERR_SCRIPT_EXECUTION_TIMEOUT Script execution timed out after 5ms");
     IS("failure(() => runInThisContext('try { for (;;) {} } catch { 1 } finally { 2 }', { timeout: 5 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
     IS("text([failure(() => runInContext('for (;;) {}', c, { timeout: 5 })) instanceof Error, failure(() => runInContext('1', c, { timeout: 'x' })) instanceof TypeError])", "[true,true]");
+#ifndef FORCE_GC_AT_MALLOC
+    IS("globalThis.thrown = 'var cleaned = 0, caught = 0; function* g() { try { yield } finally { cleaned++ } } for (;;) { const h = g(); h.next(); try { h.throw(1) } catch { caught++ } }', "
+       "globalThis.seen = Array.from({ length: 40 }, () => { const e = failure(() => runInContext(thrown, c, { timeout: 2 })); return e.code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT' || c.caught > c.cleaned ? 'wrong' : c.caught > 0 }), "
+       "text([seen.includes('wrong'), seen.includes(true)])", "[false,true]");
+#endif
+    IS("failure(() => runInContext('for (;;) { try { for (const x of { [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return() { for (let i = 0; i < 5000; i++); throw 1 } }) }) throw 2 } catch (e) { } }', c, { timeout: 20 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+    IS("failure(() => runInContext('var digits = \"a\".repeat(1 << 20); for (;;) { try { JSON.rawJSON(digits) } catch { } }', c, { timeout: 20 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
     IS("runInContext('1 + 1', c, { timeout: 5000 })", "2");
     IS("runInContext('let r; try { runInNewContext(\"for (;;) {}\", {}, { timeout: 5 }) } catch (e) { r = e.code } r', c, { timeout: 50000 })", "ERR_SCRIPT_EXECUTION_TIMEOUT");
     IS("failure(() => runInContext('runInNewContext(\"for (;;) {}\", {}, { timeout: 50000 })', c, { timeout: 5 })).message", "Script execution timed out after 5ms");
@@ -525,6 +532,122 @@ static void time_limits(void)
     CHECK(after.sa_handler == before.sa_handler);
     CHECK(rt->interrupt_handler == error_on_interrupt);
     CHECK(signals == 0);
+}
+
+#ifndef FORCE_GC_AT_MALLOC
+/// As `worker.terminate()` of another thread. Without a number the time of the run passes while the script unwinds, with one it has passed before.
+static LkValue end_everything(JSContext *context, LkCallFrame *frame)
+{
+    bool is_late = frame->argc;
+    if (is_late)
+        sleep_for(context, frame);
+    JSC__VM__notifyNeedTermination(rt);
+    if (is_late)
+        return LK_UNDEFINED;
+    CHECK(Bun__RETURN_IF_EXCEPTION(context));
+    nanosleep(&(struct timespec){ .tv_nsec = 240000000 }, NULL);
+    return LK_EMPTY;
+}
+#endif
+
+/// A `timeout` or a SIGINT ends its run and nothing else: whoever asks for the end of everything gets it, also when the time of the run passes just then.
+static void a_run_takes_no_stop_that_is_not_its_own(void)
+{
+#ifndef FORCE_GC_AT_MALLOC
+    static const char *const runs[] = {
+        "runInContext('end()', c, { timeout: 200 })",
+        "runInContext('end(240)', c, { timeout: 200 })",
+        "runInContext('interrupt(); end()', c, { breakOnSigint: true })",
+        "runInContext('try { runInContext(\"end()\", other, { timeout: 180 }) } catch { said.push(1) } said.push(2)', c, { timeout: 200 })",
+        "runInNewContext('Promise.resolve().then(() => end())', { end }, { timeout: 200, microtaskMode: 'afterEvaluate' })",
+    };
+    give("end", lk_own(ctx, lk_new_host_function(ctx, "end", 1, end_everything, false)));
+    js("var said = [], c = createContext({ end, said, interrupt, runInContext, other: createContext({ end, sleep, interrupt }) })");
+    for (int i = 0; i < countof(runs); i++) {
+        char source[400];
+        snprintf(source, sizeof(source), "for (;;) { said.length = 0; try { %s } catch (e) { said.push(e.code) } finally { said.push('finally') } }", runs[i]);
+        CHECK(js(source) == LK_EMPTY && JSC__JSGlobalObject__hasPendingTerminationException(ctx));
+        if (i % 2)
+            Bun__GlobalObject__clearExceptionsForExit(ctx);
+        else
+            JSGlobalObject__clearTerminationException(ctx);
+        CHECK(!JS_HasException(ctx));
+        IS("said.join()", "");
+        IS("failure(() => runInContext('for (;;) {}', c, { timeout: 5 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+    }
+    js("var both = (outer, inner, code) => { said.length = 0; const e = failure(() => runInContext(`try { runInContext(${JSON.stringify(code)}, other, { timeout: ${inner} }) } catch (e) { said[0] = e.message } for (;;) {}`, c, outer)); return said.concat(e.message).join() }");
+    IS("both({ timeout: 10 }, 20, 'sleep(40); for (;;) {}')", "Script execution timed out after 10ms");
+    IS("both({ timeout: 400 }, 10, 'for (;;) {}')", "Script execution timed out after 10ms,Script execution timed out after 400ms");
+    IS("both({ breakOnSigint: true }, 10, 'interrupt(); sleep(40); for (;;) {}')", "Script execution was interrupted by `SIGINT`");
+    js("delete globalThis.end; delete globalThis.both; delete globalThis.said");
+#endif
+}
+
+static int told;
+
+/// As the host does for the listeners of an event: it goes on with the next one when the stop has ended one.
+static LkValue tell_all(JSContext *context, LkCallFrame *frame)
+{
+    LkValue none[1];
+    ErrorArguments arguments = { none, 0 };
+    for (int i = 0; i < frame->argc; i++) {
+        bool is_stopped = false;
+        told++;
+        JSC__JSObject__callOrReport(frame->argv[i], context, LK_UNDEFINED, &arguments, &is_stopped);
+        if (JS_HasException(context))
+            CHECK(!"the host has an exception left");
+    }
+    return LK_UNDEFINED;
+}
+
+/// The stop of a `timeout` ends the scripts of the run. A function of the host that takes it finishes its work, and nothing of the script runs behind it.
+static void a_host_finishes_its_work_behind_a_stop(void)
+{
+#ifndef FORCE_GC_AT_MALLOC
+    static const struct { const char *code, *said; } runs[] = {
+        { "tell(hang, first, second); said.push('behind')", "first,second" },
+        { "tell(hang, first, hang, second); said.push('behind')", "first,second" },
+        { "tell(hang, long, second); said.push('behind')", "second" },
+        { "tell(() => { tell(hang, first); said.push('behind') }, second)", "first,second" },
+        { "tell(() => { try { hang() } finally { said.push('finally') } }, first)", "first" },
+        { "tell(hang, () => { try { throw 1 } catch { said.push('caught') } finally { said.push('finally') } })", "caught,finally" },
+        { "tell(hang, () => [2, 1].sort().map(String).forEach((x) => said.push(x)))", "1,2" },
+        { "tell(hang, () => { runInContext('said.push(3)', other) }, second)", "3,second" },
+        { "tell(hang, () => { try { runInContext('for (;;) {}', other, { timeout: 5 }) } catch (e) { said.push(e.code) } }, second)", "second" },
+        { "[1, 2, 3].forEach(() => tell(hang, first))", "first" },
+        { "own(hang, first); said.push('behind')", "first,own" },
+        { "own(() => own(hang), first); said.push('behind')", "own,first,own" },
+        { "for (;;) { tell(hang); said.push('behind') }", "" },
+        { "for (;;) try { tell(hang) } catch { said.push('caught') } finally { said.push('finally') }", "" },
+        { "tell(hang, () => { for (;;) { try { for (const x of { [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return() { for (let i = 0; i < 5000; i++); throw 1 } }) }) throw 2 } catch (e) { } } }, second)", "second" },
+        { "tell(hang, function deep() { deep() }, second)", "second" },
+        { "const f = () => tell(f, f); f(); for (;;);", "" },
+        { "const f = () => { try { tell(hang, f, f) } catch { said.push('caught') } }; f(); for (;;);", "" },
+        { "const f = () => { try { runInContext('for (;;) {}', other, { timeout: 1 }) } catch { } tell(f, f) }; f(); for (;;);", "" },
+        { "const f = () => { try { runInContext('const f = () => tell(f, f); f()', other, { timeout: 1 }) } catch { } tell(f, f) }; f(); for (;;);", "" },
+        { "const f = async () => { tell(f, f); await 1 }; f(); for (;;);", "" },
+        { "tell(hang, first, second); said.push('behind')", "first,second" },
+    };
+    static const char job[] = "const f = () => tell(f, f); Promise.resolve().then(f).then(f); Promise.resolve().then(() => { for (;;); }); f()";
+    give("tell", lk_own(ctx, lk_new_host_function(ctx, "tell", 0, tell_all, false)));
+    js("var said = [], c = createContext({ tell, said, runInContext, other: createContext({ said, tell }) });"
+       "runInContext('var hang = () => { for (;;); }, first = () => { for (let i = 0; i < 100; i++) isNaN(i); said.push(\"first\") }, second = () => said.push(\"second\"), long = () => { for (let i = 0; i < 20000; i++); said.push(\"long\") }', c)");
+    js("c.own = (...all) => { tell(...all); const own = 'own'; said.push(own) }");
+    JS_GetFunctionBytecode(lk_decode(js("c.own")))->is_builtin = true;
+    for (int i = 0; i < countof(runs); i++) {
+        give("code", lk_own(ctx, JS_NewString(ctx, runs[i].code)));
+        IS("said.length = 0; failure(() => runInContext('{' + code + '}', c, { timeout: 30 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+        IS("said.join()", runs[i].said);
+        IS("(() => { let n = 0; for (let i = 0; i < 30000; i++) n++; return n })()", "30000");
+        CHECK(!rt->asks_again && ctx->interrupt_counter > 0);
+    }
+    give("code", lk_own(ctx, JS_NewString(ctx, job)));
+    IS("failure(() => runInNewContext(code, { tell }, { timeout: 30, microtaskMode: 'afterEvaluate' })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+    told = 0;
+    IS("failure(() => runInContext('const one = () => { for (;;); }, all = Array(300).fill(one); tell(...all)', c, { timeout: 30 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+    CHECK(told == 300);
+    js("delete globalThis.tell; delete globalThis.code; delete globalThis.said");
+#endif
 }
 
 static void own_queue(void)
@@ -997,6 +1120,10 @@ static void module_imports_with_an_own_queue(void)
 /// A callback inside of a loop of the engine has no function object, only code. An error from it gets the place in front of its stack all the same.
 static void errors_out_of_loops(void)
 {
+#ifdef LOKMA_JIT
+    const uint32_t runs = t2_runs_before;
+    t2_runs_before = 1000;
+#endif
     js("globalThis.looping = (body, rounds) => { const c = createContext({ bad: -1, rounds });"
        "const error = failure(() => runInContext(`'use strict';\\nfunction each(list) {\\n  return ${body};\\n}\\nfor (let i = 0; i < rounds; i++) each([1, 2, 3]);\\nbad = 2;\\neach([1, 2, 3]);`, c, { filename: 'loop.js' }));"
        "globalThis.each = runInContext('each', c); return top(error, 5) }");
@@ -1012,6 +1139,9 @@ static void errors_out_of_loops(void)
         CHECK(each && each->second && t2_has_loop(each->second));
 #endif
     }
+#ifdef LOKMA_JIT
+    t2_runs_before = runs;
+#endif
     js("delete globalThis.looping; delete globalThis.each; few = many = undefined");
 }
 
@@ -1039,12 +1169,60 @@ static void a_then_that_waits_is_not_the_one_of_the_engine(void)
     js("delete globalThis.Asked; delete globalThis.asked");
 }
 
+static int reading_questions, reading_stop;
+
+static int is_the_reading_stop(JSContext *c, void *opaque)
+{
+    c->interrupt_counter = 1;
+    return ++reading_questions == reading_stop;
+}
+
+/// `node:vm` has its own ways into the parser. A stop at any token must leave no code behind: what the parser has misread would run.
+static void a_stop_while_reading_leaves_no_code(void)
+{
+    static const char script[] = "globalThis.k = (2) - 1; [(1), (a = 1) => a].length - 5";
+    static const char module[] = "export const { a } = { a: (1) - 5 }; export default (a) - 5";
+    JSInterruptHandler *handler = rt->interrupt_handler;
+    void *opaque = rt->interrupt_opaque;
+    int stops[2] = { 0, 0 };
+    bool was_asked = true;
+    for (int kind = 0; kind < 2; kind++, was_asked = true) {
+        for (reading_stop = 1; was_asked && reading_stop < 1000; reading_stop++) {
+            LkStringView url;
+            JSAtom name = JS_NewAtom(ctx, "stopped.js");
+            reading_questions = 0;
+            ctx->interrupt_counter = 1;
+            JS_SetInterruptHandler(rt, is_the_reading_stop, NULL);
+            JSValue code = JS_EXCEPTION;
+            JSModuleDef *made = NULL;
+            if (kind)
+                made = node_vm_parse_module(ctx, module, strlen(module), name, 1);
+            else
+                code = node_vm_parse(ctx, script, strlen(script), "stopped.js", 1, JS_EVAL_TYPE_GLOBAL, -1, NULL, &url);
+            JS_SetInterruptHandler(rt, NULL, NULL);
+            was_asked = reading_questions >= reading_stop;
+            stops[kind] += was_asked;
+            JSValue error = JS_GetException(ctx);
+            CHECK((made || !JS_IsException(code)) == !was_asked && JS_IsUncatchableError(error) == was_asked);
+            JS_FreeValue(ctx, error);
+            JS_FreeValue(ctx, code);
+            if (made)
+                js_free_module_def(ctx, made);
+            JS_FreeAtom(ctx, name);
+        }
+    }
+    CHECK(stops[0] > 20 && stops[1] > 20);
+    JS_SetInterruptHandler(rt, handler, opaque);
+}
+
 RUN_TESTS({ "setup", setup }, { "eval is named without node:vm", eval_is_named_without_node_vm }, { "compiled text is told from files", compiled_text_is_told_from_files }, { "names", names },
     { "scripts are counted while blocks are", scripts_are_counted_while_blocks_are }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
     { "shadow realms of contexts", shadow_realms_of_contexts },
-    { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "spy targets", spy_targets }, { "time limits", time_limits }, { "own queue", own_queue },
+    { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "spy targets", spy_targets }, { "time limits", time_limits }, { "a run takes no stop that is not its own", a_run_takes_no_stop_that_is_not_its_own }, { "own queue", own_queue },
     { "imports with an own queue", imports_with_an_own_queue }, { "a then that waits is not the one of the engine", a_then_that_waits_is_not_the_one_of_the_engine },
     { "errors without frames", errors_without_frames },
     { "errors out of loops", errors_out_of_loops },
     { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "modules", modules }, { "module cycles", module_cycles },
-    { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "import phases", import_phases }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "code from text imports from its script", code_from_text_imports_from_its_script }, { "module imports with an own queue", module_imports_with_an_own_queue }, { "garbage", garbage })
+    { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "import phases", import_phases }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "code from text imports from its script", code_from_text_imports_from_its_script }, { "module imports with an own queue", module_imports_with_an_own_queue },
+    { "a stop while reading leaves no code", a_stop_while_reading_leaves_no_code }, { "a host finishes its work behind a stop", a_host_finishes_its_work_behind_a_stop },
+    { "garbage", garbage })

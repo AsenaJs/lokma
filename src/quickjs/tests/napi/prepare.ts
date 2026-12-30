@@ -10,9 +10,12 @@ const output = path.resolve(process.argv[2]!);
 const headers = path.resolve(import.meta.dir, "../../../runtime/napi");
 mkdirSync(output, { recursive: true });
 
+/** The names of Node-API that an addon does not find in itself come from the program that loads it. The linker of macOS has to be told. */
+const undefinedNames = process.platform === "darwin" ? ["-undefined", "dynamic_lookup"] : [];
+
 function library(source: string, name: string): string {
   const file = path.join(output, name);
-  const command = ["clang", "-std=gnu17", "-shared", "-fPIC", "-g1", "-Wall", "-Wno-unused-function", `-I${headers}`];
+  const command = ["clang", "-std=gnu17", "-shared", "-fPIC", "-g1", "-Wall", "-Wno-unused-function", `-I${headers}`, ...undefinedNames];
   const result = Bun.spawnSync([...command, path.join(import.meta.dir, source), "-o", file], {
     stdout: "inherit",
     stderr: "inherit",

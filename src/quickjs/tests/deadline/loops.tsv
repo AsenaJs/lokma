@@ -1,0 +1,191 @@
+function	loops	silent	how	how long
+JS_GetOwnPropertyNamesInternal	6	6	work	the names of the object; counted before the pass over what is there
+js_allocate_fast_array	1	1	work	the length that the script gives; counted before the pass over what is there
+js_bigint_divrem	2	2	work	the digits of one times those of the other; counted before the pass over what is there
+js_bigint_pow	1	1	short	a power doubles its steps, and each multiplies: js_bigint_mul counts
+js_bigint_from_string	4	3	work open	the digits, each goes over the number so far; spaces in front of them and the digits of a power of two are not counted
+js_bigint_to_string1	3	2	work	the digits, each goes over the number that is left; zeros in front, or each digit once for a power of two
+build_for_in_iterator	5	3	each	the length that the script gives; the names, JS_GetOwnPropertyNamesInternal has counted them
+JS_CopyDataProperties	5	5	work open	the names of the object are counted, those of an array or of a text as the source only where they are listed: three million are up to a second late
+JS_ObjectDefineProperties	1	0	rounds	the names of the object
+js_object_getOwnPropertyDescriptors	1	0	rounds	the names of the object
+js_init_host_names	1	1	short	the names that a host object has
+js_list_plain_object	4	4	work	the names of the object; counted before the pass over what is there
+JS_GetOwnPropertyNames2	1	0	rounds	the names of the object
+js_object_groupBy	1	0	iterator	as many steps as the iterator has
+js_object_seal	1	0	rounds	the names of the object
+js_object_isSealed	1	0	rounds	the names of the object
+js_object_fromEntries	1	0	iterator	as many steps as the iterator has
+js_object_isPrototypeOf	1	0	each	the length that the script gives
+js_object___lookupGetter__	1	0	each	the length that the script gives
+js_function_constructor	4	4	once	the arguments of one call, 65535 at most
+free_arg_list	1	1	once	the arguments of one call, 65535 at most
+build_arg_list	2	1	rounds	the length that the script gives; the arguments of one call, 65535 at most
+js_function_bind	1	1	once	the arguments of one call, 65535 at most
+js_name_without_bound	1	1	short	the word `bound ` at the front of a name
+iterator_to_array	1	0	iterator	as many steps as the iterator has
+JS_CopySubArray	3	2	rounds work	the length that the script gives; counted before the pass over what is there
+js_array_from	2	0	rounds iterator	the length that the script gives
+js_array_with	4	2	rounds	the length that the script gives; a copy, counted by js_allocate_fast_array
+js_array_concat	1	0	rounds	the length that the script gives
+js_array_every	1	0	each	the length that the script gives
+js_array_map_rest	1	0	each	the length that the script gives
+js_array_map	1	0	each	the length that the script gives
+js_array_reduce	2	0	each	the length that the script gives
+js_array_fill	1	0	rounds	the length that the script gives
+js_array_includes	2	0	rounds each	the length that the script gives
+js_array_indexOf	2	0	rounds each	the length that the script gives
+js_array_lastIndexOf	2	0	rounds each	the length that the script gives
+js_array_find	1	0	each	the length that the script gives
+js_array_join_elements	1	0	rounds	the length that the script gives
+js_array_join	1	1	short	the objects that are being joined around this one, as deep as the stack
+js_array_reverse	2	1	rounds work	the length that the script gives; counted before the pass over what is there
+js_array_toReversed	2	1	rounds	the length that the script gives; a copy, counted by js_allocate_fast_array
+js_array_slice	4	1	rounds	the length that the script gives; the arguments that splice puts in
+js_array_toSpliced	6	4	rounds	the length that the script gives; a copy and the arguments, counted by js_allocate_fast_array
+JS_FlattenIntoArray	1	0	rounds	the length that the script gives
+js_array_sort_texts	3	2	rounds work	the length that the script gives; the texts are put back or let go of
+js_array_sort	6	2	rounds work	the length that the script gives; the elements, counted before the pass, and those that an error leaves
+js_array_toSorted	2	1	rounds	the length that the script gives; a copy, counted by js_allocate_fast_array
+js_create_array	1	1	once	the arguments of one call, 65535 at most
+js_iterator_concat_finalizer	1	1	once	the arguments of one call, 65535 at most
+js_iterator_concat_mark	1	1	once	the arguments of one call, 65535 at most
+js_iterator_concat_return	1	1	calls	each round calls the `return` of an iterator
+js_iterator_concat	1	1	once	the arguments of one call, 65535 at most
+js_iterator_proto_func	4	0	iterator	as many steps as the iterator has
+js_iterator_proto_includes	1	0	iterator	as many steps as the iterator has
+js_iterator_proto_reduce	1	0	iterator	as many steps as the iterator has
+js_iterator_proto_toArray	1	0	iterator	as many steps as the iterator has
+js_iterator_proto_join	1	0	iterator	as many steps as the iterator has
+js_iterator_helper_finalizer	1	1	once	the values that one step holds
+js_iterator_helper_mark	1	1	once	the values that one step holds
+js_iterator_helper_next	3	1	each iterator	the length that the script gives; the values that one step holds
+js_string_raw	1	0	rounds	the length that the script gives
+js_string_codePointRange	1	1	once	the arguments of one call
+string_cmp	1	1	open	the shorter text: the functions of arrays count it, `==` and `<` of a script do not
+string_indexof_char	1	1	once	the text: who searches for a script counts it, js_string_indexof
+string_indexof	1	1	once	the text: who searches for a script counts it, js_string_indexof
+js_long_indexof	1	0	rounds work	the length that the script gives
+js_string_isWellFormed	1	1	work	the length of the text; counted before the pass over what is there
+js_string_toWellFormed	1	1	text	the length of the text
+js_string_indexOf	1	0	rounds work	the length of the text
+js_string___GetSubstitution	1	1	text	the length of the text
+js_string_replace_usual	1	0	rounds work	the length of the text
+js_string_split	1	0	rounds work	the length of the text
+js_string_pad	1	1	text	the length of the text
+js_string_repeat	1	1	text	the length of the text
+js_string_trim	2	2	work	the length of the text; counted before the pass over what is there
+test_final_sigma	2	2	text	the letters around one, which are skipped once for each sigma
+to_utf32_buf	1	1	once	the length of the texts, counted by localeCompare and normalize
+js_string_localeCompare	1	1	work	the length of the text; counted before the pass over what is there
+js_string_toLowerCase	2	2	text	the length of the text
+JS_NewUTF32String	1	1	text	the length of the text
+js_string_CreateHTML	1	1	open	the text, which nobody counts when it is read again and again
+sum_precise_add	2	2	short	the digits of an exact sum
+sum_precise_get_result	3	3	short	the digits of an exact sum
+js_math_sumPrecise	1	0	iterator	as many steps as the iterator has
+js_compile_regexp	1	1	short	the letters of the flags
+js_regexp_get_source	1	1	text	the length of the text
+js_regexp_escape	1	1	open	the text, which nobody counts when it is read again and again
+js_regexp_exec	1	1	short	the groups of a pattern
+JS_RegExpDelete	1	1	calls	each round runs the pattern, or goes over one match that is there
+js_regexp_Symbol_match	1	1	calls	each round runs the pattern, or goes over one match that is there
+value_buffer_free	1	1	once	the matches that this call has collected
+js_regexp_matches_plainly	1	1	short	the letters of the flags
+js_has_dollar	1	1	once	the matches that this call has collected
+js_regexp_replace_found	1	0	each	the length that the script gives
+js_regexp_Symbol_replace	3	2	rounds	the length that the script gives; one runs the pattern in each round, one goes over the groups of a match
+js_regexp_match_plain	1	0	each	the length that the script gives
+js_regexp_split_plain	2	1	each	the length that the script gives; the groups of the pattern
+js_regexp_Symbol_split	2	2	calls	each round runs the pattern, or goes over one match that is there
+json_parse_record_resize_hash	2	2	once	the members of the value that is being read, a table with a hash finds them
+json_parse_record_find	2	2	once	the members of the value that is being read, a table with a hash finds them
+json_free_parse_record	2	2	once	the members of the value that is being read, a table with a hash finds them
+json_parse_value	3	3	each	the length that the script gives; the members, json_parse_value asks for each of them
+internalize_json_property	1	0	rounds	the length that the script gives
+js_json_to_str	2	0	rounds	the length that the script gives
+JS_JSONStringify	1	0	rounds	the length that the script gives
+find_prop_key	1	1	once	the names so far: js_proxy_get_own_property_names counts them
+js_proxy_get_own_property_names	4	1	rounds work	the names that the trap gives, each is compared with those before; the names that were compared before
+js_map_constructor	1	0	iterator	as many steps as the iterator has
+map_find_record_hash	1	1	once	the records in one place of a table that grows with them
+map_unlink_record	1	1	once	the records in one place of a table that grows with them
+delete_map_weak_ref	1	1	once	the weak references to one object
+js_map_clear	1	1	once	the records of the map, which it frees
+js_map_forEach	1	1	calls	each round calls the function of the script
+js_map_groupBy	1	0	iterator	as many steps as the iterator has
+js_map_iterator_next	1	1	once	deleted records, each is skipped once
+js_map_read	1	1	once	the records of the map that is written or read
+js_map_write	1	1	once	the records of the map that is written or read
+js_set_isDisjointFrom	2	0	each iterator	the length that the script gives
+js_set_isSubsetOf	1	0	each	the length that the script gives
+js_set_isSupersetOf	1	0	iterator	as many steps as the iterator has
+js_set_intersection	2	0	each iterator	the length that the script gives
+js_set_difference	2	0	each iterator	the length that the script gives
+js_set_symmetricDifference	1	0	iterator	as many steps as the iterator has
+js_set_union	1	0	iterator	as many steps as the iterator has
+js_dispose_resources	2	2	calls	each round calls the function of the script; after a stop the ones that are left are only freed
+js_disposable_stack_clear	1	1	once	what was given to the stack
+js_disposable_stack_mark	1	1	once	what was given to the stack
+js_disposable_stack_dispose	2	2	calls	each round calls the function of the script
+js_job_context_of_many	1	1	once	the functions bound around one, or those who wait for one promise
+js_promise_react	2	2	once	the functions bound around one, or those who wait for one promise
+js_promise_settle_by	1	1	once	the functions bound around one, or those who wait for one promise
+js_promise_finalizer	1	1	once	the functions bound around one, or those who wait for one promise
+js_promise_mark	1	1	once	the functions bound around one, or those who wait for one promise
+js_promise_all	1	0	iterator	as many steps as the iterator has
+js_promise_race	1	0	iterator	as many steps as the iterator has
+string_get_hex	1	1	short	two hexadecimal digits
+js_global_decodeURI	2	2	open	the text, which nobody counts when it is read again and again
+js_global_encodeURI	1	1	text	the length of the text
+js_global_escape	1	1	text	the length of the text
+js_global_unescape	1	1	open	the text, which nobody counts when it is read again and again
+year_from_days	1	1	short	the parts of a date, or the first letters of its text
+set_date_fields	1	1	short	the parts of a date, or the first letters of its text
+set_date_field	1	1	short	the parts of a date, or the first letters of its text
+js_date_constructor	1	1	short	the parts of a date, or the first letters of its text
+js_Date_UTC	1	1	short	the parts of a date, or the first letters of its text
+string_skip_spaces	1	1	short	the parts of a date, or the first letters of its text
+string_skip_separators	1	1	short	the parts of a date, or the first letters of its text
+string_skip_until	1	1	short	the parts of a date, or the first letters of its text
+string_get_digits	1	1	short	the parts of a date, or the first letters of its text
+string_get_milliseconds	1	1	short	the parts of a date, or the first letters of its text
+string_get_tzoffset	1	1	short	the parts of a date, or the first letters of its text
+string_match	1	1	short	the parts of a date, or the first letters of its text
+find_abbrev	2	2	short	the parts of a date, or the first letters of its text
+js_date_has_one_number	1	1	short	the parts of a date, or the first letters of its text
+js_date_parse_otherstring	2	2	short	the parts of a date, or the first letters of its text
+js_bigint_asUintN	2	2	short	the digits of a BigInt, 16384 of 64 bits at most
+js_typed_array_set_internal	1	0	rounds work	the length that the script gives
+js_typed_array_with	1	0	rounds	the length that the script gives
+js_typed_array_from	2	0	rounds iterator	the length that the script gives
+js_typed_array_fill	3	3	work	the length that the script gives; counted before the pass over what is there
+js_typed_array_find	1	0	rounds	the length that the script gives
+js_typed_array_indexOf	11	11	work	the length that the script gives; counted before the pass over what is there
+js_typed_array_join	2	0	rounds	the length that the script gives
+js_typed_array_reverse	4	4	work	the length that the script gives; counted before the pass over what is there
+js_typed_array_slice	2	1	rounds work	the length that the script gives; counted before the pass over what is there
+js_typed_array_sort	5	5	work	the length that the script gives; counted before the pass over what is there
+js_array_from_iterator	1	0	iterator	as many steps as the iterator has
+js_typed_array_constructor_obj	1	0	rounds	the length that the script gives
+js_typed_array_constructor_ta	1	0	rounds	the length that the script gives
+js_atomics_wait	1	0	each	the length that the script gives
+js_weakref_finalizer	1	1	once	the weak references to one object
+delete_finrec_weakref	1	1	once	the weak references to one object
+js_finrec_find_token	1	1	once	the weak references to one object
+js_unwatch_target	1	1	once	the weak references to one object
+js_find_self_holders	3	3	short	a fixed number of holders
+js_is_self_held	2	2	short	a fixed number of holders
+js_ask_self_held	1	1	short	a fixed number of holders
+js_forget_self_held	1	1	short	a fixed number of holders
+js_free_dead_weak_values	1	1	once	the weak references to one object
+reset_weak_ref	2	2	once	the weak references to one object
+b64_encode	1	1	text	the length of the text
+b64_decode	2	2	text	the length of the text
+js_btoa	1	1	text	the length of the text
+js_atob	2	2	text	the length of the text
+b64_skip_ws	1	1	open	the text, which nobody counts when it is read again and again
+from_base64	2	2	open	the text, which nobody counts when it is read again and again
+u8a_hex_encode	1	1	text	the length of the text
+u8a_hex_decode	1	1	open	the text, which nobody counts when it is read again and again
+js_uint8array_to_base64	1	1	text	the length of the text

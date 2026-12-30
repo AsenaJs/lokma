@@ -21,6 +21,37 @@ pub struct Zone {
     /// For each change, if the offset after it is the one of summer time.
     summers: Vec<bool>,
     rule: Option<Rule>,
+    /// Answers in the place of everything above.
+    source: Option<Given>,
+}
+
+/// A history that is not kept here, such as that of data which replace those of the system.
+pub trait Source: Send + Sync {
+    /// The seconds that clocks were ahead of UTC at `time`.
+    fn offset_at(&self, time: i64) -> i32;
+    fn is_summer_at(&self, time: i64) -> bool;
+    /// The first time after `time` at which the offset or the kind of time may change.
+    fn change_after(&self, time: i64) -> Option<i64>;
+    /// The last time before `time` at which the offset or the kind of time may have changed.
+    fn change_before(&self, time: i64) -> Option<i64>;
+}
+
+/// One source is the same zone only as itself.
+#[derive(Clone, Copy)]
+struct Given(&'static dyn Source);
+
+impl PartialEq for Given {
+    fn eq(&self, other: &Self) -> bool {
+        core::ptr::addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for Given {}
+
+impl core::fmt::Debug for Given {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Source")
+    }
 }
 
 /// The last line of a zone file: a `TZ` string of POSIX with the extensions of RFC 9636.
@@ -61,7 +92,16 @@ impl Zone {
         changes: Vec::new(),
         summers: Vec::new(),
         rule: None,
+        source: None,
     };
+
+    /// A zone that asks `source` for everything.
+    pub fn of_source(source: &'static dyn Source) -> Self {
+        Self {
+            source: Some(Given(source)),
+            ..Self::UTC
+        }
+    }
 
     /// `None` if `bytes` is not a complete zone file.
     pub fn parse(bytes: &[u8]) -> Option<Self> {
@@ -91,6 +131,7 @@ impl Zone {
             summers: changes.iter().map(|&(_, (_, is_summer))| is_summer).collect(),
             changes: changes.into_iter().map(|(from, (offset, _))| (from, offset)).collect(),
             rule,
+            source: None,
         })
     }
 
@@ -127,6 +168,9 @@ impl Zone {
 
     /// The seconds that clocks were ahead of UTC at `time`.
     pub fn offset_at(&self, time: i64) -> i32 {
+        if let Some(Given(source)) = self.source {
+            return source.offset_at(time);
+        }
         let past = self.changes.partition_point(|&(from, _)| from <= time);
         match &self.rule {
             Some(rule) if past == self.changes.len() => rule.offset_at(time),
@@ -138,6 +182,9 @@ impl Zone {
 
     /// Whether the zone file calls the time at `time` summer time.
     pub fn is_summer_at(&self, time: i64) -> bool {
+        if let Some(Given(source)) = self.source {
+            return source.is_summer_at(time);
+        }
         let past = self.changes.partition_point(|&(from, _)| from <= time);
         match &self.rule {
             Some(rule) if past == self.changes.len() => rule.is_summer_at(time),
@@ -214,6 +261,10 @@ impl Zone {
 
     /// The first time after `time` at which the offset changes.
     pub fn change_after(&self, time: i64) -> Option<i64> {
+        if let Some(Given(source)) = self.source {
+            return core::iter::successors(source.change_after(time), |&change| source.change_after(change))
+                .find(|&change| self.is_change(change));
+        }
         let next = self.changes.partition_point(|&(from, _)| from <= time);
         let from_file = self.changes[next..]
             .iter()
@@ -229,6 +280,10 @@ impl Zone {
 
     /// The last time before `time` at which the offset changed.
     pub fn change_before(&self, time: i64) -> Option<i64> {
+        if let Some(Given(source)) = self.source {
+            return core::iter::successors(source.change_before(time), |&change| source.change_before(change))
+                .find(|&change| self.is_change(change));
+        }
         let from_rule = self
             .rule_changes_around(time)
             .filter(|&change| change < time)
@@ -308,6 +363,7 @@ impl<'a> Block<'a> {
             changes,
             summers,
             rule,
+            source: None,
         })
     }
 }

@@ -118,24 +118,52 @@ static void run_a_hundred(void)
     js("run(100); undefined");
 }
 
+/// The ways that are counted are those of the first JIT, and a call that it puts into its caller takes none. Where the second compiler is on the same work runs
+/// there as well, and has to answer what the interpreter answers. `answers` runs so often that it is compiled itself, with the work in it.
+static void run_in_the_second(const char *source)
+{
+    if (!J2_IS_ON)
+        return;
+    for (int second = 0; second < 2; second++) {
+        translate_after(second);
+        j2_is_on = t2_makes_second = second;
+        js(source);
+        for (int i = 0; i < 4; i++)
+            run_a_hundred();
+        js("for (let i = 0; i < 40; i++) answers(); undefined");
+        CHECK(!JS_HasException(ctx));
+        if (!second)
+            js("globalThis.wanted = answers(); undefined");
+    }
+    CHECK(holds("wanted.length > 9 && answers() === wanted"));
+    j2_is_on = t2_makes_second = false;
+    js("delete globalThis.wanted; undefined");
+    js(source);
+    run_a_hundred();
+}
+
 /// Runs `work` a hundred times from machine code, after it has been translated, and says how often a way was taken.
 static unsigned takes(int way, const char *work)
 {
-    char source[1024];
+    char source[2048];
     translate_after(1);
-    snprintf(source, sizeof(source), "globalThis.run = (() => { 'use strict'; %s; return n => { while (n--) once(n); }; })(); run(3); undefined", work);
+    snprintf(source, sizeof(source), "[globalThis.run, globalThis.answers] = (() => { 'use strict'; %s; return [n => { while (n--) once(n); }, () => {"
+             "let text = ''; for (let n = 0; n < 10; n++) { const v = once(n); text += (typeof v === 'object' ? JSON.stringify(v) : String(v)) + ';'; } return text; }]; })(); run(3); undefined", work);
     js(source);
     unsigned before = taken[way];
     run_a_hundred();
     CHECK(!JS_HasException(ctx));
-    return taken[way] - before;
+    const unsigned count = taken[way] - before;
+    run_in_the_second(source);
+    return count;
 }
 
 /// Frames of 16 KB until the stack ends, each time from a little further down. The program has more stack than the engine may use, so a frame
 /// that begins above the limit and ends below it would not crash here.
-static void a_large_frame_stays_on_the_stack(void)
+static void frames_stay_on_the_stack(bool in_the_second)
 {
     size_t size = rt->stack_size;
+    j2_is_on = in_the_second;
     translate_after(1);
     js("globalThis.deep = new Function('const f = n => { let ' + Array.from({ length: 1000 }, (_, i) => 'p' + i + ' = n').join() + '; return f(n + 1) + p999; }; return f')(); undefined");
     for (int i = 0; i < 9; i++) {
@@ -143,16 +171,27 @@ static void a_large_frame_stays_on_the_stack(void)
         deepest = UINTPTR_MAX;
         unsigned before = taken[LARGE];
         CHECK(holds("(() => { try { deep(0); } catch (error) { return true; } })()"));
-        CHECK(taken[LARGE] > before + 10);
+        CHECK(taken[LARGE] > before + 10 || in_the_second);
         CHECK(deepest + 4096 >= rt->stack_limit);
     }
     JS_SetMaxStackSize(rt, size);
     js("delete globalThis.deep");
+    j2_is_on = J2_IS_ON;
+}
+
+/// The way that is counted belongs to the first JIT. Where the second compiler is on its frames have to stay above the limit as well.
+static void a_large_frame_stays_on_the_stack(void)
+{
+    frames_stay_on_the_stack(false);
+    if (J2_IS_ON)
+        frames_stay_on_the_stack(true);
 }
 
 /// A short way that nobody takes is a mistake that no result shows.
 static void each_call_takes_its_way(void)
 {
+    if (J2_IS_ON)
+        j2_is_on = t2_makes_second = false;
     CHECK(takes(SMALL, "const once = n => n") >= 100);
     CHECK(takes(SMALL, "const o = { m(a, b) { return a; } }, once = n => o.m(n)") >= 200);
     CHECK(takes(LARGE, "const once = n => { let a = n; return n < 0 ? () => a : 0; }") >= 100);
@@ -209,7 +248,9 @@ static void each_call_takes_its_way(void)
         snprintf(work, sizeof(work), "let pieces = 'abc'.repeat(4000); pieces += pieces; const s = 'abc', boxed = new String(s), once = n => %s", is_answered ? of_text[i] : not_of_text[i - countof(of_text)]);
         CHECK(is_answered == (takes(ANSWER, work) >= 100));
     }
-    js("delete globalThis.run");
+    js("delete globalThis.run; delete globalThis.answers");
+    j2_is_on = J2_IS_ON;
+    t2_makes_second = true;
 }
 
 static JSValue says_seven(JSContext *realm, JSValueConst this_val, int argc, JSValueConst *argv)

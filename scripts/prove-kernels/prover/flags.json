@@ -11,13 +11,13 @@
       "-fno-omit-frame-pointer",
       "-fno-pic",
       "-fconstexpr-steps=6000000",
-      "-DHWY_DISABLED_TARGETS=HWY_ALL_SVE-HWY_SVE2_128"
+      "-DHWY_DISABLED_TARGETS=HWY_ALL_SVE-HWY_SVE2_128+HWY_AVX3_SPR+HWY_AVX10_2"
     ]
   },
   "rustc": {
     "x64": "-Ctarget-cpu=nehalem",
     "arm64": "-Ctarget-feature=+crc",
-    "all": ["-Cforce-frame-pointers=yes", "-Crelocation-model=static", "-Zlocation-detail=none"]
+    "all": ["-Cforce-frame-pointers=yes", "-Crelocation-model=static", "-Zlocation-detail=none", "--cfg=bun_engine_quickjs", "--cfg=bun_no_code_tools"]
   },
   "files": {
     "highway_brotli.cpp": [],

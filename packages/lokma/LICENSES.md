@@ -347,6 +347,9 @@ What the headers of Lokma's source name beyond the table of libraries.
 | `node:assert` | narwhal.js, by way of Node.js | MIT |
 | `node:tty` (names of terminals) | `dircolors` of GNU | the notice below |
 | `stable-sort.h` of the engine | WebKit, and CPython's `listsort` | BSD-2-Clause, PSF-2.0 |
+| the keyed hash in `cutils.h` of the engine | `memHashFallback()` of the [Go](https://github.com/golang/go) runtime, which is derived from [wyhash](https://github.com/wangyi-fudan/wyhash) | BSD-3-Clause, public domain |
+| `js_get_stack_pointer()` in `quickjs.c` of the engine | [LLVM](https://github.com/llvm/llvm-project) | Apache-2.0 with LLVM exception, the text is under llvm-libcxxabi |
+| the macro `JS_PRINTF_FORMAT` in `quickjs.h` and `cutils.h` of the engine | [Folly](https://github.com/facebook/folly) | Apache-2.0, the text is under Highway |
 | the Unicode tables of the engine | Unicode Character Database | Unicode-3.0 |
 | `src/intl/data/zone-histories.bin` | `tzdata` of the IANA time zone database | public domain |
 | `quickjs-c-atomics.h` of the engine | its author below | MIT |
@@ -11468,7 +11471,41 @@ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+### Go, `memHashFallback()`
+
+```text
+Copyright (c) 2009 The Go Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
 ### CPython's `listsort`
+
+Changed against CPython: it is written anew in C for the values of the engine, by way of WebKit's version, and calls a comparator of a script.
 
 ```text
 Copyright (c) 2001-2018 Python Software Foundation
