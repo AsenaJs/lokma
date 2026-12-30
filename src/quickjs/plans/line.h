@@ -107,8 +107,8 @@ typedef struct JSPlans {
     uint8_t looks;
     /// Its calls do not come here any more. `waits`: until somebody can pay its first rehearsal.
     bool is_given_up, waits;
-    /// Its machine code is what it will stay.
-    bool is_settled;
+    /// Its machine code is what it will stay. A call of it is being timed, and those inside of that run as if there were no plans.
+    bool is_settled, is_timed;
     /// The least that a call has taken without plans. What an answer has saved in the last plan that saves something. What the last rehearsal has cost.
     int32_t looked, wins, price;
     /// What its plans have won, less what questions without an answer and rehearsals have cost. What the calls without an answer would have won since the last rehearsal.

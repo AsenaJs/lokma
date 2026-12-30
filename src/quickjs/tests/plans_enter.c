@@ -308,6 +308,24 @@ static void who_cannot_pay_waits(void)
     p_is_strict = false;
 }
 
+/// A function that calls itself is timed once for a call from outside, and what it calls inside of that takes no more of the stack than ever.
+static void a_recursion_is_timed_once(void)
+{
+    js("globalThis.f = function (x) { return x > 0 ? f(x - 1) + 1 : 0; }; undefined");
+    JSPlans *plans = plan_that_gives("5", 0);
+    p_let_go(rt, plans);
+    plans->looks = plans->fruitless = plans->refused = 0;
+    plans->price = 0;
+    plans->is_settled = true;
+    plans->b->plan_calls = P_PAUSE;
+    p_is_strict = true;
+    CHECK(holds("f(200) === 200"));
+    CHECK(plans->looks == 1 && !plans->is_timed && p_counts.rehearsals == 0 && !plans->is_given_up);
+    CHECK(holds("f(200) === 200"));
+    CHECK(plans->looks == 2);
+    p_is_strict = false;
+}
+
 #ifdef LOKMA_JIT
 /// Machine code does not take a function into its caller that is known to be heavy: there nobody would ask its plans.
 static void the_heavy_stay_calls(void)
@@ -511,7 +529,7 @@ static void a_coverage_sees_every_call(void)
 
 RUN_TESTS({ "a wrong plan is caught", a_wrong_plan_is_caught }, { "each difference is one", each_difference_is_one }, { "simple values need no memory", simple_values_need_no_memory }, { "what is born is compared as a whole", what_is_born_is_compared_as_a_whole }, { "other calls get the function", other_calls_get_the_function },
     { "moved surroundings mean probation", moved_surroundings_mean_probation }, { "a miss does not end the doubt", a_miss_does_not_end_the_doubt }, { "old plans are asked again", old_plans_are_asked_again }, { "plans have to be worth it", plans_have_to_be_worth_it }, { "both are timed on probation", both_are_timed_on_probation }, { "who answers comes to the front", who_answers_comes_to_the_front },
-    { "who cannot pay waits", who_cannot_pay_waits }, { "what takes no time is left alone", what_takes_no_time_is_left_alone }, { "a seed chooses the same again", a_seed_chooses_the_same_again }, { "a small runtime makes no plans", a_small_runtime_makes_no_plans },
+    { "who cannot pay waits", who_cannot_pay_waits }, { "what takes no time is left alone", what_takes_no_time_is_left_alone }, { "a seed chooses the same again", a_seed_chooses_the_same_again }, { "a recursion is timed once", a_recursion_is_timed_once }, { "a small runtime makes no plans", a_small_runtime_makes_no_plans },
 #ifdef LOKMA_JIT
     { "the heavy stay calls", the_heavy_stay_calls },
 #endif
