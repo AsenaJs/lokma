@@ -452,7 +452,7 @@ static bool t2_find_literal(T2Builder *t, int at)
             break;
         }
     }
-    if (!count || !t2_new_ic(t, JS_ATOM_NULL, t->code + at))
+    if (!count || !t2_new_ic(t, JS_ATOM_NULL, t->code + at + 1))
         return false;
     t->ics[t->ic_count - 1].way.offset = count;
     t->literals[last] |= 1;
@@ -1518,7 +1518,7 @@ static int t2_instruction(T2Builder *t, int at)
             t2_push_placed(t);
             break;
         }
-        t2_emit(t, OP_WORD(new_object), 0, 0, STACK_AT(t->depth), t2_exit_at(t, t->depth), NULL);
+        t2_emit(t, OP_WORD(new_object), 0, 0, STACK_AT(t->depth), t2_exit_at(t, t->depth), pc + 1);
         t2_push_placed(t);
         break;
     case OP_object_from: {
