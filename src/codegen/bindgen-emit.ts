@@ -2916,6 +2916,8 @@ ${
         unsafe {
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             core::arch::asm!(".reloc ., R_X86_64_NONE, bindgen_class_${type.name}", options(nomem, nostack, preserves_flags));
+            #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+            core::arch::asm!(".reloc ., R_AARCH64_NONE, bindgen_class_${type.name}", options(nomem, nostack, preserves_flags));
             bindgen::constructor_for_class(global, ${type.classIndex})
         }
     }

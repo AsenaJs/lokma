@@ -1571,6 +1571,11 @@ export const linkerFlags: Flag[] = [
     desc: "Identical-code-folding (safe in release; perf symbolication uses the linker-map)",
   },
   {
+    flag: "-Wl,--no-relax",
+    when: c => c.linux && c.arm64 && c.trimmable && c.engine === "quickjs",
+    desc: "Every address in the code keeps the pair of instructions that its object has: `src/lokma/cut` moves what it leads to",
+  },
+  {
     flag: c => `-Wl,-Map=${linkerMapPath(c)}`,
     when: c => (c.linux || c.freebsd) && writesLinkerMap(c),
     desc: "Linker map",

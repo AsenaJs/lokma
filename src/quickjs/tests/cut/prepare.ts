@@ -5,6 +5,13 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  armsInArm64,
+  lowBitsIn,
+  methodsCalledInArm64,
+  pageIn,
+  targetIn,
+} from "../../../../scripts/build/lokma/cut-arm64.ts";
 import { isRelease, silentFunctions } from "../../../../scripts/build/lokma/cut-rules.ts";
 import { readBuiltins, type Piece } from "../../../../scripts/build/lokma/cut-pieces.ts";
 import {
@@ -215,6 +222,8 @@ const frequentTagFirst = (changes: Record<number, string> = {}) => {
 const known = frequentTagFirst();
 assert.ok(known, "the arms behind a tag that is asked for first");
 assert.deepEqual([known(0x1020), known(0x1030), known(0x1006)], [[0], [1], undefined]);
+const lowTagFirst = frequentTagFirst({ 0x1002: "cmpl\t$0x0, %eax" });
+assert.deepEqual([lowTagFirst?.(0x1020), lowTagFirst?.(0x1030)], [[0], [1]], "a tag above the one that is asked for first");
 for (const changes of [
   { 0x1008: "nop" },
   { 0x1025: "jmp\t0x1010 <f+0x10>" },
@@ -225,6 +234,87 @@ for (const changes of [
   assert.equal(frequentTagFirst(changes), undefined, `no arms with ${JSON.stringify(changes)}`);
 
 assert.equal(armsIn("  1000:      \tretq", 0x1000, 0x1001, entryAt), undefined);
+
+const bytesAtTable = [0, 4, 0];
+function dispatcherOfArm64(before: string[], changes: Record<number, string> = {}, size = bytesAtTable.length) {
+  const lines: Record<number, string> = Object.fromEntries(before.map((text, at) => [0x1000 + at * 4, text]));
+  const jump = 0x1000 + before.length * 4;
+  [
+    "adrp\tx9, 0x5000 <table>",
+    "add\tx9, x9, #0x10",
+    "adr\tx10, 0x1040 <f+0x40>",
+    "ldrb\tw11, [x9, x8]",
+    "add\tx10, x10, x11, lsl #2",
+    "br\tx10",
+  ].forEach((text, at) => (lines[jump + at * 4] = text));
+  Object.assign(lines, {
+    0x1040: "bl\t0x2000 <a>",
+    0x1044: "ret",
+    0x1050: "bl\t0x2100 <b>",
+    0x1054: "ret",
+    0x1058: "bl\t0x2200 <c>",
+    0x105c: "ret",
+    ...changes,
+  });
+  const listing = Object.entries(lines).map(([address, text]) => `  ${Number(address).toString(16)}:      \t${text}`);
+  return armsInArm64(listing.join("\n"), 0x1000, 0x1060, at => (at - 0x5010 < size ? bytesAtTable[at - 0x5010] : undefined));
+}
+for (const before of [
+  ["ldrb\tw8, [x0, #0xc]", "cmp\tw8, #0x2", "b.hi\t0x1058 <f+0x58>"],
+  ["stp\tx29, x30, [sp, #-0x10]!", "mov\tx29, sp", "ldrb\tw8, [x0, #0x28]"],
+  ["and\tw8, w1, #0xff", "cmp\tw8, #0x2", "b.hi\t0x1058 <f+0x58>"],
+  ["ldrb\tw8, [x0, #0x8]", "cmp\tw8, #0x7", "b.ne\t0x1010 <f+0x10>", "ret"],
+]) {
+  const arms = dispatcherOfArm64(before);
+  assert.ok(arms, `the arms of arm64 after ${before.join("; ")}`);
+  assert.deepEqual([arms(0x1040), arms(0x1050), arms(0x1058), arms(0x1000)], [[0, 2], [1], undefined, undefined]);
+}
+for (const [before, changes, size] of [
+  [["ldrb\tw8, [x0, #0xc]", "sub\tw8, w8, #0x5"]],
+  [["ldrb\tw8, [x0, x1]"]],
+  [["ldrb\tw8, [x0, #0xc]", "bl\t0x2300 <d>"]],
+  [["ldrb\tw8, [x0, #0xc]", "swpb\tw1, w2, [x3]"]],
+  [["ldrb\tw8, [x0, #0xc]"], { 0x1044: "b\t0x1008 <f+0x8>" }],
+  [["ldrb\tw8, [x0, #0xc]", "cmp\tw8, #0x5", "b.hi\t0x1058 <f+0x58>"]],
+  [["ldrb\tw8, [x0, #0xc]"], {}, 0],
+  [["mov\tx12, #0x1", "mov\tw8, w12"]],
+] as [string[], Record<number, string>?, number?][])
+  assert.equal(dispatcherOfArm64(before, changes, size), undefined, `no arms of arm64 after ${before.join("; ")}`);
+assert.equal(armsInArm64("  1000:      \tret", 0x1000, 0x1004, () => 0), undefined);
+for (const [words, places] of [
+  [[0xf9400008, 0xf9408d08, 0xd63f0100], [0, 0x118]],
+  [[0xf9400008, 0xf9408d08], []],
+  [[0xf8408c08, 0xd61f0100], [8]],
+  [[0xa9402408, 0xd63f0120], [0, 8]],
+  [[0xd65f03c0], []],
+] as const)
+  assert.deepEqual([...methodsCalledInArm64(new Uint8Array(new Uint32Array(words).buffer))], [...places], `${words.map(word => word.toString(16))}`);
+assert.equal(pageIn(0xb0000001, 0x10004008), 0x10005000);
+assert.equal(pageIn(0xf0ffffe8, 0x10004008), 0x10003000);
+assert.equal(pageIn(0xd503201f, 0x10004008), undefined);
+for (const [word, low] of [
+  [0x91020c41, 0x83],
+  [0xf9400841, 0x10],
+  [0xb9000c41, 0xc],
+  [0x3dc00441, 0x10],
+  [0x39400c41, 3],
+  [0x91400400, undefined],
+] as const)
+  assert.equal(lowBitsIn(word), low, word.toString(16));
+for (const [word, distance] of [
+  [0x94000002, 8],
+  [0x17ffffff, -4],
+  [0x54000040, 8],
+  [0xb4000040, 8],
+  [0x35ffffe3, -4],
+  [0x36080040, 8],
+  [0xb7ffffe3, -4],
+  [0x70000000, 3],
+  [0x10ffffe1, -4],
+  [0x58000041, 8],
+  [0xd503201f, undefined],
+] as const)
+  assert.equal(targetIn(word, 0x10004008), distance === undefined ? undefined : 0x10004008 + distance, word.toString(16));
 
 const conditions = readFileSync(join(import.meta.dir, "../../../lokma/cut/conditions.txt"), "utf8")
   .split("\n")

@@ -29,7 +29,8 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { BuildError } from "../error.ts";
-import type { SectionGraph } from "../trim/graph.ts";
+import { nodeAt, type SectionGraph } from "../trim/graph.ts";
+import { armsInArm64, methodsCalledInArm64 } from "./cut-arm64.ts";
 import { readBuiltins, type Builtin, type Member, type Uses } from "./cut-pieces.ts";
 import {
   armsIn,
@@ -938,7 +939,9 @@ class RuleBuilder {
       const section = this.#linked.at(graph.address[node]!);
       const start = graph.address[node]! - (section?.address ?? 0);
       if (section?.bytes === undefined) this.#fail(`${this.#demangled[node]} has no code`);
-      const places = methodsCalledIn(section.bytes.subarray(start, start + graph.size[node]!));
+      const places = (graph.isArm64 ? methodsCalledInArm64 : methodsCalledIn)(
+        section.bytes.subarray(start, start + graph.size[node]!),
+      );
       for (const of of tables)
         for (const { offset, target } of this.#references[of]!)
           if (this.#isCode(target) && places.has(offset - first)) this.#edge(node, target);
@@ -1109,7 +1112,7 @@ function allOf(word: string): string[] {
 
 /** For the address of a reference, the tags of the arms that lead to it. Undefined: code outside of the arms does. */
 function armsOf(
-  { disassembler, executable }: RuleInput,
+  { disassembler, executable, graph }: RuleInput,
   linked: Linked,
   start: number,
   size: number,
@@ -1121,6 +1124,13 @@ function armsOf(
     { encoding: "utf8", maxBuffer: 1 << 28 },
   );
   if (listing.status !== 0) throw new BuildError(`${disassembler} failed`, { cause: listing.error ?? listing.stderr });
+  if (graph.isArm64)
+    return armsInArm64(listing.stdout, start, end, (at, size) => {
+      const section = linked.at(at);
+      const node = nodeAt(graph, at);
+      if (section?.bytes === undefined || node < 0 || at + size > graph.address[node]! + graph.size[node]!) return undefined;
+      return section.bytes.readUIntLE(at - section.address, size);
+    });
   return armsIn(listing.stdout, start, end, at => {
     const section = linked.at(at);
     return section?.bytes === undefined ? 0 : Number(section.bytes.readBigUInt64LE(at - section.address));
