@@ -762,6 +762,12 @@ static void a_stop_goes_on(void)
     CHECK(ended[REHEARSED] > 30 && ended[ALONE] > 15 && ended[BESIDE] > 15);
 }
 
+static int asked_inside;
+static int is_asked_inside(JSContext *in, void *opaque)
+{
+    asked_inside += rt->plans && rt->plans->is_shut;
+    return 0;
+}
 /// A rehearsal that takes long asks the host, and the counter of interrupts begins anew. What it has cost is never less than nothing: else its function would be given up at once and the purse of all others filled.
 static void a_question_makes_no_price_smaller(void)
 {
@@ -769,10 +775,12 @@ static void a_question_makes_no_price_smaller(void)
 
     p_setting = 0;
     p_is_strict = false;
-    js("globalThis.f = function (x) { return [x.split('q'), x.trim(), x.includes('zz')]; }; f(' ' + 'xa'.repeat(9000)); undefined");
+    js("globalThis.f = function (x) { return [x.includes('zz')]; }; f('xa'.repeat(50000)); undefined");
     JSObject *f = JS_VALUE_GET_OBJ(lk_decode(js("f")));
-    JSValue argument = lk_decode(js("' ' + 'xa'.repeat(9000)"));
+    JSValue argument = lk_decode(js("'xa'.repeat(50000)"));
     p_calls_before = 1;
+    asked_inside = 0;
+    JS_SetInterruptHandler(rt, is_asked_inside, NULL);
     for (int counter = 1; counter < 20; counter++) {
         JSPlans *plans = begin_again(f);
         JSValue given = JS_UNDEFINED;
@@ -782,6 +790,8 @@ static void a_question_makes_no_price_smaller(void)
             JS_FreeValue(ctx, given);
         CHECK(plans->price > 0 && rt->plans->purse < purse && plans->account < 0);
     }
+    CHECK(asked_inside >= 19);
+    JS_SetInterruptHandler(rt, NULL, NULL);
     begin_again(f);
     ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
     p_calls_before = calls_before;
