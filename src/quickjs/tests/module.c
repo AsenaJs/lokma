@@ -2479,6 +2479,7 @@ static void has_the_fields_of_a_module(void)
     CHECK(holds("m.parent = m, m.parent === m"));
     CHECK(holds("m.children = 'x', m.children === 'x'"));
     CHECK(holds("m._compile('exports.zz = [arguments.length, __filename, __dirname]', '/q/w.js') === undefined && m.exports.zz.join() === '5,/q/w.js,/q'"));
+    CHECK(holds("m._compile('\\nexports.at = new Error(1).stack', '/q/w.js'), m.exports.at.includes('/q/w.js:2:23)')"));
     js("m._compile('log.push(1)', 42)");
     CHECK(threw("TypeError"));
     CHECK(holds("log.length === 0 && (m._compile('exports.boxed = __dirname', new String('/r/s.js')), m.exports.boxed === '/r')"));

@@ -2445,12 +2445,12 @@ static void module_cache_report(uint8_t line)
         fprintf(stderr, "[Disk Cache] Cache %s for sourceCode\n", line == MODULE_CACHE_HIT ? "hit" : "miss");
 }
 
-static JSValue module_evaluate_text(JSContext *ctx, JSValueConst code, JSValueConst name)
+static JSValue module_evaluate_text(JSContext *ctx, JSValueConst code, JSValueConst name, int flags)
 {
     size_t length;
     const char *text = JS_ToCStringLen(ctx, &length, code);
     const char *file = text ? JS_ToCString(ctx, name) : NULL;
-    JSValue result = file ? JS_Eval(ctx, text, length, file, JS_EVAL_TYPE_GLOBAL | lk_eval_flags_of_file(file, text, length)) : JS_EXCEPTION;
+    JSValue result = file ? JS_Eval(ctx, text, length, file, JS_EVAL_TYPE_GLOBAL | flags | lk_eval_flags_of_file(file, text, length)) : JS_EXCEPTION;
     JS_FreeCString(ctx, file);
     JS_FreeCString(ctx, text);
     return result;
@@ -2491,7 +2491,7 @@ static bool module_run_as_eval_entry(JSContext *ctx, JSValueConst module, JSValu
         || !module_define_global(ctx, "require", js_dup(require)) || !module_define_global(ctx, "module", js_dup(module))
         || !module_define_global(ctx, "__filename", js_dup(filename)) || !module_define_global(ctx, "__dirname", js_dup(dirname)))
         return false;
-    JSValue result = module_evaluate_text(ctx, code, filename);
+    JSValue result = module_evaluate_text(ctx, code, filename, 0);
     if (JS_IsException(result))
         return false;
     Bun__VM__setEntryPointEvalResultCJS(lk_context(ctx)->bun_vm, lk_own(ctx, result));
@@ -2535,7 +2535,7 @@ static bool module_object_evaluate(JSContext *ctx, ModuleState *state, JSValueCo
     if (bytecode && bytecode->bytes)
         function = lk_compiled_script(ctx, bytecode->bytes, bytecode->length, name, &source->code);
     else if (!is_eval_entry)
-        function = module_evaluate_text(ctx, code, name);
+        function = module_evaluate_text(ctx, code, name, source ? 0 : JS_EVAL_FLAG_COLUMNS_AT_CALLEE_END);
     if (JS_IsException(function))
         return false;
     if (!is_eval_entry)
