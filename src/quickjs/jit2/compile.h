@@ -65,7 +65,8 @@ static uint32_t j2_behind_finally(const J2 *j, uint32_t w)
     return t->places[at] / T2_WORDS;
 }
 
-/// Finds every end of a `finally` that the `gosub` at `w` can come to, over all ways through it. A `finally` within it comes back to where it was left.
+/// Finds every end of a `finally` that the `gosub` at `w` can come to, over all ways through it. A `finally` within it comes back to where it was left. One that is left by
+/// `break` or `continue` may lead to the end of another one around it. That one has its position at another place of the stack and never comes back to here.
 static bool j2_follow_finally(J2 *j, uint32_t w, uint32_t back, uint8_t *seen, uint32_t *open)
 {
     const uint32_t n = j->word_count;
@@ -80,6 +81,8 @@ static bool j2_follow_finally(J2 *j, uint32_t w, uint32_t back, uint8_t *seen, u
         const uint64_t *word = j->t->words + i * T2_WORDS;
         const uint32_t inner = j2_behind_finally(j, i);
         if (word[0] == T2O_ret) {
+            if ((int32_t)word[1] != (int32_t)j->t->words[w * T2_WORDS + 2])
+                continue;
             if (!b2_grow(&j->b, (void **)&j->returns, &j->return_size, j->return_count + 1, sizeof(j->returns[0])))
                 return false;
             j->returns[j->return_count][0] = i;
@@ -98,6 +101,8 @@ static bool j2_follow_finally(J2 *j, uint32_t w, uint32_t back, uint8_t *seen, u
     return true;
 }
 
+/// Finds out where the end of each `finally` goes on. The stack there is as deep as it was below the position that the end takes from it. A wrong place would take the mark of
+/// a handler or the list of a loop from a way that has them, so code that believes in one is not made.
 static bool j2_find_returns(J2 *j)
 {
     uint8_t *seen = NULL;
@@ -111,6 +116,13 @@ static bool j2_find_returns(J2 *j)
         if (!seen && (!(seen = j2_take(j, j->word_count)) || !(open = j2_take(j, (2 * j->word_count + 2) * sizeof(uint32_t)))))
             return false;
         if (!j2_follow_finally(j, i, back, seen, open))
+            return false;
+    }
+    for (uint32_t i = 0; i < j->return_count; i++) {
+        const int depth = (int32_t)j->t->words[j->returns[i][0] * T2_WORDS + 1] / (int)sizeof(JSValue) - j->first_stack;
+        const bool is_right = j->levels[j->returns[i][1]] == depth;
+        assert(is_right);
+        if (!is_right)
             return false;
     }
     return true;

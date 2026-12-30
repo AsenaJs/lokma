@@ -405,4 +405,35 @@ function mergedCopiesLearnTogether() {
 }
 mergedCopiesLearnTogether();
 
+/** A `finally` that is left by `break` comes to the end of the one around it, and that one never goes back to where the first was entered. The code believed in such ways: it let go of the list of a loop, of the mark of a handler and of the position that the outer one returns to, or knew only wrong places to return to. */
+function finallyWithinFinally() {
+  let steps = "";
+  const step = x => { steps += x; return x; }, fail = x => { steps += "f"; throw x; };
+  const closing = list => { let i = 0; return { [Symbol.iterator]() { return this; }, next() { return { done: i >= list.length, value: list[i++] }; }, return() { steps += "c"; return {}; } }; };
+  const cases = {
+    returns(k) { try { step("a"); } finally { out: { try { step("b"); } finally { step("c"); break out; } throw "never"; } } step("d"); return "end"; },
+    goesOn(k) { try { if (k % 3 === 0) return "early"; try { if (k % 2 === 0) fail("inner"); } finally { out: { try { step("b"); } finally { if (k % 2 < 2) break out; } return "never"; } } fail("outer"); } finally { step("z"); } },
+    catches(k) { try { if (k % 3 === 0) return step("e"); step("a"); } finally { try { out: { try { step("b"); } finally { if (k % 7 === 3) break out; } throw "thrown"; } step("g"); } catch (x) { step("h"); } } return "end"; },
+    lists(k, list) { try { if (k % 3 === 0) return step("e"); step("a"); } finally { for (const e of list) { try { step("b"); } finally { if (k % 7 === 3) break; } throw e; } } return "end"; },
+    calls(k, list) { try { if (k % 3 === 0) return step("e"); step("a"); } finally { for (const e of list) { try { step("b"); } finally { if (k % 7 === 3) break; } fail(e); return 7; } } return "end"; },
+    closes(k) { try { if (k % 3 === 0) return step("e"); step("a"); } finally { for (const e of closing(["x", "y"])) { try { step("b"); } finally { if (k % 7 === 3) break; } fail(e); return 7; } } return "end"; },
+    continues(k, list) { try { if (k % 3 === 0) return step("e"); step("a"); } finally { let n = 0; for (const e of list) { try { step(n++); } finally { if (k % 7 === 3) continue; } if (n > 1) throw e; } } return "end"; },
+  };
+  const wanted = {
+    returns: () => "abcd end", goesOn: k => k % 3 === 0 ? "z early" : k % 2 === 0 ? "fbz thrown inner" : "bfz thrown outer",
+    catches: k => (k % 3 === 0 ? "eb" : "ab") + (k % 7 === 3 ? "g" : "h") + (k % 3 === 0 ? " e" : " end"),
+    lists: k => (k % 3 === 0 ? "eb" : "ab") + (k % 7 !== 3 ? " thrown x" : k % 3 === 0 ? " e" : " end"),
+    calls: k => (k % 3 === 0 ? "eb" : "ab") + (k % 7 !== 3 ? "f thrown x" : k % 3 === 0 ? " e" : " end"),
+    closes: k => (k % 3 === 0 ? "eb" : "ab") + (k % 7 !== 3 ? "fc thrown x" : k % 3 === 0 ? "c e" : "c end"),
+    continues: k => (k % 3 === 0 ? "e01" : "a01") + (k % 7 !== 3 ? " thrown y" : k % 3 === 0 ? " e" : " end"),
+  };
+  for (const name in cases) for (let k = 0; k < 6 * warm; k++) {
+    const list = [Object("x"), Object("y")];
+    let end; steps = "";
+    try { end = cases[name](k, list); } catch (x) { end = "thrown " + x; }
+    if (`${steps} ${end}` !== wanted[name](k) || list.join() !== "x,y") { check(`a finally within a finally, ${name} ${k}`, `${steps} ${end}`, wanted[name](k)); break; }
+  }
+}
+finallyWithinFinally();
+
 (globalThis.console?.log ?? print)(wrong.length ? wrong.slice(0, 20).join("\n") : "nothing is wrong");
