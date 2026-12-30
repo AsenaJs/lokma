@@ -1048,6 +1048,7 @@ bool URL__fromString(void *storage, const BunString *text, const void *base)
         return false;
     size_t length = strcspn(href + 7, "?");
     FakeUrl url = { lk_impl_create(href + 7, length, false), lk_impl_create(href + 7 + length, strlen(href + 7 + length), false) };
+    memset(storage, 0, sizeof(LkUrl));
     memcpy(storage, &url, sizeof(url));
     return true;
 }
@@ -1464,6 +1465,21 @@ static void evicts_the_importers_too(void)
     CHECK(!is_loaded("/app/plain.cjs"));
     load("/app/main.js");
     CHECK(holds("ns !== old && ns.v === 3 && old.v === 1 && log.join() === 'leaf,other,leaf'"));
+    js("old = undefined");
+}
+
+static void a_replaced_module_loses_its_module_source(void)
+{
+    reset();
+    isBunTest = true;
+    file("/app/add.wasm", ESM, "export default 1");
+    file("/app/first.js", ESM, "import source mod from './add.wasm'; export { mod }");
+    file("/app/second.js", ESM, "import source mod from './add.wasm'; export { mod }");
+    load("/app/first.js");
+    js("old = ns.mod");
+    evict_with_importers("/app/add.wasm");
+    load("/app/second.js");
+    CHECK(holds("error === undefined && ns.mod !== old && ns.mod.key === '/app/add.wasm'"));
     js("old = undefined");
 }
 
@@ -2020,6 +2036,21 @@ static JSValue run_the_jobs(JSContext *realm, JSValueConst this_value, int argc,
     return JS_UNDEFINED;
 }
 
+static void a_load_is_not_complete_while_a_getter_of_its_builtin_runs(void)
+{
+    give("drain", lk_own(ctx, JS_NewCFunction(ctx, run_the_jobs, "drain", 0)));
+    reset();
+    require_from("/app/x.js");
+    define_getters("require('/app/other.js'); drain(); return ++ran");
+    file_async("/app/other.js", ESM, "export const a = 1");
+    file("/app/main.js", ESM, "import './other.js'; import { seen } from 'node:fs'; export const got = seen");
+    load("/app/main.js");
+    CHECK(holds("error === undefined && ns.got === 1 && ran === 1"));
+    deliver(0);
+    jobs();
+    delete_getters();
+}
+
 static void a_getter_loads_its_own_module_again(void)
 {
     give("drain", lk_own(ctx, JS_NewCFunction(ctx, run_the_jobs, "drain", 0)));
@@ -2142,6 +2173,108 @@ static void reads_a_lazy_export_through_a_chain_of_modules(void)
     file("/app/main.js", ESM, "import { later } from './barrel.js'; export { later }");
     load("/app/main.js");
     CHECK(holds("error === undefined && ns.later === 2 && log.join() === 'later'"));
+}
+
+static void reads_a_getter_of_the_program_outside_of_the_linking(void)
+{
+    reset();
+    file("/app/first.js", ESM, "export const load = () => import('lazy')");
+    load("/app/first.js");
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    require_from("/app/x.js");
+    js("globalThis.own = Object.getOwnPropertyDescriptor(require('lazy'), 'later');"
+       "Object.defineProperty(require('lazy'), 'later', { configurable: true, get() { log.push('mine'); return 3 } })");
+    file("/app/main.js", ESM, "import { later } from 'lazy'; export { later }");
+    load("/app/main.js");
+    CHECK(holds("error === undefined && ns.later === 3 && log.join() === 'mine'"));
+    js("Object.defineProperty(require('lazy'), 'later', own); own = undefined");
+}
+
+static void throws_what_a_getter_of_the_program_throws_at_every_import(void)
+{
+    reset();
+    file("/app/first.js", ESM, "export const load = () => import('lazy')");
+    load("/app/first.js");
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    require_from("/app/x.js");
+    js("globalThis.own = Object.getOwnPropertyDescriptor(require('lazy'), 'later');"
+       "Object.defineProperty(require('lazy'), 'later', { configurable: true, get() { log.push('mine'); throw new Error('theirs') } })");
+    file("/app/main.js", ESM, "import { later } from 'lazy'; export { later }");
+    for (int i = 0; i < 2; i++) {
+        load("/app/main.js");
+        CHECK(holds("ns === undefined && error.message === 'theirs'"));
+    }
+    CHECK(holds("log.join() === 'mine,mine'"));
+    js("Object.defineProperty(require('lazy'), 'later', own); own = undefined");
+}
+
+static void a_getter_can_require_who_imports_its_export(void)
+{
+    reset();
+    file("/app/first.js", ESM, "export const load = () => import('lazy')");
+    load("/app/first.js");
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    require_from("/app/x.js");
+    js("globalThis.own = Object.getOwnPropertyDescriptor(require('lazy'), 'later'); globalThis.tries = 0;"
+       "Object.defineProperty(require('lazy'), 'later', { configurable: true, get() {"
+       "  if (!tries++) { try { require('/app/main.js') } catch (e) { log.push(e.name) } } return 3 } })");
+    file("/app/main.js", ESM, "import { later } from 'lazy'; log.push(typeof later); export const got = 1");
+    load("/app/main.js");
+    CHECK(holds("tries === 1 && log.join() === 'ReferenceError'"));
+    js("Object.defineProperty(require('lazy'), 'later', own); own = undefined");
+}
+
+static void a_getter_can_load_another_importer_of_its_export(void)
+{
+    reset();
+    file("/app/first.js", ESM, "export const load = () => import('lazy')");
+    load("/app/first.js");
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    require_from("/app/x.js");
+    js("globalThis.own = Object.getOwnPropertyDescriptor(require('lazy'), 'later'); globalThis.tries = 0;"
+       "Object.defineProperty(require('lazy'), 'later', { configurable: true, get() {"
+       "  const mine = ++tries; if (mine === 1) log.push(require('/app/helper.js').seen); return mine } })");
+    file("/app/helper.js", ESM, "import { later } from 'lazy'; export const seen = later");
+    file("/app/main.js", ESM, "import { later } from 'lazy'; log.push(later); export const got = 1");
+    load("/app/main.js");
+    CHECK(holds("error === undefined && log.join() === '2,2'"));
+    js("Object.defineProperty(require('lazy'), 'later', own); own = undefined");
+}
+
+static void keeps_the_error_of_a_getter_over_a_missing_export(void)
+{
+    reset();
+    file("/app/first.js", ESM, "export const load = () => import('lazy')");
+    load("/app/first.js");
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    require_from("/app/x.js");
+    js("globalThis.own = Object.getOwnPropertyDescriptor(require('lazy'), 'later');"
+       "Object.defineProperty(require('lazy'), 'later', { configurable: true, get() { throw new Error('theirs') } })");
+    file("/app/user.js", ESM, "import { later } from 'lazy'");
+    file("/app/empty.js", ESM, "export const a = 1");
+    file("/app/lacks.js", ESM, "import { nope } from './empty.js'");
+    file("/app/main.js", ESM, "import './user.js'; import './lacks.js'");
+    load("/app/main.js");
+    CHECK(holds("ns === undefined && error.message === 'theirs'"));
+    file("/app/other.js", ESM, "import './lacks.js?2'; import './user.js?2'");
+    load("/app/other.js");
+    CHECK(holds("ns === undefined && error.message === 'theirs'"));
+    js("Object.defineProperty(require('lazy'), 'later', own); own = undefined");
+}
+
+static void fails_an_import_of_a_throwing_export_again(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import { bad } from 'lazy'; export { bad }");
+    for (int i = 0; i < 2; i++) {
+        load("/app/main.js");
+        CHECK(holds("ns === undefined && error.message === 'bad'"));
+    }
 }
 
 static void reads_lazy_exports_when_they_are_asked_for(void)
@@ -2465,6 +2598,240 @@ static void a_reload_lets_go_of_the_old_copy(void)
     collect();
     jobs();
     CHECK(holds("told === 60"));
+}
+
+/// `delete require.cache[path]`, and what the event loop does then. Nobody asks for a sweep.
+static void frees_a_deleted_module(void)
+{
+    reset();
+    reload();
+    int before = old_entries(), modules = 0;
+    js("globalThis.told = 0; globalThis.registry = new FinalizationRegistry(() => { told++ })");
+    file("/app/dep.js", ESM, "export let count = 0; export const add = () => ++count");
+    file("/app/main.js", ESM, "import { count, add } from './dep.js'; import * as all from './dep.js'; import fs from 'node:fs';"
+        "const main = () => [count, all, fs, import.meta]; registry.register(main, 0); export { main, add }; export * as again from './dep.js'; export const seen = main()");
+    require_from("/app/x.js");
+    for (int i = 0; i < 20; i++) {
+        load_and_run("/app/main.js", "delete require.cache['/app/main.js']");
+        jobs();
+        if (!i)
+            modules = modules_of_the_realm();
+        CHECK(modules_of_the_realm() == modules && old_entries() == before);
+    }
+    js("for (let i = 0; i < 9; i++) import.defer('/app/main.js').then(late => { late.main(); delete require.cache['/app/main.js'] })");
+    jobs();
+    CHECK(modules_of_the_realm() == modules && old_entries() == before);
+    js("registry.register(require('/app/dep.js'), 0); delete require.cache['/app/dep.js']");
+    jobs();
+    CHECK(modules_of_the_realm() == modules - 1 && old_entries() == before && module_state(ctx)->old_meta_count == 0);
+    js("for (let i = 0; i < 20; i++) { const { main } = require('/app/main.js'); main(); delete require.cache['/app/main.js']; delete require.cache['/app/dep.js'] }");
+    CHECK(old_entries() - before <= 4);
+    jobs();
+    CHECK(modules_of_the_realm() == modules - 1 && old_entries() == before);
+    collect();
+    jobs();
+    CHECK(holds("told === 42"));
+    js("delete globalThis.require");
+}
+
+/// A program that waits at a top-level `await` is loaded, and what it does meanwhile frees modules all the same.
+static void frees_a_deleted_module_while_the_program_waits(void)
+{
+    reset();
+    reload();
+    int before = old_entries();
+    file("/app/dep.js", ESM, "export const all = [1, 2, 3]");
+    file("/app/main.js", ESM, "import './dep.js'; const { require } = import.meta; for (let i = 0; i < 30; i++) require('./dep.js?many' + i); for (let i = 0; i < 9; i++) { const { all } = await import('./dep.js?' + i); delete require.cache['/app/dep.js?' + i]; log.push(all.length) }"
+        "await new Promise(go => { globalThis.go = go }); log.push('end')");
+    load("/app/main.js");
+    CHECK(holds("log.length === 9") && old_entries() == before);
+    js("go()");
+    jobs();
+    CHECK(holds("log.at(-1) === 'end'"));
+    js("delete globalThis.go; ns = undefined");
+}
+
+/// Whoever works with a module that a script deletes meanwhile: a load, the evaluation around it, a module that is imported, a namespace
+/// with exports that nobody has read, a file that is still on its way.
+static void a_deleted_module_that_somebody_needs_stays(void)
+{
+    reset();
+    reload();
+    const char *sweep = "globalThis.drop = (...names) => { for (let i = 0; i < 40; i++) { require('/app/fresh.js'); delete require.cache['/app/fresh.js'] } for (const name of names) delete require.cache[name];"
+        " for (let i = 0; i < 40; i++) { require('/app/fresh.js'); delete require.cache['/app/fresh.js'] } }";
+    require_from("/app/x.js");
+    js(sweep);
+    file("/app/fresh.js", ESM, "export const x = {}");
+    file("/app/done.js", ESM, "export let n = 1; export const add = () => ++n");
+    file("/app/drops.js", ESM, "import './done.js'; drop('/app/done.js', '/app/outer.js', '/app/drops.js'); export const x = import.meta.path");
+    file("/app/outer.js", ESM, "import { add } from './done.js'; import { x } from './drops.js'; const inner = import.meta.require('/app/nested.js'); add(); export const seen = [x, inner.y, import.meta.path]; export { n } from './done.js'");
+    file("/app/nested.js", ESM, "drop('/app/outer.js', '/app/nested.js', '/app/done.js'); export const y = 5");
+    load_and_run("/app/outer.js", "globalThis.outer = ns");
+    CHECK(holds("outer.seen.join() === '/app/drops.js,5,/app/outer.js' && outer.n === 2"));
+
+    file("/app/asks.js", ESM, "export const ask = () => import('./asked.js'); export const path = () => import.meta.path");
+    file("/app/asked.js", ESM, "import './drops-asks.js'; import './awaits.js'; export const z = import.meta.require('/app/nested.js').y");
+    file("/app/drops-asks.js", ESM, "drop('/app/asks.js')");
+    file("/app/awaits.js", ESM, "await 0");
+    load_and_run("/app/asks.js", "globalThis.asks = ns; asks.ask().then(all => { log.push(all.z, asks.path()) })");
+    jobs();
+    CHECK(holds("log.join() === '5,/app/asks.js'"));
+
+    file("/app/parent.js", ESM, "import * as c from './child.js'; export const read = () => [c.value, c.bump()].join(); export * as again from './child.js'; export * from './child.js'");
+    file("/app/child.js", ESM, "export let value = 1; export function bump() { return ++value }");
+    load_and_run("/app/parent.js", "globalThis.parent = ns; drop('/app/child.js')");
+    collect();
+    CHECK(holds("parent.read() === '1,2' && parent.value === 2 && parent.again.bump() === 3 && require('/app/child.js').value === 1"));
+    js("drop('/app/parent.js', '/app/child.js')");
+    collect();
+    CHECK(holds("parent.read() === '3,4' && parent.again.value === 4 && Object.keys(parent).join() === 'again,bump,read,value'"));
+
+    file("/app/lazy.js", ESM, "export * from 'node:lazy'; export * as p from 'node:process'");
+    load_and_run("/app/lazy.js", "globalThis.lazy = ns; drop('/app/lazy.js')");
+    collect();
+    CHECK(holds("lazy.later === 2 && lazy.eager === 1 && typeof lazy.p.on === 'function'"));
+
+    file("/app/getter.cjs", CJS, "exports.a = 1; Object.defineProperty(exports, 'b', { enumerable: true, get() { drop('/app/getter.cjs'); return 2 } }); exports.c = 3");
+    load_and_run("/app/getter.cjs", "globalThis.got = ns");
+    CHECK(holds("got.a === 1 && got.b === 2 && got.c === 3"));
+    file("/app/twice.js", ESM, "await import('./child.js'); globalThis.second = import('./child.js'); await 0; drop('/app/child.js')");
+    load_and_run("/app/twice.js", "second.then(all => { globalThis.second = all })");
+    jobs();
+    CHECK(holds("second.value === 1"));
+
+    file("/app/waits-for.js", ESM, "import { value } from './child.js'; import { more } from './more.js'; export const sum = value + more");
+    load_and_run("/app/waits-for.js", "log.push(require('/app/child.js').value); drop('/app/child.js')");
+    file("/app/more.js", ESM, "export const more = 10");
+    load_and_run("/app/waits-for.js", "log.push(ns.sum)");
+    CHECK(holds("log.at(-1) === 11"));
+
+    file("/app/deferred.js", ESM, "export const d = import.meta.require('/app/drops-deferred.js').d; export const after = import.meta.path");
+    file("/app/drops-deferred.js", ESM, "drop('/app/deferred.js'); export const d = 8");
+    file("/app/defers.js", ESM, "import defer * as deferred from './deferred.js'; export const read = () => [deferred.d, deferred.after].join()");
+    load_and_run("/app/defers.js", "log.push(ns.read())");
+    CHECK(holds("log.at(-1) === '8,/app/deferred.js'"));
+
+    file("/app/meta.js", ESM, "export const first = import.meta.require; first.mark = 1; export const now = () => import.meta.require");
+    load_and_run("/app/meta.js", "globalThis.meta = ns; drop('/app/meta.js')");
+    file("/app/above.js", ESM, "Object.setPrototypeOf(import.meta, { x: 42 }); export const above = () => import.meta.x");
+    load_and_run("/app/above.js", "globalThis.above = ns.above; drop('/app/above.js')");
+    collect();
+    CHECK(holds("meta.now() === meta.first && meta.now().mark === 1 && above() === 42"));
+
+    int late = delivery_count;
+    file_async("/app/late.js", ESM, "export const late = 1");
+    load("/app/late.js");
+    CHECK(delivery_count == late + 1);
+    deliver(late);
+    js("globalThis.late = require('/app/late.js'); drop('/app/late.js')");
+    jobs();
+    CHECK(holds("late.late === 1 && require('/app/late.js') !== late"));
+    file("/app/arrives.cjs", CJS, "exports.n = 7");
+    file("/app/broken.js", ESM, "export const = 1");
+    file("/app/two.js", ESM, "import './arrives.cjs'; import './broken.js'");
+    file("/app/overtakes.js", ESM, "export { n } from './arrives.cjs'");
+    start("/app/two.js");
+    js("log.push(require('/app/overtakes.js').n)");
+    lk_module_clear(ctx);
+    js("drop()");
+    jobs();
+    CHECK(holds("log.at(-1) === 7 && error instanceof SyntaxError"));
+
+    file("/app/first.js", ESM, "globalThis.tick = null; await new Promise(go => { tick = go })");
+    file("/app/second.js", ESM, "import './first.js'; log.push('second'); drop('/app/third.js', '/app/second.js', '/app/first.js'); throw new Error('second')");
+    file("/app/third.js", ESM, "import './second.js'; log.push('never')");
+    file("/app/fourth.js", ESM, "import './first.js'; drop('/app/third.js', '/app/second.js', '/app/first.js'); log.push('fourth')");
+    js("log.length = 0; globalThis.failures = []");
+    file("/app/all.js", ESM, "for (const name of ['second', 'fourth', 'third']) import('./' + name + '.js').catch(e => failures.push(name + e.message))");
+    load_and_run("/app/all.js", "tick()");
+    jobs();
+    CHECK(holds("log.join() === 'second,fourth' && failures.join() === 'secondsecond,thirdsecond'"));
+
+    js("drop(...Object.keys(require.cache)); ns = outer = asks = parent = lazy = got = second = meta = above = late = drop = failures = tick = undefined; delete globalThis.require");
+    collect();
+    jobs();
+}
+
+/// A script deletes a module, and enough others to have them swept, while a function of the loader works with it outside of a load.
+static void a_module_that_the_loader_has_in_hand_stays(void)
+{
+    reset();
+    reload();
+    require_from("/app/x.js");
+    js("globalThis.drop = (...names) => { for (const name of names) delete require.cache[name];"
+       " for (let i = 0; i < 60; i++) { require('/app/fresh.js'); delete require.cache['/app/fresh.js'] } }");
+    file("/app/fresh.js", ESM, "export const x = {}");
+
+    give("forget", lk_own(ctx, lk_new_host_function(ctx, "forget", 1, functionEsmRegistryDelete, false)));
+    file("/app/clears.js", ESM, "drop(...Object.keys(require.cache))");
+    file("/app/runs.js", ESM, "require('/app/clears.js'); log.push('runs'); export const v = 42");
+    file("/app/after.js", ESM, "log.push('after')");
+    file("/app/main.js", ESM, "import './runs.js'; import './after.js'; log.push('main')");
+    load_and_run("/app/main.js", "drop('/app/main.js')");
+    CHECK(holds("log.join() === 'runs,after,main'"));
+    file("/app/reads.js", ESM, "export { v } from './runs.js'");
+    file("/app/fails.js", ESM, "import defer * as late from './reads.js'; globalThis.late = late; throw new Error('of another module')");
+    file("/app/root.js", ESM, "import './runs.js'; import './fails.js'");
+    load("/app/root.js");
+    CHECK(holds("error.message === 'of another module' && late.v === 42"));
+    js("drop(...Object.keys(require.cache)); late = error = undefined; log.length = 0");
+
+    file("/app/lazy.js", ESM, "export { later, bad } from 'node:lazy'");
+    load_and_run("/app/lazy.js", "globalThis.lazy = ns");
+    js("globalThis.times = 0; globalThis.builtin = require('node:lazy'); globalThis.original = Object.getOwnPropertyDescriptors(builtin)");
+    js("Object.defineProperty(builtin, 'bad', { configurable: true, enumerable: true, get() { drop('/app/lazy.js'); if (!times++) throw new Error('not yet'); return 4 } });"
+       "Object.defineProperty(builtin, 'later', { configurable: true, enumerable: true, get() { drop('/app/lazy.js'); return 3 } })");
+    CHECK(holds("lazy.later === 3"));
+    CHECK(holds("(() => { try { return lazy.bad } catch (e) { return e.message } })() === 'not yet'"));
+    js("drop()");
+    CHECK(holds("lazy.bad === 4 && times === 2"));
+    js("Object.defineProperties(builtin, original); forget('node:lazy'); lazy = undefined");
+
+    file("/app/synced.js", ESM, "import * as lazy from 'node:lazy'; export const read = lazy.eager");
+    load_and_run("/app/synced.js", "0");
+    js("times = 0; globalThis.builtin = require('node:lazy'); globalThis.original = Object.getOwnPropertyDescriptor(builtin, 'eager')");
+    js("Object.defineProperty(builtin, 'eager', { configurable: true, enumerable: true, get() { times++; forget('node:lazy'); drop('/app/synced.js'); return 5 } })");
+    CHECK(lk_module_sync_builtin_exports(ctx));
+    CHECK(holds("times > 0"));
+    js("Object.defineProperty(builtin, 'eager', original)");
+
+    has_plugins = true;
+    file("/app/made.js", ESM, "0");
+    file("/app/made-late.js", ESM, "0");
+    js("log.length = 0; globalThis.depth = 0; plugin = key => key.startsWith('/app/made') ? { loader: 'object', exports: { get x() {"
+       " if (!depth++) { delete require.cache[key]; log.push(require(key).x > 0); drop(key) } return depth } } } : undefined");
+    js("log.push(require('/app/made.js').x)");
+    CHECK(holds("depth > 1 && log[0] === true && log.length === 2"));
+    file("/app/made-throws.js", ESM, "0");
+    file("/app/two.js", ESM, "import './made-late.js'; import './made-throws.js'");
+    js("log.length = depth = 0; { const answer = plugin; plugin = key => { if (key === '/app/made-throws.js') throw new Error('refused');"
+       " if (!key.startsWith('/app/made')) return; const { get } = Object.getOwnPropertyDescriptor(answer(key).exports, 'x');"
+       " const made = { loader: 'object', exports: { get x() { const value = get(); drop('/app/two.js'); return value } } }; return depth ? made : Promise.resolve().then(() => made) } }");
+    load("/app/two.js");
+    CHECK(holds("error.message === 'refused' && depth > 1 && log[0] === true"));
+
+    file("/app/beside.wasm", ESM, "export default 1");
+    file("/app/asks-source.js", ESM, "export const p = import.source('./beside.wasm').then(o => o.key, e => e.message)");
+    js("depth = 0; log.length = 0; plugin = key => { if (key !== '/app/beside.wasm') return; if (++depth > 2) return { loader: 'object', exports: { __esModule: true, x: 1 } };"
+       " if (depth === 2) { delete require.cache[key]; log.push(require(key).x); drop(key) } }");
+    load("/app/asks-source.js");
+    js("ns.p.then(value => { log.push(value) })");
+    jobs();
+    CHECK(holds("log.join() === '1,/app/beside.wasm' && depth === 3"));
+    has_plugins = false;
+
+    js("forget('node:lazy'); times = 0; builtin = require('node:lazy'); original = Object.getOwnPropertyDescriptor(builtin, 'eager')");
+    file("/app/uses-lazy.js", ESM, "import { later } from 'node:lazy'; export const n = later");
+    file("/app/plain.cjs", CJS, "module.exports = 6");
+    js("log.length = 0; Object.defineProperty(builtin, 'eager', { configurable: true, enumerable: true, get() {"
+       " if (!times++) { log.push(require('/app/uses-lazy.js').n); forget('node:lazy'); drop('/app/uses-lazy.js') } return 5 } })");
+    file("/app/waits-for-lazy.js", ESM, "const late = import('node:lazy'); log.push(require('/app/plain.cjs'), times > 0); log.push((await late).eager)");
+    load("/app/waits-for-lazy.js");
+    CHECK(holds("log.join() === 'later,2,6,true,5'"));
+    js("Object.defineProperty(builtin, 'eager', original)");
+    js("plugin = builtin = original = ns = error = undefined; drop(...Object.keys(require.cache)); drop = forget = undefined; delete globalThis.require");
+    collect();
+    jobs();
 }
 
 /// An answer that is still being made while its file is saved twice.
@@ -3780,6 +4147,54 @@ static void looks_again_at_a_file_that_a_graph_has_loaded(void)
     CHECK(holds("log.join() === 'one,one,two'"));
 }
 
+static JSValue drop_the_jobs(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    lk_drop_jobs(JS_GetRuntime(context));
+    return JS_UNDEFINED;
+}
+
+/// A getter of a built-in that a `require()` fetches for an `import()` lets go of the jobs: of the one whose module is fetched, of those after it.
+static void a_getter_runs_the_jobs_of_waiting_imports(void)
+{
+    static const struct {
+        const char *getter, *expected;
+    } cases[] = {
+        { "drain()", "other,6,1,5,1" },
+        { "import('/app/more.js').then(() => log.push('then')); drain()", "other,more,then,6,1,5,1" },
+        { "import('/app/more.js'); drain(); import('/app/last.js')", "other,more,6,1,last,5,1" },
+        { "drain(); delete require.cache['/app/other.js']; drain()", "other,6,1,5,1" },
+        { "require('/app/nested.cjs'); drain()", "nested,other,6,1,5,1" },
+        { "import('/app/more.js'); drop()", "6,1" },
+    };
+    for (size_t i = 0; i < countof(cases); i++) {
+        reset();
+        require_from("/app/x.js");
+        JSValue global = JS_GetGlobalObject(ctx);
+        JS_SetPropertyStr(ctx, global, "drain", JS_NewCFunction(ctx, run_the_jobs, "drain", 0));
+        JS_SetPropertyStr(ctx, global, "drop", JS_NewCFunction(ctx, drop_the_jobs, "drop", 0));
+        JS_FreeValue(ctx, global);
+        char getter[512];
+        snprintf(getter, sizeof(getter), "globalThis.hits = 0; globalThis.builtin = require('node:lazy'); globalThis.original = Object.getOwnPropertyDescriptor(builtin, 'eager');"
+            "Object.defineProperty(builtin, 'eager', { configurable: true, enumerable: true, get() { if (!hits++) { %s } return 5 } })", cases[i].getter);
+        js(getter);
+        file("/app/plain.cjs", CJS, "module.exports = 6");
+        file("/app/nested.cjs", CJS, "log.push('nested'); import('./other.js')");
+        file("/app/other.js", ESM, "log.push('other'); export const n = 1");
+        file("/app/more.js", ESM, "log.push('more')");
+        file("/app/last.js", ESM, "log.push('last')");
+        file("/app/main.js", ESM, "const late = import('node:lazy'), other = import('./other.js'); log.push(require('/app/plain.cjs'), hits); log.push((await late).eager, (await other).n)");
+        load("/app/main.js");
+        char expected[128];
+        snprintf(expected, sizeof(expected), "log.join() === '%s'", cases[i].expected);
+        CHECK(holds(expected));
+        JSAtom key = JS_NewAtom(ctx, "/app/other.js");
+        const ModuleEntry *entry = module_entry_of_key(module_state(ctx), key);
+        CHECK(!strstr(getter, "delete require.cache") || !entry);
+        JS_FreeAtom(ctx, key);
+        js("Object.defineProperty(builtin, 'eager', original); builtin = original = undefined; delete globalThis.require");
+    }
+}
+
 static void asks_for_a_waiting_import_before_a_require_waits(void)
 {
     for (int with_plugins = 0; with_plugins < 2; with_plugins++) {
@@ -3931,6 +4346,13 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a bundle required while another module runs keeps its own name", a_bundle_required_while_another_module_runs_keeps_its_own_name },
     { "a namespace that nobody reads reads nothing", a_namespace_that_nobody_reads_reads_nothing },
     { "reads a lazy export through a chain of modules", reads_a_lazy_export_through_a_chain_of_modules },
+    { "reads a getter of the program outside of the linking", reads_a_getter_of_the_program_outside_of_the_linking },
+    { "a getter can require who imports its export", a_getter_can_require_who_imports_its_export },
+    { "fails an import of a throwing export again", fails_an_import_of_a_throwing_export_again },
+    { "a getter can load another importer of its export", a_getter_can_load_another_importer_of_its_export },
+    { "keeps the error of a getter over a missing export", keeps_the_error_of_a_getter_over_a_missing_export },
+    { "throws what a getter of the program throws at every import", throws_what_a_getter_of_the_program_throws_at_every_import },
+    { "a load is not complete while a getter of its builtin runs", a_load_is_not_complete_while_a_getter_of_its_builtin_runs },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
     { "runs a builtin as the program", runs_a_builtin_as_the_program },
     { "defines the scope of the REPL", defines_the_scope_of_the_repl },
@@ -3946,12 +4368,17 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "an evicted module keeps its import.meta", an_evicted_module_keeps_its_import_meta },
     { "imports CommonJS", imports_commonjs },
     { "a reload lets go of the old copy", a_reload_lets_go_of_the_old_copy },
+    { "frees a deleted module", frees_a_deleted_module },
+    { "frees a deleted module while the program waits", frees_a_deleted_module_while_the_program_waits },
+    { "a deleted module that somebody needs stays", a_deleted_module_that_somebody_needs_stays },
+    { "a module that the loader has in hand stays", a_module_that_the_loader_has_in_hand_stays },
     { "an old closure goes on", an_old_closure_goes_on },
     { "a hundred reloads leave nothing behind", a_hundred_reloads_leave_nothing_behind },
     { "what still runs or loads stays", what_still_runs_or_loads_stays },
     { "what else knows an old module", what_else_knows_an_old_module },
     { "who brings modules back keeps them", who_brings_modules_back_keeps_them },
     { "evicts the importers too", evicts_the_importers_too },
+    { "a replaced module loses its module source", a_replaced_module_loses_its_module_source },
     { "keeps the importers outside of a test", keeps_the_importers_outside_of_a_test },
     { "an import that throws is not run again", an_import_that_throws_is_not_run_again },
     { "a required import that has thrown is not run again", a_required_import_that_has_thrown_is_not_run_again },
@@ -4002,6 +4429,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a late answer does not replace what is kept", a_late_answer_does_not_replace_what_is_kept },
     { "looks again at a file that a graph has loaded", looks_again_at_a_file_that_a_graph_has_loaded },
     TEST_MODULE_MORE_TESTS
+    { "a getter runs the jobs of waiting imports", a_getter_runs_the_jobs_of_waiting_imports },
     { "asks for a waiting import before a require waits", asks_for_a_waiting_import_before_a_require_waits },
     { "leaves loads unfinished at exit", leaves_loads_unfinished_at_exit })
 #endif
