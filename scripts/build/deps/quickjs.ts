@@ -46,9 +46,9 @@ function hasJit(cfg: Config): boolean {
   return (cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64)) || (cfg.windows && cfg.x64) || (cfg.darwin && cfg.arm64);
 }
 
-/** Where only `LOKMA_JIT=1` turns the JIT on: where it has run in virtual machines, but on no real one yet. */
-export function jitIsOnBySwitch(cfg: Pick<Config, "darwin">): boolean {
-  return cfg.darwin;
+/** Where only `LOKMA_JIT` turns the JIT on: on no system any more. A new one stays here until the JIT is proved on it. */
+export function jitIsOnBySwitch(_: Pick<Config, "darwin">): boolean {
+  return false;
 }
 
 /** Where hot functions are compiled a second time, as a whole, unless `LOKMA_JIT2=0` forbids it (`src/quickjs/jit2`). Its writer knows x64 only. */
