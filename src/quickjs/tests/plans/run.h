@@ -50,6 +50,34 @@ static JSValue js_realm(JSContext *ctx, JSValueConst this_val, int argc, JSValue
         return JS_ThrowRangeError(ctx, "too many realms");
     return JS_GetGlobalObject(realms[realm_count++] = new_realm());
 }
+/// The global object of a whole Lokma answers for some names itself, and so does this one: `hostWord` is another number each time that somebody asks.
+static int host_words;
+static int host_name(JSContext *ctx, JSPropertyDescriptor *found, JSValueConst object, JSAtom name)
+{
+    const char *text = JS_AtomToCString(ctx, name);
+    const bool is_it = text && !strcmp(text, "hostWord");
+
+    JS_FreeCString(ctx, text);
+    if (is_it && found)
+        *found = (JSPropertyDescriptor){ JS_PROP_C_W_E, JS_NewInt32(ctx, ++host_words), JS_UNDEFINED, JS_UNDEFINED };
+    return is_it;
+}
+static void answer_for_names(JSContext *ctx, JSValueConst global)
+{
+    static const JSClassExoticMethods methods = { .get_own_property = host_name };
+    static const JSClassDef class = { "Global", .exotic = (JSClassExoticMethods *)&methods };
+    static JSClassID id;
+    JSObject *p = JS_VALUE_GET_OBJ(global);
+
+    JS_NewClassID(rt, &id);
+    if (!JS_IsRegisteredClass(rt, id))
+        JS_NewClass(rt, id, &class);
+    if (js_shape_prepare_update(ctx, p, NULL))
+        abort();
+    p->shape->answers_names = 1;
+    p->class_id = id;
+    p->is_exotic = true;
+}
 static JSContext *new_realm(void)
 {
     JSContext *of = lk_context_create(rt, (void *)0x1234567890ull);
@@ -59,6 +87,7 @@ static JSContext *new_realm(void)
     JS_SetPropertyStr(of, global, "script", JS_NewCFunction(of, js_script, "script", 1));
     JS_SetPropertyStr(of, global, "realm", JS_NewCFunction(of, js_realm, "realm", 0));
     JS_SetPropertyStr(of, global, "answers", JS_NewCFunction(of, js_answers, "answers", 0));
+    answer_for_names(of, global);
     JS_FreeValue(of, global);
     return of;
 }

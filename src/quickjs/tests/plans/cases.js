@@ -1298,6 +1298,32 @@ const bare = {
         return [change("steps.next = function () { return { done: true }; }"), change("steps.next = function () { count++; return next.call(this); }"), change("above[Symbol.iterator] = function () { count++; return this; }"),
             change("steps[Symbol.iterator] = function () { count++; return this; }"), change("Array.prototype[Symbol.iterator] = function* () { count++; }"), change("Object.prototype.return = () => { count++; return {}; }")];
     },
+    N_the_name_of_the_prototype() {
+        const f = (o, x) => Object.assign({ x }, o), g = o => { const r = {}; for (const [k, v] of Object.entries(o)) r[k] = v; return r; }, bad = { ["__proto__"]: { z: 1 }, y: 2 };
+        hot(f, { y: 1 }, 1), hot(g, { y: 1 }), hot(f, bad, 1), hot(g, bad);
+        const look = o => [Object.keys(o), o.z, Object.getPrototypeOf(o) === Object.prototype];
+        return [look(f(bad, 2)), look(g(bad)), look(f({ y: 3 }, 2)), look(g({ y: 3 })), Object.entries(bad)];
+    },
+    N_own_names_of_prototypes() {
+        const has = Object.prototype.hasOwnProperty, f = (o, k) => [has.call(o, k), k], n = o => [typeof o, o.length, o.a];
+        for (const o of [String.prototype, Number.prototype, Boolean.prototype, Array.prototype]) hot(f, o, "length"), hot(f, o, "a"), hot(n, o);
+        return [String.prototype, Number.prototype, Boolean.prototype, Array.prototype, Symbol.prototype, Set.prototype].map(o => [f(o, "length"), f(o, "a"), f(o, 0), f(o, "constructor"), n(o), Object.keys(o), { ...o }]);
+    },
+    N_names_of_the_global_object() {
+        globalThis._mine = 1;
+        const f = () => [_mine, Object.keys({ a: 1 })], g = () => [hostWord], h = () => [typeof _nowhere, 1], all = () => [globalThis._mine, "_mine" in globalThis, Object.hasOwn(globalThis, "_mine")], late = () => [_later];
+        hot(f), hot(g), hot(h), hot(all), for_late();
+        function for_late() { for (let i = 0; i < ROUNDS; i++) said(late); }
+        const a = g()[0], out = [f(), g()[0] - a, h(), all(), Object.hasOwn(globalThis, "hostWord")];
+        globalThis._mine = 2;
+        globalThis._later = 3;
+        globalThis._nowhere = 4;
+        out.push(f(), all(), said(late), h());
+        delete globalThis._mine;
+        out.push(said(f), all());
+        Object.defineProperty(globalThis, "_mine", { get: () => "got", configurable: true });
+        return [...out, f(), all(), said(late), delete globalThis._later, said(late)];
+    },
     N_is_a_list() {
         const f = x => (Array.isArray(x) ? "list" : [x]), all = [1, null, {}, () => 1, "a"];
         for (const x of [[1], ...all]) hot(f, x);

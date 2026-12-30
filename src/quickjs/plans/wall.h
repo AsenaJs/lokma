@@ -17,9 +17,9 @@ typedef uint16_t PTicket;
 typedef uint32_t PName;
 enum { P_NO_TICKET = 0xffff };
 
-/// The only objects that anybody looks into: a plain one, a list without holes, a function of a script, a function of the engine, a set, and what texts, numbers, true and false have as their prototype.
+/// The only objects that anybody looks into: a plain one, a list without holes, a function of a script, a function of the engine, a set, the object that has the global names, and what texts, numbers, true and false have as their prototype.
 /// The last two are only made, and have no names that anybody could ask for: what `list.entries()` gives, and a regular expression.
-typedef enum PPass { P_PLAIN, P_LIST, P_SCRIPT, P_ENGINE, P_SET, P_ABOVE_SIMPLE, P_STEPS, P_EXPRESSION } PPass;
+typedef enum PPass { P_PLAIN, P_LIST, P_SCRIPT, P_ENGINE, P_SET, P_GLOBAL, P_ABOVE_SIMPLE, P_STEPS, P_EXPRESSION } PPass;
 typedef enum PFound { P_NOT_THERE, P_VALUE, P_GETS } PFound;
 /// Functions of the engine that the evaluator knows, or P_NO_ENGINE.
 typedef enum PEngine { P_NO_ENGINE, P_HAS_INSTANCE, P_CALLS, P_APPLIES, P_HAS_OWN_PROPERTY, P_HAS_OWN, P_PROTOTYPE_OF, P_IS_LIST, P_KEYS, P_VALUES, P_ENTRIES, P_ASSIGNS,
@@ -105,7 +105,8 @@ PLANS_DOOR PKind door_kind(PDesk *d, PTicket t);
 PLANS_DOOR bool door_truth(PDesk *d, PTicket t);
 /// Asks for layout, class and flags at once, for a list also how many elements it has. Everything that is not in PPass refuses here.
 PLANS_DOOR PPass door_pass(PDesk *d, PTicket t);
-/// The property of an object itself. Needs its passport, like the two that follow.
+/// The property of an object itself. Needs its passport, like the two that follow. The object of the global names may have some that only the host knows, so there a name that is not found refuses. Whether it
+/// has a name is asked of the host first, so nobody may ask that here (P_GLOBAL).
 PLANS_DOOR PFound door_own(PDesk *d, PTicket t, PName name, PTicket *value);
 /// How many elements a list has.
 PLANS_DOOR int door_count(PDesk *d, PTicket t);

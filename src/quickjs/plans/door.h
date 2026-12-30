@@ -306,6 +306,8 @@ static P_SMALL bool door_truth(PDesk *d, PTicket t)
 /// The closed list of what anybody may look into.
 static P_SMALL PPass p_let_in(PDesk *d, const JSObject *p)
 {
+    if (p == JS_VALUE_GET_OBJ(d->ctx->global_obj))
+        return P_GLOBAL;
     if ((p->class_id == JS_CLASS_STRING || p->class_id == JS_CLASS_NUMBER || p->class_id == JS_CLASS_BOOLEAN) && p == JS_VALUE_GET_OBJ(d->ctx->class_proto[p->class_id]))
         return P_ABOVE_SIMPLE;
     if ((p->is_exotic && p->class_id != JS_CLASS_ARRAY) || p->is_HTMLDDA || p->shape->answers_names)
@@ -555,6 +557,8 @@ static P_SMALL PFound door_own(PDesk *d, PTicket t, PName name, PTicket *value)
         return P_VALUE;
     }
     JSShapeProperty *prs = find_own_property(&pr, p, name);
+    if (!prs && d->known[t].pass == P_GLOBAL && p->is_exotic)
+        door_refuse(d, P_WHY("a global name that only the host may know"));
     if (!prs)
         return P_NOT_THERE;
     const ptrdiff_t place = pr - p->prop;

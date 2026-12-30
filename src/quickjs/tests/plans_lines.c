@@ -246,9 +246,12 @@ static void a_birth_can_fail(void)
     JSValue argument = value_of("({ a: 'x', b: 0 })"), answer;
     const size_t limit = rt->malloc_state.malloc_limit;
     int failed = 0;
-    for (size_t room = 0; room < 4096; room += 8) {
+    for (size_t room = 0; room < 8192; room += 8) {
+        for (int i = 0; i < made->line_count; i++)
+            if (made->lines[i].op == P_BEAR_LIST || made->lines[i].op == P_BEAR_OBJECT)
+                ((PLine *)made->lines)[i].k = room >= 4096;
         const size_t size = rt->malloc_state.malloc_size;
-        rt->malloc_state.malloc_limit = size + room;
+        rt->malloc_state.malloc_limit = size + room % 4096;
         const bool answers = p_replay(ctx, made, function, JS_UNDEFINED, vc(&argument), &answer);
         rt->malloc_state.malloc_limit = limit;
         if (answers)
@@ -257,9 +260,11 @@ static void a_birth_can_fail(void)
         CHECK(!JS_HasException(ctx) && !made->is_playing);
         CHECK(rt->malloc_state.malloc_size == size);
     }
-    CHECK(failed >= 3);
+    CHECK(failed >= 6);
     CHECK(p_replay(ctx, made, function, JS_UNDEFINED, vc(&argument), &answer));
-    JS_FreeValue(ctx, answer);
+    give("cold", lk_own(ctx, answer));
+    CHECK(holds("Object.isFrozen(cold) && Object.isFrozen(cold.first) && cold.first === cold.second && cold.first.length === 4 && cold.first[3] === 'x'"));
+    js("cold = null; undefined");
 }
 
 /// A program that makes everything in plans collects as well, before a plan has borrowed anything. The collection lets go of plans that nobody has asked, but not of the one that is at work.

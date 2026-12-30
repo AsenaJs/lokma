@@ -425,7 +425,8 @@ static P_SMALL PTicket ev_owns(PDesk *d, PTicket object, PTicket key)
 
     if (door_kind(d, object) != P_OBJECT)
         door_refuse(d, P_WHY("a name of a simple value"));
-    door_pass(d, object);
+    if (door_pass(d, object) == P_GLOBAL)
+        door_refuse(d, P_WHY("whether there is a global name"));
     return ev_bool(d, door_own(d, object, name, &held) != P_NOT_THERE);
 }
 
@@ -662,7 +663,8 @@ static P_SMALL PTicket ev_call(PDesk *d, PTicket function, PTicket this_value, P
                 PFound found = P_NOT_THERE;
                 for (PTicket up = sp[-1]; up != P_NO_TICKET && found == P_NOT_THERE; up = door_proto(d, up)) {
                     door_step(d);
-                    door_pass(d, up);
+                    if (door_pass(d, up) == P_GLOBAL)
+                        door_refuse(d, P_WHY("whether there is a global name"));
                     found = door_own(d, up, name, &held);
                 }
                 EV_TWO(ev_bool(d, found != P_NOT_THERE));
