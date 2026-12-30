@@ -23,7 +23,7 @@ typedef enum PPass { P_PLAIN, P_LIST, P_SCRIPT, P_ENGINE, P_SET, P_ABOVE_SIMPLE,
 typedef enum PFound { P_NOT_THERE, P_VALUE, P_GETS } PFound;
 /// Functions of the engine that the evaluator knows, or P_NO_ENGINE.
 typedef enum PEngine { P_NO_ENGINE, P_HAS_INSTANCE, P_CALLS, P_APPLIES, P_HAS_OWN_PROPERTY, P_HAS_OWN, P_PROTOTYPE_OF, P_IS_LIST, P_KEYS, P_VALUES, P_ENTRIES, P_ASSIGNS,
-    P_WALKS_KEYS, P_WALKS_VALUES, P_WALKS_ENTRIES, P_PUSHES, P_JOINS, P_MAPS, P_FLAT_MAPS, P_FILTERS, P_SOME, P_EVERY, P_FOR_EACH, P_REDUCES, P_GIVES_THIS, P_REPLACES, P_WALKS_SET, P_STEPS_OF_SET } PEngine;
+    P_WALKS_KEYS, P_WALKS_VALUES, P_WALKS_ENTRIES, P_PUSHES, P_JOINS, P_MAPS, P_FLAT_MAPS, P_FILTERS, P_SOME, P_EVERY, P_FOR_EACH, P_REDUCES, P_GIVES_THIS, P_REPLACES, P_WALKS_SET, P_STEPS_OF_SET, P_FREEZES, P_SIMPLY } PEngine;
 /// What a function can know of its own call, by the numbers of the bytecode.
 typedef enum PSpecial { P_THIS_FUNCTION = 2, P_NEW_TARGET, P_HOME_OBJECT } PSpecial;
 /// Names that the language itself asks for.
@@ -81,6 +81,9 @@ PLANS_DOOR bool door_is_made(PDesk *d, PTicket t);
 /// Gives something that was made a value, over the one that has this name or behind all others. The names of a list are the numbers of its elements.
 PLANS_DOOR void door_put(PDesk *d, PTicket made, PName name, PTicket value);
 
+/// Freezes a plain object or a list that was made. Nobody can give it a value any more.
+PLANS_DOOR void door_freeze(PDesk *d, PTicket made);
+
 /// The function that is constant `i` of the one that runs. It has no captured variables before each of them has got its box, in their order.
 PLANS_DOOR PTicket door_close(PDesk *d, const PCode *in, uint32_t i);
 PLANS_DOOR PCaptured door_captures(PDesk *d, PTicket made, int i, int *place);
@@ -123,6 +126,8 @@ PLANS_DOOR PTicket door_steps(PDesk *d, PTicket list, PEngine which);
 PLANS_DOOR PTicket door_stepped(PDesk *d, PTicket steps, PEngine *which);
 /// A regular expression that stands in the program.
 PLANS_DOOR PTicket door_expression(PDesk *d, PTicket pattern, PTicket bytecode);
+/// Calls a function of the engine that does nothing but give a value for simple values. All of them have to be the same in every call (door_same), so what comes out is a constant, or a new list of constants.
+PLANS_DOOR PTicket door_simply(PDesk *d, PTicket function, PTicket text, int argc, const PTicket *argv);
 /// `text.replace(what, by)` by the function of the engine itself. All texts have to be the same in every call (door_same), so what comes out is a constant. `what` may be a regular expression, but only
 /// if it finds nothing: the engine remembers what was found.
 PLANS_DOOR PTicket door_replace(PDesk *d, PTicket function, PTicket text, PTicket what, PTicket by);

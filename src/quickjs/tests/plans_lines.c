@@ -291,7 +291,7 @@ static void how_lists_are_walked_is_settled(void)
     const PLine lines[] = { { P_GIVE, 0, 2, 0, 0 } }, settled[] = { { P_WALKS, 1, 0, 0, 0 } };
     PPlan *made = plan(NULL, 0, NULL, 0, lines, 1, settled, 1);
     SAYS(made, "1", "1");
-    CHECK(p_ask_slowly(ctx, (PHeld){ NULL, NULL }, settled, NULL) == 1);
+    CHECK(p_runs(ctx, (PHeld){ NULL, NULL }, settled[0], (JSValue[]){ JS_UNDEFINED }));
     ctx->std_array_iterator = false;
     rt->surroundings++;
     IS_SILENT(made, "1");

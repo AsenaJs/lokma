@@ -45,6 +45,13 @@ const with_setter_for_zero = f => {
 /// JSON has no word for these.
 const exact = (k, v) => (typeof v === "bigint" ? v + "n" : v === undefined ? "undefined" : Object.is(v, -0) ? "-0" : typeof v === "number" && !Number.isFinite(v) ? String(v) : v);
 
+/// Runs a function in a realm of its own. For those who change how lists are walked: no plan of their realm walks one any more, even when all is as it was.
+const apart = f => {
+    const far = realm();
+    far.eval(`globalThis.ROUNDS = ${ROUNDS}; globalThis.exact = ${exact}; globalThis.hot = ${hot}; globalThis.said = ${said}; globalThis.always = ${always};`);
+    return far.eval(`(${f})()`);
+};
+
 const cases = {
     B1_same_value_zero() {
         const list = [1, NaN, 3];
@@ -1275,11 +1282,21 @@ const bare = {
         hot(twice, [1, 2]), hot(by_hand, [1]), hot(gives, [1]), hot(grows, 1);
         const it = gives([5]);
         const out = [f(["c"]), f([]), f(["a", , "c"]), f(own), f(Object.freeze([1, 2])), said(() => f("ab")), twice([3]), by_hand([4]), [...it], [...it], [...gives([1])], grows(2)];
-        const next = Object.getPrototypeOf([].values()), old = next.next;
-        next.next = function () { return { done: true }; };
-        const none = f([1, 2]);
-        next.next = old;
-        return [...out, none, f([1, 2])];
+        return out;
+    },
+    N_entries_walked_in_another_way() {
+        const change = how => apart(`() => {
+            const f = l => { const r = []; for (const [i, v] of l.entries()) r.push(i, v); return [r, [...l.values()]]; }, g = l => [...l], m = l => l.map(x => x);
+            hot(f, [1, 2]), hot(g, [1, 2]), hot(m, [1, 2]);
+            const steps = Object.getPrototypeOf([].values()), above = Object.getPrototypeOf(steps), { next } = steps, usual = above[Symbol.iterator];
+            let count = 0;
+            ${how};
+            const during = [f([1, 2]), g([1, 2]), m([1, 2])];
+            steps.next = next;
+            return [during, count, f([3]), g([3]), m([3])];
+        }`);
+        return [change("steps.next = function () { return { done: true }; }"), change("steps.next = function () { count++; return next.call(this); }"), change("above[Symbol.iterator] = function () { count++; return this; }"),
+            change("steps[Symbol.iterator] = function () { count++; return this; }"), change("Array.prototype[Symbol.iterator] = function* () { count++; }"), change("Object.prototype.return = () => { count++; return {}; }")];
     },
     N_is_a_list() {
         const f = x => (Array.isArray(x) ? "list" : [x]), all = [1, null, {}, () => 1, "a"];
@@ -1387,6 +1404,73 @@ const bare = {
         RegExp.prototype[Symbol.replace] = usual;
         return [...out, asked > 0, f("plain"), f('"')];
     },
+    N_sets() {
+        const f = s => [...s], g = s => { const r = []; for (const x of s) r.push([x]); return r; }, first = s => { for (const x of s) return [x]; return []; }, h = (a, b) => [[...a], [...b]];
+        const s = new Set([1, "b"]);
+        hot(f, s), hot(g, s), hot(first, s), hot(h, s, s);
+        const out = [f(new Set(["b", 1])), f(new Set([1, 1])), f(new Set()), f(new Set([1, 2, 3])), g(new Set([null, undefined])), first(new Set([])), first(new Set([7])), h(s, new Set([8, 9]))];
+        s.delete(1);
+        s.add(1);
+        out.push(f(s));
+        const walk = s[Symbol.iterator]();
+        walk.next();
+        s.delete("b");
+        s.add("c");
+        out.push(f(s), g(s), walk.next());
+        const many = n => new Set(Array.from({ length: n }, (v, i) => i));
+        hot(f, many(16)), hot(f, many(17));
+        out.push(f(many(16)).length, f(many(17)).length, f(new Set([-0, NaN])), f(new Map([[1, 2]])), said(() => f(new WeakSet())), f(new (class S extends Set {})([5])), f(Object.assign(new Set([6]), { more: 9 })), said(() => f(new Proxy(new Set([1]), {}))), said(() => f(Object.create(Set.prototype))));
+        const own = new Set([1, 2]);
+        own[Symbol.iterator] = function* () { yield "own"; };
+        out.push(f(own));
+        const o = {}, objects = new Set([o]);
+        hot(f, objects);
+        const far = new (realm().Set)([3]);
+        hot(f, far);
+        out.push(f(far), f(objects)[0] === o, f(new Set([{}]))[0] === o, f(objects) === f(objects), f(objects)[0] === f(objects)[0]);
+        return out;
+    },
+    N_sets_walked_in_another_way() {
+        return apart(() => {
+        const f = s => [...s], first = s => { for (const x of s) return [x]; }, s = new Set([1, 2]), steps = Object.getPrototypeOf(s.values()), { next } = steps, usual = Set.prototype[Symbol.iterator], out = [];
+        hot(f, s), hot(first, s);
+        steps.next = function () { const r = next.call(this); if (!r.done) r.value = "mine"; return r; };
+        out.push(f(s), first(s));
+        steps.next = next;
+        let left = 0;
+        steps.return = () => { left++; return {}; };
+        out.push(first(s), left);
+        delete steps.return;
+        const above = Object.getPrototypeOf(steps);
+        above.return = () => { left++; return {}; };
+        out.push(first(s), left);
+        delete above.return;
+        Set.prototype[Symbol.iterator] = function* () { yield "all"; };
+        out.push(f(s), first(s));
+        Set.prototype[Symbol.iterator] = Set.prototype.entries;
+        out.push(f(s));
+        Set.prototype[Symbol.iterator] = usual;
+        return [...out, f(s), first(s)];
+        });
+    },
+    N_frozen_births() {
+        const f = (x, y) => Object.freeze({ x, n: Object.freeze([x, y]), o: { y } }), look = r => [Object.isFrozen(r), Object.isFrozen(r.n), Object.isFrozen(r.o), Object.isExtensible(r), Array.isArray(r.n), JSON.stringify(Object.getOwnPropertyDescriptors(r.n)), r];
+        hot(f, 1, "a");
+        const one = f(2, { z: 1 }), out = [look(one), look(f(-0, undefined)), one !== f(2, 1)];
+        const writes = x => { const o = Object.freeze({ x }); o.x = 2; return [o]; }, grows = x => { const o = Object.freeze({ x }); o.y = 1; return [o]; }, pushes = x => { const l = Object.freeze([x]); l.push(1); return [l]; }, sets = x => { const l = Object.freeze([x]); l[0] = 5; return [l]; };
+        const over = x => [Object.assign(Object.freeze({ x }), { x: 1 })], copies = x => { const o = Object.freeze({ x, l: Object.freeze([x]) }); return { ...o, l: [...o.l, 1], m: o.l.map(v => v) }; }, twice = x => { const o = Object.freeze({ x }); return Object.freeze([o, Object.freeze(o), Object.freeze(x)]); };
+        hot(copies, 1), hot(twice, 1), hot(twice, null);
+        out.push(always(writes, 1), always(grows, 1), always(pushes, 1), always(sets, 1), always(over, 1), Object.isFrozen(copies(3).l), copies(3), twice("t"), twice(null));
+        const long = n => Object.freeze(Array.from({ length: n }, (v, i) => i)), wide = (...l) => Object.freeze([...l]), some = (n, f = wide, l = [...Array(n).keys()]) => { hot(f, ...l); const r = f(...l); return [r.length, r.at(-1), Object.isFrozen(r)]; };
+        const old = o => [Object.freeze(o)], o = { a: 1 }, made = o => Object.freeze(o);
+        hot(old, o);
+        const fresh = { a: 1 };
+        old(fresh);
+        class P { #p = 1; constructor(x) { this.x = x; Object.freeze(this); } add() { return ++this.#p; } }
+        const k = x => { const p = new P(x); return [p.add(), Object.isFrozen(p), p.x]; }, given = x => new P(x);
+        hot(k, 1), hot(given, 1);
+        return [...out, some(3), some(62), some(63), some(64), some(100), long(70).length, Object.isFrozen(fresh), Object.isFrozen(made([])), made(5), k(2), given(3).add(), Object.isFrozen(given(3)), Reflect.ownKeys(f(1, 2)).join()];
+    },
     N_expressions_are_new() {
         const f = x => { const e = /a/g, o = { x }; return [typeof e, e === e, !e, o]; }, given = x => [/a/g, x], look = x => [/a/g.lastIndex, /a/g.source, x], test = x => [/a/g.test(x)];
         hot(f, 1), hot(given, 1), hot(look, 1), hot(test, "cat");
@@ -1410,22 +1494,25 @@ const bare = {
         return [...out, f(slow), f(Object.freeze([1, , 3]))];
     },
     N_species() {
-        const f = l => l.map(x => x), l = [1, 2];
-        hot(f, l);
-        class Mine extends Array {}
-        const old = Object.getOwnPropertyDescriptor(Array, Symbol.species);
-        Object.defineProperty(Array, Symbol.species, { get: () => Mine, configurable: true });
-        const during = f(l) instanceof Mine;
-        Object.defineProperty(Array, Symbol.species, old);
-        const between = f(l) instanceof Mine;
-        l.constructor = Mine;
-        const own = f(l) instanceof Mine;
-        delete l.constructor;
-        const plain = f(l) instanceof Mine;
-        Array.prototype.constructor = Mine;
-        const above = f(l) instanceof Mine;
-        Array.prototype.constructor = Array;
-        return [during, between, own, plain, above, f(l) instanceof Mine];
+        return apart(() => {
+            const f = l => l.map(x => x), g = l => l.filter(x => x), h = l => l.flatMap(x => x), l = [1, 2];
+            hot(f, l), hot(g, l), hot(h, l);
+            class Mine extends Array {}
+            const all = () => [f, g, h].map(m => m(l) instanceof Mine);
+            const old = Object.getOwnPropertyDescriptor(Array, Symbol.species), out = [all()];
+            Object.defineProperty(Array, Symbol.species, { get: () => Mine, configurable: true });
+            out.push(all());
+            Object.defineProperty(Array, Symbol.species, old);
+            out.push(all());
+            l.constructor = Mine;
+            out.push(all());
+            delete l.constructor;
+            out.push(all());
+            Array.prototype.constructor = Mine;
+            out.push(all());
+            Array.prototype.constructor = Array;
+            return [...out, all()];
+        });
     },
     N_of_another_realm() {
         const far = realm(), f = (o, k) => [has.call(o, k)], map = far.Array.prototype.map, m = (l, g) => map.call(l, g), id = x => x, keys = far.Object.keys, k = o => keys(o);

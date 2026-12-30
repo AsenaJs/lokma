@@ -554,6 +554,16 @@ static P_SMALL PTicket ev_engine(PDesk *d, PEngine which, PTicket function, PTic
         return door_number(d, door_count(d, this_value));
     case P_JOINS: return ev_join(d, this_value, first);
     case P_MAPS: case P_FLAT_MAPS: case P_FILTERS: case P_SOME: case P_EVERY: case P_FOR_EACH: case P_REDUCES: return ev_each(d, which, this_value, first, second, argc > 1);
+    case P_FREEZES:
+        if (door_kind(d, first) == P_OBJECT)
+            door_freeze(d, first);
+        return first;
+    case P_SIMPLY:
+        if (door_kind(d, this_value) != P_STRING)
+            door_refuse(d, P_WHY("something else than texts"));
+        for (int i = 0; i < argc; i++)
+            door_same(d, argv[i]);
+        return door_simply(d, function, door_same(d, this_value), argc, argv);
     case P_REPLACES:
         if (door_kind(d, this_value) != P_STRING || door_kind(d, second) != P_STRING)
             door_refuse(d, P_WHY("something else than texts"));

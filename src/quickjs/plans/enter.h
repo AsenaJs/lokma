@@ -77,7 +77,7 @@ static P_SMALL bool p_is_alike_inside(JSContext *ctx, PPairs *pairs, const JSObj
 {
     const JSShape *sh = a->shape;
 
-    if (p_word(a) != p_word(b) || a->is_prototype != b->is_prototype || a->first_weak_ref || b->first_weak_ref || (a->class_id != JS_CLASS_OBJECT && !(a->class_id == JS_CLASS_ARRAY && a->fast_array)))
+    if (p_word(a) != p_word(b) || a->is_prototype != b->is_prototype || a->first_weak_ref || b->first_weak_ref || (a->class_id != JS_CLASS_OBJECT && a->class_id != JS_CLASS_ARRAY))
         return false;
     if (sh != b->shape && !p_same_layout(a->shape, b->shape))
         return false;

@@ -237,6 +237,19 @@ static void checker_value(JSValueConst v, CheckerWhat what)
     }
 }
 
+/// The members of a set. How they hang together, which places are empty, and how many stand on one of them says nothing that their number and their values do not say.
+static void checker_members(const JSObject *p)
+{
+    struct list_head *el;
+
+    checker_area(&p->u.map_state->records, sizeof(struct list_head), p, CHECKER_COUNT);
+    list_for_each(el, &p->u.map_state->records) {
+        const JSMapRecord *record = list_entry(el, JSMapRecord, link);
+        checker_area(record, offsetof(JSMapRecord, key), p, CHECKER_COUNT);
+        checker_area(&record->key, sizeof(JSValue), p, CHECKER_ENTRIES);
+        checker_value(record->key, CHECKER_FIXED);
+    }
+}
 static void checker_object(const JSObject *p)
 {
     const JSShapeProperty *names = get_shape_prop(p->shape);
@@ -261,6 +274,8 @@ static void checker_object(const JSObject *p)
     }
     if (p->class_id >= JS_CLASS_MAP && p->class_id <= JS_CLASS_WEAKSET && p->u.map_state)
         checker_area(p->u.map_state, sizeof(JSMapState), p, CHECKER_ENTRIES);
+    if (p->class_id == JS_CLASS_SET && p->u.map_state)
+        checker_members(p);
 }
 
 static void checker_bytecode(const JSFunctionBytecode *b)

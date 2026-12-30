@@ -41,12 +41,14 @@ typedef enum PLineOp {
     P_CELL,    /// the captured variable `b` of a function
     P_MEMBER,  /// member `b` of a set, in the order in which they came
     P_COMPUTE, /// the operation `k` on `a` and `b`. The slot owns what comes out
-    /// From here on nothing is asked any more. A birth fills slot `to`, which owns it, and takes its values from the sources of the plan, beginning with number `b`.
+    /// From here on nothing is asked any more. A birth fills slot `to`, which owns it, and takes its values from the sources of the plan, beginning with number `b`. With 1 in `k` it is
+    /// frozen, by the function of the engine itself.
     P_BEAR,
     P_BEAR_OBJECT = P_BEAR, /// a plain object like passport `a`
     P_BEAR_LIST,            /// a list of `a` elements
     P_DROP,    /// slot `a` owns something that nobody has taken
     P_GIVE,    /// the end: the function gives back the source `a`
+    P_END,     /// the end of lines that only ask or read
 } PLineOp;
 typedef struct PLine {
     uint8_t op, k;
@@ -269,6 +271,7 @@ static inline __attribute__((always_inline)) uint8_t p_ask(JSContext *ctx, PHeld
     case P_GETTER: return p->prop[line->b].u.getset.getter == (line->to == P_NOTHING ? NULL : JS_VALUE_GET_OBJ(held.values[line->to]));
     case P_COMPARE: return (uint8_t)p_compare(ctx, line->to, v, s[line->b]);
     case P_MEMBERS: return p->u.map_state->record_count == line->b;
+    case P_WALKS: return ctx->std_array_iterator;
     case P_ALONE: return !js_joins;
     case P_FINDS: return js_regexp_is_untouched(ctx, &(JSObject){ .class_id = JS_CLASS_REGEXP, .shape = ctx->regexp_shape });
     default: return 0xff;
@@ -325,8 +328,13 @@ static inline __attribute__((always_inline)) bool p_fill(JSContext *ctx, PHeld h
     }
 }
 
-/// The same code for any question, for those who ask seldom. The replay has a copy of it for each kind.
-static P_SMALL uint8_t p_ask_slowly(JSContext *ctx, PHeld held, const PLine *line, const JSValue *s) { return line->op == P_WALKS ? ctx->std_array_iterator : p_ask(ctx, held, line->op, line, s); }
+static bool p_play(JSContext *ctx, PHeld held, const uint16_t *sources, const PLine *line, JSValue *s, JSValue *births, JSValue *answer, const PLine **ends);
+/// Runs a single line with the code of the replay. Says whether the replay would go on.
+static P_SMALL bool p_runs(JSContext *ctx, PHeld held, PLine line, JSValue *s)
+{
+    const PLine lines[] = { line, { P_END, 0, 0, 0, 0 } }, *ends;
+    return p_play(ctx, held, NULL, lines, s, NULL, NULL, &ends);
+}
 
 /// Asks again for the layouts of the prototypes and of the constructors of the engine that the plan has met. As long as JSRuntime.surroundings stands still none of them
 /// has changed, so they are no lines of their own: these ones name the held object in `a`.
@@ -335,7 +343,7 @@ static no_inline bool p_settle(JSContext *ctx, PPlan *plan)
     const PHeld held = { plan->held, plan->passports };
 
     for (int i = 0; i < plan->settled_count; i++)
-        if (p_ask_slowly(ctx, held, &plan->settled[i], plan->held) != 1)
+        if (!p_runs(ctx, held, plan->settled[i], (JSValue *)plan->held))
             return false;
     plan->has_moved |= plan->surroundings != ctx->rt->surroundings;
     plan->surroundings = ctx->rt->surroundings;
@@ -357,7 +365,13 @@ static no_inline JSValue p_bear(JSContext *ctx, PHeld held, const PLine *line, c
         const JSValue v = (from[i] & P_FROM_HELD ? held.values : s)[from[i] & P_WHERE];
         values[i] = from[i] & P_TAKES ? v : js_dup(v);
     }
-    return line->op == P_BEAR_LIST ? JS_NewArrayFrom(ctx, count, values) : js_new_object_of_values(ctx, held.passports[line->a].shape, values);
+    JSValue made = line->op == P_BEAR_LIST ? JS_NewArrayFrom(ctx, count, values) : js_new_object_of_values(ctx, held.passports[line->a].shape, values);
+    if (line->k && !JS_IsException(made)) {
+        const JSValue frozen = js_object_seal(ctx, JS_UNDEFINED, 1, vc(&made), 1);
+        JS_FreeValue(ctx, made);
+        made = frozen;
+    }
+    return made;
 }
 
 /// Lets go of all that the slots of a plan own, after `ends` had another answer or found no memory.
@@ -375,16 +389,51 @@ static no_inline void p_undo(JSContext *ctx, const PPlan *plan, const PLine *end
             JS_FreeValue(ctx, s[line->to]);
 }
 
+/// Goes through lines until one has another answer or the end is reached. False if one had, and then `ends` is this one. `s` has to have a place for each slot, and `births` for the values of the largest birth.
+static bool p_play(JSContext *ctx, PHeld held, const uint16_t *sources, const PLine *line, JSValue *s, JSValue *births, JSValue *answer, const PLine **ends)
+{
+    for (;; line++) {
+        switch ((PLineOp)line->op) {
+#define P_ASKS(op) case op: if (unlikely(p_ask(ctx, held, op, line, s) != line->k)) goto ends; continue;
+#define P_FILL(op) case op: if (unlikely(!p_fill(ctx, held, op, line, s))) goto ends; continue;
+        P_ASKS(P_KIND) P_ASKS(P_TRUTH) P_ASKS(P_PASS) P_ASKS(P_COUNT) P_ASKS(P_SAME) P_ASKS(P_TEXT) P_ASKS(P_CODE) P_ASKS(P_GETTER) P_ASKS(P_WALKS) P_ASKS(P_COMPARE) P_ASKS(P_MEMBERS) P_ASKS(P_ALONE) P_ASKS(P_FINDS)
+        P_FILL(P_LET) P_FILL(P_LOAD) P_FILL(P_BOUND) P_FILL(P_ITEM) P_FILL(P_CELL) P_FILL(P_MEMBER) P_FILL(P_COMPUTE)
+#undef P_ASKS
+#undef P_FILL
+        case P_BEAR_OBJECT:
+        case P_BEAR_LIST:
+            ctx->rt->malloc_gc_threshold = SIZE_MAX;
+            s[line->to] = p_bear(ctx, held, line, sources + line->b, s, births);
+            if (likely(!JS_IsException(s[line->to])))
+                continue;
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            goto ends;
+        case P_DROP:
+            JS_FreeValue(ctx, s[line->a]);
+            continue;
+        case P_GIVE:
+            *answer = (line->a & P_FROM_HELD ? held.values : s)[line->a & P_WHERE];
+            if (!(line->a & P_TAKES))
+                js_dup(*answer);
+            return true;
+        case P_END:
+            return true;
+        }
+        __builtin_unreachable();
+    }
+ends:
+    *ends = line;
+    return false;
+}
+
 /// Goes through a plan. False if a line had another answer: then nothing has happened. The caller has asked for the room on the stack (p_stack_of).
 /// Nothing is collected from the first birth to the end: the slots have borrowed what they found, and nobody else may do anything meanwhile. So a plan with births asks
 /// before its first line whether it is time to collect, else a program that makes everything in plans would never do it.
 static bool p_replay(JSContext *ctx, PPlan *plan, JSValue function, JSValueConst this_obj, JSValueConst *argv, JSValue *answer)
 {
-    const PHeld held = { plan->held, plan->passports };
-    const PLine *line = plan->lines;
+    const PLine *ends;
     JSValue *s = alloca(p_stack_of(plan));
     size_t threshold;
-    bool is_right = false;
 
     plan->is_playing = true;
     if (plan->bears && unlikely((ctx->rt->malloc_state.malloc_size > ctx->rt->malloc_gc_threshold || ctx->rt->malloc_state.malloc_size > ctx->rt->young_threshold)))
@@ -405,39 +454,11 @@ static bool p_replay(JSContext *ctx, PPlan *plan, JSValue function, JSValueConst
     s[1] = unsafe_unconst(this_obj);
     for (int i = 0; i < plan->argc; i++)
         s[2 + i] = unsafe_unconst(argv[i]);
-    for (;; line++) {
-        switch ((PLineOp)line->op) {
-#define P_ASKS(op) case op: if (unlikely(p_ask(ctx, held, op, line, s) != line->k)) goto ends; continue;
-#define P_FILL(op) case op: if (unlikely(!p_fill(ctx, held, op, line, s))) goto ends; continue;
-        P_ASKS(P_KIND) P_ASKS(P_TRUTH) P_ASKS(P_PASS) P_ASKS(P_COUNT) P_ASKS(P_SAME) P_ASKS(P_TEXT) P_ASKS(P_CODE) P_ASKS(P_GETTER) P_ASKS(P_COMPARE) P_ASKS(P_MEMBERS) P_ASKS(P_ALONE) P_ASKS(P_FINDS)
-        case P_WALKS: goto ends;
-        P_FILL(P_LET) P_FILL(P_LOAD) P_FILL(P_BOUND) P_FILL(P_ITEM) P_FILL(P_CELL) P_FILL(P_MEMBER) P_FILL(P_COMPUTE)
-#undef P_ASKS
-#undef P_FILL
-        case P_BEAR_OBJECT:
-        case P_BEAR_LIST:
-            ctx->rt->malloc_gc_threshold = SIZE_MAX;
-            s[line->to] = p_bear(ctx, held, line, plan->sources + line->b, s, s + plan->slot_count);
-            if (likely(!JS_IsException(s[line->to])))
-                continue;
-            JS_FreeValue(ctx, JS_GetException(ctx));
-            goto ends;
-        case P_DROP:
-            JS_FreeValue(ctx, s[line->a]);
-            continue;
-        case P_GIVE:
-            *answer = (line->a & P_FROM_HELD ? held.values : s)[line->a & P_WHERE];
-            if (!(line->a & P_TAKES))
-                js_dup(*answer);
-            plan->used++;
-            is_right = true;
-            goto ends;
-        }
-        __builtin_unreachable();
-    }
-ends:
-    if (!is_right && plan->owns)
-        p_undo(ctx, plan, line, s);
+    const bool is_right = p_play(ctx, (PHeld){ plan->held, plan->passports }, plan->sources, plan->lines, s, s + plan->slot_count, answer, &ends);
+    if (is_right)
+        plan->used++;
+    else if (plan->owns)
+        p_undo(ctx, plan, ends, s);
     ctx->rt->malloc_gc_threshold = threshold;
     plan->is_playing = false;
     return is_right;
