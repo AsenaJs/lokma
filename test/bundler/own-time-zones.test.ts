@@ -26,7 +26,6 @@ const expected: Record<string, string> = {
   "America/Grenada": "240 -04:00 GMT-04:00 GMT-04:00",
 };
 
-/** A zone file that says five hours ahead of UTC for all times. */
 function falseZoneFile() {
   const file = Buffer.alloc(54);
   file.write("TZif");
@@ -94,6 +93,44 @@ describe.skipIf(!isLinux)("the zones that the program carries go before the file
     });
     expect((await proc.stdout.text()).trim()).toBe("0");
   });
+
+  test.skipIf(!canMount || !process.versions.jit)(
+    "a copy as /etc/localtime counts as the file says, for every zone",
+    async () => {
+      const names = [...Intl.supportedValuesOf("timeZone"), "Etc/GMT-3", "Etc/GMT+12"];
+      using folder = tempDir("own-time-zones", {
+        "names": names.join("\n") + "\n",
+        "program.js": `
+          const times = [-3786825600000, -2524521600000, -1619143385444, -757382400000, 157766400000, 1909958400000];
+          console.log(times.map(time => new Date(time).getTimezoneOffset()).join(" "));
+        `,
+        "compare.sh": `
+          set -e
+          mount -t tmpfs tmpfs /etc
+          while read -r zone; do
+            [ -f "/usr/share/zoneinfo/$zone" ] || continue
+            rm -f /etc/localtime
+            cp "/usr/share/zoneinfo/$zone" /etc/localtime
+            cp "/usr/share/zoneinfo/$zone" "$1/file"
+            copied=$(env -u TZ "$2" "$1/program.js")
+            said=$(TZ="$1/file" "$2" "$1/program.js")
+            [ "$copied" = "$said" ] || echo "$zone: $copied, the file says $said"
+            echo . >> "$1/count"
+          done < "$1/names"
+        `,
+      });
+      const root = String(folder);
+      await using proc = Bun.spawn([...unshare, "sh", join(root, "compare.sh"), root, bunExe()], {
+        env: bunEnv,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [out, err, code] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited]);
+      expect({ out, err, code }).toEqual({ out: "", err: "", code: 0 });
+      expect((await Bun.file(join(root, "count")).text()).split("\n").length).toBeGreaterThan(400);
+    },
+    120_000,
+  );
 
   test.skipIf(!canMount).each(zones)("another /usr/share/zoneinfo/%s", async zone => {
     using folder = tempDir("own-time-zones", { "program.js": program, ...files });

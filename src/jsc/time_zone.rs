@@ -94,7 +94,7 @@ fn find(name: &[u8]) -> Option<&'static Known> {
         return Some(known);
     }
     let carried = if name.is_empty() {
-        own_zones::carried(name_of_system_zone())
+        name_of_system_link().and_then(|name| own_zones::carried(&name))
     } else if is_path {
         name_in_path(&name).and_then(own_zones::carried)
     } else if rule.is_some() || UTC_NAMES.contains(&name.as_slice()) {
@@ -176,20 +176,25 @@ pub fn name_in_path(path: &[u8]) -> Option<&[u8]> {
     strings::index_of(path, FOLDER_NAME).map(|at| without_variant(&path[at + FOLDER_NAME.len()..]))
 }
 
+/// The zone name in the target of the link `/etc/localtime`. `None` if it is a file of its own: its history is then whatever
+/// was copied there, so the file is read and no carried zone takes its place.
+fn name_of_system_link() -> Option<Vec<u8>> {
+    let mut buffer = [0u8; 512];
+    let length = bun_sys::readlink(bun_core::zstr!("/etc/localtime"), &mut buffer).ok()?;
+    name_in_path(&buffer[..length]).map(<[u8]>::to_vec)
+}
+
 /// The name of the zone that the system is set to: the one in the target of the link `/etc/localtime`, or the one that a file
-/// there has the history of. UTC without such a file, and empty if nothing says the name.
+/// there has the history of since 1970. UTC without such a file, and empty if nothing says the name.
 pub fn name_of_system_zone() -> &'static [u8] {
     static NAME: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         let Some(zone) = read(SYSTEM_ZONE) else {
             return b"UTC".to_vec();
         };
-        let mut buffer = [0u8; 512];
-        let target = bun_sys::readlink(bun_core::zstr!("/etc/localtime"), &mut buffer)
-            .ok()
-            .and_then(|length| name_in_path(&buffer[..length]));
-        let name = target.or_else(|| own_zones::name_by_history(&zone).map(str::as_bytes));
-        name.map_or_else(Vec::new, <[u8]>::to_vec)
+        name_of_system_link().unwrap_or_else(|| {
+            own_zones::name_by_history(&zone).map_or_else(Vec::new, |name| name.as_bytes().to_vec())
+        })
     })
 }
 
