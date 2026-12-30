@@ -13,6 +13,7 @@ import {
   targetIn,
   waysWithoutReference,
 } from "../../../../scripts/build/lokma/cut-arm64.ts";
+import { lostPlaces, SettledPlaces } from "../../../../scripts/build/lokma/cut-places.ts";
 import { isRelease, silentFunctions, unwinder } from "../../../../scripts/build/lokma/cut-rules.ts";
 import { readBuiltins, type Piece } from "../../../../scripts/build/lokma/cut-pieces.ts";
 import {
@@ -322,6 +323,16 @@ for (const [forgotten, what] of [
     [...waysWithoutReference(planted, 0x1000, new Map([...knownKinds].filter(([offset]) => offset !== forgotten)))],
     [[forgotten, what]],
   );
+const settled = new SettledPlaces();
+settled.note(0x1008, "the name is not there");
+const placesOf = (kinds: [offset: number, kind: number][], before = 0) =>
+  lostPlaces([4, 8, 12], 0x1000, { references: kinds.map(([offset, kind]) => ({ offset, kind })), settled, before });
+assert.deepEqual(placesOf([[4, 5], [12, 0]]), []);
+assert.deepEqual(placesOf([[12, 0]]), [4], "a place that was read and lost");
+assert.deepEqual(placesOf([[4, 4], [12, 0]]), [4], "a mark is no reference");
+assert.deepEqual(placesOf([[4, 2], [11, 2]], 1), []);
+assert.deepEqual(placesOf([[4, 2], [11, 2]]), [12]);
+assert.equal(`${settled}`, "1 the name is not there");
 const pageThenPair = codeOf(0x90feed09, 0xa940a66a, 0xf9400129);
 assert.deepEqual([...waysWithoutReference(pageThenPair, 0x31f5204, new Map([[0, 6]]))], [], "the pair writes the register of the page");
 assert.equal(pageIn(0xb0000001, 0x10004008), 0x10005000);
