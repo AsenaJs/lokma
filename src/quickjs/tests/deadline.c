@@ -162,6 +162,7 @@ static void stop_at_the_questions(void)
         { "set of a typed array", "new Int32Array(1 << 14).set(t)", 1 },
         { "normalize", "marks.normalize('NFC')", 5 },
         { "a class", "new RegExp('[' + '\\\\p{L}'.repeat(200) + ']', 'iv')", 20 },
+        { "a call of a BigInt", "(0, 1n << 200000n)()", 20 },
         { "an expression behind a parenthesis", "(0, eval)('(' + expression + ')')", 2 },
         { "an expression in the head of an arrow", "(0, eval)('((x = ' + expression + ') => x)')", 2 },
     };
@@ -237,9 +238,133 @@ static void free_dense_context(JSContext *c)
     JS_FreeRuntime(r);
 }
 
+/// An error is on its way into a function when `throw()` of a generator calls it, or an `await` whose promise was rejected. A stop at that moment has
+/// to come out: the function has not run, and its error as the answer would be a wrong result. Nothing of the script runs behind the stop.
+static void stop_before_a_thrown_error(void)
+{
+    static const struct { const char *name, *source; } thrown[] = {
+        { "throw() of a generator", "function* g() { try { yield } finally { log('cleaned') } } const h = g(); h.next(); try { h.throw('thrown') } catch (e) { log(e) }" },
+        { "throw() through yield*", "function* g() { try { yield } catch (e) { log('cleaned'); throw e } } function* f() { yield* g() } const h = f(); h.next(); try { h.throw('thrown') } catch (e) { log(e) }" },
+        { "await of a rejected promise", "(async () => { try { await (async () => { try { await Promise.reject('thrown') } finally { log('cleaned') } })() } catch (e) { log(e) } })()" },
+        { "throw() of an async generator", "async function* g() { try { yield } finally { log('cleaned') } } (async () => { const h = g(); await h.next(); try { await h.throw('thrown') } catch (e) { log(e) } })()" },
+        { "for await over a rejected promise", "(async () => { try { for await (const x of [Promise.reject('thrown')]) log('no'); } catch (e) { log('cleaned'); log(e) } })()" },
+    };
+    for (int i = 0; i < countof(thrown); i++) {
+        char source[500];
+        snprintf(source, sizeof(source), "globalThis.said = ''; const log = (text) => { said += text + ' ' }; %s", thrown[i].source);
+        for (int question = 1;; question++) {
+            JSContext *c = new_dense_context(question), *ran;
+            JSRuntime *r = JS_GetRuntime(c);
+            JSValue result = JS_Eval(c, source, strlen(source), "thrown.js", JS_EVAL_TYPE_GLOBAL);
+            while (!JS_HasException(c) && JS_ExecutePendingJob(r, &ran) > 0) {
+            }
+            JS_SetInterruptHandler(r, NULL, NULL);
+            bool was_asked = questions >= question;
+            JSValue error = JS_GetException(c), global = JS_GetGlobalObject(c), said = JS_GetPropertyStr(c, global, "said");
+            const char *text = JS_ToCString(c, said);
+            bool is_whole = text && !strcmp(text, "cleaned thrown "), is_wrong = !text || (strstr(text, "thrown") && !is_whole);
+            checks++;
+            if (was_asked ? !JS_IsUncatchableError(error) || is_wrong : !is_whole) {
+                failures++;
+                printf("FAIL %s, stopped at question %d: %s%s\n", thrown[i].name, question, JS_IsUncatchableError(error) ? "" : "no stop came out, ", text ? text : "?");
+            }
+            JS_FreeCString(c, text);
+            JS_FreeValue(c, said);
+            JS_FreeValue(c, global);
+            JS_FreeValue(c, error);
+            JS_FreeValue(c, result);
+            free_dense_context(c);
+            if (!was_asked) {
+                CHECK(question > 5);
+                break;
+            }
+        }
+    }
+}
+
+static bool is_stop_wanted;
+
+static JSValue want_stop(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    is_stop_wanted = true;
+    c->interrupt_counter = 1;
+    return JS_UNDEFINED;
+}
+
+static int is_wanted_once(JSContext *c, void *opaque)
+{
+    bool is_wanted = is_stop_wanted;
+    is_stop_wanted = false;
+    return is_wanted;
+}
+
+static JSModuleDef *load_stopping_module(JSContext *c, const char *name, void *opaque)
+{
+    static const char source[] = "stop(); for (let i = 0; i < 9; i++); export default 1";
+    JSValue code = JS_Eval(c, source, strlen(source), name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(code))
+        return NULL;
+    JSModuleDef *module = JS_VALUE_GET_PTR(code);
+    JS_FreeValue(c, code);
+    return module;
+}
+
+/// The host says once that it wants a stop, inside a function that the engine calls and whose error it would keep, join to another one or give to a
+/// promise. A stop is none of these: it comes out at once, and no other function of the script runs behind it.
+static void stop_where_errors_are_kept(void)
+{
+#define STOP "stop(); for (let i = 0; i < 9; i++);"
+    static const struct { const char *name, *source; } kept[] = {
+        { "Reflect.defineProperty of a typed array", "log(Reflect.defineProperty(new Float64Array(1), 0, { value: { valueOf() { " STOP " return 1 } }, writable: true, enumerable: true, configurable: true }))" },
+        { "using before one that throws", "try { using a = { [Symbol.dispose]() { throw 1 } }, b = { [Symbol.dispose]() { " STOP " } } } catch (e) { log(e) }" },
+        { "using behind an error", "try { using a = { [Symbol.dispose]() { " STOP " } }; throw 1 } catch (e) { log(e) }" },
+        { "await using", "(async () => { await using a = { [Symbol.dispose]() { log('ran') } }, b = { [Symbol.asyncDispose]() { " STOP " } } })().catch(log)" },
+        { "a DisposableStack", "const s = new DisposableStack(); s.defer(() => { log('ran'); throw 1 }); s.defer(() => { " STOP " }); try { s.dispose() } catch (e) { log(e) }" },
+        { "a DisposableStack behind an error", "const s = new DisposableStack(); s.defer(() => { " STOP " }); s.defer(() => { throw 1 }); try { s.dispose() } catch (e) { log(e) }" },
+        { "the first of an AsyncDisposableStack", "const s = new AsyncDisposableStack(); s.defer(() => { log('ran'); throw 1 }); s.defer(() => { " STOP " }); s.disposeAsync().catch(log)" },
+        { "the last of an AsyncDisposableStack", "const s = new AsyncDisposableStack(); s.defer(() => { " STOP " }); s.defer(() => { throw 1 }); s.disposeAsync().catch(log)" },
+        { "Symbol.asyncDispose of an iterator", "const i = async function* () {}(); i.return = () => { " STOP " }; i[Symbol.asyncDispose]().catch(log)" },
+        { "a getter for Symbol.asyncDispose", "const i = async function* () {}(); Object.defineProperty(i, 'return', { get() { " STOP " } }); i[Symbol.asyncDispose]().catch(log)" },
+        { "import() of a module", "import('m').then(log, log)" },
+        { "import() and a bound function", "import('m').catch(log.bind(null))" },
+        { "import() and a proxy", "import('m').catch(new Proxy(log, {}))" },
+        { "the stack of a SuppressedError", "Error.prepareStackTrace = () => { " STOP " }; const a = { async [Symbol.asyncDispose]() { throw 1 } }; (async () => { await using b = a, c = a, d = a; })().catch(log)" },
+    };
+#undef STOP
+    for (int i = 0; i < countof(kept); i++) {
+        JSRuntime *r = JS_NewRuntime();
+        JSContext *c = JS_NewContext(r), *ran;
+        char source[500];
+        JSValue global = JS_GetGlobalObject(c);
+        JS_SetModuleLoaderFunc(r, NULL, load_stopping_module, NULL);
+        JS_SetInterruptHandler(r, is_wanted_once, NULL);
+        JS_SetPropertyStr(c, global, "stop", JS_NewCFunction(c, want_stop, "stop", 0));
+        snprintf(source, sizeof(source), "globalThis.said = ''; { const log = (text) => { said += text + ' ' }; %s }", kept[i].source);
+        JSValue result = JS_Eval(c, source, strlen(source), "kept.js", JS_EVAL_TYPE_GLOBAL);
+        while (!JS_HasException(c) && JS_ExecutePendingJob(r, &ran) > 0) {
+        }
+        JSValue error = JS_GetException(c), said = JS_GetPropertyStr(c, global, "said");
+        const char *text = JS_ToCString(c, said);
+        checks++;
+        if (is_stop_wanted || !JS_IsUncatchableError(error) || !text || *text) {
+            failures++;
+            printf("FAIL %s: %s%s\n", kept[i].name, JS_IsUncatchableError(error) ? "goes on behind the stop, " : "no stop came out, ", text ? text : "?");
+        }
+        is_stop_wanted = false;
+        JS_FreeCString(c, text);
+        JS_FreeValue(c, said);
+        JS_FreeValue(c, error);
+        JS_FreeValue(c, result);
+        JS_FreeValue(c, global);
+        JS_FreeContext(c);
+        JS_FreeRuntime(r);
+    }
+}
+
 /// Stops the reading of these at every token. The host says it once, and the parser looks ahead and goes back at many places: a stop that one of
 /// them forgets leaves it at the wrong token, and what it has misread runs (`(1) - 5` was -6). While a program is read nothing of it may run, and
-/// each stop has to come out as one, whoever catches errors.
+/// each stop has to come out as one, whoever catches errors. The same once more while an old stop is still pending, as when a host evaluates before
+/// it has fetched it: a new one still ends the reading, and without a new one the result is right or the old stop comes out.
 static void stop_at_every_token(void)
 {
     static const struct { const char *source, *result; } read[] = {
@@ -276,13 +401,18 @@ static void stop_at_every_token(void)
         { "if ((1) - 1) 8; else (3) - 4", "-1" },
         { "(x => (y => (x) - (y)))(1)(5)", "-4" },
         { "(function (a = (1), { b } = { b: (2) }) { return (a) - (b) })()", "-1" },
+        { "(function (a, b = () => a) { var a = 2; return b() })(1) - 5", "-4" },
+        { "(0, eval)(\"('\" + 'x'.repeat(5000) + \"', 1) - 5\")", "-4" },
+        { "(0, eval)('(/' + 'x'.repeat(5000) + '/, 1) - 5')", "-4" },
     };
     static const char *const modules[] = {
         "export const { a, b: [c] } = { a: (1), b: [2] }; globalThis.ran = 1; export default (a) - 5",
         "globalThis.ran = 1; await (1); export default async (a = 1) => { await using b = null; return (a) - 5 }",
         "globalThis.ran = 1; export default class { a = (1) - 5 } export function f({ a }) { return (a) - 5 }",
     };
-    for (int i = 0; i < countof(read); i++) {
+    for (int run = 0; run < 2 * countof(read); run++) {
+        int i = run / 2;
+        bool has_old_stop = run % 2;
         char source[400];
         snprintf(source, sizeof(source), "globalThis.ran = 1; %s", read[i].source);
         JSContext *c = new_dense_context(0);
@@ -293,17 +423,19 @@ static void stop_at_every_token(void)
         free_dense_context(c);
         for (int question = 1;; question++) {
             c = new_dense_context(question);
+            if (has_old_stop)
+                JS_ThrowInterrupted(c);
             JSValue result = JS_Eval(c, source, strlen(source), "read.js", JS_EVAL_TYPE_GLOBAL);
             JS_SetInterruptHandler(JS_GetRuntime(c), NULL, NULL);
             bool was_asked = questions >= question, is_pending = JS_HasException(c);
             JSValue error = JS_GetException(c);
             const char *text = JS_ToCString(c, JS_IsException(result) ? error : result);
             bool fine = was_asked ? JS_IsException(result) && JS_IsUncatchableError(error) && (question > reading || !has_run(c))
-                                  : !is_pending && text && !strcmp(text, read[i].result);
+                                  : is_pending == has_old_stop && text && (!strcmp(text, read[i].result) || (has_old_stop && JS_IsException(result) && JS_IsUncatchableError(error)));
             checks++;
             if (!fine) {
                 failures++;
-                printf("FAIL %s, stopped at token %d of %d: %s%s\n", read[i].source, question, reading, text ? text : "?", has_run(c) ? ", and it ran" : "");
+                printf("FAIL %s%s, stopped at token %d of %d: %s%s\n", read[i].source, has_old_stop ? " with an old stop" : "", question, reading, text ? text : "?", has_run(c) ? ", and it ran" : "");
             }
             JS_FreeCString(c, text);
             JS_FreeValue(c, error);
@@ -387,6 +519,8 @@ int main(void)
     if (!only || is_about_questions) {
         stop_at_the_questions();
         stop_at_every_token();
+        stop_before_a_thrown_error();
+        stop_where_errors_are_kept();
     }
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
