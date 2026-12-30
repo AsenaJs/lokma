@@ -72,13 +72,25 @@ pub(crate) fn refuse_installer(asked: bun_options_types::global_cache::GlobalCac
     }
 }
 
+/// Whether an option of `words` is `--inspect` or one of its kin.
+pub(crate) fn asks_for_debugger(words: &[u8]) -> bool {
+    bun_core::strings::tokenize_any(words, b" \t\n\r").any(|word| word.starts_with(b"--inspect"))
+}
+
 /// Says for `--inspect` and its kin what `lokma run` says. The start of a compiled program hands these options to nobody.
-pub(crate) fn refuse_debugger(asked: &bun_options_types::context::Debugger) {
+/// Of one that `built_in`, the options in the executable, asks for, the build has said it (`lokma_compile::note_debugger`), and the
+/// program prints what it prints on the stock Bun, unless it ends for it.
+pub(crate) fn refuse_debugger(asked: &bun_options_types::context::Debugger, built_in: &[u8]) {
     use bun_jsc::debugger::{Debugger, Wait};
     let bun_options_types::context::Debugger::Enable(enable) = asked else {
         return;
     };
     let waits = enable.wait_for_connection;
+    let is_asked_from_outside =
+        || bun_core::getenv_z(bun_core::zstr!("BUN_OPTIONS")).is_some_and(asks_for_debugger);
+    if !waits && asks_for_debugger(built_in) && !is_asked_from_outside() {
+        return;
+    }
     let flag = match enable.set_breakpoint_on_first_line {
         true => "--inspect-brk",
         false if waits => "--inspect-wait",

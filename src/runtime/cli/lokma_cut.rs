@@ -1,7 +1,7 @@
 //! `lokma build --compile --sealed` with a runtime that was written anew for the program (`src/lokma/cut`).
 //!
-//! On Linux x64 every such build does it, if its runtime has the tables of a cut. `--no-cut` turns it off for one build.
-//! Everywhere else `--sealed` only trims. The variable `LOKMA_CUT` is for the people who work on the cut:
+//! Every such build for the system that it runs on does it, if its runtime has the tables of a cut. `--no-cut` turns it off
+//! for one build. Everywhere else `--sealed` only trims, and the build says so. The variable `LOKMA_CUT` is for the people who work on the cut:
 //!
 //! | `LOKMA_CUT` | The runtime of the program |
 //! |---|---|
@@ -74,10 +74,11 @@ fn make_and_take(options: &mut BundlerOptions, output_files: &[OutputFile], maps
 /// Whether a build that sets no variable gets a runtime of its own. The flags that work on the table of the whole runtime
 /// go before it.
 fn is_cut_by_itself(options: &BundlerOptions) -> bool {
-    let is_platform_of_a_cut = cfg!(all(target_os = "linux", target_arch = "x86_64"));
-    let has_runtime =
-        options.compile_executable_path.is_some() || options.compile_target.is_default();
-    if !is_platform_of_a_cut || !has_runtime {
+    if options.compile_executable_path.is_none() && !options.compile_target.is_default() {
+        note_whole_runtime(format_args!(
+            "a runtime of its own is only made on the system that the program is for, which is {}. Build it there for a small one",
+            options.compile_target
+        ));
         return false;
     }
     let trim = &options.trim;
@@ -98,6 +99,12 @@ fn is_cut_by_itself(options: &BundlerOptions) -> bool {
     );
     Output::flush();
     false
+}
+
+/// Says why a sealed program is as large as one that is only trimmed.
+fn note_whole_runtime(why: core::fmt::Arguments<'_>) {
+    bun_core::note!("the executable is only trimmed and gets no runtime of its own: {}", why);
+    Output::flush();
 }
 
 /// Whether `runtime` is the executable that runs this build, or a copy of it. The program is compiled for the engine of this
@@ -139,6 +146,7 @@ fn make_runtime(
         .map_err(|error| error.to_string())?;
     let length_of_tables = lokma_cut::length_of_tables(&runtime);
     if length_of_tables == 0 && variable.is_none() {
+        note_whole_runtime(format_args!("this build of lokma has no tables to make one"));
         return Ok(None);
     }
     if options.compile_executable_path.is_some() && !is_of_this_build(&runtime) {

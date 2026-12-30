@@ -124,6 +124,17 @@ fn note_whole_runtime(args: &bun_clap::Args<bun_clap::Help>) {
     KEEPS_RUNTIME_WHOLE.store(true, Ordering::Relaxed);
 }
 
+/// Says at the build that `--inspect` in `--compile-exec-argv` gives the executable no debugger.
+fn note_debugger(built_in: &[u8]) {
+    if !super::lokma_start::asks_for_debugger(built_in) {
+        return;
+    }
+    bun_core::warn!(
+        "--inspect in --compile-exec-argv does nothing: Lokma has no debugger, quickjs-ng cannot step through code"
+    );
+    Output::flush();
+}
+
 /// Whether the build said that no runtime is to be written anew for the program (`lokma_cut.rs`).
 pub(crate) fn keeps_runtime_whole() -> bool {
     KEEPS_RUNTIME_WHOLE.load(Ordering::Relaxed)
@@ -343,6 +354,7 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
     let target = &options.compile_target;
     note_packing(args, options.compile, options.aot.is_some(), target);
     note_whole_runtime(args);
+    note_debugger(options.compile_exec_argv.as_deref().unwrap_or_default());
     if let Some(flag) = flags.asks_for_a_cut
         && flags.compiles
         && !flags.compiles_ahead_of_time
