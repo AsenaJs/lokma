@@ -651,14 +651,13 @@ extern "C" fn Bun__intlZoneOfProcess() -> i64 {
     i64::from(time_zone::id_of_process())
 }
 
-/// Says once that nobody can tell whether `name` stands for a zone, in an executable whose cut left the data of ICU out. The zone
-/// stays as it was then.
+/// Says once that nobody can tell whether `name` stands for a zone, in an executable without the data of ICU. The zone stays as
+/// it was then.
 #[cold]
 fn say_alias_is_unknown(name: &str) {
     static IS_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let zone = name.replace(':', "/");
-    if bun_removable_features::is_cut()
-        && bun_intl::zone::canonical_name(zone.as_bytes()) == Some(zone.as_str())
+    if bun_intl::zone::canonical_name(zone.as_bytes()) == Some(zone.as_str())
         && !IS_SAID.swap(true, std::sync::atomic::Ordering::Relaxed)
     {
         bun_core::output::File::stderr().write_fmt(format_args!(
