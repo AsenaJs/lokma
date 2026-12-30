@@ -1125,6 +1125,234 @@ const bare = {
         hot(f, 7, 0);
         return [f(7, 1), f(8, 2), f(9, 4), f(1, 0)];
     },
+    N_call_and_apply() {
+        const g = function (a, b) { return [this.n, a, b]; }, has = Object.prototype.hasOwnProperty;
+        const c = (o, x) => ({ r: g.call(o, x) }), a = (o, l) => ({ r: g.apply(o, l) }), h = (o, k) => [has.call(o, k), k], none = o => [g.call(o), g.apply(o), g.apply(o, null)];
+        hot(c, { n: 1 }, 2), hot(a, { n: 1 }, [2, 3]), hot(h, { a: 1 }, "a"), hot(none, { n: 1 });
+        const own = Object.assign(x => x, { call: () => "own" }), any = (f, o) => [f.call(o, 5)];
+        hot(any, g, { n: 1 });
+        return [c({ n: 2 }, 3), a({ n: 2 }, [4, 5]), a({ n: 2 }, [4]), a({ n: 2 }, []), a({ n: 2 }, [1, , 3]), said(() => a({ n: 2 }, 5)), a({ n: 2 }, { length: 1, 0: "like" }), none({ n: 7 }), any(own, { n: 1 }), any(Math.abs, null), said(() => any({ call: Function.prototype.call }, 1)),
+            h({ a: 1 }, "b"), h({ b: 1 }, "a"), h({ a: undefined }, "a"), h({ get a() { throw 1; } }, "a"), h(Object.create({ a: 1 }), "a"), h([1, 2], "length"), h([1, 2], 1), h([1, 2], 2), h([1, , 2], 1), h("ab", "length"), h("ab", 0), said(() => h(null, "a")), h(new Proxy({ a: 1 }, { getOwnPropertyDescriptor: () => undefined }), "a"),
+            h({ 1: 1 }, 1), h({ 1: 1 }, "1"), h({ null: 1 }, null), h({ x: 1 }, { toString: () => "x" }), h({ [Symbol.iterator]: 1 }, Symbol.iterator), h(function () {}, "prototype"), h(() => 1, "prototype"), h(class { static a = 1; }, "a"), h((function () { return arguments; })(1), 0)];
+    },
+    N_own_names_change() {
+        const o = { a: 1 }, f = o => [Object.hasOwn(o, "b"), Object.keys(o), Object.values(o), Object.entries(o)];
+        hot(f, o);
+        const out = [f(o)];
+        o.b = 2;
+        out.push(f(o));
+        delete o.a;
+        out.push(f(o));
+        Object.defineProperty(o, "b", { enumerable: false });
+        out.push(f(o));
+        return [...out, f({ 2: 1, 1: 2, b: 3 }), f({ z: 1, "4000000000": 1 }), f([5, 6]), f("ab"), said(() => f(null)), f(new Proxy({ a: 1 }, { ownKeys: () => ["a", "q"] })), f(Object.create({ a: 1 })), f({ [Symbol.iterator]: 1, a: 1 }), f(Object.freeze({ a: 1 }))];
+    },
+    N_entries_with_getters() {
+        let n = 0;
+        const o = { a: 1, get b() { return [this.a, n]; } }, f = o => ({ e: Object.entries(o), v: Object.values(o), k: Object.keys(o) });
+        hot(f, o);
+        n = 5;
+        const out = [f(o)];
+        let calls = 0;
+        const counted = { get a() { return ++calls; } };
+        hot(f, counted);
+        const before = calls;
+        f(counted);
+        return [...out, calls - before];
+    },
+    N_pairs_are_new() {
+        const f = o => Object.entries(o), o = { a: 1, b: { c: 1 } };
+        hot(f, o);
+        const one = f(o), two = f(o);
+        one[0][1] = "written";
+        one.push(1);
+        return [two, one[1] !== two[1], one[1][1] === two[1][1], f(o)];
+    },
+    N_assign() {
+        const f = (a, b) => Object.assign({}, a, b), g = (o, x) => { const t = { v: 0 }; const r = Object.assign(t, o, null, undefined, 5, x); return [r === t, r]; }, old = (t, o) => [Object.assign(t, o)];
+        hot(f, { a: 1 }, { b: 2 }), hot(g, { v: 1 }, { w: 2 }), hot(old, { q: 1 }, {});
+        const t = { q: 1 }, out = [f({ a: 3 }, { b: 4 }), f({ a: 3 }, { a: 4 }), f({ b: 3 }, { a: 4 }), f(null, undefined), f("ab", { c: 1 }), f([7], { c: 1 }), f(true, 5), g({ v: 5 }, { w: 6 }), g({ v: 5 }, { v: 6 }), old(t, { r: 2 }), t, said(() => old(null, {})), said(() => old(Object.freeze({ q: 1 }), { q: 2 }))];
+        const seen = [];
+        Object.defineProperty(Object.prototype, "w", { set(v) { seen.push(v); }, configurable: true });
+        out.push(Object.keys(g({ v: 5 }, { w: 6 })[1]));
+        delete Object.prototype.w;
+        let order = "";
+        const slow = { get a() { order += "a"; return 1; }, get b() { order += "b"; return 2; } };
+        f(slow, slow);
+        return [...out, seen, order, f({ [Symbol.iterator]: 1 }, { a: 1 })[Symbol.iterator]];
+    },
+    N_push() {
+        const f = (a, b) => { const l = []; const n = l.push(a, b), m = l.push(), k = l.push(...[a, b]); return [l, n, m, k, l.length]; }, old = (l, x) => [l.push(x)];
+        hot(f, 1, 2);
+        const l = [];
+        hot(old, l, 1);
+        const at = l.length, out = [f("x", { y: 1 }), old(l, 5), l.length - at];
+        const during = with_setter_for_zero(() => f(1, 2)[4]);
+        const push = Array.prototype.push;
+        Array.prototype.push = function () { return "mine"; };
+        const mine = f(1, 2);
+        Array.prototype.push = push;
+        return [...out, during, mine, f(3, 4), said(() => old(Object.freeze([]), 1)), said(() => old({ length: 3 }, 1))];
+    },
+    N_each_of_a_list() {
+        const f = (l, g, t) => ({ m: l.map(g, t), f: l.filter(g, t), s: l.some(g, t), e: l.every(g, t), n: l.forEach(g, t), r: l.reduce((a, v, i, all) => [a, v, i, all === l], "from"), x: l.flatMap(g, t) });
+        const plus = (x, i, l) => x + i > l.length - 2;
+        hot(f, [1, 2, 3], plus);
+        const self = function (x) { return this.k === x; };
+        hot(f, [1, 2], self, { k: 2 });
+        const sub = new (class L extends Array {})(3, 4), own = [1, 2];
+        own.constructor = { [Symbol.species]: function (n) { return { length: 0, n, made: true }; } };
+        const far = [1, 2];
+        far.length = 4;
+        return [f([4, 5, 6], plus), f([4, 5, 6, 7], plus), f([], plus), f([1, , 3], plus), f(far, plus), f([1, 2], self, { k: 1 }), said(() => f([1], undefined)), said(() => f([], undefined)), said(() => f([], {})), f([1, 2], Boolean), f(["1", "2", "3"], parseInt), f([1, 0], String),
+            f([1, 2], new Proxy(plus, { apply: () => true })), f([1, 2], plus.bind(null, 9)), f(sub, plus).m.constructor === sub.constructor, f(own, plus).m.made, f(Object.freeze([1, 2, 3]), plus), said(() => f({ length: 1 }, plus)), said(() => f([1], class {}))];
+    },
+    N_a_list_that_changes() {
+        const grows = x => { const l = [x, 2]; const m = l.map((v, i, all) => { if (all.length < 5) all.push(v); all[1] = "new"; return v; }); return [m, l]; };
+        const shrinks = l => l.map(x => { if (l.length > 1) l.length = 1; return x; });
+        const drops = l => { const seen = []; l.forEach(x => { seen.push(x); if (l.length > 2) l.pop(); }); return seen; };
+        hot(grows, 1);
+        for (let i = 0; i < ROUNDS; i++) shrinks([1, 2, 3]), drops([1, 2, 3, 4]);
+        return [grows(1), grows("a"), shrinks([1, 2, 3]).length, 1 in shrinks([1, 2, 3]), drops([1, 2, 3, 4])];
+    },
+    N_reduce_without_a_start() {
+        const f = (l, g) => [l.reduce(g)], g = (a, b) => a + b, u = l => [l.reduce(g, undefined)];
+        hot(f, [1, 2, 3], g), hot(u, [1, 2]);
+        return [f([4, 5, 6], g), f([4], g), said(() => f([], g)), f([, 1, 2], g), f(["a", "b"], g), f([1, 2], (a, b, i) => [a, b, i]), u([]), u(["x"])];
+    },
+    N_flat_map() {
+        const f = (l, g) => l.flatMap(g), g = x => (x > 1 ? [x, [x]] : x), id = x => x;
+        hot(f, [1, 2], g), hot(f, [1, 2], id);
+        return [f([1, 2, 3], g), f([0, 1], g), f([[1], 2], id), f([[1, [2]], []], id), f([{ length: 1 }, null, "ab"], id), f([[1, , 3]], id), f([new Proxy([7, 8], {}), 1], id), f([new (class L extends Array {})(1, 2)], id), f([Object.freeze([1, 2])], id), f([new Set([1])], id).length];
+    },
+    N_join() {
+        const f = (l, by) => [l.join(by)], plain = l => [l.join()];
+        hot(f, [1, "b", null], "-"), hot(plain, ["a"]), hot(f, ["a", "b"], "");
+        const text = { toString: () => "T" }, deep = [1];
+        deep.push(deep);
+        const strange = ["x", 1];
+        strange[1] = { toString() { strange.length = 0; strange.push("y"); return JSON.stringify(plain(strange)); } };
+        hot(plain, ["y"]);
+        return [f([1, "b", undefined], "-"), f([true, 1.5, -0, NaN], "/"), f([], "-"), f(["a"], undefined), f(["a", "b"], null), f(["a", "b"], 5), f(["a"], text), f(["a", text], "-"), f([[1, 2], [3]], "-"), said(() => f([Symbol.iterator], "-")), said(() => f(["a"], Symbol.iterator)), f([10n, 1], "-"), plain(deep), f([, 1, ,], "-"),
+            plain(["b"]), plain([1]), f(["a", "b"], "\u00fc\u20ac"), String(strange)];
+    },
+    N_entries_of_a_list() {
+        const f = l => { const r = []; for (const [i, v] of l.entries()) r.push(i, v); for (const k of l.keys()) r.push(k); return [r, [...l.values()], [...l.entries()]]; };
+        hot(f, ["a", "b"]);
+        const own = [1, 2];
+        own[Symbol.iterator] = function* () { yield "own"; };
+        const twice = l => { const it = l.entries(), r = [...it]; for (const x of it) r.push(x); return r; }, by_hand = l => { const it = l.values(); return [it.next(), it.next(), it.next(), typeof it, Array.isArray(it)]; }, gives = l => l.entries(), grows = x => { const l = [x], r = []; for (const [i, v] of l.entries()) { r.push(v); if (i < 3) l.push([v]); } return r; };
+        hot(twice, [1, 2]), hot(by_hand, [1]), hot(gives, [1]), hot(grows, 1);
+        const it = gives([5]);
+        const out = [f(["c"]), f([]), f(["a", , "c"]), f(own), f(Object.freeze([1, 2])), said(() => f("ab")), twice([3]), by_hand([4]), [...it], [...it], [...gives([1])], grows(2)];
+        const next = Object.getPrototypeOf([].values()), old = next.next;
+        next.next = function () { return { done: true }; };
+        const none = f([1, 2]);
+        next.next = old;
+        return [...out, none, f([1, 2])];
+    },
+    N_is_a_list() {
+        const f = x => (Array.isArray(x) ? "list" : [x]), all = [1, null, {}, () => 1, "a"];
+        for (const x of [[1], ...all]) hot(f, x);
+        return [f([]), f([1, , 2]), f(new Proxy([], {})), f(new Proxy({}, {})) !== "list", f(new (class L extends Array {})()), f(Array.prototype), f(Object.create(Array.prototype)) !== "list", f(new Uint8Array(1)) !== "list", f((function () { return arguments; })()) !== "list"];
+    },
+    N_above() {
+        class A {}
+        class B extends A {}
+        const f = x => [Object.getPrototypeOf(x)], g = f, b = new B();
+        hot(f, b);
+        const out = [f(b)[0] === B.prototype, f({})[0] === Object.prototype, f(Object.create(null)), f(1)[0] === Number.prototype, said(() => f(null)), f(new Proxy({}, { getPrototypeOf: () => A }))[0] === A];
+        Object.setPrototypeOf(b, A.prototype);
+        return [...out, g(b)[0] === A.prototype];
+    },
+    N_methods_of_texts() {
+        const f = (t, x) => ({ i: t.includes(x), s: t.startsWith(x), c: t.slice(1), l: t.toLowerCase(), u: t.toUpperCase(), at: t.indexOf(x), t: t.trim(), p: t.split(x) });
+        hot(f, "a.b", ".");
+        const out = [f("A,B", ","), f("a.b.c", "."), f("", "."), f("a.b", ""), f(" \u00dc ", "x"), f("a" + String(1) + ".", "."), said(() => f("ab", /b/)), said(() => f(5, "."))];
+        const word = x => [x.nobody, x.constructor === String, typeof x.trim, x.length];
+        hot(word, "ab"), hot(word, 5), hot(word, true);
+        out.push(word("abc"), word(7), word(false), said(() => word(null)), word(1n), word(Symbol.iterator), word(new String("x")), word(["x"]));
+        String.prototype.nobody = "now";
+        Number.prototype.length = "n";
+        out.push(word("abc"), word(7));
+        delete String.prototype.nobody;
+        delete Number.prototype.length;
+        const trim = String.prototype.trim;
+        String.prototype.trim = () => "mine";
+        out.push(f("a.b", ".").t);
+        String.prototype.trim = trim;
+        Object.defineProperty(String.prototype, "self", { get() { "use strict"; return typeof this; }, configurable: true });
+        const self = x => [x.self];
+        hot(self, "a");
+        out.push(self("b"), self({ self: 1 }));
+        delete String.prototype.self;
+        return [...out, "ab"[1], (x => [x[0], x["1"], x[5]])("ab")];
+    },
+    N_replace() {
+        const f = t => ({ t: t.replace(/"/g, '""') }), g = (t, by) => [t.replace("a", by)];
+        hot(f, "name"), hot(g, "cat", "u");
+        /(\d)x/.exec("7x");
+        const out = [f("name"), RegExp.$1, f('na"me'), RegExp.lastMatch, f("other"), RegExp.lastMatch, g("cat", "u"), g("cat", "$&$&"), g("dog", "u"), g("cat", () => "f"), g("cat", undefined), f("\u20ac")];
+        const reads = t => [RegExp.$1, t.replace(/"/g, "'"), RegExp.$1];
+        /(\d)y/.exec("8y");
+        out.push(always(reads, "plain"));
+        const exec = RegExp.prototype.exec, flags = Object.getOwnPropertyDescriptor(RegExp.prototype, "flags");
+        RegExp.prototype.exec = function () { return null; };
+        out.push(f('q"'));
+        RegExp.prototype.exec = exec;
+        let asked = 0;
+        Object.defineProperty(RegExp.prototype, "flags", { get() { asked++; return ""; }, configurable: true });
+        f("plain");
+        Object.defineProperty(RegExp.prototype, "flags", flags);
+        const usual = RegExp.prototype[Symbol.replace];
+        RegExp.prototype[Symbol.replace] = () => "symbol";
+        out.push(f("plain"));
+        RegExp.prototype[Symbol.replace] = usual;
+        return [...out, asked > 0, f("plain"), f('"')];
+    },
+    N_expressions_are_new() {
+        const f = x => { const e = /a/g, o = { x }; return [typeof e, e === e, !e, o]; }, given = x => [/a/g, x], look = x => [/a/g.lastIndex, /a/g.source, x], test = x => [/a/g.test(x)];
+        hot(f, 1), hot(given, 1), hot(look, 1), hot(test, "cat");
+        const a = given(1)[0], b = given(1)[0];
+        a.lastIndex = 5;
+        return [f(2), a === b, b.lastIndex, look(3), test("cat"), test("dog")];
+    },
+    N_frozen_lists() {
+        const tag = (s, ...v) => ({ s: s[0] + s[s.length - 1], raw: s.raw.length, v, all: [...s] }), one = x => tag`a${x}b`, two = x => tag`c${x}d`, three = (x, y) => tag`e${x}f${y}g`;
+        hot(one, 1);
+        const f = l => [l[0], l.length, l[9]], l = Object.freeze([1, 2]), slow = [1, 2, 3];
+        hot(f, l);
+        Object.defineProperty(slow, 1, { get: () => "got", configurable: true });
+        const out = [one(2), two(3), three(4, 5), f(Object.freeze([3, 4])), f(Object.freeze([3])), f([3, 4]), f(slow), (l => [...l])(slow)];
+        hot(f, slow);
+        slow.length = 1;
+        return [...out, f(slow), f(Object.freeze([1, , 3]))];
+    },
+    N_species() {
+        const f = l => l.map(x => x), l = [1, 2];
+        hot(f, l);
+        class Mine extends Array {}
+        const old = Object.getOwnPropertyDescriptor(Array, Symbol.species);
+        Object.defineProperty(Array, Symbol.species, { get: () => Mine, configurable: true });
+        const during = f(l) instanceof Mine;
+        Object.defineProperty(Array, Symbol.species, old);
+        const between = f(l) instanceof Mine;
+        l.constructor = Mine;
+        const own = f(l) instanceof Mine;
+        delete l.constructor;
+        const plain = f(l) instanceof Mine;
+        Array.prototype.constructor = Mine;
+        const above = f(l) instanceof Mine;
+        Array.prototype.constructor = Array;
+        return [during, between, own, plain, above, f(l) instanceof Mine];
+    },
+    N_of_another_realm() {
+        const far = realm(), f = (o, k) => [has.call(o, k)], map = far.Array.prototype.map, m = (l, g) => map.call(l, g), id = x => x, keys = far.Object.keys, k = o => keys(o);
+        let has = Object.prototype.hasOwnProperty;
+        hot(f, { a: 1 }, "a"), hot(m, [1], id), hot(k, { a: 1 });
+        has = far.Object.prototype.hasOwnProperty;
+        return [f({ a: 1 }, "a"), m([1], id) instanceof Array, k({ a: 1 }) instanceof Array, k({ a: 1 }) instanceof far.Array];
+    },
     C12_past_the_end() {
         const l = [1, 2];
         function f(l) { return l[5]; }

@@ -17,15 +17,17 @@ typedef uint16_t PTicket;
 typedef uint32_t PName;
 enum { P_NO_TICKET = 0xffff };
 
-/// The only objects that anybody looks into: a plain one, a list without holes, a function of a script, a function of the engine.
-typedef enum PPass { P_PLAIN, P_LIST, P_SCRIPT, P_ENGINE } PPass;
+/// The only objects that anybody looks into: a plain one, a list without holes, a function of a script, a function of the engine, and what texts, numbers, true and false have as their prototype.
+/// The last two are only made, and have no names that anybody could ask for: what `list.entries()` gives, and a regular expression.
+typedef enum PPass { P_PLAIN, P_LIST, P_SCRIPT, P_ENGINE, P_ABOVE_SIMPLE, P_STEPS, P_EXPRESSION } PPass;
 typedef enum PFound { P_NOT_THERE, P_VALUE, P_GETS } PFound;
-/// Functions of the engine that the evaluator knows.
-typedef enum PEngine { P_HAS_INSTANCE } PEngine;
+/// Functions of the engine that the evaluator knows, or P_NO_ENGINE.
+typedef enum PEngine { P_NO_ENGINE, P_HAS_INSTANCE, P_CALLS, P_APPLIES, P_HAS_OWN_PROPERTY, P_HAS_OWN, P_PROTOTYPE_OF, P_IS_LIST, P_KEYS, P_VALUES, P_ENTRIES, P_ASSIGNS,
+    P_WALKS_KEYS, P_WALKS_VALUES, P_WALKS_ENTRIES, P_PUSHES, P_JOINS, P_MAPS, P_FLAT_MAPS, P_FILTERS, P_SOME, P_EVERY, P_FOR_EACH, P_REDUCES, P_GIVES_THIS, P_REPLACES, P_SIMPLY } PEngine;
 /// What a function can know of its own call, by the numbers of the bytecode.
 typedef enum PSpecial { P_THIS_FUNCTION = 2, P_NEW_TARGET, P_HOME_OBJECT } PSpecial;
 /// Names that the language itself asks for.
-typedef enum PWord { P_WORD_EMPTY, P_WORD_LENGTH, P_WORD_PROTOTYPE, P_WORD_HAS_INSTANCE, P_WORD_ITERATOR, P_WORD_BRAND,
+typedef enum PWord { P_WORD_EMPTY, P_WORD_LENGTH, P_WORD_PROTOTYPE, P_WORD_HAS_INSTANCE, P_WORD_ITERATOR, P_WORD_CONSTRUCTOR, P_WORD_BRAND,
     P_WORD_OBJECT, P_WORD_FUNCTION, P_WORD_STRING, P_WORD_NUMBER, P_WORD_BOOLEAN, P_WORD_UNDEFINED, P_WORD_SYMBOL } PWord;
 
 typedef struct PCode {
@@ -34,6 +36,8 @@ typedef struct PCode {
     const void *of;
     int arg_count, var_count, stack_size, captured_count;
     bool is_strict, is_derived;
+    /// Which one it is if it is no function of a script. It has no code then.
+    PEngine engine;
 } PCode;
 /// A captured variable of a function that the call makes.
 typedef uint16_t PBox;
@@ -50,7 +54,7 @@ PLANS_DOOR void door_step(PDesk *d);
 PLANS_DOOR void door_enter(PDesk *d);
 PLANS_DOOR void door_leave(PDesk *d);
 
-/// The bytecode of a function, and asks that it is the same in every call. Refuses everything but an ordinary function of a script of this realm.
+/// The bytecode of a function, and asks that it is the same in every call. Refuses everything but an ordinary function of a script and the functions of the engine in PEngine, both of this realm.
 PLANS_DOOR PCode door_code(PDesk *d, PTicket function);
 PLANS_DOOR PTicket door_function(PDesk *d);
 PLANS_DOOR PTicket door_this(PDesk *d);
@@ -60,11 +64,15 @@ PLANS_DOOR PTicket door_argument(PDesk *d, int i);
 PLANS_DOOR PTicket door_number(PDesk *d, int32_t n);
 PLANS_DOOR PTicket door_simple(PDesk *d, PKind kind, bool truth);
 PLANS_DOOR PTicket door_text(PDesk *d, PName name);
+/// The text ",".
+PLANS_DOOR PTicket door_comma(PDesk *d);
 PLANS_DOOR PTicket door_constant(PDesk *d, const PCode *in, uint32_t i);
 /// The object that has the global names, or the one that has those of `let` and `class`.
 PLANS_DOOR PTicket door_globals(PDesk *d, bool declared);
 /// The prototype that a plain object or a list is born with.
 PLANS_DOOR PTicket door_usual(PDesk *d, PPass pass);
+/// Where the names of a simple value are looked for.
+PLANS_DOOR PTicket door_above_simple(PDesk *d, PKind kind, PName name);
 
 /// What the call makes itself, P_PLAIN or P_LIST. It lies on paper until the function is through, and nobody else can know it. All the questions below take its ticket too: their answers are
 /// known then, and no line is written.
@@ -99,13 +107,24 @@ PLANS_DOOR PFound door_own(PDesk *d, PTicket t, PName name, PTicket *value);
 /// How many elements a list has.
 PLANS_DOOR int door_count(PDesk *d, PTicket t);
 PLANS_DOOR PName door_index(PDesk *d, int i);
-/// What a copy of an object takes: property `i`, in their order. P_NOT_THERE behind the last one, and a name of 0 where there is nothing to take. Refuses what has an order of its own.
+/// What a copy of an object takes: property `i`, in their order. P_NOT_THERE behind the last one, and a name of 0 where there is nothing to take. Refuses what has an order of its own. Without `value` nobody wants to know what is in it.
 PLANS_DOOR PFound door_next(PDesk *d, PTicket t, int i, PName *name, PTicket *value);
 /// Asks that lists are walked in the way that the language describes, as long as they have no iterator of their own.
 PLANS_DOOR void door_walks(PDesk *d);
+/// Asks that a list which the engine makes out of another one is an ordinary one, as long as that has the usual prototype and no `constructor` of its own.
+PLANS_DOOR void door_breeds(PDesk *d);
+/// Asks that no list is being joined around the call.
+PLANS_DOOR void door_alone(PDesk *d);
+/// Something that walks a list later, and the list that it walks. It can be walked once, and that is all that it can be used for. `which` is one of P_WALKS_KEYS and the two that follow.
+PLANS_DOOR PTicket door_steps(PDesk *d, PTicket list, PEngine which);
+PLANS_DOOR PTicket door_stepped(PDesk *d, PTicket steps, PEngine *which);
+/// A regular expression that stands in the program.
+PLANS_DOOR PTicket door_expression(PDesk *d, PTicket pattern, PTicket bytecode);
+/// Calls a function of the engine that does nothing but give a value for simple values. All of them have to be the same in every call (door_same), so what comes out is a constant. `argv[0]` may be a
+/// regular expression, but only if it finds nothing: the engine remembers what was found.
+PLANS_DOOR PTicket door_run(PDesk *d, PTicket function, PTicket this_value, int argc, const PTicket *argv);
 /// P_NO_TICKET at the end of the chain.
 PLANS_DOOR PTicket door_proto(PDesk *d, PTicket t);
-PLANS_DOOR bool door_is_engine(PDesk *d, PTicket t, PEngine which);
 /// The value of captured variable `i`.
 PLANS_DOOR PTicket door_cell(PDesk *d, PTicket function, int i);
 /// Asks that this is the same value or the same text in every call. Only what comes back from here can be a name.

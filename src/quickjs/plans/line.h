@@ -28,7 +28,9 @@ typedef enum PLineOp {
     P_CODE,    /// whether it is a function of a script with the held bytecode `b`
     P_GETTER,  /// whether the getter of property `b` is the held function `to`, or none if that is P_NOTHING
     P_WALKS,   /// whether lists are walked in the usual way
+    P_ALONE,   /// whether no list is being joined, because one that is met again inside of that gives an empty text
     P_COMPARE, /// what the comparison `to`, a PCompare or an opcode, says to `a` and `b`
+    P_FINDS,   /// whether regular expressions match in the way that the engine knows
     /// From here on a line fills slot `to`, and goes on as long as there is a value.
     P_FILLS,
     P_LET = P_FILLS, /// the held value `b`
@@ -254,6 +256,8 @@ static inline __attribute__((always_inline)) uint8_t p_ask(JSContext *ctx, PHeld
     case P_CODE: return JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT && p->class_id == JS_CLASS_BYTECODE_FUNCTION && p->u.func.function_bytecode == JS_VALUE_GET_PTR(held.values[line->b]);
     case P_GETTER: return p->prop[line->b].u.getset.getter == (line->to == P_NOTHING ? NULL : JS_VALUE_GET_OBJ(held.values[line->to]));
     case P_COMPARE: return (uint8_t)p_compare(ctx, line->to, v, s[line->b]);
+    case P_ALONE: return !js_joins;
+    case P_FINDS: return js_regexp_is_untouched(ctx, &(JSObject){ .class_id = JS_CLASS_REGEXP, .shape = ctx->regexp_shape });
     default: return 0xff;
     }
 }
@@ -374,7 +378,7 @@ static bool p_replay(JSContext *ctx, PPlan *plan, JSValue function, JSValueConst
         switch ((PLineOp)line->op) {
 #define P_ASKS(op) case op: if (unlikely(p_ask(ctx, held, op, line, s) != line->k)) goto ends; continue;
 #define P_FILL(op) case op: if (unlikely(!p_fill(ctx, held, op, line, s))) goto ends; continue;
-        P_ASKS(P_KIND) P_ASKS(P_TRUTH) P_ASKS(P_PASS) P_ASKS(P_COUNT) P_ASKS(P_SAME) P_ASKS(P_TEXT) P_ASKS(P_CODE) P_ASKS(P_GETTER) P_ASKS(P_COMPARE)
+        P_ASKS(P_KIND) P_ASKS(P_TRUTH) P_ASKS(P_PASS) P_ASKS(P_COUNT) P_ASKS(P_SAME) P_ASKS(P_TEXT) P_ASKS(P_CODE) P_ASKS(P_GETTER) P_ASKS(P_COMPARE) P_ASKS(P_ALONE) P_ASKS(P_FINDS)
         case P_WALKS: goto ends;
         P_FILL(P_LET) P_FILL(P_LOAD) P_FILL(P_BOUND) P_FILL(P_ITEM) P_FILL(P_CELL) P_FILL(P_COMPUTE)
 #undef P_ASKS

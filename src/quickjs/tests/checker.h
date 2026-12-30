@@ -327,6 +327,56 @@ static void checker_look_around(JSContext *ctx, JSValueConst this_obj, int argc,
     qsort(checker_areas, checker_area_count, sizeof(CheckerArea), checker_compare);
 }
 
+#define CHECKER_IS_AT(type, field) (off >= offsetof(type, field) && off < offsetof(type, field) + sizeof(((type *)0)->field))
+/// Whether the comparison has read a byte.
+static bool checker_was_compared(uintptr_t at)
+{
+    for (int i = 0; i < checker_used_count; i++)
+        if (checker_seen[checker_used[i]].at == (at & ~(uintptr_t)7))
+            return checker_seen[checker_used[i]].compared >> (at & 7) & 1;
+    return false;
+}
+/// Where the flags of a realm lie that say whether lists are what they were at the start.
+static uintptr_t checker_list_flags(const JSContext *ctx)
+{
+    static const union {
+        JSContext context;
+        uint8_t bytes[sizeof(JSContext)];
+    } asked = { .context = { .std_array_iterator = 1 } };
+    size_t i = 0;
+    while (!asked.bytes[i])
+        i++;
+    return (uintptr_t)ctx + i;
+}
+/// How something that `list.entries()` gives is walked: js_check_std_array_iterator() hears of each change to these names in these prototypes, of `Array.prototype` only the first one, or to what is above them, and lets
+/// a flag fall. Only for an answer that has asked for this flag.
+static bool checker_asks_walking(JSContext *ctx, const CheckerArea *a, size_t off)
+{
+    static const int classes[] = { JS_CLASS_ARRAY, JS_CLASS_ARRAY_ITERATOR, JS_CLASS_ITERATOR, JS_CLASS_OBJECT };
+    static const JSAtom names[] = { JS_ATOM_Symbol_iterator, JS_ATOM_next, JS_ATOM_return };
+
+    if (!checker_was_compared(checker_list_flags(ctx)))
+        return false;
+    if (a->what == CHECKER_CONTEXT && CHECKER_IS_AT(JSContext, array_iterator_next))
+        return true;
+    if (a->what != CHECKER_OBJECT && a->what != CHECKER_VALUES)
+        return false;
+    for (size_t i = 0; i < countof(classes); i++) {
+        JSObject *p = JS_VALUE_GET_OBJ(ctx->class_proto[classes[i]]);
+        if (a->of == p && a->what == CHECKER_OBJECT && off >= sizeof(JSGCObjectHeader) && off < offsetof(JSObject, prop))
+            return true;
+        for (size_t k = 0; k < (i ? countof(names) : 1); k++) {
+            JSProperty *pr;
+            JSShapeProperty *prs = find_own_property(&pr, p, names[k]);
+            if (!prs || (prs->flags & JS_PROP_TMASK))
+                continue;
+            if (a->what == CHECKER_VALUES ? a->of == p && off / sizeof(JSProperty) == (size_t)(pr - p->prop) : JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_OBJECT && a->of == JS_VALUE_GET_OBJ(pr->u.value) && CHECKER_IS_AT(JSObject, class_id))
+                return true;
+        }
+    }
+    return false;
+}
+
 /// The area that an address lies in. One text can stand there several times, and as that of an argument it counts as one: it is the last of them (checker_compare()).
 static const CheckerArea *checker_find(uintptr_t at)
 {
@@ -354,7 +404,6 @@ static bool checker_is_own(uintptr_t at)
     return false;
 }
 
-#define CHECKER_IS_AT(type, field) (off >= offsetof(type, field) && off < offsetof(type, field) + sizeof(((type *)0)->field))
 /// Whether a layout was compared by what is in it and not by its address: then only what was read of it was asked.
 static bool checker_is_opened(const JSShape *shape)
 {
@@ -380,24 +429,35 @@ static bool checker_finds_layout(const CheckerArea *a, size_t off)
     }
 }
 
+/// The layout that every regular expression is born with. Its realm holds it, so nobody changes it in place.
+static bool checker_is_of_expressions(const JSShape *shape)
+{
+    struct list_head *el;
+    list_for_each(el, &rt->context_list)
+        if (list_entry(el, JSContext, link)->regexp_shape == shape)
+            return true;
+    return false;
+}
+
 /// What never changes as long as its owner lives, and what lies behind an address that is asked for itself: a layout is only found through an object,
-/// whose word for it is looked at.
+/// whose word for it is looked at. A list that keeps its elements as properties counts none of them (convert_fast_array_to_array), and `fast_array` is asked with its class.
 static bool checker_is_fixed(const CheckerArea *a, size_t off)
 {
     if (checker_finds_layout(a, off))
         return true;
     switch (a->what) {
     case CHECKER_FIXED: return true;
-    case CHECKER_SHAPE: return CHECKER_IS_AT(JSShape, header) || !checker_is_opened(a->of);
+    case CHECKER_SHAPE: return CHECKER_IS_AT(JSShape, header) || !checker_is_opened(a->of) || checker_is_of_expressions(a->of);
     case CHECKER_OBJECT: {
         const JSObject *p = a->of;
         bool is_function = p->class_id == JS_CLASS_BYTECODE_FUNCTION || p->class_id == JS_CLASS_C_FUNCTION;
         return CHECKER_IS_AT(JSObject, header) || ((!checker_knows || checker_knows(p)) && CHECKER_IS_AT(JSObject, class_id)) || CHECKER_IS_AT(JSObject, prop) || (is_function && off >= offsetof(JSObject, u))
-            || (checker_trusts_prototypes && p->is_prototype && CHECKER_IS_AT(JSObject, shape));
+            || (checker_trusts_prototypes && p->is_prototype && CHECKER_IS_AT(JSObject, shape))
+            || (p->class_id == JS_CLASS_ARRAY && !p->fast_array && CHECKER_IS_AT(JSObject, u.array.count));
     }
     case CHECKER_REF: return off < offsetof(JSVarRef, pvalue);
     case CHECKER_CONTEXT:
-        return CHECKER_IS_AT(JSContext, rt) || CHECKER_IS_AT(JSContext, class_proto) || CHECKER_IS_AT(JSContext, object_shape) || CHECKER_IS_AT(JSContext, array_shape) || CHECKER_IS_AT(JSContext, function_shape) || CHECKER_IS_AT(JSContext, global_obj) || CHECKER_IS_AT(JSContext, global_var_obj)
+        return CHECKER_IS_AT(JSContext, rt) || CHECKER_IS_AT(JSContext, class_proto) || CHECKER_IS_AT(JSContext, array_ctor) || CHECKER_IS_AT(JSContext, regexp_shape) || CHECKER_IS_AT(JSContext, object_shape) || CHECKER_IS_AT(JSContext, array_shape) || CHECKER_IS_AT(JSContext, function_shape) || CHECKER_IS_AT(JSContext, global_obj) || CHECKER_IS_AT(JSContext, global_var_obj)
             || CHECKER_IS_AT(JSContext, interrupt_counter);
     case CHECKER_RUNTIME:
         return CHECKER_IS_AT(JSRuntime, class_array) || CHECKER_IS_AT(JSRuntime, class_count) || CHECKER_IS_AT(JSRuntime, atom_array) || CHECKER_IS_AT(JSRuntime, atom_size)
@@ -474,7 +534,7 @@ static bool checker_asks_kind(const CheckerArea *a, size_t off, uintptr_t pc)
 static bool checker_asks_filling(const CheckerArea *a, size_t off, uintptr_t pc)
 {
     const uintptr_t function = checker_function_of(pc);
-    return checker_knows && a->what == CHECKER_CONTEXT && off < offsetof(JSContext, array_shape) && (function == (uintptr_t)JS_SetPropertyValue || function == (uintptr_t)JS_CallInternal);
+    return checker_knows && a->what == CHECKER_CONTEXT && off < offsetof(JSContext, array_shape) && (function == (uintptr_t)JS_SetPropertyValue || function == (uintptr_t)js_array_push || function == (uintptr_t)JS_CallInternal);
 }
 
 /// What a call writes and takes back or what only counts calls: the frame that runs, and the counter that says when to ask whether to stop.
@@ -522,7 +582,7 @@ static void checker_report(const char *format, ...)
         strcpy(checker_findings[checker_kept++].text, text);
 }
 
-/// Says what the function has touched and the comparison has not.
+/// Says what the function has touched and the comparison has not. Which lists are being joined is written and taken back by the same call.
 static void checker_judge(JSContext *ctx, const JSFunctionBytecode *b)
 {
     extern char __executable_start[], _end[], __data_start[];
@@ -541,7 +601,9 @@ static void checker_judge(JSContext *ctx, const JSFunctionBytecode *b)
             const CheckerArea *a = checker_find(at);
             if (checker_is_own(at) || checker_keeps_house((uintptr_t)pc - 1))
                 continue;
-            if (a && (writes ? checker_is_no_effect(a, at - a->from) : checker_is_fixed(a, at - a->from) || checker_asks_kind(a, at - a->from, (uintptr_t)pc - 1) || checker_asks_filling(a, at - a->from, (uintptr_t)pc - 1)))
+            if (writes && at - (uintptr_t)&js_joins < sizeof(js_joins))
+                continue;
+            if (a && (writes ? checker_is_no_effect(a, at - a->from) : checker_asks_walking(ctx, a, at - a->from) || checker_is_fixed(a, at - a->from) || checker_asks_kind(a, at - a->from, (uintptr_t)pc - 1) || checker_asks_filling(a, at - a->from, (uintptr_t)pc - 1)))
                 continue;
             if (a)
                 checker_field(ctx, a, at - a->from, room, sizeof(room));
