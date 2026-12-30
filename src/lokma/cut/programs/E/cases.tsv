@@ -13,7 +13,7 @@ fetch-called-by-call	e11.ts	servers.ts	-	same	P1
 fetch-called-of-bun	e12.ts	servers.ts	-	same	P1
 fetch-called-in-a-session	e13.ts	servers.ts	-	same	P1
 fetch-and-print	e14.ts	servers.ts	-	same	P1
-throw-an-answer	e15.ts	-	-	same	P1
+throw-an-answer	e15.ts	-	-	same=3	P1
 walk-over-a-request	e16.ts	-	-	same	P1
 inspect-of-node	e17.ts	-	-	same	P2
 name-of-a-host-in-a-certificate	e18.ts	-	-	same	P2
@@ -24,8 +24,8 @@ print-events	e22.ts	-	-	same	-
 read-a-file-as-text	e23.ts	-	-	same	-
 read-a-body-piece-by-piece	e24.ts	-	-	same	-
 an-error-with-wide-letters	e25.ts	-	-	same	-
-options-of-serve-from-data	e26.ts	ask-http2.ts	-	error	P2
-options-of-serve-in-a-list	e27.ts	ask-http2.ts	-	error	P2
+options-of-serve-from-data	e26.ts	ask-http2.ts	-	same	P2
+options-of-serve-in-a-list	e27.ts	ask-http2.ts	-	same	P2
 options-of-fetch-from-data-zstd	e28.ts	servers.ts	-	error	P2
 options-of-fetch-from-data-br	e29.ts	servers.ts	-	error	P2
 options-of-fetch-from-data-gzip	e30.ts	servers.ts	-	error	P2

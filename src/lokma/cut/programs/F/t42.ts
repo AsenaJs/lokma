@@ -1,0 +1,1 @@
+const file: any = FormData.from("--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n\r\nhey\r\n--b--\r\n", "b").get("f"); for await (const part of file.stream()) console.log(part.length); console.log((await Bun.readableStreamToArray(file.stream())).length, file.stream().tee().length);

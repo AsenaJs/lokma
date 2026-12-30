@@ -1,0 +1,170 @@
+=== d01.ts
+console.log(new Error("plain", { cause: { code: 5 } }));
+--- run
+=== d02.ts
+console.log(Bun.inspect(process, { depth: 0 }).replace(/(INVOCATION_ID|argv0|execPath|title|pid|ppid): .*/g, "$1"));
+--- run
+=== d03.ts
+console.log(Object.keys(globalThis).length > 0, Object.keys(process).length);
+--- run
+=== d04.ts
+console.log(JSON.stringify(Object.getOwnPropertyNames(Bun).filter(k => (Bun as any)[k] === undefined)));
+--- run
+=== d05.ts
+for (const [k, v] of Object.entries(process.versions)) console.log(k, typeof v);
+--- run
+=== d06.ts
+throw new Response("a thrown response", { status: 418 });
+--- run
+=== d07.ts
+Promise.reject(new URL("http://a.b/?reason=1"));
+--- run
+=== d08.ts
+process.stdin.on("data", d => process.stdout.write(String(d.length)));
+--- run < abc
+=== d09.ts
+process.stdin.pipe(process.stdout);
+--- run < echoed
+=== d10.ts
+const { log } = console;
+[new Date(NaN), new Date(0), /x/v, 1e21, [[[[1]]]], { f() {}, get g() { return 1; }, set s(v) {}, [Symbol.iterator]: 1, async a() {}, *b() {} }].forEach(v => log(v));
+--- run
+=== d11.ts
+console.log(await Bun.file("/etc/hostname").stat().then(s => s.isFile()), await Bun.file("/_nowhere").exists(), Bun.file("/x.md").type, await Bun.file("/_nowhere").text().catch(e => e.message));
+--- run
+=== d12.ts
+const socket = await fetch("http://127.0.0.1:9").catch(e => e);
+console.log(socket);
+--- run
+=== d13.ts
+const s = new Set(["a"]); const w = new WeakRef(s);
+console.log(w, w.deref(), s.values(), new Map([[1, 2]]).entries(), "ab"[Symbol.iterator](), (function* () {})(), (async () => {})());
+--- run
+=== d14.ts
+setTimeout(() => console.log("t"), "3" as any);
+setTimeout((a: any, b: any) => console.log(a, b), 1, "x", { y: 1 });
+console.log(setInterval(() => {}, 1e5).unref());
+--- run
+=== d15.ts
+document.title = "none";
+--- run
+=== d16.ts
+(globalThis as any).require?.("fs");
+console.log(typeof require, typeof module, typeof exports, typeof __filename, typeof __dirname);
+--- run
+=== d17.ts
+const f = async () => { await null; await Promise.reject(new Error("deep")); };
+f().finally(() => console.log("finally"));
+--- run
+=== d18.ts
+console.log([1.5, 2.25].map(n => n.toLocaleString("en-US", { style: "currency", currency: process.argv[2] })));
+--- run EUR
+--- run TRY
+--- run JPY
+=== d19.ts
+console.log("%c styled", "color: red", "%s", { toString() { return "own"; } }, new (class Foo { toJSON() { return 1; } })());
+console.log("%d%s", "5", Symbol("q"));
+--- run
+=== d20.ts
+const big = "x".repeat(200000);
+console.log(big.length, (await new Response(big).arrayBuffer()).byteLength);
+process.stdout.write(big, () => process.exit(4));
+--- run
+=== d21.ts
+const r = await fetch("data:application/json,{\"a\":[1]}");
+console.log(await r.json(), r);
+--- run
+=== d22.ts
+alert("hi");
+console.log("after");
+--- run < \n
+=== d23.ts
+queueMicrotask(() => { throw "a string"; });
+--- run
+=== d24.ts
+const a = new Uint8Array(await new Blob([new Uint8Array([255, 0])]).arrayBuffer());
+console.log(a, a.toString(), String(new Uint8ClampedArray([300])), new Float32Array([0.1]), new BigInt64Array(1), new DataView(new ArrayBuffer(1)), new SharedArrayBuffer(1));
+--- run
+=== d25.ts
+label: try { null!; throw new SyntaxError("s"); } catch ({ name, message, stack }: any) { console.log(name, message, typeof stack); }
+console.log((() => { try { (0, eval)("let ="); } catch (e: any) { return e.name; } })());
+--- run
+=== d26.ts
+process.nextTick(console.log, "tick");
+console.error("%o", { a: [1] });
+process.abort;
+process.on("SIGTERM", () => { console.log("term"); process.exit(); });
+process.kill(process.pid);
+setTimeout(() => {}, 300);
+--- run
+=== d27.ts
+const h = new Headers([["Set-Cookie", "a=1"], ["Set-Cookie", "b=2"]]);
+console.log(h.getSetCookie(), h);
+--- run
+=== d28.ts
+console.log(new Intl.DateTimeFormat(process.argv[2]).formatToParts(0).length, Intl.supportedValuesOf("currency").length > 100, Intl.getCanonicalLocales("EN-us"));
+--- run fr
+--- run fa-IR-u-ca-persian
+--- run he
+=== d29.ts
+await Bun.write("/tmp/lokma-stranger-d29.json", JSON.stringify({ a: 1 }));
+console.log((await import("/tmp/lokma-stranger-d29.json").catch(e => e)).code ?? "read");
+console.log(await Bun.file("/tmp/lokma-stranger-d29.json").json(), await Bun.file("/tmp/lokma-stranger-d29.json").slice(0, 3).text());
+await Bun.file("/tmp/lokma-stranger-d29.json").unlink();
+--- run
+=== d30.ts
+const url = new URL("http://user:p%40@h.io:80/a?x=1#f");
+url.searchParams.append("y", "ş");
+console.log(url);
+console.log(url.searchParams, Object.fromEntries(url.searchParams));
+--- run
+=== d31.ts
+class A { static #n = 0; #x = ++A.#n; accessor y = 2; [Bun.inspect.custom]() { return "custom " + this.#x + this.y; } }
+console.log(new A(), [new A()]);
+--- run
+=== d32.ts
+class B { [Symbol.for("nodejs.util.inspect.custom")](d: number, o: any, inspect: any) { return "B<" + inspect({ q: 1 }, o) + typeof o.stylize + ">"; } get [Symbol.toStringTag]() { return "Tagged"; } }
+console.log(new B(), Object.prototype.toString.call(new B()));
+--- run
+=== d33.ts
+const { resourceUsage, pid, ...r } = Bun.spawnSync(["sh", "-c", "exit 1"]);
+console.log(r, Object.keys(resourceUsage), pid > 0);
+--- run
+=== d34.ts
+Bun.sleepSync(1);
+console.log(Bun.version.length > 0, Bun.revision.length, Bun.main.length > 0, Bun.cwd === undefined, Bun.argv.length, Bun.which("sh") !== null, Bun.env.HOME !== undefined);
+--- run
+=== d35.ts
+import { x } from "./d35p.cjs";
+console.log(x);
+--- run
+=== d36.ts
+async function* gen() { yield 1; yield 2; }
+for await (const v of gen()) console.log(v);
+const it = [3, 4].values();
+for (const v of it.drop(1)) console.log(v);
+--- run
+=== d37.ts
+const rs = new ReadableStream({ start(c) { c.enqueue("a"); c.error(new Error("broken")); } });
+for await (const c of rs) console.log(c);
+--- run
+=== d38.ts
+export {};
+let e = 0;
+onerror = ((m: any) => { console.log("onerror", typeof m); e++; }) as any;
+addEventListener("error", () => console.log("listener"));
+addEventListener("unhandledrejection", () => console.log("rejection listener"));
+Promise.reject(1);
+setTimeout(() => console.log(e), 5);
+--- run
+=== d39.ts
+const m = await WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+console.log(WebAssembly.Module.exports(m), m, WebAssembly.validate(new Uint8Array(3)));
+await WebAssembly.instantiateStreaming(new Response("x", { headers: { "content-type": "application/wasm" } }) as any).catch(e => console.log(e.name));
+--- run
+=== d40.ts
+const v = Array.from({ length: 200 }, (_, i) => i);
+console.log(v, { long: "y".repeat(120), nested: v.slice(0, 30).map(i => ({ i })) });
+console.log(new Array(5), Object.create(null), Object.create({ inherited: 1 }), new Number(1), new String("s"), Object(1n), arguments_());
+function arguments_() { return arguments; }
+--- run
