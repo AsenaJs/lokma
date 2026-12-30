@@ -268,8 +268,10 @@ static void the_room_of_start_pages_counts_the_open_one(void)
     while (other->start_pages.open == page)
         blocks[count++] = js_malloc_rt(other, 200);
     size_t whole = other->malloc_state.malloc_size + js_start_pages_room(other);
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 3; i++) {
         blocks[count++] = js_malloc_rt(other, 40);
+        whole -= sizeof(JSMallocBlockHeader) - MALLOC_OVERHEAD;
+    }
     CHECK(other->malloc_state.malloc_size + js_start_pages_room(other) == whole);
     while (count)
         js_free_rt(other, blocks[--count]);

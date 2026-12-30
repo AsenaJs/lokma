@@ -9,7 +9,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifdef __APPLE__
+extern char __executable_start __asm("__mh_execute_header");
+#else
 extern char __executable_start;
+#endif
 
 /// Runs small programs again and again while one allocation fails, each time a later one, and compares what comes out: the right result or an
 /// error that says out of memory, nothing else. Then memory is there again, and the same program in the same runtime has to give the right result
@@ -154,7 +158,7 @@ static void *test_realloc(void *opaque, void *ptr, size_t size)
 
 static size_t test_usable_size(const void *ptr)
 {
-    return malloc_usable_size((void *)ptr);
+    return js__malloc_usable_size(ptr);
 }
 
 static const JSMallocFunctions test_functions = { test_calloc, test_malloc, test_free, test_realloc, test_usable_size };

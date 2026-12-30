@@ -1772,26 +1772,25 @@ done:
 }
 
 #if J2_IS_BUILT
-#include <malloc.h>
 static size_t bytes_now, most_bytes;
 static void *counted(void *block)
 {
-    bytes_now += malloc_usable_size(block);
+    bytes_now += js__malloc_usable_size(block);
     if (bytes_now > most_bytes)
         most_bytes = bytes_now;
     return block;
 }
-static size_t counted_size(const void *block) { return malloc_usable_size((void *)block); }
+static size_t counted_size(const void *block) { return js__malloc_usable_size(block); }
 static void *counting_calloc(void *opaque, size_t count, size_t size) { return counted(calloc(count, size)); }
 static void *counting_malloc(void *opaque, size_t size) { return counted(malloc(size)); }
 static void counting_free(void *opaque, void *block)
 {
-    bytes_now -= malloc_usable_size(block);
+    bytes_now -= js__malloc_usable_size(block);
     free(block);
 }
 static void *counting_realloc(void *opaque, void *block, size_t size)
 {
-    const size_t had = malloc_usable_size(block);
+    const size_t had = js__malloc_usable_size(block);
     void *made = realloc(block, size);
     if (made || !size)
         bytes_now -= had;
