@@ -493,7 +493,7 @@ static bool checked_is_fixed(const JSRuntime *rt, const CheckedQuestion *a, size
             return true;
 #endif
         return CHECKED_IS_AT(JSRuntime, class_array) || CHECKED_IS_AT(JSRuntime, class_count) || CHECKED_IS_AT(JSRuntime, atom_array) || CHECKED_IS_AT(JSRuntime, atom_size)
-            || CHECKED_IS_AT(JSRuntime, atom_hash) || CHECKED_IS_AT(JSRuntime, atom_hash_size) || CHECKED_IS_AT(JSRuntime, current_stack_frame) || CHECKED_IS_AT(JSRuntime, stack_limit);
+            || CHECKED_IS_AT(JSRuntime, atom_hash) || CHECKED_IS_AT(JSRuntime, atom_hash_size) || CHECKED_IS_AT(JSRuntime, current_stack_frame) || CHECKED_IS_AT(JSRuntime, stack_limit) || CHECKED_IS_AT(JSRuntime, steps_done);
     default: return false;
     }
 }
@@ -594,10 +594,10 @@ static bool checked_asks_filling(const CheckedQuestion *a, size_t off, uintptr_t
     return checked_knows && a->what == CHECKED_CONTEXT && off < offsetof(JSContext, array_shape) && checked_is_in(pc, filling, entries, countof(filling));
 }
 
-/// What a call writes and takes back or what only counts calls: the frame that runs, and the counter that says when to ask whether to stop.
+/// What a call writes and takes back or what only counts calls: the frame that runs, and the counters that say when to ask whether to stop.
 static bool checked_is_no_effect(const CheckedQuestion *a, size_t off)
 {
-    return checked_finds_layout(a, off) || (a->what == CHECKED_RUNTIME && CHECKED_IS_AT(JSRuntime, current_stack_frame)) || (a->what == CHECKED_CONTEXT && CHECKED_IS_AT(JSContext, interrupt_counter));
+    return checked_finds_layout(a, off) || (a->what == CHECKED_RUNTIME && (CHECKED_IS_AT(JSRuntime, current_stack_frame) || CHECKED_IS_AT(JSRuntime, steps_done))) || (a->what == CHECKED_CONTEXT && CHECKED_IS_AT(JSContext, interrupt_counter));
 }
 
 /// Functions whose reads and writes decide nothing that a script sees: they count references, find memory and let go of it.
@@ -605,7 +605,7 @@ static bool checked_keeps_house(uintptr_t pc)
 {
     static const void *const house[] = {
         js_malloc_rt, js_calloc_rt, js_malloc_slow, js_free_rt, js_realloc_rt, js_arena_malloc, js_arena_calloc, js_arena_free, js_arena_realloc, js_trigger_gc,
-        JS_FreeValueRT, js_free_value_rt, js_dup, free_zero_refcount, arena_malloc_large, js_arena_usable_size, list_add_tail, __list_add, list_del, list_add, list_empty, js_free_value_slow, js_free_first, js_count_growth, arena_calloc_large, js_new_shape_nohash, js_open_var_ref,
+        JS_FreeValueRT, js_free_value_rt, js_dup, free_zero_refcount, arena_malloc_large, js_arena_usable_size, list_add_tail, __list_add, list_del, list_add, list_empty, js_free_value_slow, js_free_first, js_count_growth, arena_calloc_large, js_new_shape_nohash, js_open_var_ref, resize_shape_hash,
 #ifdef LOKMA_PLANS
         p_asks, p_answer, p_open_plans, p_begin, p_pause, p_has_room,
 #endif
