@@ -237,7 +237,8 @@ typedef struct UsesReader {
     /// `Function.prototype` is the prototype of something else than a function of the program, first at `inherits_at`.
     bool inherits_from_function;
     UsesPlace inherits_at;
-    /// Something is asked for its `constructor`.
+    /// Something is asked for its `constructor`, or the program has that word as a text, which can become a key: in
+    /// `Reflect.get(o, "constructor")`, `super.constructor`, or a variable.
     bool asks_for_constructor;
     UsesPlace trusted_at;
     /// The global object went to `defineProperty`, which defines a variable on it and hands it to nobody.
@@ -843,6 +844,7 @@ static UsesValue uses_text(UsesReader *reader, JSAtom atom)
 {
     if (atom == JS_ATOM_NULL || __JS_AtomIsTaggedInt(atom))
         return uses_other();
+    reader->asks_for_constructor |= atom == JS_ATOM_constructor;
     int64_t found = uses_find_in_index(reader, &reader->text_index, atom, 0, uses_numbers_of_text);
     if (found >= 0)
         return (UsesValue){ USES_TEXT, (uint32_t)found };
@@ -1140,16 +1142,9 @@ static UsesValue uses_result(UsesReader *reader, UsesValue function, UsesValue a
     return uses_other();
 }
 
-/// `object["constructor"]` with the text in a variable, and `super.constructor`.
-static void uses_note_constructor(UsesReader *reader, UsesValue key)
-{
-    reader->asks_for_constructor |= key.kind == USES_TEXT && reader->texts[key.index] == JS_ATOM_constructor;
-}
-
 static void uses_read_computed(UsesWalk *walk, UsesValue object, UsesValue key, UsesValue *value)
 {
     *value = uses_other();
-    uses_note_constructor(walk->reader, key);
     if (object.kind == USES_FUNCTION) {
         bool is_text = key.kind == USES_TEXT;
         if (is_text ? walk->reader->texts[key.index] == JS_ATOM_constructor : key.kind != USES_PLAIN && key.kind != USES_NOTHING)
@@ -1831,7 +1826,6 @@ static bool uses_step(UsesWalk *walk, int position)
         key = uses_pop(walk);
         uses_let_go(reader, uses_pop(walk));
         uses_let_go(reader, uses_pop(walk));
-        uses_note_constructor(reader, key);
         if (key.kind == USES_TEXT && uses_method_named(reader, reader->texts[key.index]) >= 0) {
             uses_push(walk, (UsesValue){ USES_METHOD, uses_method_named(reader, reader->texts[key.index]) });
             return true;

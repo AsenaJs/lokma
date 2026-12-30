@@ -722,6 +722,9 @@ static void knows_functions_that_do_nothing(void)
         "class F {} Object.setPrototypeOf(F.prototype, Function.prototype); F.prototype.constructor(x)()", "Object.setPrototypeOf(Math, Function.prototype); Math.constructor(x)()",
         "const o = { run(s) { return super.constructor(s)() } }; Object.setPrototypeOf(o, Function.prototype); o.run(x)",
         "const o = { run() { return super.constructor } }; Object.setPrototypeOf(o, Function.prototype); o.run()(x)()",
+        "const o = {}; Object.setPrototypeOf(o, Function.prototype); Reflect.get(o, 'constructor')(x)()",
+        "const o = {}; Object.setPrototypeOf(o, Function.prototype); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(o), 'constructor').value(x)()",
+        "const o = {}; Object.setPrototypeOf(o, Function.prototype); for (const k of ['name', 'constructor']) o[k](x)()",
         "const o = {}; Object.setPrototypeOf(o, Function.prototype); const k = 'constructor'; o[k](x)()",
         "const o = {}; Object.setPrototypeOf(o, Function.prototype); o?.['constructor'](x)()",
         "const o = {}; Object.setPrototypeOf(o, Function.prototype); const { ['constructor']: c } = o; c(x)()",
@@ -806,7 +809,6 @@ static void what_the_build_cannot_see(void)
         "Object.assign(Object, { setPrototypeOf: (o, p) => p[y](x)() }); Object.setPrototypeOf({}, Function.prototype)",
         "Object[y] = (o, p) => p[y](x)(); Object.setPrototypeOf({}, Function.prototype)",
         "const o = {}; Object.setPrototypeOf(o, Function.prototype); o[y](x)()",
-        "const o = {}; Object.setPrototypeOf(o, Function.prototype); Reflect.get(o, 'constructor')(x)()",
     };
     for (size_t i = 0; i < countof(of_prototype); i++) {
         CHECK(!counts_as_code(of_prototype[i]));
