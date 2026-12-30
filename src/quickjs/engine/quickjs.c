@@ -4780,9 +4780,16 @@ static JSAtomKindEnum JS_AtomGetKind(JSContext *ctx, JSAtom v)
     return (JSAtomKindEnum){-1}; // pacify compiler
 }
 
+/// The number of a name from its string. A text of a built-in name that runtimes share stands in no table of a runtime and says its number
+/// itself: the machine code asks with such an address, taken while the name had no copy.
 static JSAtom js_get_atom_index(JSRuntime *rt, JSAtomStruct *p)
 {
     uint32_t i = p->hash_next;  /* atom_index */
+
+#ifdef LOKMA_SHARES_NAMES
+    if (rt->shared_names && i - 1 < JS_ATOM_END - 1 && rt->shared_names->str[i] == p)
+        return i;
+#endif
     if (p->atom_type != JS_ATOM_TYPE_SYMBOL) {
         JSAtomStruct *p1;
 
