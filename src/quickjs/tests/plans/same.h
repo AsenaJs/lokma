@@ -1,6 +1,6 @@
 /// Runs the same script without plans and with them, for ../plans.c and ../plans_attack.c.
 static uint64_t answers_so_far(void) { return p_counts.answers; }
-#include "plans/run.h"
+#include "run.h"
 
 /// Runs a script in a realm of its own, once without plans and once with them. Every line has to be the same. With `probation` the function runs beside the first
 /// answers of a plan, without it a plan answers alone from the start, which hides nothing.
