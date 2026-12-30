@@ -654,6 +654,18 @@ static P_SMALL void p_forget_unused(JSRuntime *rt)
     p_clear_desk(rt);
 }
 
+/// Lets go of all plans.
+static P_SMALL void p_forget_all(JSRuntime *rt)
+{
+    struct list_head *el;
+    PPlan *gone = NULL;
+
+    if (rt->plans)
+        list_for_each(el, &rt->plans->all)
+            gone = p_take_out(list_entry(el, JSPlans, link), false, gone);
+    p_free_plans(rt, gone);
+}
+
 /// Before a runtime ends: a plan may hold its own function.
 static P_SMALL void p_close(JSRuntime *rt)
 {
