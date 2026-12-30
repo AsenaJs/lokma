@@ -718,16 +718,19 @@ static void error_trace_add(ErrorTrace *trace, ErrorFrame frame)
     trace->frames[trace->count++] = frame;
 }
 
-/// The first frames are kept while they are counted. Only what lies below them is walked again.
+/// The first frames are kept while they are counted. Only what lies below them is walked again. A trace ends after so many frames of the inside of
+/// streams: thousands of streams that read from each other close in one recursion, and each of them makes an error.
 static JSValue error_trace_create(JSContext *ctx, ErrorWalk start, size_t limit)
 {
-    enum { ERROR_USUAL_FRAMES = 16 };
+    enum { ERROR_USUAL_FRAMES = 16, ERROR_MOST_INSIDE_OF_STREAMS = 64 };
     ErrorFrame usual[ERROR_USUAL_FRAMES];
     ErrorWalk below = { 0 };
-    size_t count = 0, below_index = 0;
-    for (ErrorWalk walk = start; walk.at.frame && count < limit; error_walk_next(&walk)) {
-        if (!error_is_shown(&walk.at))
+    size_t count = 0, below_index = 0, inside = 0;
+    for (ErrorWalk walk = start; walk.at.frame && count < limit && inside <= ERROR_MOST_INSIDE_OF_STREAMS; error_walk_next(&walk)) {
+        if (!error_is_shown(&walk.at)) {
+            inside += error_is_inside_of_streams(&walk.at);
             continue;
+        }
         size_t frames = error_runs_in_direct_eval(ctx, &walk.at) ? 2 : 1;
         for (size_t i = 0; i < frames && count < limit; i++, count++) {
             if (count < ERROR_USUAL_FRAMES) {

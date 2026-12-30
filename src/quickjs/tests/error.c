@@ -2148,7 +2148,13 @@ static void the_inside_of_streams_is_not_in_a_stack(void)
         CHECK(holds("pullIfNeeded(pull).includes('at pull (')"));
         CHECK(holds("pullIfNeeded(pull).includes('pullIfNeeded')") == files[i].is_shown);
     }
-    js("delete globalThis.pull; delete globalThis.pullIfNeeded; undefined");
+    static const char closing[] = "(function close(depth, source) { const stack = depth ? close(depth - 1, source) : source(); return stack })";
+    JSValue close = JS_Eval(ctx, closing, sizeof(closing) - 1, "internal:webstreams/readable", JS_EVAL_TYPE_GLOBAL);
+    JS_GetFunctionBytecode(close)->is_builtin = true;
+    give("close", lk_own(ctx, close));
+    CHECK(holds("(function program() { const stack = close(20, pull); return stack })().includes('at program (')"));
+    CHECK(holds("(function program() { const stack = close(100, pull); return stack })().split('\\n').length === 2"));
+    js("delete globalThis.pull; delete globalThis.pullIfNeeded; delete globalThis.close; undefined");
 }
 
 RUN_TESTS(
