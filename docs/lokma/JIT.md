@@ -204,9 +204,12 @@ Read once, when the program starts. The table holds with the second compiler ([R
 | `LOKMA_JIT2=1`, or another number | The second compiler is on, with the usual number of runs before it takes a function, or with this one |
 | `LOKMA_INLINE=0` | No function is merged into its caller any more. **It does not turn the second compiler off:** that one still compiles whole functions and loops that run for long, only without what would have been merged |
 | `LOKMA_INLINE=3`, or another number | A function is looked at for merging after so many runs in machine code |
+| `LOKMA_REHEARSE=0` | Rehearsed calls are off: no function answers from a plan any more ([README of the engine](../../src/quickjs/README.md), "Rehearsed calls"). They are no part of the JIT and work without it |
+| `LOKMA_REHEARSE=1` | They are on, for the functions that they make faster. That is what Linux x64 and arm64 do by themselves |
+| `LOKMA_REHEARSE=2`, `=3` and more | For tests. `2`: every function is rehearsed at its second call. From `3` on: a made-up clock, so that two runs make the same plans |
 | `LOKMA_JIT_LOG=<file>`, `LOKMA_JIT2_LOG=<file>` | A line for each function that the first or the second one compiles |
 
-- **To compare:** `LOKMA_JIT=0` is the interpreter, `LOKMA_JIT2=0` the first JIT alone, nothing set is both.
+- **To compare:** `LOKMA_JIT=0` is the interpreter, `LOKMA_JIT2=0` the first JIT alone, nothing set is both. `LOKMA_REHEARSE=0` goes with each of them.
 - **When building:** without `-DLOKMA_JIT` nothing of it is in the engine.
 - **By itself off** where the system allows no new code (tested: `PR_SET_MDWE`), or where the runtime was loaded above 2 GB (a position-independent build). The program then runs as in step 1.
 
