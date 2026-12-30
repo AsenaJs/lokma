@@ -1,8 +1,8 @@
 diff --git a/quickjs.c b/quickjs.c
-index 7f742b4..978e5ba 100644
+index 3bde5bb..edcaaba 100644
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -1391,6 +1391,33 @@ static int js_part_of(const JSParts *parts, uint32_t at, uint32_t *position)
+@@ -1406,6 +1406,33 @@ static int js_part_of(const JSParts *parts, uint32_t at, uint32_t *position)
      return range->part;
  }
  
@@ -36,7 +36,7 @@ index 7f742b4..978e5ba 100644
  typedef struct JSBoundFunction {
      JSValue func_obj;
      JSValue this_val;
-@@ -8846,6 +8873,7 @@ static void js_walk_to(JSWalk *walk, JSStackFrame *frame)
+@@ -8861,6 +8888,7 @@ static void js_walk_to(JSWalk *walk, JSStackFrame *frame)
          return;
      walk->function = frame->cur_func;
      walk->code = JS_GetFunctionBytecode(frame->cur_func);
@@ -44,7 +44,7 @@ index 7f742b4..978e5ba 100644
      walk->pc = walk->code ? frame->cur_pc : NULL;
      walk->is_constructor = frame->is_constructor;
      if (walk->pc) {
-@@ -22941,6 +22969,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -22956,6 +22984,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
              sp = sf->cur_sp;
              sf->cur_sp = NULL;
              pc = sf->cur_pc;
@@ -52,7 +52,7 @@ index 7f742b4..978e5ba 100644
              if (sf->t2_status == T2_THROWN)
                  goto exception;
              goto restart;
-@@ -23083,6 +23112,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -23098,6 +23127,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
              sp = sf->cur_sp;
              sf->cur_sp = NULL;
              pc = sf->cur_pc;
@@ -60,7 +60,7 @@ index 7f742b4..978e5ba 100644
              if (sf->t2_status == T2_THROWN)
                  goto exception;
          }
-@@ -23259,6 +23289,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -23274,6 +23304,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                          goto exception;
                      break;
                  case OP_SPECIAL_OBJECT_IMPORT_META:
@@ -68,7 +68,7 @@ index 7f742b4..978e5ba 100644
                      *sp++ = js_import_meta(ctx);
                      if (unlikely(JS_IsException(sp[-1])))
                          goto exception;
-@@ -23760,6 +23791,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -23775,6 +23806,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
          CASE(OP_get_super):
              {
                  JSValue proto;
@@ -76,7 +76,7 @@ index 7f742b4..978e5ba 100644
                  proto = JS_GetPrototype(ctx, sp[-1]);
                  if (JS_IsException(proto))
                      goto exception;
-@@ -23822,6 +23854,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -23837,6 +23869,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  atom = get_u32(pc);
                  flags = pc[4];
                  pc += 5;
@@ -84,7 +84,7 @@ index 7f742b4..978e5ba 100644
                  if (JS_CheckDefineGlobalVar(ctx, atom, flags))
                      goto exception;
              }
-@@ -23833,6 +23866,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -23848,6 +23881,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  atom = get_u32(pc);
                  flags = pc[4];
                  pc += 5;
@@ -92,7 +92,7 @@ index 7f742b4..978e5ba 100644
                  if (JS_DefineGlobalVar(ctx, atom, flags))
                      goto exception;
              }
-@@ -23844,6 +23878,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -23859,6 +23893,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  atom = get_u32(pc);
                  flags = pc[4];
                  pc += 5;
@@ -100,7 +100,7 @@ index 7f742b4..978e5ba 100644
                  if (JS_DefineGlobalFunction(ctx, atom, sp[-1], flags))
                      goto exception;
                  JS_FreeValue(ctx, sp[-1]);
-@@ -24124,6 +24159,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -24139,6 +24174,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  atom = get_u32(pc);
                  pc += 4;
  
@@ -108,7 +108,7 @@ index 7f742b4..978e5ba 100644
                  if (JS_GetGlobalVarRef(ctx, atom, sp))
                      goto exception;
                  sp += 2;
-@@ -24469,6 +24505,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -24484,6 +24520,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  JSValue error_state = sp[-2];
                  sp--;
                  if (!JS_IsUninitialized(error_state)) {
@@ -116,7 +116,7 @@ index 7f742b4..978e5ba 100644
                      JSValue se = js_new_suppressed_error(ctx, new_error,
                                                           error_state);
                      JS_FreeValue(ctx, new_error);
-@@ -24774,6 +24811,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -24789,6 +24826,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  JSAtom atom;
                  atom = get_u32(pc);
                  pc += 4;
@@ -124,7 +124,7 @@ index 7f742b4..978e5ba 100644
  
                  ret = JS_DefinePropertyValue(ctx, sp[-2], atom, sp[-1],
                                               JS_PROP_C_W_E | JS_PROP_THROW);
-@@ -24888,6 +24926,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -24903,6 +24941,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  atom = get_u32(pc);
                  class_flags = pc[4];
                  pc += 5;
@@ -132,7 +132,7 @@ index 7f742b4..978e5ba 100644
                  if (js_op_define_class(ctx, sp, atom, class_flags,
                                         var_refs, sf,
                                         (opcode == OP_define_class_computed)) < 0)
-@@ -25116,6 +25155,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -25131,6 +25170,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
          CASE(OP_define_array_el):
              {
                  int ret;
@@ -140,7 +140,7 @@ index 7f742b4..978e5ba 100644
                  ret = JS_DefinePropertyValueValue(ctx, sp[-3], js_dup(sp[-2]), sp[-1],
                                                    JS_PROP_C_W_E | JS_PROP_THROW);
                  sp -= 1;
-@@ -25996,6 +26036,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -26011,6 +26051,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
              if (JS_VALUE_GET_TAG(val) == JS_TAG_CATCH_OFFSET) {
                  int pos = JS_VALUE_GET_INT(val);
                  if (pos == 0) {
@@ -149,7 +149,7 @@ index 7f742b4..978e5ba 100644
                      if (unlikely(JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_UNINITIALIZED)) {
                          JSValue next = *--sp;
                          js_for_of_close_uninit_throw(ctx, sp[-1], next);
-@@ -26010,6 +26052,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -26025,6 +26067,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                      JS_FreeValueRT(rt, ctx->error_back_trace);
                      ctx->error_back_trace = JS_UNDEFINED;
                      pc = b->byte_code_buf + pos;

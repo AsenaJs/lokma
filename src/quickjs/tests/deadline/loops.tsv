@@ -114,7 +114,6 @@ js_proxy_get_own_property_names	4	1	rounds work	the names that the trap gives, e
 js_map_constructor	1	0	iterator	as many steps as the iterator has
 map_find_record_hash	1	1	once	the records in one place of a table that grows with them
 map_unlink_record	1	1	once	the records in one place of a table that grows with them
-delete_map_weak_ref	1	1	once	the weak references to one object
 js_map_clear	1	1	once	the records of the map, which it frees
 js_map_forEach	1	1	calls	each round calls the function of the script
 js_map_groupBy	1	0	iterator	as many steps as the iterator has
@@ -174,10 +173,7 @@ js_array_from_iterator	1	0	iterator	as many steps as the iterator has
 js_typed_array_constructor_obj	1	0	rounds	the length that the script gives
 js_typed_array_constructor_ta	1	0	rounds	the length that the script gives
 js_atomics_wait	1	0	each	the length that the script gives
-js_weakref_finalizer	1	1	once	the weak references to one object
-delete_finrec_weakref	1	1	once	the weak references to one object
 js_finrec_find_token	1	1	once	the weak references to one object
-js_unwatch_target	1	1	once	the weak references to one object
 js_find_self_holders	3	3	short	a fixed number of holders
 js_is_self_held	2	2	short	a fixed number of holders
 js_ask_self_held	2	2	short	a fixed number of holders; those that are let go

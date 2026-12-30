@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index fa8a292..7f742b4 100644
+index f23156c..3bde5bb 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -686,6 +686,12 @@ struct JSRuntime {
@@ -15,7 +15,7 @@ index fa8a292..7f742b4 100644
  };
  
  typedef struct JSStackFrame {
-@@ -10866,6 +10872,7 @@ static no_inline __attribute__((cold)) void js_stop_is_taken(JSRuntime *rt, JSVa
+@@ -10881,6 +10887,7 @@ static no_inline __attribute__((cold)) void js_stop_is_taken(JSRuntime *rt, JSVa
  {
      if (!rt->current_stack_frame && JS_IsUncatchableError(taken)) {
          rt->asks_again = false;
@@ -23,7 +23,7 @@ index fa8a292..7f742b4 100644
          js_count_from(rt, JS_INTERRUPT_COUNTER_INIT);
      }
  }
-@@ -11885,6 +11892,13 @@ static void js_count_from(JSRuntime *rt, int counter)
+@@ -11900,6 +11907,13 @@ static void js_count_from(JSRuntime *rt, int counter)
  
  static void t2_leave_watched_run(JSContext *ctx);
  
@@ -37,7 +37,7 @@ index fa8a292..7f742b4 100644
  /// A stop was thrown. Until the host has taken it (js_stop_is_taken) each next call or jump asks again, and no run is watched any more.
  static void js_ask_again(JSRuntime *rt)
  {
-@@ -11894,10 +11908,62 @@ static void js_ask_again(JSRuntime *rt)
+@@ -11909,10 +11923,62 @@ static void js_ask_again(JSRuntime *rt)
          list_for_each(el, &rt->context_list)
              t2_leave_watched_run(list_entry(el, JSContext, link));
      }
@@ -100,7 +100,7 @@ index fa8a292..7f742b4 100644
  /// The error of a stop. It is made in the middle of a built-in function, which goes on for a while with what it holds, so no script runs for it: it
  /// gets its stack in the function of the script that called. It takes the place of an error that is on its way: `throw()` of a generator and an
  /// `await` whose promise was rejected go into their function with one, and that function has not run then, so its error says nothing true.
-@@ -11946,6 +12012,8 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
+@@ -11961,6 +12027,8 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
      JSRuntime *rt = ctx->rt;
      if (rt->t2_watch)
          t2_leave_watched_run(ctx);
@@ -109,7 +109,7 @@ index fa8a292..7f742b4 100644
      ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
      if (rt->interrupt_handler) {
          if (js_ask_host(ctx)) {
-@@ -11953,6 +12021,7 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
+@@ -11968,6 +12036,7 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
              return -1;
          }
      }
