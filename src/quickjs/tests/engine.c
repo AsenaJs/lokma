@@ -1,4 +1,9 @@
 #include "harness.h"
+#ifndef _WIN32
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+#endif
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
@@ -858,7 +863,8 @@ static void a_reaction_is_the_job_that_it_becomes(void)
     JSValue handler = lk_dup(js("(function () {})"));
     JSValueConst handlers[2] = { handler, handler }, nowhere[2] = { JS_UNDEFINED, JS_UNDEFINED };
     JS_FreeValue(ctx, js_promise_new_plain(ctx));
-    JS_FreeValue(ctx, JS_Call(ctx, handler, JS_UNDEFINED, 0, NULL));
+    for (int i = 0; i < 9; i++)
+        JS_FreeValue(ctx, JS_Call(ctx, handler, JS_UNDEFINED, 0, NULL));
     collect();
     size_t before = *blocks;
     JSValue object = JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_PROMISE], JS_CLASS_OBJECT);
@@ -1630,6 +1636,69 @@ static void with_resolvers_names_its_properties_as_bun(void)
 }
 
 static int polls, stop_at;
+
+#if !defined(NDEBUG) && !defined(_WIN32)
+typedef enum Deed { ANSWERS, WRITES_AND_STOPS, CALLS, WRITES, WRITES_ELEMENT, WRITES_MAP, REMOVES_FROM_MAP, PREVENTS_EXTENSIONS, COLLECTS, DETACHES } Deed;
+/// What a deed is done to: a function that changes nothing, a list, a map with the key 1 and a buffer, made before the handler is set.
+static JSValue deed_function, deed_list, deed_map, deed_buffer;
+
+static int handler_with_a_deed(JSContext *asked, void *opaque)
+{
+    const Deed deed = *(const Deed *)opaque;
+    if (deed == CALLS)
+        JS_FreeValue(asked, JS_Call(asked, deed_function, JS_UNDEFINED, 0, NULL));
+    if (deed == WRITES || deed == WRITES_AND_STOPS) {
+        JSValue global = JS_GetGlobalObject(asked);
+        JS_SetPropertyStr(asked, global, "deeds", js_int32(7));
+        JS_FreeValue(asked, global);
+    }
+    if (deed == WRITES_ELEMENT)
+        JS_SetPropertyUint32(asked, deed_list, 0, js_int32(7));
+    const JSValue one = js_int32(1);
+    JSValueConst pair[] = { one, one };
+    if (deed == WRITES_MAP)
+        JS_FreeValue(asked, js_map_set(asked, deed_map, 2, pair, 0));
+    if (deed == REMOVES_FROM_MAP)
+        JS_FreeValue(asked, js_map_delete(asked, deed_map, 1, pair, 0));
+    if (deed == PREVENTS_EXTENSIONS)
+        JS_PreventExtensions(asked, deed_list);
+    if (deed == DETACHES)
+        JS_DetachArrayBuffer(asked, deed_buffer);
+    if (deed == COLLECTS)
+        JS_RunGC(JS_GetRuntime(asked));
+    return deed == WRITES_AND_STOPS;
+}
+#endif
+
+/// Compiled loops keep what they know behind the question. So whoever answers it does nothing else, and a build with assertions stops at the one who does.
+static void a_handler_only_answers(void)
+{
+#if !defined(NDEBUG) && !defined(_WIN32)
+    deed_function = lk_dup(js("(() => 1)"));
+    deed_list = lk_dup(js("[1, 2, 3]"));
+    deed_map = lk_dup(js("new Map([[1, 2]])"));
+    deed_buffer = lk_dup(js("new ArrayBuffer(8)"));
+    for (Deed deed = ANSWERS; deed <= DETACHES; deed++) {
+        fflush(stdout);
+        const pid_t child = fork();
+        if (child == 0) {
+            dup2(open("/dev/null", O_WRONLY), STDERR_FILENO);
+            JS_SetInterruptHandler(rt, handler_with_a_deed, &deed);
+            ctx->interrupt_counter = 100;
+            JS_FreeValue(ctx, lk_decode(js("var deeds = 0; for (let i = 0; i < 50000; i++) ;")));
+            _exit(0);
+        }
+        int status = 0;
+        CHECK(child > 0 && waitpid(child, &status, 0) == child);
+        const bool is_allowed = deed == ANSWERS || deed == WRITES_AND_STOPS;
+        CHECK(is_allowed ? WIFEXITED(status) && WEXITSTATUS(status) == 0 : WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+    }
+    JS_FreeValue(ctx, deed_function);
+    JS_FreeValue(ctx, deed_list);
+    JS_FreeValue(ctx, deed_map);
+    JS_FreeValue(ctx, deed_buffer);
+#endif
+}
 
 static int count_polls(JSContext *realm, void *opaque)
 {
@@ -3359,4 +3428,5 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "what comes once is not kept", what_comes_once_is_not_kept },
     { "an eval is read with too little memory", an_eval_is_read_with_too_little_memory },
     { "a builtin that is not finished leaves nothing", a_builtin_that_is_not_finished_leaves_nothing },
-    { "a list without room for its length is none", a_list_without_room_for_its_length_is_none })
+    { "a list without room for its length is none", a_list_without_room_for_its_length_is_none },
+    { "a handler only answers", a_handler_only_answers })

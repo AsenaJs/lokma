@@ -1340,7 +1340,10 @@ JS_EXTERN void JS_SetDynamicCodeHooks(JSRuntime *rt,
                                       const JSDynamicCodeHooks *hooks,
                                       void *opaque);
 
-/* return != 0 if the JS code needs to be interrupted */
+/// Asked from within running code, compiled code too, at any backward jump and any call: 0 lets the script go on, everything else stops it, and an exception
+/// that the handler has thrown stays. It answers and does nothing else: it runs no script, starts no collection and changes nothing that a script can see, no
+/// object and no global name. Whoever is asked in the middle of a loop goes on with what it knew before. What has to be done is noted, and done when the script
+/// has come back. With assertions a call of a function stops the program, and so does a changed object or a collection if the script goes on behind it.
 typedef int JSInterruptHandler(JSContext *ctx, void *opaque);
 JS_EXTERN void JS_SetInterruptHandler(JSRuntime *rt, JSInterruptHandler *cb, void *opaque);
 typedef void JSHostBacktraceFunc(JSContext *ctx, JSValueConst error,

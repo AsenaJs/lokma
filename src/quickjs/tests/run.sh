@@ -30,6 +30,7 @@ tsan="-O1 -g1 -fsanitize=thread"
 translated="-DLOKMA_JIT -DT2_CALLS_BEFORE=1"
 fast_jit="$fast $translated"
 asan_jit="$asan $translated"
+asan_jit2="$asan_jit -DT2_RUNS_BEFORE=2 -DJ2_IS_ON=1 -DJ2_RUNS_BEFORE=2 -DB2_VERIFIES -DJ2_SHOWS -DJ2_ASKS -DT2_ASKS_HELD -fno-omit-frame-pointer"
 tsan_jit="$tsan $translated"
 key=$(cat "$here"/../engine/*.c "$here"/../engine/*.h | cksum | cut -d' ' -f1)
 library=$cache/$key
@@ -52,7 +53,7 @@ within free bun "$here/not-made-yet.ts"
 within free bun "$here/writers.ts" "$out/codegen"
 
 prepare() {
-  mode=${1%_jit}
+  mode=${1%_jit*}
   eval "flags=\$$mode"
   mkdir -p "$library"
   for part in libregexp libunicode dtoa; do
@@ -67,17 +68,19 @@ unit() {
   name=$1
   mode=$2
   eval "flags=\$$mode"
-  [ "${mode%_jit}" != tsan ] || export LIMIT_SYMBOLS=1
+  [ "${mode%_jit*}" != tsan ] || export LIMIT_SYMBOLS=1
   case $mode in
     fast*) lane=free ;;
-    *) lane=glue-${mode%_jit} ;;
+    *) lane=glue-${mode%_jit*} ;;
   esac
   include=
   [ -d "$here/$name" ] && include="-I$here/.. -I$here/$name -I$out/$name"
   [ -f "$here/$name/flags" ] && include="$include $(cat "$here/$name/flags")"
+  time=${LIMIT_SECONDS:-60}
+  [ "$mode" != asan_jit2 ] || { time=280 && export LIMIT_MEMORY=3G; }
   if within "$lane" clang $flags $common -I"$out/codegen" -Wall -Wno-unused-function -Wno-sign-compare -Wno-missing-braces $include "$here/$name.c" \
-    "$library/${mode%_jit}-libregexp.o" "$library/${mode%_jit}-libunicode.o" "$library/${mode%_jit}-dtoa.o" $libraries -o "$out/$name-$mode$suffix" > "$out/$name-$mode.out" 2>&1 \
-    && within run timeout "${LIMIT_SECONDS:-60}" "$out/$name-$mode$suffix" >> "$out/$name-$mode.out" 2>&1; then
+    "$library/${mode%_jit*}-libregexp.o" "$library/${mode%_jit*}-libunicode.o" "$library/${mode%_jit*}-dtoa.o" $libraries -o "$out/$name-$mode$suffix" > "$out/$name-$mode.out" 2>&1 \
+    && LIMIT_SECONDS=$time within run timeout $time "$out/$name-$mode$suffix" >> "$out/$name-$mode.out" 2>&1; then
     rm -f "$out/$name-$mode$suffix"
     echo "ok    $name ($mode): $(tail -1 "$out/$name-$mode.out")"
   else
@@ -96,6 +99,10 @@ unit() {
   : > "$out/$name-$mode.done"
 }
 
+if [ "${JIT2:-}" = only ] && [ "$(uname -sm)" != "Linux x86_64" ]; then
+  echo "FAIL  JIT2=only: the second compiler is only there on Linux x86_64"
+  exit 1
+fi
 modes=${quick:+fast}
 modes=${modes:-asan stress}
 translating=
@@ -103,15 +110,21 @@ case $(uname -sm) in
   "Linux x86_64" | "Linux aarch64" | "Darwin arm64" | MINGW*" x86_64" | MSYS*" x86_64")
     if clang -dM -E -x c /dev/null | awk '$2 == "__clang_major__" { major = $3 } $2 == "__apple_build_version__" { apple = 1 } END { exit major != 23 || apple }'; then
       translating=${quick:+fast_jit}
-      translating=${translating:-asan_jit}
+      second=0
+      [ "$(uname -sm)" != "Linux x86_64" ] || second=${JIT2:-1}
+      [ "$second" = 0 ] && second= || second=" asan_jit2"
+      translating=${translating:-asan_jit$second}
       modes="$modes $translating"
+      [ "${JIT2:-}" != only ] || { translating=asan_jit2 && modes=asan_jit2; }
     else
       echo "skip  the JIT: its machine code is made by clang 23, and only clang 23 calls it right"
     fi
     ;;
 esac
 if [ -n "$translating" ] && [ -z "$quick" ]; then
-  if command -v opt > /dev/null && command -v zig > /dev/null; then
+  if [ "${JIT2:-}" = only ]; then
+    :
+  elif command -v opt > /dev/null && command -v zig > /dev/null; then
     : > "$out/stencils"
     (bun "$here/../jit/stencils.ts" --check && bun "$here/stencils.ts" && rm "$out/stencils") &
   else
@@ -135,7 +148,7 @@ for name in "$@"; do
     only=$translating
     case $(uname -s) in
       Linux | Darwin)
-        if [ -n "$translating" ] && [ -z "$quick" ]; then
+        if [ -n "$translating" ] && [ -z "$quick" ] && [ "${JIT2:-}" != only ]; then
           prepare tsan_jit
           only="$translating tsan_jit"
         fi

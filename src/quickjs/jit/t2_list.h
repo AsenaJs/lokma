@@ -3,6 +3,8 @@
     X(dup) \
     X(move) \
     X(count) \
+    X(note) \
+    X(note_call) \
     X(int) \
     X(imm) \
     X(undefined) \
