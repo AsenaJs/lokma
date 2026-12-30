@@ -9,25 +9,7 @@
      /* true if inside build_backtrace, to avoid recursing */
      bool in_build_stack_trace;
      bool frees_dead_weak_values;
-@@ -2449,6 +2451,8 @@ JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
- }
- 
- static no_inline void js_collect_young(JSRuntime *rt);
-+static bool js_lacks_reserve(const JSRuntime *rt);
-+static void js_take_reserve(JSRuntime *rt);
- 
- /// The most room that forgotten layouts can ask for.
- #define JS_MOST_ROOM_FOR_LAYOUTS ((size_t)4 << 20)
-@@ -2478,6 +2482,8 @@ static no_inline void js_collect_all(JSRuntime *rt)
-     JS_RunGC(rt);
-     if (rt->malloc_gc_threshold != SIZE_MAX)
-         rt->malloc_gc_threshold = rt->malloc_state.malloc_size + js_room_after_collection(rt);
-+    if (js_lacks_reserve(rt))
-+        js_take_reserve(rt);
-     if (unlikely(rt->collection_hook))
-         rt->collection_hook(rt, true);
- }
-@@ -2586,6 +2592,31 @@ static inline JSMallocBlockHeader *arena_get_block(JSArena *ar, unsigned int idx
+@@ -2586,6 +2588,31 @@ static inline JSMallocBlockHeader *arena_get_block(JSArena *ar, unsigned int idx
      return (JSMallocBlockHeader *)((uint8_t *)ar + arena_blocks_at[ar->block_size_idx] + (size_t)idx * arena_block_sizes[ar->block_size_idx]);
  }
  
@@ -59,7 +41,7 @@
  static no_inline JSArena *arena_new(JSRuntime *rt, int block_size_idx)
  {
      JSMallocBlockHeader *b;
-@@ -2596,6 +2627,8 @@ static no_inline JSArena *arena_new(JSRuntime *rt, int block_size_idx)
+@@ -2596,6 +2623,8 @@ static no_inline JSArena *arena_new(JSRuntime *rt, int block_size_idx)
                            arena_blocks_at[block_size_idx] + (size_t)n_blocks * arena_block_sizes[block_size_idx]);
      if (!ar)
          return NULL;
@@ -68,7 +50,7 @@
      ar->block_size_idx = block_size_idx;
      ar->n_blocks = n_blocks;
      ar->n_used_blocks = 0;
-@@ -4089,6 +4122,7 @@ void JS_FreeRuntime(JSRuntime *rt)
+@@ -4089,6 +4118,7 @@ void JS_FreeRuntime(JSRuntime *rt)
      int i;
  
      rt->in_free = true;
@@ -76,7 +58,16 @@
      js_forget_self_held(rt);
  #ifdef LOKMA_PLANS
      p_close(rt);
-@@ -11937,6 +11971,7 @@ JSValue JS_ThrowOutOfMemory(JSContext *ctx)
+@@ -10459,6 +10489,8 @@ void JS_RunGC(JSRuntime *rt)
+ 
+     /* free the GC objects in a cycle */
+     gc_free_cycles(rt);
++    if (js_lacks_reserve(rt))
++        js_take_reserve(rt);
+     js_flush_block_caches(rt);
+     js_plan_young(rt);
+ }
+@@ -11937,6 +11969,7 @@ JSValue JS_ThrowOutOfMemory(JSContext *ctx)
  {
      JSRuntime *rt = ctx->rt;
      rt->out_of_memory_count++;

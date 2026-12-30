@@ -463,7 +463,8 @@ static void scripts_that_grow_and_shrink(void)
                 "right"));
 }
 
-/// All that a poor runtime may hold at a time.
+#ifndef FORCE_GC_AT_MALLOC
+/// All that a poor runtime may hold at a time. With a collection at every allocation this many objects take minutes.
 enum { POOR_BYTES = 8 << 20, POOR_RESERVE = 256 << 10 };
 static size_t poor_bytes;
 
@@ -520,12 +521,14 @@ static void the_reserve_makes_the_error(void)
             CHECK(text && strstr(text, "null"));
         JS_FreeCString(poor_ctx, text);
         JS_FreeValue(poor_ctx, told);
+        JS_RunGC(poor_rt);
         CHECK((poor_rt->reserve != NULL) == has_reserve);
         JS_FreeContext(poor_ctx);
         JS_FreeRuntime(poor_rt);
         CHECK(poor_bytes == 0);
     }
 }
+#endif
 
 RUN_TESTS(
     { "zeroed memory comes from the list of freed blocks", zeroed_memory_comes_from_the_list },
@@ -544,5 +547,7 @@ RUN_TESTS(
     { "an empty list takes a batch", an_empty_list_takes_a_batch },
     { "a batch respects the limit", a_batch_respects_the_limit },
     { "the free hook hears of a block that moves", the_free_hook_hears_of_a_block_that_moves },
+#ifndef FORCE_GC_AT_MALLOC
     { "the reserve makes the error", the_reserve_makes_the_error },
+#endif
     { "scripts that grow and shrink", scripts_that_grow_and_shrink })

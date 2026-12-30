@@ -2451,8 +2451,6 @@ JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
 }
 
 static no_inline void js_collect_young(JSRuntime *rt);
-static bool js_lacks_reserve(const JSRuntime *rt);
-static void js_take_reserve(JSRuntime *rt);
 
 /// The most room that forgotten layouts can ask for.
 #define JS_MOST_ROOM_FOR_LAYOUTS ((size_t)4 << 20)
@@ -2482,8 +2480,6 @@ static no_inline void js_collect_all(JSRuntime *rt)
     JS_RunGC(rt);
     if (rt->malloc_gc_threshold != SIZE_MAX)
         rt->malloc_gc_threshold = rt->malloc_state.malloc_size + js_room_after_collection(rt);
-    if (js_lacks_reserve(rt))
-        js_take_reserve(rt);
     if (unlikely(rt->collection_hook))
         rt->collection_hook(rt, true);
 }
@@ -10493,6 +10489,8 @@ void JS_RunGC(JSRuntime *rt)
 
     /* free the GC objects in a cycle */
     gc_free_cycles(rt);
+    if (js_lacks_reserve(rt))
+        js_take_reserve(rt);
     js_flush_block_caches(rt);
     js_plan_young(rt);
 }
