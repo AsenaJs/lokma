@@ -61679,11 +61679,9 @@ static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValu
 {
     JSObject *p = JS_VALUE_GET_OBJ(rx);
     uint8_t *capture[16];
-    if (!js_regexp_is_untouched(ctx, p))
-        return JS_UNINITIALIZED;
     const uint8_t *code = str8(p->u.regexp.bytecode);
     JSString *string = JS_VALUE_GET_STRING(text), *with = JS_VALUE_GET_STRING(by);
-    if ((lre_get_flags(code) & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) != LRE_FLAG_GLOBAL || lre_get_alloc_count(code) > countof(capture)
+    if ((lre_get_flags(code) & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) != LRE_FLAG_GLOBAL || !js_regexp_is_untouched(ctx, p) || lre_get_alloc_count(code) > countof(capture)
         || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT || js_has_dollar(with))
         return JS_UNINITIALIZED;
     p->prop[0].u.value = js_int32(0);
@@ -61717,8 +61715,11 @@ static JSValue js_regexp_replace_first(JSContext *ctx, JSValueConst text, JSValu
     }
     int start = (capture[0] - characters) >> shift, end = (capture[1] - characters) >> shift;
     js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, p->u.regexp.bytecode), start);
+    int64_t length = (int64_t)string->len - (end - start) + with->len;
+    if (length > JS_STRING_LEN_MAX)
+        return JS_ThrowStringTooLong(ctx);
     StringBuffer b_s, *b = &b_s;
-    string_buffer_init(ctx, b, start + with->len + string->len - end);
+    string_buffer_init(ctx, b, length);
     string_buffer_concat(b, string, 0, start);
     string_buffer_concat(b, with, 0, with->len);
     string_buffer_concat(b, string, end, string->len);

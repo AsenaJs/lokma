@@ -2141,6 +2141,20 @@ static void one_match_asks_when_somebody_listens(void)
     JS_FreeContext(other);
 }
 
+/// The room for the result is asked for at once, so its length has to be looked at before. The text here only says that it is that long: `/^/` matches without reading it.
+static void a_first_match_is_not_replaced_beyond_the_longest_text(void)
+{
+    LkValue text = js("'x'.repeat(100)"), by = js("'y'"), rx = js("/^/");
+    CHECK(replaces_first("'ab'", "/^/", "'y'"));
+    JSString *string = JS_VALUE_GET_STRING(lk_decode(text));
+    uint32_t length = string->len;
+    string->len = JS_STRING_LEN_MAX;
+    JSValue result = js_regexp_replace_first(ctx, lk_decode(text), lk_decode(rx), lk_decode(by));
+    string->len = length;
+    CHECK(JS_IsException(result) && threw("RangeError"));
+    JS_FreeValue(ctx, result);
+}
+
 /// The layout of `RegExp.prototype` is looked at only so many times in a program. One that has been looked at does not count again, whatever was found: reading `flags`
 /// many times before the first match, or with a getter of the program in the place of another, leaves the short ways to those who come later.
 static void a_layout_is_looked_at_once(void)
@@ -3564,6 +3578,7 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "the list of a match is made at once", the_list_of_a_match_is_made_at_once },
     { "one match asks when somebody listens", one_match_asks_when_somebody_listens },
     { "a layout is looked at once", a_layout_is_looked_at_once },
+    { "a first match is not replaced beyond the longest text", a_first_match_is_not_replaced_beyond_the_longest_text },
     { "split remembers the match at the end", split_remembers_the_match_at_the_end },
     { "match and split ask when somebody listens", match_and_split_ask_when_somebody_listens },
     { "match and split can be ended anywhere", match_and_split_can_be_ended_anywhere },
