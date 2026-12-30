@@ -41,6 +41,8 @@ python3 src/lokma/cut/programs/systems.py <runtime> <its nm> <runtime of Linux x
 
 It takes ten seconds once the words of the programs are written, and runs after every build for macOS. A difference is a fault of one of the two tables until somebody has read it; `JUDGED` in the script has the ones that are none.
 
+A function that stands alone on one system can lie in its caller on another, and only where it stands alone can a condition take it away by its name. So the script also names each function under `never:` that is left out here and called by code that stays, when Linux x64 has no such call: either the condition gets an exception, or the function goes into `calls.tsv` with the reason why nobody comes to it. In 0.1.3 `Bun.build` by a computed name and every `preload` ended on macOS because of two such functions.
+
 ## Errors that nobody sees
 
 A part that is missing throws an error with its name, and that helps only if somebody reads it. `--tell` builds each program with `LOKMA_CUT=tell`: such a program writes every error about a missing part to a file, with the functions that ran, whether C, Rust or a built-in module makes it. The runner lists those whose sentence the program has printed nowhere.
