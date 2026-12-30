@@ -370,9 +370,64 @@ static int is_wanted_once(JSContext *c, void *opaque)
     return is_wanted;
 }
 
+static bool is_stopping_on;
+
+static int is_wanted_from_then_on(JSContext *c, void *opaque)
+{
+    is_stopping_on |= is_stop_wanted;
+    is_stop_wanted = false;
+    return is_stopping_on;
+}
+
+/// Calls a function and drops its error whatever it is, as code of a host may do that does not know of stops.
+static JSValue drop_error(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    JSValue result = JS_Call(c, argv[0], JS_UNDEFINED, 0, NULL);
+    if (JS_IsException(result))
+        JS_FreeValue(c, JS_GetException(c));
+    JS_FreeValue(c, result);
+    return JS_UNDEFINED;
+}
+
+/// The host goes on saying that it wants a stop, and somebody drops the first one. The next call or jump is stopped, in every context, and not the
+/// one after another 10000. When the host has taken the stop, everything counts anew.
+static void a_stop_comes_again(void)
+{
+    static const char source[] = "globalThis.steps = 0; dropError(() => { stop(); for (let i = 0; i < 9; i++); }); for (let i = 0; i < 9; i++) steps++;";
+    JSRuntime *r = JS_NewRuntime();
+    JSContext *contexts[] = { JS_NewContext(r), JS_NewContext(r) };
+    JS_SetInterruptHandler(r, is_wanted_from_then_on, NULL);
+    for (int i = 0; i < 4; i++) {
+        JSContext *c = contexts[i % 2];
+        JSValue global = JS_GetGlobalObject(c);
+        JS_SetPropertyStr(c, global, "stop", JS_NewCFunction(c, want_stop, "stop", 0));
+        JS_SetPropertyStr(c, global, "dropError", JS_NewCFunction(contexts[i / 2], drop_error, "dropError", 1));
+        is_stopping_on = false;
+        JSValue result = JS_Eval(c, source, strlen(source), "again.js", JS_EVAL_TYPE_GLOBAL), steps = JS_GetPropertyStr(c, global, "steps");
+        CHECK(JS_IsException(result) && JS_IsUncatchableError(r->current_exception) && JS_VALUE_GET_INT(steps) <= 1);
+        is_stopping_on = false;
+        JS_FreeValue(c, JS_GetException(c));
+        CHECK(contexts[0]->interrupt_counter > 1 && contexts[1]->interrupt_counter > 1);
+        JS_FreeValue(c, global);
+    }
+    JS_FreeContext(contexts[0]);
+    JS_FreeContext(contexts[1]);
+    JS_FreeRuntime(r);
+}
+
 static JSModuleDef *load_stopping_module(JSContext *c, const char *name, void *opaque)
 {
-    static const char source[] = "stop(); for (let i = 0; i < 9; i++); export default 1";
+    static const char *const modules[][2] = {
+        { "m", "stop(); for (let i = 0; i < 9; i++); export default 1" },
+        { "waits", "await 0" },
+        { "behind", "import 'waits'; stop(); for (let i = 0; i < 9; i++); await 0" },
+        { "beside", "import 'waits'; said += 'beside '" },
+        { "both", "import 'behind'; import 'beside'" },
+    };
+    int at = 0;
+    while (strcmp(modules[at][0], name))
+        at++;
+    const char *source = modules[at][1];
     JSValue code = JS_Eval(c, source, strlen(source), name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(code))
         return NULL;
@@ -406,6 +461,7 @@ static void stop_where_errors_are_kept(void)
         { "import() in Promise.allSettled()", "Promise.allSettled([import('m')]).then(() => log('settled'))" },
         { "import() that resolves another promise", "const { promise, resolve } = Promise.withResolvers(); import('m').then(resolve, resolve); promise.then(() => log('resolved'))" },
         { "import() of a module", "import('m').then(log, log)" },
+        { "import() of modules behind another one", "import('both').then(log, log)" },
         { "import() and a bound function", "import('m').catch(log.bind(null))" },
         { "import() and a proxy", "import('m').catch(new Proxy(log, {}))" },
         { "the stack of a SuppressedError", "Error.prepareStackTrace = () => { " STOP " }; const a = { async [Symbol.asyncDispose]() { throw 1 } }; (async () => { await using b = a, c = a, d = a; })().catch(log)" },
@@ -602,6 +658,7 @@ int main(void)
         stop_before_a_thrown_error();
         stop_where_errors_are_kept();
         a_context_is_made_whole();
+        a_stop_comes_again();
     }
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

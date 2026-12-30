@@ -10295,9 +10295,12 @@ JSValue JS_GetGlobalObject(JSContext *ctx)
 }
 
 /* WARNING: obj is freed */
+/// An error that could not be made is JS_EXCEPTION, and what is pending then stays: it says why, or it is a stop.
 JSValue JS_Throw(JSContext *ctx, JSValue obj)
 {
     JSRuntime *rt = ctx->rt;
+    if (unlikely(JS_IsException(obj)))
+        return JS_EXCEPTION;
     JS_FreeValue(ctx, rt->current_exception);
     rt->current_exception = obj;
     set_value(ctx, &rt->exception_async_context,
@@ -39450,7 +39453,8 @@ static void js_set_module_completion(JSContext *ctx, JSModuleDef *m,
 }
 
 /// The turn of the modules that wait for `module` could not be prepared. They hear of the error that is pending, those from `first` on in its list
-/// of parents and those that were ready, from `next` on in `exec_list`. Nobody would come back to them, and they would wait for ever.
+/// of parents and those that were ready, from `next` on in `exec_list`. Nobody would come back to them, and they would wait for ever. So it is with a
+/// stop while one of them ran: none of the others begins.
 static void js_reject_waiting_modules(JSContext *ctx, JSModuleDef *module, int first, ExecModuleList *exec_list, int next)
 {
     JSValue error = JS_GetException(ctx);
@@ -39518,8 +39522,14 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst 
                                                                  1, vc(&error),
                                                                  0, vc(&m_obj));
                 JS_FreeValue(ctx, m_obj);
-                JS_FreeValue(ctx, error);
                 is_told &= !JS_IsException(ret);
+                if (JS_IsUncatchableError(error)) {
+                    JS_Throw(ctx, js_dup(error));
+                    js_reject_waiting_modules(ctx, m, m->async_parent_modules_count, exec_list, i + 1);
+                    JS_Throw(ctx, error);
+                    break;
+                }
+                JS_FreeValue(ctx, error);
             } else {
                 m->async_evaluation = false;
                 js_set_module_evaluated(ctx, m);
@@ -65113,8 +65123,8 @@ static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
 
 /* Perform DisposeResources. Returns 0 on success, -1 on exception.
    completion_error is the pending error (JS_UNDEFINED if none).
-   It is consumed (freed) by this function. A stop is no error of a
-   resource: the ones that are left are not disposed of. */
+   It is consumed (freed) by this function. */
+/// A stop is no error of a resource: the ones that are left are not disposed of.
 static int js_dispose_resources(JSContext *ctx, JSDisposableStack *ds,
                                 JSValue completion_error)
 {
