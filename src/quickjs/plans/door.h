@@ -255,7 +255,7 @@ static P_SMALL PTicket door_text(PDesk *d, PName name)
 {
     if (__JS_AtomIsTaggedInt(name) || d->ctx->rt->atom_array[name]->atom_type != JS_ATOM_TYPE_STRING)
         door_refuse(d, P_WHY("a text of a rare kind"));
-    return p_constant(d, JS_MKPTR(JS_TAG_STRING, d->ctx->rt->atom_array[name]));
+    return p_constant(d, JS_MKPTR(JS_TAG_STRING, js_atom_string(d->ctx->rt, name)));
 }
 /// Something new that is the same in every call, or an exception. The plan holds it, and the caller does no more. There has to be room for it (p_need_room_to_hold).
 static P_SMALL PTicket p_keep(PDesk *d, JSValue v)
@@ -764,7 +764,7 @@ static P_SMALL PName door_name(PDesk *d, PTicket t)
         door_refuse(d, P_WHY("no memory"));
     }
     if (!__JS_AtomIsTaggedInt(name)) {
-        p_hold(d, JS_MKPTR(JS_TAG_STRING, d->ctx->rt->atom_array[name]));
+        p_hold(d, JS_MKPTR(JS_TAG_STRING, js_atom_string(d->ctx->rt, name)));
         JS_FreeAtom(d->ctx, name);
     }
     return name;
