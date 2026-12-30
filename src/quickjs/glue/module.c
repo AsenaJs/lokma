@@ -8123,15 +8123,26 @@ static ModuleRequired module_ask_plugins_for_require(JSContext *ctx, ModuleState
     return succeeded ? MODULE_REQUIRED_ESM : MODULE_REQUIRED_NOTHING;
 }
 
+/// The module of an `import()` that waits in the queue.
+typedef struct ModuleWaiting {
+    JSContext *ctx;
+    ModuleEntry *entry;
+    JSAtom referrer;
+} ModuleWaiting;
+
 /// `import()` loads in a job, and in Bun its file is with the transpiler from the call on. A `require()` that is about to wait
 /// for a file of its own asks for the files of those that still wait: a macro in the one may be answered only by the other.
-/// Nothing is loaded and nothing runs.
+/// Nothing is loaded, but a getter that the program has given to a built-in module can run. It can run or drop any of the jobs, so nobody looks at
+/// them again once the first file is asked for: a module that has been loaded meanwhile is not new any more, and an `import()` that has begun to
+/// wait for one that was being made is told.
 static void module_fetch_waiting_imports(JSContext *ctx)
 {
     if (isBunTest || Bun__hasPlugins(ctx))
         return;
     LkRuntime *runtime = lk_runtime(ctx);
     size_t mark = lk_scope_open(runtime);
+    ModuleWaiting *waiting = NULL;
+    int count = 0, size = 0;
     struct list_head *el;
     list_for_each(el, &JS_GetRuntime(ctx)->job_list) {
         JSJobEntry *job = list_entry(el, JSJobEntry, link);
@@ -8142,11 +8153,26 @@ static void module_fetch_waiting_imports(JSContext *ctx)
             continue;
         JSAtom referrer = JS_ValueToAtom(job->ctx, job->argv[2]);
         ModuleEntry *entry = referrer == JS_ATOM_NULL ? NULL : module_entry_resolve(job->ctx, state, job->argv[3], job->argv[4], referrer, false);
-        if (entry && entry->status == MODULE_NEW)
-            module_entry_fetch(job->ctx, state, entry, referrer, false);
+        if (entry && entry->status == MODULE_NEW && !js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, count + 1)) {
+            module_hold(entry);
+            waiting[count++] = (ModuleWaiting){ JS_DupContext(job->ctx), entry, JS_DupAtom(ctx, referrer) };
+        }
         JS_FreeAtom(job->ctx, referrer);
         module_swallow(job->ctx);
     }
+    for (int i = 0; i < count; i++) {
+        const ModuleWaiting *one = &waiting[i];
+        ModuleState *state = module_state(one->ctx);
+        if (one->entry->status == MODULE_NEW)
+            module_entry_fetch(one->ctx, state, one->entry, one->referrer, false);
+        module_swallow(one->ctx);
+        if (one->entry->status != MODULE_FETCHING && one->entry->waiting_count)
+            module_entry_wake(one->ctx, state, one->entry);
+        module_unhold(one->entry);
+        JS_FreeAtom(ctx, one->referrer);
+        JS_FreeContext(one->ctx);
+    }
+    js_free(ctx, waiting);
     lk_scope_close(runtime, mark);
 }
 
