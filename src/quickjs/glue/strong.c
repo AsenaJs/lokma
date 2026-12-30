@@ -276,10 +276,8 @@ static void strong_weak_watch(StrongWeak *weak, JSValueConst target)
     record->value = JS_UNDEFINED;
     list_add_tail(&record->link, &weak->map.records);
     weak->record = record;
-    JSWeakRefRecord *reference = js_weak_ref_of(record);
-    reference->kind = JS_WEAK_REF_KIND_MAP;
-    reference->u.map_record = record;
-    insert_weakref_record(target, reference);
+    if (!js_enter_key(rt, record))
+        abort();
 }
 
 static StrongWeak *strong_weak_new(LkRuntime *runtime, LkValue value, bool has_notice)
@@ -336,7 +334,7 @@ static LkValue strong_weak_read(const StrongWeak *weak)
         if (unlikely(JS_REF_COUNT(pointer) == 0))
             return LK_EMPTY;
         if (unlikely(rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES) &&
-            (v & LK_KIND_MASK) == LK_KIND_OBJECT && JS_GC_MARK(pointer))
+            ((v & LK_KIND_MASK) == LK_KIND_OBJECT ? JS_GC_MARK(pointer) : js_is_dying_symbol(lk_decode(v))))
             return LK_EMPTY;
         JS_REF_COUNT_INC(pointer);
         assert(weak->runtime->depth > 0 && "a value was made with no open scope");

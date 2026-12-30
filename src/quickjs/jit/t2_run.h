@@ -488,8 +488,8 @@ static inline void *t2_key(void *name, int kind)
     return (char *)name + kind;
 }
 
-/// Whether the address of a key is that of a name, which the table may know. A text has to be one itself: `Symbol(text)` makes the block of
-/// the text the symbol, and `description` gives it back as a text. The kind of a block does not change as long as it is a name.
+/// Whether the address of a key is that of a name, which the table may know. A text has to be one itself: `Symbol.for(text)` makes the block
+/// of the text the symbol, and `Symbol.keyFor()` gives it back as a text. The kind of a block does not change as long as it is a name.
 static inline bool t2_can_be_name(JSValueConst key)
 {
     return T2_TAG(key) == JS_TAG_SYMBOL || (T2_TAG(key) == JS_TAG_STRING && T2_IS_NAME(JS_VALUE_GET_PTR(key)));
@@ -1079,8 +1079,8 @@ static no_inline JSValue t2_get_var_slow(JSContext *ctx, JSStackFrame *sf, T2IC 
     return JS_GetGlobalVar(ctx, ic->atom, throws);
 }
 
-/// Whether a key is a name of the engine. A text has to be one itself: `Symbol(text)` makes the block of the text the symbol, and
-/// `description` gives it back as a text. So the address alone does not tell a text from a symbol.
+/// Whether a key is a name of the engine. A text has to be one itself: `Symbol.for(text)` makes the block of the text the symbol,
+/// and `Symbol.keyFor()` gives it back as a text. So the address alone does not tell a text from a symbol.
 static inline bool t2_is_plain_name(JSValueConst key)
 {
     return T2_TAG(key) == JS_TAG_SYMBOL || (T2_TAG(key) == JS_TAG_STRING && JS_VALUE_GET_STRING(key)->atom_type == JS_ATOM_TYPE_STRING);

@@ -696,10 +696,8 @@ static void napi_watch_start(JSContext *ctx, NapiWatch *watch, JSValueConst targ
     record->value = notice;
     list_add_tail(&record->link, &watch->map.records);
     watch->record = record;
-    JSWeakRefRecord *reference = js_weak_ref_of(record);
-    reference->kind = JS_WEAK_REF_KIND_MAP;
-    reference->u.map_record = record;
-    insert_weakref_record(target, reference);
+    if (!js_enter_key(rt, record))
+        abort();
 }
 
 static bool napi_watch_is_alive(const JSRuntime *rt, const NapiWatch *watch)
@@ -709,7 +707,9 @@ static bool napi_watch_is_alive(const JSRuntime *rt, const NapiWatch *watch)
     void *pointer = JS_VALUE_GET_PTR(watch->record->key);
     if (JS_REF_COUNT(pointer) == 0)
         return false;
-    return !(JS_VALUE_GET_TAG(watch->record->key) == JS_TAG_OBJECT && rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && JS_GC_MARK(pointer));
+    if (rt->gc_phase != JS_GC_PHASE_REMOVE_CYCLES)
+        return true;
+    return JS_VALUE_GET_TAG(watch->record->key) == JS_TAG_OBJECT ? !JS_GC_MARK(pointer) : !js_is_dying_symbol(watch->record->key);
 }
 
 static void napi_notice_finalize(void *native)

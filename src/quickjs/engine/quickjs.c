@@ -692,6 +692,11 @@ struct JSRuntime {
     /// What is left for all such functions together, in steps or in microseconds, whichever are more, and when that was counted last.
     int stopped_hosts_left;
     uint64_t stopped_hosts_time;
+    /// JS_RunGC() was asked for while something was being freed. The next object that is made collects.
+    bool collection_waits;
+    /// How many symbols are keys of weak maps (JSKeySymbol), and how many collections there were.
+    size_t key_symbol_count;
+    uint64_t collections;
 };
 
 typedef struct JSStackFrame {
@@ -732,6 +737,7 @@ typedef enum {
     JS_GC_OBJ_TYPE_VAR_REF,
     JS_GC_OBJ_TYPE_ASYNC_FUNCTION,
     JS_GC_OBJ_TYPE_JS_CONTEXT,
+    JS_GC_OBJ_TYPE_KEY_SYMBOL,
 } JSGCObjectTypeEnum;
 
 /* header for GC objects. GC objects are C data structures with a
@@ -961,6 +967,7 @@ typedef enum {
     JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY,
     JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN,
     JS_WEAK_REF_KIND_HOST,
+    JS_WEAK_REF_KIND_KEY_SYMBOL,
 } JSWeakRefKindEnum;
 
 /// One of the weak references of an object or a symbol, in the list that begins at its `first_weak_ref`. It lies in whoever refers, and leaves the list
@@ -1003,6 +1010,18 @@ static inline JSWeakRefRecord *js_weak_ref_of(JSMapRecord *mr)
 {
     return &container_of(mr, JSWeakMapRecord, record)->weak;
 }
+
+/// Stands for a symbol among the objects of the collector exactly while the symbol is a key of weak maps or sets, because the values that they
+/// have for it can hold it. A symbol itself is a text in the table of names and refers to nothing else. Its `weak` is the first in the list of the
+/// symbol. The count of this block is a copy of the count of the symbol, taken in each collection when the first who holds the symbol is met.
+typedef struct JSKeySymbol {
+    JSGCObjectHeader header;
+    JSWeakRefRecord weak;
+    JSString *symbol;
+    size_t entries;
+    /// The number of the collection that the copy is from.
+    uint64_t counted_in;
+} JSKeySymbol;
 
 typedef struct JSMapState {
     bool is_weak; /* true if WeakSet/WeakMap */
@@ -2143,6 +2162,9 @@ static void js_forget_self_held(JSRuntime *rt);
 static bool is_valid_weakref_target(JSValueConst val);
 static void insert_weakref_record(JSValueConst target,
                                   struct JSWeakRefRecord *wr);
+static JSKeySymbol *js_key_symbol_of(const JSString *symbol);
+static void js_free_key_symbol(JSRuntime *rt, JSKeySymbol *key);
+static void js_end_key_symbol(JSRuntime *rt, JSKeySymbol *key);
 static JSValue js_array_buffer_constructor3(JSContext *ctx,
                                             JSValueConst new_target,
                                             uint64_t len, uint64_t *max_len,
@@ -2415,6 +2437,25 @@ static size_t js_room_after_collection(const JSRuntime *rt)
     return half > layouts ? half : layouts;
 }
 
+/// A full collection that nobody has asked for by name. It is put off while something is being freed.
+static no_inline void js_collect_all(JSRuntime *rt)
+{
+    if (rt->gc_phase != JS_GC_PHASE_NONE)
+        return;
+#ifdef ENABLE_DUMPS
+    if (check_dump_flag(rt, JS_DUMP_GC)) {
+        printf("GC: size=%zd\n", rt->malloc_state.malloc_size);
+    }
+#endif
+    if (unlikely(rt->collection_hook))
+        rt->collection_hook(rt, false);
+    JS_RunGC(rt);
+    if (rt->malloc_gc_threshold != SIZE_MAX)
+        rt->malloc_gc_threshold = rt->malloc_state.malloc_size + js_room_after_collection(rt);
+    if (unlikely(rt->collection_hook))
+        rt->collection_hook(rt, true);
+}
+
 /// Not while an error of out of memory is made: whoever asked for memory in vain may have taken a shape or an object apart, and puts it
 /// together again when js_malloc() has answered.
 static void js_trigger_gc(JSRuntime *rt, size_t size)
@@ -2427,19 +2468,12 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
                 rt->malloc_gc_threshold);
 #endif
     if (force_gc && likely(!rt->in_out_of_memory)) {
-#ifdef ENABLE_DUMPS // JS_DUMP_GC
-        if (check_dump_flag(rt, JS_DUMP_GC)) {
-            printf("GC: size=%zd\n", rt->malloc_state.malloc_size);
-        }
-#endif
-        if (unlikely(rt->collection_hook))
-            rt->collection_hook(rt, false);
-        JS_RunGC(rt);
-        rt->malloc_gc_threshold = rt->malloc_state.malloc_size + js_room_after_collection(rt);
-        if (unlikely(rt->collection_hook))
-            rt->collection_hook(rt, true);
-    } else if (unlikely(rt->malloc_state.malloc_size + size > rt->young_threshold) && rt->malloc_gc_threshold != SIZE_MAX && !rt->in_out_of_memory) {
-        js_collect_young(rt);
+        js_collect_all(rt);
+    } else if (unlikely(rt->malloc_state.malloc_size + size > rt->young_threshold) && !rt->in_out_of_memory) {
+        if (rt->collection_waits)
+            js_collect_all(rt);
+        else if (rt->malloc_gc_threshold != SIZE_MAX)
+            js_collect_young(rt);
     }
 }
 
@@ -3675,7 +3709,7 @@ size_t JS_GetGCThreshold(JSRuntime *rt) {
 void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold)
 {
     rt->malloc_gc_threshold = gc_threshold;
-    if (gc_threshold == SIZE_MAX)
+    if (gc_threshold == SIZE_MAX && !rt->collection_waits)
         rt->young_threshold = SIZE_MAX;
 }
 
@@ -5446,7 +5480,7 @@ static JSAtom __JS_NewAtom(JSRuntime *rt, JSString *str, int atom_type)
     }
 
     if (str) {
-        if (str->atom_type == 0 && str->kind == JS_STRING_KIND_NORMAL) {
+        if (str->atom_type == 0 && str->kind == JS_STRING_KIND_NORMAL && (atom_type != JS_ATOM_TYPE_SYMBOL || JS_REF_COUNT(str) == 1)) {
             p = str;
             p->atom_type = atom_type;
         } else {
@@ -5605,6 +5639,9 @@ static void JS_FreeAtomStruct(JSRuntime *rt, JSAtomStruct *p)
     rt->atom_array[i] = atom_set_free(rt->atom_free_index);
     rt->atom_free_index = i;
     if (unlikely(p->first_weak_ref)) {
+        JSKeySymbol *key = js_key_symbol_of(p);
+        if (key)
+            js_free_key_symbol(rt, key);
         reset_weak_ref(rt, &p->first_weak_ref);
     }
     /* free the string structure */
@@ -5797,6 +5834,18 @@ static const char *JS_AtomGetStr(JSContext *ctx, char *buf, int buf_size, JSAtom
     return JS_AtomGetStrRT(ctx->rt, buf, buf_size, atom);
 }
 
+/// The description of a symbol as a text of its own. The collector is told who holds a symbol, and of nobody who holds its memory as a text
+/// (js_mark_symbol), so a script never gets that.
+static no_inline JSValue js_copy_symbol_text(JSContext *ctx, JSString *symbol)
+{
+    JSString *copy = js_alloc_string_rt(ctx->rt, symbol->len, symbol->is_wide_char);
+
+    if (!copy)
+        return JS_ThrowOutOfMemory(ctx);
+    memcpy(str8(copy), str8(symbol), ((size_t)symbol->len << symbol->is_wide_char) + !symbol->is_wide_char);
+    return JS_MKPTR(JS_TAG_STRING, copy);
+}
+
 static JSValue __JS_AtomToValue(JSContext *ctx, JSAtom atom, bool force_string)
 {
     char buf[ATOM_GET_STR_BUF_SIZE];
@@ -5815,6 +5864,8 @@ static JSValue __JS_AtomToValue(JSContext *ctx, JSAtom atom, bool force_string)
             if (p->len == 0 && p->is_wide_char != 0) {
                 /* no description string */
                 p = rt->atom_array[JS_ATOM_empty_string];
+            } else if (p->atom_type == JS_ATOM_TYPE_SYMBOL && !__JS_AtomIsConst(atom)) {
+                return js_copy_symbol_text(ctx, p);
             }
         ret_string:
             return js_dup(JS_MKPTR(JS_TAG_STRING, p));
@@ -8964,13 +9015,9 @@ static void js_method_set_home_object(JSContext *ctx, JSValue func_obj,
 
 static JSValue js_get_function_name(JSContext *ctx, JSAtom name)
 {
-    JSValue name_str;
-
-    name_str = JS_AtomToString(ctx, name);
-    if (JS_AtomSymbolHasDescription(ctx, name)) {
-        name_str = JS_ConcatString3(ctx, "[", name_str, "]");
-    }
-    return name_str;
+    if (JS_AtomSymbolHasDescription(ctx, name))
+        return JS_ConcatString3(ctx, "[", js_dup(JS_MKPTR(JS_TAG_STRING, js_atom_string(ctx->rt, name))), "]");
+    return JS_AtomToString(ctx, name);
 }
 
 /* Modify the name of a method according to the atom and
@@ -9903,18 +9950,48 @@ static void remove_gc_object(JSGCObjectHeader *h)
     list_del(&h->link);
 }
 
+/// Tells the collector who holds a symbol, if it is a key of a weak map.
+static no_inline __attribute__((cold)) void js_mark_symbol(JSRuntime *rt, const JSString *symbol, JS_MarkFunc *mark_func)
+{
+    JSKeySymbol *key = js_key_symbol_of(symbol);
+
+    if (!key)
+        return;
+    if (key->counted_in != rt->collections) {
+        key->counted_in = rt->collections;
+        JS_REF_COUNT(key) = JS_REF_COUNT(symbol);
+    }
+    mark_func(rt, &key->header);
+}
+
+/// A layout holds the names of its properties.
+static no_inline __attribute__((cold)) void js_mark_names(JSRuntime *rt, JSShape *sh, JS_MarkFunc *mark_func)
+{
+    JSShapeProperty *prs = get_shape_prop(sh);
+
+    for (int i = 0; i < sh->prop_count; i++) {
+        JSAtom name = prs[i].atom;
+        if (!__JS_AtomIsTaggedInt(name) && !__JS_AtomIsConst(name) && rt->atom_array[name]->atom_type == JS_ATOM_TYPE_SYMBOL)
+            js_mark_symbol(rt, rt->atom_array[name], mark_func);
+    }
+}
+
+_Static_assert(JS_TAG_OBJECT == -1 && JS_TAG_FUNCTION_BYTECODE == -2, "the two kinds that the collector walks have the highest tags");
+
+/// `asks_symbols` is a constant: a collection in a runtime without a JSKeySymbol does not look at symbols at all.
+static inline __attribute__((always_inline)) void js_mark_value(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func, bool asks_symbols)
+{
+    uint32_t tag = JS_VALUE_GET_TAG(val);
+
+    if (tag >= (uint32_t)JS_TAG_FUNCTION_BYTECODE)
+        mark_func(rt, JS_VALUE_GET_PTR(val));
+    else if (asks_symbols && unlikely(tag == (uint32_t)JS_TAG_SYMBOL))
+        js_mark_symbol(rt, JS_VALUE_GET_PTR(val), mark_func);
+}
+
 void JS_MarkValue(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func)
 {
-    if (JS_VALUE_HAS_REF_COUNT(val)) {
-        switch(JS_VALUE_GET_TAG(val)) {
-        case JS_TAG_OBJECT:
-        case JS_TAG_FUNCTION_BYTECODE:
-            mark_func(rt, JS_VALUE_GET_PTR(val));
-            break;
-        default:
-            break;
-        }
-    }
+    js_mark_value(rt, val, mark_func, true);
 }
 
 static void mark_weak_map_value(JSRuntime *rt, JSWeakRefRecord *first_weak_ref, JS_MarkFunc *mark_func) {
@@ -9933,8 +10010,8 @@ static void mark_weak_map_value(JSRuntime *rt, JSWeakRefRecord *first_weak_ref, 
     }
 }
 
-static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
-                          JS_MarkFunc *mark_func)
+static inline __attribute__((always_inline)) void js_mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
+                                                                   JS_MarkFunc *mark_func, bool asks_symbols)
 {
     switch(JS_GC_TYPE(gp)) {
     case JS_GC_OBJ_TYPE_JS_OBJECT:
@@ -9967,7 +10044,7 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
                             js_autoinit_mark(rt, pr, mark_func);
                         }
                     } else {
-                        JS_MarkValue(rt, pr->u.value, mark_func);
+                        js_mark_value(rt, pr->u.value, mark_func, asks_symbols);
                     }
                 }
                 prs++;
@@ -9999,7 +10076,7 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
             if (b->second)
                 mark_func(rt, &b->second->header);
             for(i = 0; i < b->cpool_count; i++) {
-                JS_MarkValue(rt, b->cpool[i], mark_func);
+                js_mark_value(rt, b->cpool[i], mark_func, asks_symbols);
             }
             if (b->realm)
                 mark_func(rt, &b->realm->header);
@@ -10010,7 +10087,7 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
             JSVarRef *var_ref = (JSVarRef *)gp;
             if (var_ref->is_detached) {
                 /* the var_ref owns its value */
-                JS_MarkValue(rt, var_ref->value, mark_func);
+                js_mark_value(rt, var_ref->value, mark_func, asks_symbols);
             } else {
                 // the coroutine marks the value
                 assert(var_ref->is_coro);
@@ -10023,8 +10100,8 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
             JSAsyncFunctionData *s = (JSAsyncFunctionData *)gp;
             if (s->is_active)
                 async_func_mark(rt, &s->func_state, mark_func);
-            JS_MarkValue(rt, s->resolving_funcs[0], mark_func);
-            JS_MarkValue(rt, s->resolving_funcs[1], mark_func);
+            js_mark_value(rt, s->resolving_funcs[0], mark_func, asks_symbols);
+            js_mark_value(rt, s->resolving_funcs[1], mark_func, asks_symbols);
         }
         break;
     case JS_GC_OBJ_TYPE_SHAPE:
@@ -10033,7 +10110,12 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
             if (sh->proto != NULL) {
                 mark_func(rt, &sh->proto->header);
             }
+            if (asks_symbols)
+                js_mark_names(rt, sh, mark_func);
         }
+        break;
+    case JS_GC_OBJ_TYPE_KEY_SYMBOL:
+        mark_weak_map_value(rt, ((JSKeySymbol *)gp)->weak.next_weak_ref, mark_func);
         break;
     case JS_GC_OBJ_TYPE_JS_CONTEXT:
         {
@@ -10044,6 +10126,22 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
     default:
         abort();
     }
+}
+
+static no_inline void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
+                                    JS_MarkFunc *mark_func)
+{
+    js_mark_children(rt, gp, mark_func, true);
+}
+
+/// For the loops of a collection of everything, where a call for each object costs a quarter of the instructions.
+static inline __attribute__((always_inline)) void js_mark_children_fast(JSRuntime *rt, JSGCObjectHeader *gp,
+                                                                        JS_MarkFunc *mark_func)
+{
+    if (likely(!rt->key_symbol_count))
+        js_mark_children(rt, gp, mark_func, false);
+    else
+        mark_children(rt, gp, mark_func);
 }
 
 static void gc_decref_child(JSRuntime *rt, JSGCObjectHeader *p)
@@ -10062,6 +10160,7 @@ static void gc_decref(JSRuntime *rt)
     JSGCObjectHeader *p;
 
     init_list_head(&rt->tmp_obj_list);
+    rt->collections++;
 
     /* decrement the refcount of all the children of all the GC
        objects and move the GC objects with zero refcount to
@@ -10069,7 +10168,7 @@ static void gc_decref(JSRuntime *rt)
     list_for_each_safe(el, el1, &rt->gc_obj_list) {
         p = list_entry(el, JSGCObjectHeader, link);
         assert(JS_GC_MARK(p) == 0);
-        mark_children(rt, p, gc_decref_child);
+        js_mark_children_fast(rt, p, gc_decref_child);
         JS_GC_MARK(p) = 1;
         if (JS_REF_COUNT(p) == 0) {
             list_del(&p->link);
@@ -10105,13 +10204,13 @@ static void gc_scan(JSRuntime *rt)
         p = list_entry(el, JSGCObjectHeader, link);
         assert(JS_REF_COUNT(p) > 0);
         JS_GC_MARK(p) = 0; /* reset the mark for the next GC call */
-        mark_children(rt, p, gc_scan_incref_child);
+        js_mark_children_fast(rt, p, gc_scan_incref_child);
     }
 
     /* restore the refcount of the objects to be deleted. */
     list_for_each(el, &rt->tmp_obj_list) {
         p = list_entry(el, JSGCObjectHeader, link);
-        mark_children(rt, p, gc_scan_incref_child2);
+        js_mark_children_fast(rt, p, gc_scan_incref_child2);
     }
 }
 
@@ -10127,19 +10226,14 @@ static void list_move_all(struct list_head *from, struct list_head *to)
     init_list_head(from);
 }
 
-/// A finalizer can start a collection while objects that are dead already wait for their turn. They wait on: whoever empties their list
-/// lets go of what they hold.
 static void gc_free_cycles(JSRuntime *rt)
 {
-    struct list_head *el, *el1, waiting;
+    struct list_head *el, *el1;
     JSGCObjectHeader *p;
-    JSGCPhaseEnum phase = rt->gc_phase;
 #ifdef ENABLE_DUMPS // JS_DUMP_GC_FREE
     bool header_done = false;
 #endif
 
-    init_list_head(&waiting);
-    list_move_all(&rt->gc_zero_ref_count_list, &waiting);
     rt->gc_phase = JS_GC_PHASE_REMOVE_CYCLES;
 
     for(;;) {
@@ -10165,13 +10259,16 @@ static void gc_free_cycles(JSRuntime *rt)
 #endif
             free_gc_object(rt, p);
             break;
+        case JS_GC_OBJ_TYPE_KEY_SYMBOL:
+            js_end_key_symbol(rt, (JSKeySymbol *)p);
+            break;
         default:
             list_del(&p->link);
             list_add_tail(&p->link, &rt->gc_zero_ref_count_list);
             break;
         }
     }
-    rt->gc_phase = phase;
+    rt->gc_phase = JS_GC_PHASE_NONE;
 
     list_for_each_safe(el, el1, &rt->gc_zero_ref_count_list) {
         p = list_entry(el, JSGCObjectHeader, link);
@@ -10181,12 +10278,14 @@ static void gc_free_cycles(JSRuntime *rt)
     }
 
     init_list_head(&rt->gc_zero_ref_count_list);
-    list_move_all(&waiting, &rt->gc_zero_ref_count_list);
 }
 
 static void js_plan_young(JSRuntime *rt)
 {
-    rt->young_threshold = rt->malloc_gc_threshold == SIZE_MAX ? SIZE_MAX : rt->malloc_state.malloc_size + JS_YOUNG_STEP;
+    if (rt->collection_waits)
+        rt->young_threshold = 0;
+    else
+        rt->young_threshold = rt->malloc_gc_threshold == SIZE_MAX ? SIZE_MAX : rt->malloc_state.malloc_size + JS_YOUNG_STEP;
 }
 
 static void young_decref_child(JSRuntime *rt, JSGCObjectHeader *p)
@@ -10217,9 +10316,12 @@ static no_inline void js_collect_young(JSRuntime *rt)
     JSGCObjectHeader *p;
 
     js_note_change(rt);
+    if (rt->gc_phase != JS_GC_PHASE_NONE)
+        return;
     init_list_head(&set);
     init_list_head(&younger);
     init_list_head(&rt->tmp_obj_list);
+    rt->collections++;
     for (el = rt->gc_obj_list.prev; el != &rt->gc_obj_list; el = el1) {
         el1 = el->prev;
         p = list_entry(el, JSGCObjectHeader, link);
@@ -10268,16 +10370,22 @@ static no_inline void js_collect_young(JSRuntime *rt)
     rt->collects_young = false;
     if (!list_empty(&rt->left_by_young)) {
         list_move_all(&rt->left_by_young, &rt->gc_zero_ref_count_list);
-        if (rt->gc_phase == JS_GC_PHASE_NONE)
-            free_zero_refcount(rt);
+        free_zero_refcount(rt);
     }
     js_flush_block_caches(rt);
     js_plan_young(rt);
 }
 
+/// While something is being freed, which is when a finalizer asks, whoever lets go of it may still point to it. Then the collection waits.
 void JS_RunGC(JSRuntime *rt)
 {
     js_note_change(rt);
+    if (rt->gc_phase != JS_GC_PHASE_NONE) {
+        rt->collection_waits = true;
+        js_plan_young(rt);
+        return;
+    }
+    rt->collection_waits = false;
     rt->forgotten = 0;
     rt->forgets = true;
     js_drop_kept_shapes(rt);
@@ -19148,6 +19256,9 @@ static __maybe_unused void JS_DumpGCObject(JSRuntime *rt, JSGCObjectHeader *p)
             break;
         case JS_GC_OBJ_TYPE_JS_CONTEXT:
             printf("[js_context]");
+            break;
+        case JS_GC_OBJ_TYPE_KEY_SYMBOL:
+            printf("[key_symbol]");
             break;
         default:
             printf("[unknown %d]", JS_GC_TYPE(p));
@@ -57146,7 +57257,8 @@ static JSValue js_string_constructor(JSContext *ctx, JSValueConst new_target,
     } else {
         if (JS_IsUndefined(new_target) && JS_IsSymbol(argv[0])) {
             JSAtomStruct *p = JS_VALUE_GET_PTR(argv[0]);
-            val = JS_ConcatString3(ctx, "Symbol(", JS_AtomToString(ctx, js_get_atom_index(ctx->rt, p)), ")");
+            JSValue text = p->len ? js_dup(JS_MKPTR(JS_TAG_STRING, p)) : js_empty_string(ctx->rt);
+            val = JS_ConcatString3(ctx, "Symbol(", text, ")");
         } else {
             val = JS_ToString(ctx, argv[0]);
         }
@@ -64729,6 +64841,15 @@ static inline void js_take_weak_ref(JSWeakRefRecord *wr)
         wr->next_weak_ref->weak_link = wr->weak_link;
 }
 
+static inline void js_put_weak_ref(JSWeakRefRecord **first, JSWeakRefRecord *wr)
+{
+    wr->next_weak_ref = *first;
+    if (*first)
+        (*first)->weak_link = &wr->next_weak_ref;
+    wr->weak_link = first;
+    *first = wr;
+}
+
 static JSWeakRefRecord **get_first_weak_ref(JSValueConst key)
 {
         switch (JS_VALUE_GET_TAG(key)) {
@@ -64741,13 +64862,116 @@ static JSWeakRefRecord **get_first_weak_ref(JSValueConst key)
         case JS_TAG_SYMBOL:
             {
                 JSAtomStruct *p = JS_VALUE_GET_PTR(key);
-                return &p->first_weak_ref;
+                JSKeySymbol *of_symbol = js_key_symbol_of(p);
+                return of_symbol ? &of_symbol->weak.next_weak_ref : &p->first_weak_ref;
             }
             break;
         default:
             abort();
         }
         return NULL; // pacify compiler
+}
+
+static inline JSKeySymbol *js_key_symbol_of(const JSString *symbol)
+{
+    JSWeakRefRecord *wr = symbol->first_weak_ref;
+
+    return wr && wr->kind == JS_WEAK_REF_KIND_KEY_SYMBOL ? container_of(wr, JSKeySymbol, weak) : NULL;
+}
+
+static void js_free_key_symbol(JSRuntime *rt, JSKeySymbol *key)
+{
+    js_take_weak_ref(&key->weak);
+    remove_gc_object(&key->header);
+    js_free_rt(rt, key);
+    rt->key_symbol_count--;
+}
+
+/// The collector has found that only garbage holds this symbol, itself included. Lets go of the values that maps have for it. What stands for the
+/// symbol keeps its mark and goes with it, before the collection ends.
+static void js_end_key_symbol(JSRuntime *rt, JSKeySymbol *key)
+{
+    JSValue symbol = js_dup(JS_MKPTR(JS_TAG_SYMBOL, key->symbol));
+
+    list_del(&key->header.link);
+    list_add_tail(&key->header.link, &rt->gc_zero_ref_count_list);
+    key->entries = 0;
+    reset_weak_ref(rt, &key->weak.next_weak_ref);
+    JS_FreeValueRT(rt, symbol);
+}
+
+/// Whether the collection that runs has found that only garbage holds this symbol.
+static inline bool js_is_dying_symbol(JSValueConst symbol)
+{
+    JSKeySymbol *key = js_key_symbol_of(JS_VALUE_GET_STRING(symbol));
+
+    return key && JS_GC_MARK(key);
+}
+
+/// Whether the key is a symbol that lives as long as the runtime, like `Symbol.iterator`. What a map has for it lives as long as the map, so the map
+/// marks it. The class of the maps learns to do so with the first such key.
+static inline bool js_is_lasting_key(JSValueConst key)
+{
+    return JS_VALUE_GET_TAG(key) == JS_TAG_SYMBOL && __JS_AtomIsConst(JS_VALUE_GET_STRING(key)->hash_next);
+}
+
+/// Counts one more record of a weak map with this symbol as its key. Returns where the list for it begins, NULL without memory.
+static no_inline JSWeakRefRecord **js_enter_key_symbol(JSRuntime *rt, JSValueConst value)
+{
+    JSString *symbol = JS_VALUE_GET_STRING(value);
+    JSKeySymbol *key = js_key_symbol_of(symbol);
+
+    if (js_is_lasting_key(value)) {
+        rt->class_array[JS_CLASS_WEAKMAP].gc_mark = js_map_mark;
+        return &symbol->first_weak_ref;
+    }
+    if (!key) {
+        key = js_malloc_rt(rt, sizeof(*key));
+        if (!key)
+            return NULL;
+        JS_REF_COUNT(key) = 1;
+        add_gc_object(rt, &key->header, JS_GC_OBJ_TYPE_KEY_SYMBOL);
+        key->symbol = symbol;
+        key->entries = 0;
+        key->counted_in = 0;
+        key->weak.kind = JS_WEAK_REF_KIND_KEY_SYMBOL;
+        js_put_weak_ref(&symbol->first_weak_ref, &key->weak);
+        rt->key_symbol_count++;
+    }
+    key->entries++;
+    return &key->weak.next_weak_ref;
+}
+
+static no_inline void js_leave_key_symbol(JSRuntime *rt, JSValueConst symbol)
+{
+    if (js_is_lasting_key(symbol))
+        return;
+    JSKeySymbol *key = js_key_symbol_of(JS_VALUE_GET_STRING(symbol));
+    if (--key->entries == 0)
+        js_free_key_symbol(rt, key);
+}
+
+/// Puts the record of a weak map, which has its key already, into the list of that key. False without memory.
+static inline bool js_enter_key(JSRuntime *rt, JSMapRecord *mr)
+{
+    JSWeakRefRecord *wr = js_weak_ref_of(mr), **first;
+
+    if (likely(JS_VALUE_GET_TAG(mr->key) == JS_TAG_OBJECT))
+        first = &JS_VALUE_GET_OBJ(mr->key)->first_weak_ref;
+    else if (!(first = js_enter_key_symbol(rt, mr->key)))
+        return false;
+    wr->kind = JS_WEAK_REF_KIND_MAP;
+    wr->u.map_record = mr;
+    js_put_weak_ref(first, wr);
+    return true;
+}
+
+/// Takes the record of a weak map out of the list of its key.
+static inline void js_leave_key(JSRuntime *rt, JSMapRecord *mr)
+{
+    js_take_weak_ref(js_weak_ref_of(mr));
+    if (unlikely(JS_VALUE_GET_TAG(mr->key) == JS_TAG_SYMBOL))
+        js_leave_key_symbol(rt, mr->key);
 }
 
 // |h| is the hash of |key|
@@ -64765,18 +64989,22 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
     mr->empty = false;
     mr->hash = h;
     if (s->is_weak) {
-        JSWeakRefRecord *wr = js_weak_ref_of(mr);
-        wr->kind = JS_WEAK_REF_KIND_MAP;
-        wr->u.map_record = mr;
-        insert_weakref_record(key, wr);
         mr->key = unsafe_unconst(key);
+        if (!js_enter_key(ctx->rt, mr)) {
+            js_free(ctx, mr);
+            JS_ThrowOutOfMemory(ctx);
+            return NULL;
+        }
     } else {
         mr->key = js_dup(key);
     }
     h &= s->hash_size - 1;
     mr->hash_next = s->hash_table[h];
     s->hash_table[h] = mr;
-    list_add_tail(&mr->link, &s->records);
+    if (s->is_weak && unlikely(js_is_lasting_key(key)))
+        list_add(&mr->link, &s->records);
+    else
+        list_add_tail(&mr->link, &s->records);
     s->record_count++;
     if (s->record_count >= s->record_count_threshold) {
         map_hash_resize(ctx, s);
@@ -64791,7 +65019,7 @@ static void map_delete_record(JSRuntime *rt, JSMapState *s, JSMapRecord *mr)
     js_note_change(rt);
     map_unlink_record(s, mr);
     if (s->is_weak) {
-        js_take_weak_ref(js_weak_ref_of(mr));
+        js_leave_key(rt, mr);
     } else {
         JS_FreeValueRT(rt, mr->key);
     }
@@ -65128,7 +65356,7 @@ static void js_map_finalizer(JSRuntime *rt, JSValueConst val)
             list_for_each(el, &s->records) {
                 mr = list_entry(el, JSMapRecord, link);
                 if (!mr->empty)
-                    js_take_weak_ref(js_weak_ref_of(mr));
+                    js_leave_key(rt, mr);
             }
         }
         list_for_each_safe(el, el1, &s->records) {
@@ -65145,6 +65373,7 @@ static void js_map_finalizer(JSRuntime *rt, JSValueConst val)
     }
 }
 
+/// Of a weak map only the values whose keys last. They stand in front of all others.
 static void js_map_mark(JSRuntime *rt, JSValueConst val,
                         JS_MarkFunc *mark_func)
 {
@@ -65155,9 +65384,14 @@ static void js_map_mark(JSRuntime *rt, JSValueConst val,
 
     s = p->u.map_state;
     if (s) {
-        assert(!s->is_weak);
         list_for_each(el, &s->records) {
             mr = list_entry(el, JSMapRecord, link);
+            if (s->is_weak) {
+                if (!js_is_lasting_key(mr->key))
+                    break;
+                JS_MarkValue(rt, mr->value, mark_func);
+                continue;
+            }
             JS_MarkValue(rt, mr->key, mark_func);
             JS_MarkValue(rt, mr->value, mark_func);
         }
@@ -75849,6 +76083,8 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
                 if (p->free_mark || JS_GC_MARK(p))
                     enqueue = false;
             }
+            if (enqueue && JS_IsSymbol(fre->held_val) && js_is_dying_symbol(fre->held_val))
+                enqueue = false;
             if (enqueue && JS_IsObject(fre->cb)) {
                 JSObject *p = JS_VALUE_GET_OBJ(fre->cb);
                 if (p->free_mark || JS_GC_MARK(p))
@@ -75898,13 +76134,7 @@ static bool is_valid_weakref_target(JSValueConst val)
 static void insert_weakref_record(JSValueConst target,
                                   struct JSWeakRefRecord *wr)
 {
-    JSWeakRefRecord **pwr = get_first_weak_ref(target);
-    /* Add the weak reference */
-    wr->next_weak_ref = *pwr;
-    if (*pwr)
-        (*pwr)->weak_link = &wr->next_weak_ref;
-    wr->weak_link = pwr;
-    *pwr = wr;
+    js_put_weak_ref(get_first_weak_ref(target), wr);
 }
 
 /* CallSite */
