@@ -487,7 +487,7 @@ static bool checker_is_fixed(const CheckerArea *a, size_t off)
             return true;
 #endif
         return CHECKER_IS_AT(JSRuntime, class_array) || CHECKER_IS_AT(JSRuntime, class_count) || CHECKER_IS_AT(JSRuntime, atom_array) || CHECKER_IS_AT(JSRuntime, atom_size)
-            || CHECKER_IS_AT(JSRuntime, atom_hash) || CHECKER_IS_AT(JSRuntime, atom_hash_size) || CHECKER_IS_AT(JSRuntime, current_stack_frame) || CHECKER_IS_AT(JSRuntime, stack_limit);
+            || CHECKER_IS_AT(JSRuntime, atom_hash) || CHECKER_IS_AT(JSRuntime, atom_hash_size) || CHECKER_IS_AT(JSRuntime, current_stack_frame) || CHECKER_IS_AT(JSRuntime, stack_limit) || CHECKER_IS_AT(JSRuntime, steps_done);
     default: return false;
     }
 }
@@ -573,10 +573,10 @@ static bool checker_notes_host(const CheckerArea *a, size_t off)
 #endif
 }
 
-/// What a call writes and takes back or what only counts calls: the frame that runs, and the counter that says when to ask whether to stop.
+/// What a call writes and takes back or what only counts calls: the frame that runs, and the counters that say when to ask whether to stop.
 static bool checker_is_no_effect(const CheckerArea *a, size_t off)
 {
-    return checker_finds_layout(a, off) || (a->what == CHECKER_RUNTIME && CHECKER_IS_AT(JSRuntime, current_stack_frame)) || (a->what == CHECKER_CONTEXT && CHECKER_IS_AT(JSContext, interrupt_counter));
+    return checker_finds_layout(a, off) || (a->what == CHECKER_RUNTIME && (CHECKER_IS_AT(JSRuntime, current_stack_frame) || CHECKER_IS_AT(JSRuntime, steps_done))) || (a->what == CHECKER_CONTEXT && CHECKER_IS_AT(JSContext, interrupt_counter));
 }
 
 /// Functions whose reads and writes decide nothing that a script sees: they count references, find memory and let go of it.
