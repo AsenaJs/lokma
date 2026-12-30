@@ -790,6 +790,26 @@ static void a_termination_cannot_be_caught(void)
     JSGlobalObject__clearException(ctx);
 }
 
+static LkValue ask_to_stop(JSContext *context, LkCallFrame *frame)
+{
+    JSC__VM__notifyNeedTermination(rt);
+    return LK_UNDEFINED;
+}
+
+/// The request to stop stands until the host has seen the stop. Here an iterator is closed because of an error, and the stop comes in its `return()`,
+/// where the script could take it: the next step of the script is stopped again.
+static void a_termination_comes_again_until_it_is_seen(void)
+{
+    give_function("askToStop", ask_to_stop);
+    js("globalThis.rounds = 0;"
+       "for (;;) { try { for (const x of { [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return() { if (!rounds++) askToStop(); for (let i = 0; i < 5000; i++); throw 1 } }) }) throw 2 } catch (e) { if (rounds > 20) break } }");
+    CHECK(JSC__JSGlobalObject__hasPendingTerminationException(ctx));
+    JSGlobalObject__clearTerminationException(ctx);
+    IS("rounds", "1");
+    IS("(() => { let n = 0; for (let i = 0; i < 30000; i++) n++; return n })()", "30000");
+    js("delete globalThis.rounds; delete globalThis.askToStop");
+}
+
 static void *notify(void *opaque)
 {
     JSC__VM__notifyNeedTermination(opaque);
@@ -2112,6 +2132,7 @@ RUN_TESTS(
     { "scopes see what is pending", scopes_see_what_is_pending },
     { "says whether a call has thrown", says_whether_a_call_has_thrown },
     { "a termination cannot be caught", a_termination_cannot_be_caught },
+    { "a termination comes again until it is seen", a_termination_comes_again_until_it_is_seen },
     { "a script ends where it asks to", a_script_ends_where_it_asks_to },
     { "another thread stops a loop", another_thread_stops_a_loop },
     { "another thread ends a wait", another_thread_ends_a_wait },

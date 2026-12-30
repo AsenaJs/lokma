@@ -512,6 +512,8 @@ static void time_limits(void)
        "globalThis.seen = Array.from({ length: 40 }, () => { const e = failure(() => runInContext(thrown, c, { timeout: 2 })); return e.code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT' || c.caught > c.cleaned ? 'wrong' : c.caught > 0 }), "
        "text([seen.includes('wrong'), seen.includes(true)])", "[false,true]");
 #endif
+    IS("failure(() => runInContext('for (;;) { try { for (const x of { [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return() { for (let i = 0; i < 5000; i++); throw 1 } }) }) throw 2 } catch (e) { } }', c, { timeout: 20 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+    IS("failure(() => runInContext('var digits = \"a\".repeat(1 << 20); for (;;) { try { JSON.rawJSON(digits) } catch { } }', c, { timeout: 20 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
     IS("runInContext('1 + 1', c, { timeout: 5000 })", "2");
     IS("runInContext('let r; try { runInNewContext(\"for (;;) {}\", {}, { timeout: 5 }) } catch (e) { r = e.code } r', c, { timeout: 50000 })", "ERR_SCRIPT_EXECUTION_TIMEOUT");
     IS("failure(() => runInContext('runInNewContext(\"for (;;) {}\", {}, { timeout: 50000 })', c, { timeout: 5 })).message", "Script execution timed out after 5ms");

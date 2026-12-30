@@ -1,8 +1,8 @@
 diff --git a/quickjs.c b/quickjs.c
-index 1f4b3589c2b..eb2901b69d6 100644
+index bb9c0b4..1d31e67 100644
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -14226,10 +14226,6 @@ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+@@ -14274,10 +14274,6 @@ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
          case JS_CLASS_FLOAT64_ARRAY:
              if (JS_ToFloat64Free(ctx, &d, val)) {
              ta_cvt_fail:
