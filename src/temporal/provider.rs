@@ -1,7 +1,6 @@
-//! The time zones of the library on the zone files of the system. Names and which of them mean the same are compiled
-//! into the library, the history of a zone is read from `/usr/share/zoneinfo` when it is first asked for. A zone that has no
-//! file there comes from `bun_jsc::own_zones`. With `ICU_DATA` or
-//! `ICU_TIMEZONE_FILES_DIR` set, the history of a zone is the one of those files.
+//! The time zones of the library. Names and which of them mean the same are compiled into the library, the history of a
+//! zone comes from `bun_jsc::own_zones` when it is first asked for, and from `/usr/share/zoneinfo` for one that the program
+//! does not carry. With `ICU_DATA` or `ICU_TIMEZONE_FILES_DIR` set, the history of a zone is the one of those files.
 
 use std::borrow::Cow;
 
@@ -51,7 +50,7 @@ fn load(name: NormalizedId) -> Result<ResolvedId> {
     let text = CompiledNormalizer.identifier(name)?;
     let zone = match bun_jsc::zone_of_files(text.as_bytes()) {
         Some(found) => found.ok_or(UNKNOWN)?.1.clone(),
-        None => match read(text) {
+        None => match bun_jsc::own_zones::carried(text.as_bytes()).or_else(|| read(text)) {
             Some(zone) => zone,
             None if matches!(text, "UTC" | "GMT" | "Etc/UTC" | "Etc/GMT") => Zone::UTC,
             None => bun_jsc::own_zones::zone_without_file(text.as_bytes()).ok_or(UNKNOWN)?,

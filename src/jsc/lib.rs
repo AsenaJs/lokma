@@ -89,7 +89,7 @@ pub mod source_provider;
 mod intl_format;
 pub mod own_zones;
 mod time_zone;
-pub use time_zone::{name_of_system_zone, zone_of_files};
+pub use time_zone::{name_in_path, name_of_system_zone, without_variant, zone_of_files};
 mod unsettled_top_level_await;
 #[path = "WTF.rs"]
 pub mod wtf;
