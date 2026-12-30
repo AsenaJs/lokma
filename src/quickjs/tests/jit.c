@@ -2337,7 +2337,43 @@ static void a_walk_finds_no_memory(void)
     js("for (const name of ['steps', 'walks', 'walked']) delete globalThis[name]; undefined");
 }
 
+/// A walk holds its object and the layout with which it began, and lets go of both however it ends. `Object.keys(value).length` takes over nothing.
+static void a_walk_that_ends_holds_nothing(void)
+{
+#if J2_IS_BUILT
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    j2_runs_before = 2;
+    j2_is_on = true;
+    second_after(2);
+#endif
+    js("globalThis.leave = (o, how) => { for (const k in o) for (const m in o) { if (how === 1) break; if (how === 2) return k + m; if (how === 3) throw k; if (how === 4) for (const n in o) if (n === m) throw o[n]; } return how; };"
+       "globalThis.counts = o => Object.keys(o).length; globalThis.stays = { a: 1, b: 2 };"
+       "globalThis.rounds = name => { for (let i = 0; i < 400; i++) { const o = i % 2 ? { a: 1, b: 2, c: i } : { ['n' + name + i]: i, b: 2 }; try { leave(o, i % 5); } catch {} counts(o); } }; rounds('first'); undefined");
+    JSObject *stays = JS_VALUE_GET_OBJ(lk_decode(js("stays")));
+    int holders = 0, objects = 0, layouts = 0;
+    for (int round = 0; round < 3; round++) {
+        js("rounds(Math.random()); for (let i = 0; i < 100; i++) { try { leave(stays, i % 5); } catch {} counts(stays); } undefined");
+        JS_RunGC(rt);
+        JSMemoryUsage usage;
+        JS_ComputeMemoryUsage(rt, &usage);
+        if (round) {
+            CHECK(JS_REF_COUNT(stays) == holders);
+            CHECK(usage.obj_count <= objects + 5);
+            CHECK(rt->shape_hash_count <= layouts + 20);
+        }
+        holders = JS_REF_COUNT(stays), objects = usage.obj_count, layouts = rt->shape_hash_count;
+    }
+#if J2_IS_BUILT
+    j2_is_on = was_on;
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+#endif
+    js("for (const name of ['leave', 'counts', 'stays', 'rounds']) delete globalThis[name]; undefined");
+}
+
 RUN_TESTS(
+    { "a walk that ends holds nothing", a_walk_that_ends_holds_nothing },
     { "every walk finds its names", every_walk_finds_its_names },
     { "a walk finds no memory", a_walk_finds_no_memory },
     { "a captured text grows", a_captured_text_grows },
