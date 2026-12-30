@@ -19,12 +19,19 @@ export function cutLinkInputs(cwd: string): string[] {
 export const tablesOf = (executable: string) => executable + ".cut";
 
 /** The file that the link of `executable` writes beside it, where `cfg` asks for one: an output of the link, and an input of the strip. */
-export function cutTablesOf(cfg: Pick<Config, "trimmable" | "linux" | "x64">, executable: string): string[] {
-  return cfg.trimmable && cfg.linux && cfg.x64 ? [tablesOf(executable)] : [];
+export function cutTablesOf(cfg: CutConfig, executable: string): string[] {
+  const hasCut = cfg.linux || (cfg.darwin && cfg.arm64 && cfg.engine === "quickjs");
+  return cfg.trimmable && hasCut ? [tablesOf(executable)] : [];
 }
 
-/** What the command of the strip rule ends with, where the link before it wrote tables. */
-export function addCutTables(cfg: Pick<Config, "trimmable" | "linux" | "x64">): string {
+type CutConfig = Pick<Config, "trimmable" | "linux" | "darwin" | "arm64" | "engine">;
+
+/**
+ * What the command of the strip rule ends with, where the link before it wrote tables. A file for macOS has them in front of
+ * its signature, so `macho-postlink` puts them there.
+ */
+export function addCutTables(cfg: CutConfig): string {
+  if (cfg.darwin) return cutTablesOf(cfg, "$in").map(tables => ` --tables=${tables}`).join("");
   return cutTablesOf(cfg, "$in")
     .map(tables => ` && cat ${tables} >> $out`)
     .join("");

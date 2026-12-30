@@ -164,7 +164,7 @@ static void reports_rows_that_were_left_out(void)
     CHECK(holds("thrown.message === 'node:left-out was left out of this executable. To keep it, build with --keep=node:left-out'"));
     CHECK(lk_builtin_module(ctx, id_of("internal:left-out")) == LK_EMPTY);
     CHECK(threw("TypeError"));
-    CHECK(holds("thrown.message === 'internal:left-out was left out of this executable'"));
+    CHECK(holds("thrown.message === 'internal:left-out was left out of this executable. To keep it, build with --no-cut'"));
     CHECK(lk_builtin_module_for_program(ctx, id_of("node:partial")) == LK_EMPTY);
     CHECK(threw("TypeError"));
     CHECK(holds("thrown.message === 'node:partial was left out of this executable. To keep it, build with --keep=node:partial'"));
@@ -173,10 +173,10 @@ static void reports_rows_that_were_left_out(void)
     CHECK(lk_builtin_module_for_program(ctx, id_of("node:first")) == lk_builtin_module(ctx, id_of("node:first")));
     js("$lazy(3)");
     CHECK(threw("TypeError"));
-    CHECK(holds("thrown.message === 'left out was left out of this executable'"));
+    CHECK(holds("thrown.message === 'left out was left out of this executable. To keep it, build with --no-cut'"));
     CHECK(lk_builtin_function(ctx, "leftOutFunction") == LK_EMPTY);
     CHECK(threw("TypeError"));
-    CHECK(holds("thrown.message === 'leftOutFunction was left out of this executable'"));
+    CHECK(holds("thrown.message === 'leftOutFunction was left out of this executable. To keep it, build with --no-cut'"));
     CHECK(lk_builtin_function(ctx, "conditionalFunction") == LK_EMPTY);
     CHECK(threw("TypeError"));
     CHECK(holds("thrown.message === 'conditionalFunction was left out of this executable. To keep it, build with --keep=g:URL'"));

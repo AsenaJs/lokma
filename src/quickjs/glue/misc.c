@@ -37,6 +37,8 @@ extern intptr_t Bun__placeInRemovedCode[2];
 /// `src/jsc/embedded_modules.rs`. For a feature that a cut left out, the value of `--keep` that brings it back, or an empty
 /// text. NULL for any other feature.
 const char *Lokma__valueThatKeeps(uint16_t feature);
+/// `src/runtime/cli/lokma_start.rs`
+bool Lokma__wasTrimmedByItself(void);
 /// `src/jsc/embedded_modules.rs`. What a build has to say so that this executable would load a module of the disk: bit 1 for
 /// `--keep=build:transpiler`, bit 2 for `--aot-allow-code-from-disk`.
 uint8_t Lokma__whatCodeFromDiskNeeds(void);
@@ -247,7 +249,7 @@ enum {
 static LkValue misc_is_stream(JSContext *ctx, const char *module, const char *brand_name, LkValue value)
 {
     int32_t id = lk_builtin_module_id(module, strlen(module));
-    if (id >= 0 && !lk_builtin_modules[id].text)
+    if (id >= 0 && !lk_builtin_modules[id].length)
         return LK_FALSE;
     LkValue brand = lk_streams_export(ctx, module, brand_name);
     if (brand == LK_EMPTY)
@@ -448,13 +450,16 @@ LkValue Bun__throwForRemovedFeature(JSContext *ctx, uint16_t feature)
     const char *keep = Lokma__valueThatKeeps(feature);
     if (keep) {
         length = asprintf(&message, "%.*s was left out of this executable because the program doesn't ask for it by name.%s%s",
-            text_length, described.text, *keep ? " To keep it, build with --keep=" : "", keep);
+            text_length, described.text, *keep ? " To keep it, build with --keep=" : " To keep it, build with --no-trim and without --sealed.", keep);
     } else if (described.removal == MISC_REMOVAL_REQUESTED) {
         length = asprintf(&message, "%.*s isn't in this executable: it was built with compile.trim.remove in Bun.build().",
             text_length, described.text);
     } else if (!described.is_trimmed) {
         const char *name = misc_name_to_keep(&described);
         length = asprintf(&message, "This executable was built without %.*s.%s%s", text_length, described.text, name ? " To keep it, build with --keep=" : "", name ? name : "");
+    } else if (Lokma__wasTrimmedByItself()) {
+        length = asprintf(&message, "%.*s was left out of this executable, because nothing in the program asks for it by name. A name known only at run time, as in object[key]() or eval(text), does not count. Build with --no-trim (trim: false in Bun.build()) to keep everything, or with --keep and its name to keep this.",
+            text_length, described.text);
     } else {
         length = asprintf(&message, "%.*s was removed by --trim because your code never uses it by name. A name known only at run time, as in object[key]() or eval(text), does not count. To keep it, %s%.*s%s",
             text_length, described.text,
@@ -463,6 +468,22 @@ LkValue Bun__throwForRemovedFeature(JSContext *ctx, uint16_t feature)
             name_length ? "\" to compile.trim.allow in Bun.build()." : "");
     }
     if (length < 0) {
+        JS_ThrowOutOfMemory(ctx);
+        return LK_EMPTY;
+    }
+    JSValue error = lk_error_with_code(ctx, "ERR_FEATURE_REMOVED", message);
+    free(message);
+    if (!JS_IsException(error))
+        JS_Throw(ctx, error);
+    return LK_EMPTY;
+}
+
+/// Throws for a part that a cut left out and that has no feature: `part` is what the message calls it, `keep` the value of
+/// `--keep` that brings it back.
+LkValue Lokma__throwForPart(JSContext *ctx, const char *part, const char *keep)
+{
+    char *message = NULL;
+    if (asprintf(&message, "%s was left out of this executable because the program doesn't ask for it by name. To keep it, build with --keep=%s", part, keep) < 0) {
         JS_ThrowOutOfMemory(ctx);
         return LK_EMPTY;
     }
@@ -498,6 +519,21 @@ static bool misc_starts_with(const LkStringView *view, const char *ascii)
     return true;
 }
 
+/// Whether there is something at this path, with or without a query behind it.
+static bool misc_file_is_there(const char *path)
+{
+    if (!access(path, F_OK))
+        return true;
+    const char *query = strchr(path, '?');
+    char *shorter = query ? strndup(path, query - path) : NULL;
+    bool is_there = shorter && !access(shorter, F_OK);
+    free(shorter);
+    return is_there;
+}
+
+/// The error for a module that this executable does not load. A program takes the codes `MODULE_NOT_FOUND` and
+/// `ERR_MODULE_NOT_FOUND` for "there is no such file" and goes on without it. So a file that is there, and code in a URL, has
+/// another code if a build without its parser refuses it, and a line on stderr.
 LkValue Bun__createModuleNotCompiledInError(JSContext *ctx, uint16_t code, const BunString *specifier)
 {
     JSValue name = lk_from_bun(ctx, specifier);
@@ -520,7 +556,21 @@ LkValue Bun__createModuleNotCompiledInError(JSContext *ctx, uint16_t code, const
         "': it isn't in this executable, which only runs code that was compiled into it. Pass the file to bun compile as another entry point, or build with --aot-allow-code-from-disk.",
         "': it isn't in this executable, which only runs code that was compiled into it. Pass the file to the build as another entry point, or build with --keep=build:transpiler and --aot-allow-code-from-disk to load code from disk.",
     };
-    return misc_error_about(ctx, code, "Cannot load '", name, misc_advice[Lokma__whatCodeFromDiskNeeds() & 3]);
+    int needs = Lokma__whatCodeFromDiskNeeds() & 3;
+    const char *file = needs == 1 ? JS_ToCString(ctx, name) : NULL;
+    bool is_refused = file && (!is_path || misc_file_is_there(file));
+    JS_FreeCString(ctx, file);
+    if (!is_refused)
+        return misc_error_about(ctx, code, "Cannot load '", name, misc_advice[needs]);
+    JSValue text = JS_ConcatString3(ctx, "Cannot load '", name, misc_advice[needs]);
+    const char *message = JS_IsException(text) ? NULL : JS_ToCString(ctx, text);
+    JS_FreeValue(ctx, text);
+    if (!message)
+        return LK_EMPTY;
+    lk_error_say_refused_file(message);
+    JSValue error = lk_error_with_code(ctx, "ERR_FEATURE_REMOVED", message);
+    JS_FreeCString(ctx, message);
+    return JS_IsException(error) ? LK_EMPTY : lk_own(ctx, error);
 }
 
 static void misc_write_error(const void *text, size_t length)
@@ -550,6 +600,8 @@ __attribute__((noreturn)) void Bun__abortForRemovedFeature(uint16_t feature)
         _exit(70);
     }
     misc_write_error_text(described.is_trimmed ? " from this executable, but the program needs it." : ", but the program needs it.");
+    if (described.is_trimmed && Lokma__wasTrimmedByItself())
+        misc_write_error_text(" Build with --no-trim to keep everything.");
     if (described.removal == MISC_REMOVAL_REQUESTED) {
         misc_write_error_text(" It is listed in compile.trim.remove.\n");
         _exit(70);

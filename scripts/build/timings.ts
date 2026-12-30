@@ -565,6 +565,7 @@ const ruleLane: Record<RuleName, Lane> = {
   link_trimmable: "link and checks",
   shim_verify: "link and checks",
   smoke_test: "link and checks",
+  sealed_programs: "link and checks",
   strip: "link and checks",
   stripped_verify: "link and checks",
   host_tool_cc: "other",

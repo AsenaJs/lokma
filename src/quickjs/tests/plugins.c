@@ -78,7 +78,10 @@ int32_t Bun__onLoadNamespaceLength(const BunString *key)
     const char *text = (const char *)(key->tag == LK_BUN_STRING_IMPL ? key->impl.wtf->characters : key->impl.encoded.ptr);
     size_t length = key->tag == LK_BUN_STRING_IMPL ? key->impl.wtf->length : key->impl.encoded.len;
     const char *colon = memchr(text, ':', length);
-    const char *dot = memrchr(text, '.', length);
+    const char *dot = NULL;
+    for (size_t i = 0; i < length; i++)
+        if (text[i] == '.')
+            dot = text + i;
     bool has_extension = dot && dot + 1 < text + length && ((dot[1] | 0x20) >= 'a' && (dot[1] | 0x20) <= 'z');
     if (!has_extension && (text[0] == '/' || !colon))
         return -1;

@@ -1,0 +1,113 @@
+file	kind	names	sentence
+format/json/sort_package_json/npm.rs	gone	devDependencies devEngines engines name npm packageManager pnpm	a package.json that the package manager sorts
+icu/i18n/units_converter.rs	ours	factor offset special	the data of ICU for units, no object of JavaScript
+jsc/ConsoleObject.rs	any	$$typeof children colors depth key props size toJSON type	the value that is printed: a React element or an event is known by these names, and a name that a cut took away is not on a value of the program. `depth` and `colors` are options of `Bun.inspect`
+jsc/VirtualMachine.rs	options	namespace path	what `onResolve` of a plugin has returned
+jsc/node_validators.rs	ours	Array boolean function number object string	no read: the names of types for the text of an error
+jsc/process.rs	asked	_fatalException code emit listenerCount name nextTick noDeprecation reallyExit resume stack stdin	`process`, a warning that was made here, and `process.stdin`
+jsc/process.rs	ours	ctor detail type	fields of `process` and of a warning that was made here
+quickjs/glue/error.c	asked	Error	the global object
+quickjs/glue/ffi.c	options	ptr	a pointer of `bun:ffi` that the program hands on
+quickjs/glue/intl_format.c	options	useGrouping	the options of a format of `Intl`
+quickjs/glue/intl_object.c	ours	DurationFormat	`Intl`, whose constructors are made in the same file
+quickjs/glue/lint_plugins.c	gone	WeakSet	the plugins of `bun lint`
+quickjs/glue/misc.c	asked	of	the brand of a class of our streams
+quickjs/glue/module.c	any	app default fetch stop	the default export of the entry point, which `bun:main` would ask for the same names
+quickjs/glue/module.c	asked	dlopen env process	module objects, which are made in this file, `import.meta`, the attributes of an import, and `process`
+quickjs/glue/module.c	ours	__esModule contents exports filename loader module.exports path paths require type	module objects, their fields, and the attributes of an import
+quickjs/glue/module_graph.c	asked	dispose prototype	the options of `Bun.ModuleGraph`, and its prototype, made in this file
+quickjs/glue/module_graph.c	options	globals onError	the options of `Bun.ModuleGraph`
+quickjs/glue/module_mock.c	gone	__esModule exports masked message name prev spy storage	the mocks of the test runner
+quickjs/glue/napi.c	ours	exports	the module object of an add-on, made for it
+quickjs/glue/native_modules.c	options	dump	the options of `heapStats` of `bun:jsc`
+quickjs/glue/node_buffer.c	asked	constructor	the value that is asked for its `constructor`, and `node:util`
+quickjs/glue/node_buffer.c	any	inspect	a value of the program
+quickjs/glue/node_buffer_module.c	asked	atob btoa	the global object
+quickjs/glue/node_vm.c	asked	error identifier namespace status	a `vm.Module` that `importModuleDynamically` gives
+quickjs/glue/process.c	asked	main processBindingConstants stderr write	the options of a report, the natives, `process.stderr`
+quickjs/glue/profiler.c	ours	frames name traces	the profile that the engine has made
+quickjs/glue/sql.c	ours	prototype	a constructor that native code has made
+quickjs/glue/streams.c	any	name	an error of the program
+quickjs/glue/test_mock.c	gone	env	the mocks of the test runner
+quickjs/glue/uses.c	ours	type	the attributes of an import, in the build
+quickjs/glue/v8.c	ours	exports	the module object of an add-on, made for it
+quickjs/glue/v8_value_script.c	any	stack	an error that an add-on has caught
+quickjs/glue/vm.c	ours	inspect	a module of ours that this file loads
+runtime/api/Archive.rs	options	data glob level mode mtime	the options of `Bun.Archive`
+runtime/api/JSBundler.rs	options	allowOverwrite aot aotOrder aotRecordOrder asset autoloadBunfig autoloadDotenv autoloadPackageJson autoloadTsconfig banner bytecode bytecodeDepth bytecodeOrder check chunk compile conditions cssTarget deprecatedNamespaceObjectSetters development disallowCodeGenerationFromStrings dts emitDCEAnnotations entry entryPoints entrypoints env factory foldChunksForTesting footer format fragment functionSource identifiers ignoreDCEAnnotations importSource inputSourcemaps inspector jitPolicy json jsx keepNames legalComments lineLimit log macros markdown minChunkSize minify modulePreload name naming obfuscate optimize outdir packages plugins preserveSymlinks publicPath reactCompiler reactCompilerOutputMode reactCompilerParseTestPragmas reactFastRefresh restructure root runExternalCode runtime setup sideEffects sourcemap splitRequire splitting syntax target throw treeShaking trim tsconfig tsconfigRaw whitespace windows	the options of `Bun.build` and what a plugin returns
+runtime/api/JSSourceMap.rs	options	lineLengths names sources	the payload that the program gives to `SourceMap`
+runtime/api/XMLObject.rs	options	attributes children comment compact data name target	the tree that the program gives to `Bun.XML.stringify`, and its options
+runtime/api/bun/SecureContext.rs	options	secureContext	the options of a socket with TLS
+runtime/api/bun/Terminal.rs	options	cols data drain exit name rows	the options of `Bun.Terminal`
+runtime/api/bun/h2_frame_parser.rs	options	customSettings endStream maxHeaderListPairs maxOutstandingPings maxSendHeaderBlockLength maxSessionInvalidFrames maxSessionMemory maxSessionRejectedStreams maxSettings paddingStrategy remoteCustomSettings streamResetBurst streamResetRate strictFieldWhitespaceValidation strictSingleValueFields waitForTrailers	the options of a session of `node:http2`, put together in `src/js`
+runtime/api/bun/js_bun_spawn_bindings.rs	options	argv0 cgroup cmd cwd detached env gid ipc killSignal lazy maxBuffer onDisconnect onExit serialization signal stderr stdin stdio stdout terminal timeout uid windowsHide windowsVerbatimArguments	the options of `Bun.spawn`
+runtime/api/bundler_plugin.rs	ours	dispose startMessages	the server of a plugin, a plain object of `src/js`
+runtime/api/secrets.rs	options	allowUnrestrictedAccess name persist service value	the options of `Bun.secrets`
+runtime/bake/config/bundler.rs	gone	identifiers minify name setup sourcemap syntax whitespace	the options of the development server
+runtime/bake/config/framework.rs	gone	builtInModules clientEntryPoint clientPages code extensions fileSystemRouterTypes ignoreDirs ignoreUnderscores import importSource layouts path plugins prefix reactFastRefresh root separateSSRGraph serverComponents serverEntryPoint serverExports serverRegisterClientReferenceExport serverRuntimeImportSource style	the options of the development server
+runtime/bake/config/mod.rs	gone	bundlerOptions client framework plugins root server ssr	the options of the development server
+runtime/bake/dev_server/lifecycle.rs	gone	handleRequest registerUpdate	the module of the development server
+runtime/bake/production/mod.rs	gone	app getParams prerender	`bun build --app`
+runtime/bake/router/js.rs	gone	root style	the router of the development server
+runtime/cli/lokma_compile.rs	options	pack	the options of `compile` of `Bun.build`
+runtime/cli/run_command.rs	asked	Bun connect redis sql	the global object, `Bun`, `Bun.sql`, for the preconnect options
+runtime/ffi/ffi_body.rs	options	define flags include ptr returns threadsafe	the symbols that the program gives to `bun:ffi`
+runtime/image/Image.rs	options	autoOrient brightness colors compressionLevel dither filter fit lossless maxBytes maxPixels palette progressive quality saturation withoutEnlargement	the options of `Bun.Image`
+runtime/ipc.rs	asked	close	a server or a socket that the program sends, and a message of ours
+runtime/ipc.rs	ours	$hasHandle	a message of ours
+runtime/ipc_host.rs	options	cmd keepOpen	the options of `process.send`, and a message of ours
+runtime/jsc_hooks.rs	any	toJSON	the value that is printed as JSON
+runtime/node/Stat.rs	options	bigint	the options of `fs.stat`
+runtime/node/node_buffer/text.rs	options	showHidden	the options of `util.inspect`
+runtime/node/node_cluster_binding.rs	asked	fd	a handle of `node:cluster`, a plain object of `src/js`, and its messages
+runtime/node/node_cluster_binding.rs	ours	ack act	a message of `node:cluster`
+runtime/node/node_fs.rs	options	flag flush mode recursive signal throwIfNoEntry withFileTypes	the options of `node:fs`
+runtime/node/node_fs_stat_watcher.rs	options	interval persistent	the options of `fs.watchFile`
+runtime/node/node_fs_watcher.rs	options	persistent recursive signal verbose	the options of `fs.watch`
+runtime/node/node_process_signals.rs	asked	_kill	`process`
+runtime/node/node_process_usage.rs	options	system user	the value that the program gives to `process.cpuUsage`
+runtime/node/process_binding.rs	ours	name	a constructor that native code has made
+runtime/node/quic/endpoint.rs	options	address application blockList blockListPolicy cc disableActiveMigration disableStatelessReset enableConnectProtocol enableDatagrams ipv6Only origins reusePort sni statelessResetBurst statelessResetRate tls transportParams	the options of `node:quic`, put together in `src/js`
+runtime/node/quic/session.rs	options	application datagramDropPolicy qlog reason type verifyPeer	the options of `node:quic`, put together in `src/js`
+runtime/node/quic/stream.rs	options	code	the options of `node:quic`, put together in `src/js`
+runtime/node/quic/tls.rs	options	alpn ca certs ciphers crl enableEarlyData groups keylog keys servername verifyClient verifyHostname verifyPeerStrict	the options of `node:quic`, put together in `src/js`
+runtime/server/ServerConfig.rs	options	allowedHosts app baseURI chromeDevToolsAutomaticWorkspaceFolders console development error fetch hmr host hostname id idleTimeout maxRequestBodySize onNodeHTTPRequest port tls unix webSocket websocket	the options of `Bun.serve`
+runtime/server/WebSocketServerContext.rs	options	backpressureLimit closeOnBackpressureLimit idleTimeout maxPayloadLength perMessageDeflate publishToSelf sendPings	the options of `Bun.serve`
+runtime/server/node_http_server_socket.rs	ours	_unrefTimer	a socket of `node:net`; `_unrefTimer` is a function of its prototype that no cut takes away
+runtime/server/server_body.rs	options	dir files headers index path statCache style	the routes of `Bun.serve`
+runtime/shell/shell_body.rs	options	raw	a value that the program puts into a command of the shell
+runtime/socket/Listener.rs	options	socket tls	the options of `Bun.listen` and `Bun.connect`
+runtime/socket/SocketAddress.rs	options	address family flowlabel port	the options of `net.SocketAddress`
+runtime/socket/UpgradedDuplex.rs	ours	_readableState ended	the state of a stream of `node:stream`, a field
+runtime/socket/socket_body.rs	options	identity initialData isServer psk socket tls	the options of a socket, and the identity that a callback returns
+runtime/socket/udp_socket.rs	options	binaryType connect fd flags hostname port socket	the options of `Bun.udpSocket`
+runtime/test_runner/dom_format.rs	gone	attributes childNodes children constructor hasAttribute length name nodeType shadowRoot value	the test runner
+runtime/test_runner/expect.rs	gone	cause interval message pass timeout toAsymmetricMatcher	the test runner
+runtime/test_runner/expect/collections.rs	gone	Node contains	the test runner
+runtime/test_runner/expect/mock.rs	gone	mock	the test runner
+runtime/test_runner/expect/mock_results.rs	gone	value	the test runner
+runtime/test_runner/expect/to_throw.rs	gone	message name test	the test runner
+runtime/test_runner/jest.rs	gone	message vi	the test runner
+runtime/test_runner/pretty_format.rs	gone	$$typeof Array children colors key plugins print props serialize size test toJSON type	the test runner
+runtime/test_runner/test_context.rs	gone	task	the test runner
+runtime/test_runner/test_context_around.rs	gone	then	the test runner
+runtime/test_runner/test_context_fixtures.rs	gone	auto scope then	the test runner
+runtime/test_runner/timers/FakeTimers.rs	gone	advanceTimeDelta advanceTimers delta mode now shouldAdvanceTime toFake	the test runner
+runtime/test_runner/vi_wait.rs	gone	interval then timeout	the test runner
+runtime/valkey_jsc/js_valkey.rs	options	autoReconnect connectionTimeout enableAutoPipelining enableOfflineQueue idleTimeout maxRetries tls	the options of `Bun.RedisClient`
+runtime/webcore/Blob.rs	options	contentDisposition contentEncoding createPath lastModified type	the options of a `Blob` and of `Bun.write`
+runtime/webcore/Request.rs	options	cache keepalive mode redirect	the options of a `Request`. One of a class of the program comes here too, whose accessors always stay
+runtime/webcore/Response.rs	any	toJSON	the value for `Response.json`
+runtime/webcore/S3File.rs	options	expiresIn method type	the options of a file on S3
+runtime/webcore/fetch.rs	options	redirect	the options of `fetch`
+runtime/webcore/fetch/FetchSession.rs	options	checkServerIdentity headers keepAlive maxIdleSockets proxy rejectUnauthorized respectNoProxy tls unix url	the options of `fetch` and of `Bun.FetchSession`
+runtime/webcore/fetch/compress_body.rs	options	encoding level	the option `compress` of `fetch`
+runtime/webcore/s3/credentials_jsc.rs	options	acl endpoint pageSize partSize queueSize requestPayer retry storageClass virtualHostedStyle	the options of S3
+runtime/webcore/s3/list_objects.rs	options	fetchOwner maxKeys	the options of `list` of S3
+runtime/webview/web_view.rs	options	argv backend block button clickCount console dataStore directory encoding format headless height modifiers path quality timeout type url width	the options of `Bun.WebView` and of its methods
+sql_jsc/node_sqlite.rs	options	prototype rate source target	the options of `backup` of `node:sqlite`, and a constructor made here
+sql_jsc/node_sqlite/database.rs	options	db dbName href length limits protocol start step table timeout	the options of `node:sqlite`, and a `URL` with the path, whose accessors no cut takes away
+sql_jsc/shared/ServerIdentity.rs	options	checkServerIdentity	the option `tls` of a connection to a database
+sql_jsc/sqlite/statement.rs	ours	prototype	a constructor that native code has made
+quickjs/glue/webassembly.c	ours	Module length message module name prototype	`WebAssembly`, which the engine makes whole, the list of its imports and exports, the pieces of a stream and an error made here
+runtime/lokma_removed_parts.rs	options	secureContext	the option `tls` of a server

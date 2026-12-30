@@ -145,6 +145,7 @@ fn prebuilt_ssl_ctx(
     let Some(tls_js) = opts.get_truthy(global, "tls")? else {
         return Ok(None);
     };
+    crate::removed_feature::PartOfOptions::Tls.throw_if_left_out(global)?;
     let Some(ctx) = SecureContext::ctx_from_options(global, tls_js)? else {
         return Ok(None);
     };

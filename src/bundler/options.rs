@@ -780,7 +780,7 @@ pub(crate) fn defines_from_transform_options(
     // Sorted, so that of two spellings of one key the same one always wins
     let mut raw_defines = std::collections::BTreeMap::<&[u8], (&[u8], DefineFlags)>::new();
     let quoted_node_env: Box<[u8]>;
-    if behavior != api::DotEnvBehavior::LoadAllWithoutInlining {
+    if behavior != api::DotEnvBehavior::LoadAllWithoutInlining && crate::lokma_defines::are_read() {
         quoted_node_env = 'brk: {
             if let Some(node_env) = node_env {
                 if !node_env.is_empty() {

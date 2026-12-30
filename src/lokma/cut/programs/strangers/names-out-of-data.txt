@@ -1,0 +1,365 @@
+=== c01-lazy-optional-chain.ts
+const load = async (n: string) => (await import(n).catch(() => undefined))?.default;
+const [name] = process.argv.slice(2) as [string];
+const m: any = await load(name);
+console.log(name, m ? "native" : "javascript version");
+--- run node:zlib
+--- run node:crypto
+--- run node:perf_hooks
+--- run bun:sqlite
+--- run node:http2
+=== c02-allsettled.ts
+const wanted = ["node:os", "node:dns", "node:tty", "node:v8", "bun:ffi"].map(s => s.replace("node:", process.argv[2] ?? "node:"));
+const r = await Promise.allSettled(wanted.map(w => import(w)));
+console.log(r.map(x => x.status));
+--- run
+=== c03-create-require.ts
+import { createRequire, isBuiltin, builtinModules } from "node:module";
+const need = createRequire(import.meta.url);
+const found = builtinModules.filter(n => !n.startsWith("_") && !n.includes("/")).filter(n => { try { return !!need(n); } catch { return false; } });
+console.log(found.length, isBuiltin("node:zlib"), builtinModules.length);
+--- run
+=== c04-builtins-loop.ts
+import { builtinModules } from "node:module";
+const bad: string[] = [];
+for (const n of builtinModules) try { await import(n); } catch { bad.push(n); }
+console.log(bad);
+--- run
+=== c05-worker-by-text.ts
+const url = URL.createObjectURL(new Blob([process.argv[2]!], { type: "text/javascript" }));
+const w = new Worker(url);
+w.onmessage = e => { console.log("said", e.data); w.terminate(); };
+w.onerror = e => { console.log("failed", e.message); w.terminate(); };
+--- run "postMessage(1+1)"
+--- run "postMessage(new TextDecoder('shift_jis').encoding)"
+--- run "import('node:zlib').then(z => postMessage(typeof z.gzipSync), e => postMessage(e.message))"
+=== c06-worker-without-listener.ts
+import { Worker } from "node:worker_threads";
+const w = new Worker(process.argv[2]!, { eval: true });
+w.on("exit", c => console.log("exit", c));
+w.on("message", m => console.log("message", m));
+w.on("error", e => console.log("error", e.message));
+--- run "require('worker_threads').parentPort.postMessage(require('zlib').gzipSync('a').length)"
+--- run "require('node:worker_threads').parentPort.postMessage(process.memoryUsage().rss > 0)"
+=== c07-in-operator-parts.ts
+const parts = ["serve", "sql", "redis", "s3", "password", "YAML", "Archive", "Image", "WebView", "Transpiler", "build", "plugin", "FFI", "secrets", "cron"];
+console.log(parts.map(p => [p, p in Bun, typeof (Bun as any)[p]].join(" ")));
+--- run
+=== c08-own-descriptor.ts
+const list = process.argv.slice(2);
+for (const p of list) {
+  const d = Object.getOwnPropertyDescriptor(Bun, p) ?? Object.getOwnPropertyDescriptor(globalThis, p);
+  console.log(p, d ? typeof (d.get ? d.get.call(Bun) : d.value) : "none");
+}
+--- run gzipSync serve sql WebAssembly Intl CompressionStream WebSocket fetch S3Client Archive
+=== c09-hidden-in-getter.ts
+class Service {
+  get codec() { try { return (Bun as any)[process.argv[2]!]; } catch { return null; } }
+}
+const s = new Service();
+console.log(s.codec ? "has it" : "plain text");
+--- run zstdCompressSync
+--- run Archive
+--- run markdown
+--- run Image
+=== c10-inspect-everything.ts
+const text = Bun.inspect(Bun, { depth: 0 });
+const util = require("node:util");
+console.log(text.length > 500, util.inspect(process, { depth: 0 }).length > 500, util.inspect(globalThis, { depth: 0, showHidden: true }).length > 500);
+console.log(/left out/.test(text + util.inspect(globalThis, { depth: 1, getters: true }) + util.inspect(process, { depth: 1, getters: true })));
+--- run
+=== c11-response-to-json-chain.ts
+const server = Bun.serve({ port: 0, async fetch(req) { return new Response(req.body, { headers: req.headers }); } });
+const send = async (h: any, b: any) => fetch(server.url, { method: "PUT", headers: h, body: b }).then(async r => [r.status, await r.text()]).catch(e => [e.code, e.message]);
+console.log(await send({ "content-encoding": process.argv[2]! }, Uint8Array.from(atob(process.argv[3]!), c => c.charCodeAt(0))));
+server.stop(true);
+--- run gzip H4sIAAAAAAAAA0tKLklLSwUAiPeXzAYAAAA=
+--- run zstd KLUv/SQGMQAAYnVmZmVyjfkM1w==
+--- run br CwKAYnVmZmVyAw==
+--- run deflate eJxLKk1LSy0CAAifAnk=
+=== c12-https-by-data.ts
+const r = await fetch(process.argv[2]!, { redirect: "follow" }).then(r => r.status, e => e.code + ": " + e.message);
+console.log(r);
+--- run https://127.0.0.1:9/
+--- run https://localhost:9/
+=== c13-redirect-to-tls.ts
+const s = Bun.serve({ port: 0, fetch: () => Response.redirect(process.env.TO!, 302) });
+console.log(await fetch(s.url).then(r => r.status, e => e.code + ": " + e.message));
+s.stop(true);
+--- run TO=https://127.0.0.1:9/x
+--- run TO=file:///etc/hosts
+--- run TO=s3://a/b
+=== c14-proxy-environment.ts
+console.log(await fetch(process.argv[2]!).then(r => r.status, e => e.code + ": " + e.message));
+--- run HTTP_PROXY=http://127.0.0.1:9 http://_a.invalid/
+--- run HTTPS_PROXY=https://127.0.0.1:9 https://_a.invalid/
+--- run http_proxy=socks5://127.0.0.1:9 http://_a.invalid/
+=== c15-image-and-archive-files.ts
+const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="), c => c.charCodeAt(0));
+const I = (Bun as any).Image;
+console.log(typeof I, I ? await new I(png).metadata().then((m: any) => m.width + m.format, (e: any) => e.message) : "none");
+const A = (Bun as any).Archive;
+const packed = await new A({ "a.txt": "text" }).bytes().catch((e: any) => e.message);
+console.log(typeof packed === "string" ? packed : [...(await new A(packed).files()).keys()]);
+--- run
+=== c16-string-methods-of-icu.ts
+const words = (process.argv[2] ?? "").split(",");
+console.log(words.map(w => w.toUpperCase() + w.toLowerCase()), words.map(w => new RegExp(process.argv[3]!, "iu").test(w)), words.map(w => w.normalize(process.argv[4] as any)));
+--- run straße,ǆ,İ,ΣΑΣ \p{Lu}{2} NFC
+--- run Å,ﬃ,각 ^\p{Script=Hangul} NFKC
+--- run a,B [[:x]] NFD
+=== c17-regex-v-flag.ts
+const r = new RegExp(process.argv[2]!, process.argv[3]);
+console.log("👨‍👩‍👧‍👦 é 😀 9".match(r));
+--- run ^\p{RGI_Emoji}$ vg
+--- run \p{Emoji_Keycap_Sequence}|\p{L} vg
+--- run [\p{L}--[a-z]] vg
+=== c18-time-zone-names.ts
+process.env.TZ = process.argv[2];
+console.log(new Date(0).toString(), Intl.DateTimeFormat().resolvedOptions().timeZone);
+console.log(new Intl.DateTimeFormat("en-GB", { timeZoneName: "long", hour: "2-digit", timeZone: process.argv[3] }).format(0));
+--- run Europe/London Australia/Lord_Howe
+--- run Nowhere/None UTC
+=== c19-text-of-numbers.ts
+const n = 1234.5;
+console.log(n.toLocaleString(), [1000, new Date(0)].toLocaleString(), (10n ** 20n).toLocaleString(), new Uint16Array([1000]).toLocaleString());
+--- run
+--- run LANG=de_DE.UTF-8
+--- run LC_ALL=tr_TR.UTF-8
+=== c20-stream-of-file-to-socket.ts
+import net from "node:net";
+import fs from "node:fs";
+const s = net.createServer(c => fs.createReadStream(process.execPath, { end: 3 }).pipe(c)).listen(0, () => {
+  net.connect((s.address() as any).port).on("data", d => console.log(d.toString("hex"))).on("end", () => s.close());
+});
+--- run
+=== c21-abort-while-reading.ts
+const c = new AbortController();
+const s = Bun.serve({ port: 0, fetch: req => { req.signal.addEventListener("abort", () => { console.log("server saw it"); s.stop(true); }); return new Response(new ReadableStream({ start(k) { k.enqueue("first"); } })); } });
+const r = await fetch(s.url, { signal: c.signal });
+const reader = r.body!.getReader();
+console.log(new TextDecoder().decode((await reader.read()).value));
+c.abort(new Error("enough"));
+await reader.read().catch(e => console.log(e.message));
+--- run
+=== c22-server-timeouts.ts
+import { createServer, request } from "node:http";
+const s = createServer((q, r) => { q.setTimeout(20, () => { console.log("slow"); r.writeHead(408).end(); }); });
+s.on("clientError", (e: any, sock) => { console.log(e.code); sock.end("HTTP/1.1 400 Bad\r\n\r\n"); });
+s.listen(0, () => {
+  const port = (s.address() as any).port;
+  request({ port }, r => { console.log(r.statusCode); s.close(); }).end();
+  import("node:net").then(n => { const c = n.connect(port, "127.0.0.1", () => c.write("NOT HTTP\r\n\r\n")); c.on("data", d => { console.log(String(d).split("\r")[0]); c.destroy(); }); });
+});
+--- run
+=== c23-express-like.ts
+import { METHODS, createServer, IncomingMessage, ServerResponse } from "node:http";
+import { EventEmitter } from "node:events";
+const req = Object.create(IncomingMessage.prototype), res = Object.create(ServerResponse.prototype);
+res.json = function (o: any) { this.setHeader("content-type", "application/json"); this.end(JSON.stringify(o)); };
+const app: any = (a: any, b: any) => { Object.setPrototypeOf(b, res); Object.setPrototypeOf(a, req); app.emit("hit", a.url); b.json({ url: a.url, ip: a.socket.remoteAddress?.length > 0, m: METHODS.includes(a.method) }); };
+for (const k of Object.getOwnPropertyNames(EventEmitter.prototype)) if (!(k in app)) Object.defineProperty(app, k, Object.getOwnPropertyDescriptor(EventEmitter.prototype, k)!);
+EventEmitter.call(app as any);
+app.on("hit", (u: string) => console.log("hit", u));
+const s = createServer(app).listen(0, async () => { console.log(await fetch(`http://localhost:${(s.address() as any).port}/q?a=1`).then(r => r.json())); s.closeAllConnections?.(); s.close(); });
+--- run
+=== c24-graceful-fs-style.ts
+import fs from "node:fs";
+const clone: any = Object.create(Object.getPrototypeOf(fs));
+for (const k of Object.getOwnPropertyNames(fs)) Object.defineProperty(clone, k, Object.getOwnPropertyDescriptor(fs, k)!);
+const Stream = clone.ReadStream;
+function Mine(this: any, ...a: any[]) { return Stream.apply(this, a); }
+Mine.prototype = Object.create(Stream.prototype);
+console.log(typeof clone.createReadStream, clone.existsSync("/etc"), typeof clone.promises.readFile, clone.constants.O_RDONLY, typeof Stream);
+clone.createReadStream("/etc/hostname").on("error", (e: any) => console.log(e.code)).on("close", () => console.log("closed")).resume();
+--- run
+=== c25-source-map-stack.ts
+import { SourceMap, findSourceMap } from "node:module";
+console.log(typeof findSourceMap, typeof SourceMap, findSourceMap("/_nowhere"));
+Error.stackTraceLimit = 1;
+const f = () => { throw new Error("one line"); };
+try { f(); } catch (e: any) { console.log(e.stack.split("\n").length, Error.stackTraceLimit); }
+--- run
+=== c26-trace-warnings.ts
+console.trace("here");
+console.error(new Error("shown", { cause: new Error("why") }));
+console.warn(new AggregateError([new Error("a")], "many"));
+const e: any = new Error("extra");
+e.code = "E";
+e.name = "Named";
+console.log(e);
+class Deep extends Error {}
+console.log([new Deep("in a list").message], { e: 1 });
+queueMicrotask(() => { throw e; });
+--- run
+=== c27-event-source-and-friends.ts
+const wanted = process.argv.slice(2);
+const g: any = globalThis;
+for (const w of wanted) {
+  let how;
+  try { how = typeof new g[w]("a", "b"); } catch (e: any) { how = e.name; }
+  console.log(w, typeof g[w], how);
+}
+--- run EventSource WebSocket Worker BroadcastChannel Blob File FormData Headers URLPattern HTMLRewriter TextDecoder CompressionStream MessageChannel Performance CustomEvent CryptoKey DOMException ShadowRealm Temporal
+=== c28-urlpattern.ts
+const p = new URLPattern({ pathname: "/u/:id(\\d+)" });
+console.log(p.test("http://a.b/u/5"), p.exec("http://a.b/u/7")?.pathname.groups, p.test("http://a.b/u/x"));
+--- run
+=== c29-sql-in-config.ts
+const adapter = process.argv[2]!;
+const S: any = (Bun as any)["S" + "QL"];
+try {
+  const db = new S({ adapter, filename: ":memory:", hostname: "127.0.0.1", port: 9, max: 1, connectionTimeout: 1 });
+  console.log(adapter, (await db`select 1 as a`)[0]);
+} catch (e: any) { console.log(adapter, e.code, e.message.slice(0, 60)); }
+--- run sqlite
+--- run postgres
+--- run mysql
+=== c30-serve-by-export.ts
+const port = 0;
+export default { port, fetch: () => new Response("exported") };
+setTimeout(() => process.exit(0), 80);
+--- run
+=== c31-serve-html-error-page.ts
+const s = Bun.serve({ port: 0, development: process.argv[2] === "dev", fetch() { throw new Error("in the handler"); } });
+const r = await fetch(s.url);
+console.log(r.status, r.headers.get("content-type"), (await r.text()).includes("in the handler"));
+s.stop(true);
+--- run dev
+--- run prod
+=== c32-serve-static-etag.ts
+const s = Bun.serve({ port: 0, routes: { "/a": new Response("static"), "/b/*": () => Response.json([1]), "/r": Response.redirect("/a") }, fetch: () => new Response(null, { status: 204 }) });
+const a = await fetch(s.url + "a");
+const again = await fetch(s.url + "a", { headers: { "if-none-match": a.headers.get("etag")! } });
+console.log(a.status, again.status, await (await fetch(s.url + "r")).text(), (await fetch(s.url + "b/c", { method: "HEAD" })).headers.get("content-length"));
+s.stop(true);
+--- run
+=== c33-napi-by-path.ts
+try {
+  const m = { exports: {} };
+  (process as any).dlopen(m, process.argv[2]);
+  console.log("loaded");
+} catch (e: any) { console.log(e.code, e.message.slice(0, 80)); }
+--- run /_nowhere/a.node
+=== c34-repl-like-loop.ts
+import vm from "node:vm";
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+for await (const l of rl) {
+  try { console.log(vm.runInThisContext(l)); } catch (e: any) { console.log(e.name + ": " + e.message); }
+}
+--- run < 1+1\nnew Intl.NumberFormat("de").format(1234.5)\nrequire\nnew WebAssembly.Memory({initial:1}).buffer.byteLength\nBun.gzipSync("a").length\nnew TextDecoder("big5").encoding\nprocess.getBuiltinModule("zlib") !== undefined
+=== c35-eval-direct.ts
+const calc = (s: string) => { try { return (0, eval)(s); } catch (e: any) { return e.message; } };
+for (const a of process.argv.slice(2)) console.log(calc(a));
+--- run "1+2" "typeof Bun.serve" "new Date(0).toLocaleDateString('de')" "crypto.subtle !== undefined" "typeof Bun.Archive"
+=== c36-timers-of-node.ts
+const t = setTimeout(() => {}, 1e6);
+console.log(typeof t, t.hasRef(), typeof t[Symbol.toPrimitive]());
+t.unref();
+const i = setInterval(() => { clearInterval(i); console.log("once"); }, 2);
+const { scheduler } = await import("node:timers/promises");
+await scheduler.wait(3);
+console.log(await Promise.race([Bun.sleep(1).then(() => "slept"), new Promise(r => setTimeout(r, 200, "late"))]));
+--- run
+=== c37-string-decoder-and-query.ts
+import { StringDecoder } from "node:string_decoder";
+import qs from "node:querystring";
+import punycode from "node:punycode";
+const d = new StringDecoder("utf8");
+console.log(d.write(Buffer.from([0xe2, 0x82])) + d.write(Buffer.from([0xac])), qs.parse("a=1&a=2&b=%20"), punycode.toASCII("mañana.com"));
+--- run
+=== c38-weak-and-final.ts
+const r = new FinalizationRegistry(v => console.log("gone", v));
+(() => { r.register({ big: new Array(1000) }, "held"); })();
+Bun.gc(true);
+await Bun.sleep(5);
+Bun.gc(true);
+await Bun.sleep(5);
+const { heapStats } = await import("bun:jsc");
+console.log(typeof heapStats().heapSize);
+--- run
+=== c39-secret-storage-try.ts
+const s: any = (Bun as any).secrets;
+const v = await s?.get({ service: "_nowhere", name: "n" }).catch((e: any) => "error");
+console.log(typeof v);
+--- run DBUS_SESSION_BUS_ADDRESS=unix:path=/_nowhere
+=== c40-html-page-import.ts
+import page from "./c40.html";
+const s = Bun.serve({ port: 0, development: false, routes: { "/": page }, fetch: () => new Response("x") });
+const t = await (await fetch(s.url)).text();
+console.log(t.includes("<h1>Hi</h1>"), t.includes("script"));
+s.stop(true);
+--- run
+=== c41-macro-of-names.ts
+const map: Record<string, keyof typeof Bun> = { small: "zstdCompressSync", wide: "stringWidth", id: "randomUUIDv7", which: "which", open: "openInEditor", page: "markdown" } as any;
+for (const a of process.argv.slice(2)) { const f: any = Bun[map[a]!]; console.log(a, typeof f, f?.length); }
+--- run small wide id which open page
+=== c42-json-revive-types.ts
+const types: any = globalThis;
+const back = JSON.parse('{"$":"URL","v":"http://a.b"}', (_, v) => (v && v.$ ? new types[v.$](v.v) : v));
+console.log(back.host);
+const data = JSON.parse(process.argv[2]!, (_, v) => (v && v.$ ? new types[v.$](v.v) : v));
+console.log(Object.prototype.toString.call(data.x));
+--- run {"x":{"$":"Date","v":0}}
+--- run {"x":{"$":"Blob","v":["a"]}}
+--- run {"x":{"$":"TextDecoder","v":"big5"}}
+--- run {"x":{"$":"CompressionStream","v":"gzip"}}
+--- run {"x":{"$":"WebSocket","v":"ws://127.0.0.1:9"}}
+=== c43-dynamic-on-module.ts
+import * as crypto from "node:crypto";
+const [f, ...a] = process.argv.slice(2) as [string, ...string[]];
+const r = (crypto as any)[f]?.(...a);
+console.log(f, r === undefined ? "nothing" : Array.isArray(r) ? r.length > 0 : typeof r);
+--- run getHashes
+--- run getCiphers
+--- run getCurves
+--- run createDiffieHellmanGroup modp14
+--- run createECDH prime256v1
+--- run hash sha1 abc
+--- run randomInt 5
+=== c44-dynamic-on-process.ts
+for (const k of process.argv.slice(2)) { const v = (process as any)[k]; let r; try { r = typeof v === "function" ? typeof v.call(process) : typeof v; } catch (e: any) { r = e.message; } console.log(k, r); }
+--- run memoryUsage report permission binding constrainedMemory availableMemory getActiveResourcesInfo features sourceMapsEnabled stdin stderr mainModule config moduleLoadList
+=== c45-console-as-stream.ts
+import { Console } from "node:console";
+import { PassThrough } from "node:stream";
+const p = new PassThrough();
+const c = new Console({ stdout: p, stderr: p, inspectOptions: { depth: 0 } });
+c.table([[1, 2]]);
+c.log({ a: { b: 1 } });
+c.time("t");
+c.dir([1]);
+console.log(p.read().toString());
+--- run
+=== c46-structured-errors-to-worker.ts
+const w = new Worker(import.meta.url);
+if (Bun.isMainThread) {
+  w.onmessage = e => { console.log(e.data instanceof Error, e.data?.name, e.data?.cause); w.terminate(); };
+} else postMessage(Object.assign(new TypeError("t", { cause: 5 })));
+--- run
+=== c47-http-upload-stream.ts
+const s = Bun.serve({ port: 0, async fetch(req) { let n = 0; for await (const c of req.body!) n += c.length; return new Response(String(n), { headers: { "x-e": req.headers.get("transfer-encoding") ?? "none" } }); } });
+const r = await fetch(s.url, { method: "POST", body: new ReadableStream({ async pull(c) { c.enqueue(new Uint8Array(10)); c.close(); } }), duplex: "half" } as any);
+console.log(await r.text(), r.headers.get("x-e"));
+const g = await fetch(s.url, { method: "POST", body: async function* () { yield "abc"; yield "de"; } as any });
+console.log(await g.text());
+s.stop(true);
+--- run
+=== c48-date-parsing.ts
+for (const d of process.argv.slice(2)) console.log(d, "=>", new Date(d).getTime());
+--- run 2024-01-01 2024-01-01T10:00 "1 Jan 2024" "Jan 1, 2024 3:00 PM EST" "2024/02/30" "Mon, 25 Dec 1995 13:30:00 +0430" 12:00 "Thu Jan 01 1970 02:00:00 GMT+0200 (Eastern European Standard Time)" +275760-09-13T00:00:00.000Z
+=== c49-inherit-stdio-colour.ts
+const p = Bun.spawn(["sh", "-c", "echo inherited; exit 2"], { stdio: ["ignore", "inherit", "inherit"] });
+console.log(await p.exited, p.signalCode, p.resourceUsage()?.maxRSS! > 0);
+const t = Bun.spawnSync({ cmd: ["sleep", "5"], timeout: 30 });
+console.log(t.exitedDueToTimeout, t.signalCode);
+--- run
+=== c50-ipc-of-bun.ts
+if (process.env.CHILD) { process.send!({ ok: new Date(0), m: new Map([[1, 2]]) }); process.disconnect!(); }
+else {
+  const p = Bun.spawn([process.execPath], { env: { ...process.env, CHILD: "1" }, serialization: process.argv[2] as any, ipc(m) { console.log(m); } });
+  console.log(await p.exited);
+}
+--- run advanced
+--- run json

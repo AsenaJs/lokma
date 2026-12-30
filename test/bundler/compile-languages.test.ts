@@ -43,22 +43,32 @@ async function buildAndRun(
   return { ...program, build: build.stdout, size: statSync(`${cwd}/app`).size };
 }
 
+/** Such a runtime has the language that the program names, and not the data of all. */
+const hasRuntimeOfItsOwn = (program: { build: string }) => program.build.includes("the runtime of this program has");
+
 describe.skipIf(!canTrim)("languages in a compiled program", () => {
   const ways = [[], ["--sealed"], ["--trim"]];
 
   test.each(ways.map(flags => [flags.join(" ") || "no flag", flags] as const))(
-    "%s: only a program that asks for a language carries them",
+    "%s: only a program that asks for a language carries the data",
     async (_, flags) => {
-      const [none, onlyEnglish, one] = await Promise.all([
+      const [none, onlyEnglish, one, all] = await Promise.all([
         buildAndRun(plain, flags),
         buildAndRun(english, flags),
         buildAndRun(named, flags),
+        buildAndRun(fromOutside, flags, ["de-DE"]),
       ]);
       expect(none.stdout).toBe("hello\n");
       expect(onlyEnglish.stdout).toBe("1,234.5 -1\n");
       expect(one.stdout).toBe(german + "\n");
-      expect(one.size - none.size).toBeGreaterThan(dataOfLanguages);
-      expect(one.size - onlyEnglish.size).toBeGreaterThan(dataOfLanguages);
+      expect(all.stdout).toBe(german + "\n");
+      expect(all.size - none.size).toBeGreaterThan(dataOfLanguages);
+      if (hasRuntimeOfItsOwn(one)) {
+        expect(one.size).toBeGreaterThan(onlyEnglish.size);
+        expect(all.size - none.size).toBeGreaterThan(2 * (one.size - none.size));
+      } else {
+        expect(one.size - onlyEnglish.size).toBeGreaterThan(dataOfLanguages);
+      }
     },
   );
 

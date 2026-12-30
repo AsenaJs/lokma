@@ -144,6 +144,7 @@ named	g:Node	-
 named	g:WeakSet	-
 named	g:console	-
 named	g:process	q:env
+named	g:processBindingConstants	q:constants
 named	p:Bun.redis	-
 named	p:Bun.sql	-
 named	p:process._fatalException	-
@@ -195,3 +196,24 @@ named	w:unicode
 named	w:values
 named	w:with
 named	w:writable
+named	w:namespace	w:importModuleDynamically
+named	w:identifier	w:importModuleDynamically
+named	p:process.stdin	p:process.openStdin
+named	i:util/types	p:process.binding
+named	w:status	w:importModuleDynamically
+named	w:error	w:importModuleDynamically
+named	w:resume	p:process.openStdin
+named	w:write	p:process.stderr
+named	w:close	p:process.send i:child_process i:cluster
+named	w:fd	i:cluster
+named	w:connect	p:Bun.sql p:Bun.SQL
+named	w:dispose	p:Bun.ModuleGraph
+always	w:of
+named	i:module	w:_resolveFilename
+mentions	node:process
+mentions	bun:test
+mentions	bun:jsc
+mentions	node:sqlite
+mentions	node:constants
+mentions	node:string_decoder
+mentions	node:buffer

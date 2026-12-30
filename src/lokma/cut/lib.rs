@@ -9,16 +9,21 @@
 //!
 //! [`shadow`] writes down what a cut would leave out, for a run that shows whether anything needs it.
 //!
-//! x86-64 ELF only.
+//! ELF for x86-64 and arm64.
 
+mod add_on;
+mod arm64;
 mod code_text;
 mod compact;
 mod dynamic;
 mod elf;
 mod error;
+mod exports;
 mod features;
 mod keep;
 mod languages;
+mod macho;
+mod placement;
 mod rules;
 mod shadow;
 mod tables;
@@ -27,9 +32,10 @@ mod words;
 pub use compact::{Order, compact, cut};
 pub use error::Error;
 pub use features::mark_features;
-pub use keep::{bytes_of_languages, modules_in_doubt, words_to_keep};
+pub use keep::{asks_for_bundler, asks_for_test_runner, bytes_of_languages, loadable_modules, modules_in_doubt, served, words_to_keep};
 pub use languages::codes_of_tag;
+pub use macho::take_tables_out;
 pub use rules::{Backwards, Kept, Missing, Rules};
 pub use shadow::shadow;
 pub use tables::{Reference, ReferenceKind, Section, Tables, length_of_tables};
-pub use words::{Needs, Words, identifiers};
+pub use words::{DEFAULT_EXPORT, Needs, Words, identifiers};

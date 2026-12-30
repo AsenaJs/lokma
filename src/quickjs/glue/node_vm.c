@@ -702,6 +702,19 @@ static int node_vm_global_get_own(JSContext *ctx, JSPropertyDescriptor *descript
     return JS_GetOwnProperty(ctx, descriptor, global->real, name);
 }
 
+/// As [`node_vm_global_get_own`] without the value, which a global that nobody has read yet does not have: `Object.keys` of a
+/// global object makes none of them, and asks for none that a cut has left out.
+static int node_vm_global_own_flags(JSContext *ctx, int *flags, JSValueConst object, JSAtom name)
+{
+    NodeVmGlobal *global = node_vm_global_of(ctx->rt, object);
+    if (node_vm_forwards(ctx, name)) {
+        int found = JS_GetOwnPropertyFlagsInternal(ctx, flags, JS_VALUE_GET_OBJ(global->sandbox), name);
+        if (found)
+            return found;
+    }
+    return JS_GetOwnPropertyFlagsInternal(ctx, flags, JS_VALUE_GET_OBJ(global->real), name);
+}
+
 /// How a name is declared: 0 not at all, -1 with an exception. `is_accessor` is set for an enumerable accessor. The traps
 /// of a proxy do not run for this, it counts as an object that has the name.
 static int node_vm_is_declared(JSContext *ctx, JSValueConst start, JSAtom name, bool *is_accessor)
@@ -897,6 +910,7 @@ fail:
 
 static const JSClassExoticMethods node_vm_global_methods = {
     .get_own_property = node_vm_global_get_own,
+    .get_own_property_flags = node_vm_global_own_flags,
     .get_own_property_names = node_vm_global_names,
     .delete_property = node_vm_global_delete,
     .define_own_property = node_vm_global_define,
@@ -1262,7 +1276,7 @@ static JSValue node_vm_eval_named(JSContext *ctx, JSValueConst this_value, const
 }
 
 /// Stands in front of the parser of a new global object. A program that was cut without the parser has nothing in the
-/// place of this function (`src/lokma/cut/conditions.txt`).
+/// place of this function (`src/lokma/cut/conditions.txt`, and `silentFunctions` in `scripts/build/lokma/cut-rules.ts`).
 __attribute__((noinline)) void lk_node_vm_name_sources(JSContext *ctx)
 {
     if (ctx->eval_internal == __JS_EvalInternal)

@@ -20,10 +20,10 @@
 /// The second compiler writes with arm64.h here.
 #define J2_HAS_WRITER
 #elif defined(__APPLE__) && defined(__aarch64__)
-/// The second compiler is no part of a program here, only of a test build that asks for it with `-DJ2_HAS_WRITER`.
 #include "t2_stencils_macos_arm64.h"
 #include "t2_code_arm64.h"
 #include "t2_memory_macos.h"
+#define J2_HAS_WRITER
 #elif defined(_WIN32) && defined(__x86_64__)
 #include "t2_stencils_windows_x64.h"
 #include "t2_code_x64.h"

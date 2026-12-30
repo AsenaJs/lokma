@@ -7,6 +7,7 @@
  * section a reference belongs when its address lies outside of it. Each one is computed and compared with the bytes that
  * the linker wrote, and one that differs fails the build.
  */
+import { spawnSync } from "node:child_process";
 import { closeSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { zstdCompressSync, constants } from "node:zlib";
@@ -19,17 +20,22 @@ import { foldedSections } from "../trim/elf-objects.ts";
 import type { SectionGraph } from "../trim/graph.ts";
 import type { Link, Linker } from "../trim/linker.ts";
 import { Demangler } from "../trim/report.ts";
+import { Arm64, holdsLowBits, isForThreadLocal, lowBitsIn, pageIn, targetIn, waysWithoutReference } from "./cut-arm64.ts";
+import { plainName, readMachOTables } from "./cut-macho.ts";
 import { buildRules, type Rules } from "./cut-rules.ts";
+import { distancesIn } from "./cut-text.ts";
 import { tablesOf } from "./link-inputs.ts";
+import { MachOImage } from "./macho-image.ts";
 
-const tablesVersion = 4;
+const tablesVersion = 5;
 const magic = "LOKMACUT";
 const trailerBytes = 32;
 const compressionLevel = 19;
 const maxListedFailures = 20;
+const codeSections = new Set([".init", ".text", ".fini", ".plt"]);
 
 /** How a place refers to its target. The numbers are those of `ReferenceKind` in `src/lokma/cut/tables.rs`. */
-const Kind = {
+export const Kind = {
   /** Eight bytes with the address of the target. */
   Absolute64: 0,
   /** Four bytes with the address of the target. */
@@ -40,19 +46,42 @@ const Kind = {
   ToUnmoved32: 3,
   /** A mark: the source needs the target, and no byte says so. */
   Mark: 4,
+  /** A branch or a call of arm64. This and what follows stands in one instruction (`src/lokma/cut/arm64.rs`). */
+  Branch26: 5,
+  /** ADRP: the page of the address that lies `addend` bytes behind the start of the target. */
+  Page21: 6,
+  /** An addition, a load or a store with the 12 bits of the address below its page. */
+  Offset12: 7,
+  /** A branch under a condition. */
+  Branch19: 8,
+  /** A branch that tests one bit. */
+  Branch14: 9,
+  /** ADR. */
+  Adr21: 10,
+  /** A load from an address that is near. */
+  Literal19: 11,
+  /** ADRP with the page of a place that keeps its address. The 12 bits below need no reference. */
+  ToUnmovedPage21: 12,
 } as const;
 
-type Kind = (typeof Kind)[keyof typeof Kind];
+export type Kind = (typeof Kind)[keyof typeof Kind];
 
 export interface Reference {
   offset: number;
   kind: Kind;
   target: number;
+  /** Of a `Page21`: how far behind the start of the target the address lies whose page the instruction has. */
+  addend?: number;
   /**
    * Of a mark: the name that it refers to, and the number that it adds. The name says more than the target, since the
    * linker makes one section of two that are equal.
    */
   mark?: { name: string; number: number };
+}
+
+/** The bytes of the executable by their addresses. `flags` are those of ELF: 1 can be written, 4 is code. */
+export interface LinkedBytes {
+  at(address: number): { address: number; flags: number; bytes: Buffer | undefined } | undefined;
 }
 
 interface LoadedSection extends SectionHeader {
@@ -76,8 +105,14 @@ const X64 = {
   RexGotPcRelX: 42,
 } as const;
 
-/** The dynamic relocation that writes the address of a symbol into an entry of the global offset table. */
-const globalData = 6;
+/** The dynamic relocation that writes the address of a symbol into an entry of the global offset table, on x64 and arm64. */
+const globalData = [6, 1025];
+
+/**
+ * A reference to the table of addresses that is not one for an entry: a cut would not know what its reader needs, and lets go what an
+ * entry leads to when no reader of the entry stays.
+ */
+const insideOfTable = "it leads into the table of addresses itself";
 
 /** The names that the linker can take for `name`: `--wrap` and versions of symbols give a name another definition. */
 const spellingsOf = (name: string) => [
@@ -124,7 +159,7 @@ export class Linked {
     const values = readAt(elf.fd, exported.offset, exported.size);
     const names = readAt(elf.fd, elf.sections[exported.link]!.offset, elf.sections[exported.link]!.size);
     for (let at = 0; at < entries.length; at += 24) {
-      if (entries.readUInt32LE(at + 8) !== globalData) continue;
+      if (!globalData.includes(entries.readUInt32LE(at + 8))) continue;
       const symbol = entries.readUInt32LE(at + 12) * 24;
       const name = stringAt(names, values.readUInt32LE(symbol));
       const value = Number(values.readBigUInt64LE(symbol + 8));
@@ -175,7 +210,7 @@ function readSymbols(elf: ElfFile): ObjectSymbols | undefined {
 }
 
 /** Collects what a build has to know before it may trust the tables. */
-class Failures {
+export class Failures {
   readonly #lines: string[] = [];
   #count = 0;
 
@@ -287,6 +322,7 @@ class TableBuilder {
     nodes: Int32Array,
     sections: SectionHeader[],
   ): void {
+    if (this.#graph.isArm64) return this.#readRelocationsOfArm64(object, source, relocations, symbols, nodes, sections);
     const { address: starts } = this.#graph;
     const start = starts[source]!;
     const output = this.#linked.at(start);
@@ -330,6 +366,7 @@ class TableBuilder {
       const targetAt = (address: number) =>
         known >= 0 && this.#touches(known, address) ? known : this.nodeAt(address);
       const add = (kind: Kind, address: number, where = offset) => {
+        if (this.#isInTable(address)) return fail(insideOfTable);
         const target = targetAt(address);
         if (target >= 0) list.push({ offset: where, kind, target });
         else if (!this.#isUnmoved(address)) fail(`no section at ${hex(address)}`);
@@ -394,7 +431,7 @@ class TableBuilder {
               fail(`the table holds ${hex(held)}, expected ${candidates.map(hex)}`);
             }
             list.push({ offset, kind: Kind.ToUnmoved32, target: target >= 0 ? target : source });
-            if (target >= 0) this.#targetOfEntry.set(entry, target);
+            if (target >= 0) this.#noteReader(entry, target, fail);
           } else if (matches(value)) add(Kind.Relative32, value);
           else if (matches(bytes.readUInt32LE(base + offset))) add(Kind.Absolute32, bytes.readUInt32LE(base + offset));
           else if (matches(value - 1 + bytes.readInt32LE(base + offset - 1) - bytes.readInt32LE(base + offset)))
@@ -406,6 +443,206 @@ class TableBuilder {
           fail("this type is not known");
       }
     }
+  }
+
+  /**
+   * As above, for arm64. An address that two instructions hold is known when the page of the one and the last bits of the
+   * other are those of one place that the symbol can have. Where the linker has put equal texts together, only both
+   * instructions together say where the text lies: those of one section with the same symbol and the same addend.
+   */
+  #readRelocationsOfArm64(
+    object: string,
+    source: number,
+    relocations: Buffer,
+    symbols: ObjectSymbols,
+    nodes: Int32Array,
+    sections: SectionHeader[],
+  ): void {
+    const start = this.#graph.address[source]!;
+    const output = this.#linked.at(start);
+    const bytes = output?.bytes;
+    if (output === undefined || bytes === undefined) return this.failures.add(`${this.#describe(source)} has no bytes`);
+    const base = start - output.address;
+    const list = this.references[source]!;
+    const entries = Array.from({ length: relocations.length / 24 }, (_, index) => ({
+      offset: Number(relocations.readBigUInt64LE(index * 24)),
+      type: relocations.readUInt32LE(index * 24 + 8),
+      symbol: relocations.readUInt32LE(index * 24 + 12),
+      addend: Number(relocations.readBigInt64LE(index * 24 + 16)),
+    }));
+    const wordAt = (offset: number) => bytes.readUInt32LE(base + offset);
+    const isPage = (type: number) => type === Arm64.Page21 || type === Arm64.Page21NoCheck;
+    const keyOf = ({ symbol, addend }: { symbol: number; addend: number }) => `${symbol} ${addend}`;
+    const pages = new Map<string, Set<number>>();
+    const lows = new Map<string, Set<number>>();
+    for (const entry of entries) {
+      const value = isPage(entry.type)
+        ? pageIn(wordAt(entry.offset), start + entry.offset)
+        : holdsLowBits(entry.type)
+          ? lowBitsIn(wordAt(entry.offset))
+          : undefined;
+      if (value === undefined) continue;
+      const found = isPage(entry.type) ? pages : lows;
+      const key = keyOf(entry);
+      found.set(key, (found.get(key) ?? new Set()).add(value));
+    }
+    for (const { offset, type, symbol, addend } of entries) {
+      const place = start + offset;
+      const name = () => symbols.name(symbol) || sections[symbols.section(symbol)]?.name;
+      const fail = (reason: string) =>
+        this.failures.add(`${this.#describe(source)} + ${hex(offset)}, type ${type}, ${name()} ${addend}: ${reason}`);
+      const candidates = this.#addressesOf(symbol, symbols, nodes);
+      const known = this.#targetOf(symbol, symbols, nodes);
+      const isForeign = (address: number) => this.#linked.at(address)?.name === ".plt";
+      const matches = (address: number) =>
+        isForeign(address) || (candidates.length > 0 ? candidates.includes(address) : this.#isUnmoved(address));
+      const isMerged = (address: number) => this.#isMerged(address, sections[symbols.section(symbol)]!);
+      const targetAt = (address: number) =>
+        known >= 0 && this.#touches(known, address) ? known : this.nodeAt(address);
+      /**
+       * A weak name that the link does not define. A library can have it all the same: then the linker made an entry of `.plt`, and
+       * `address` lies there. Otherwise a branch leads to the instruction behind it, and an address says nothing.
+       */
+      const isAbsent = (address: number | undefined) =>
+        candidates.length === 0 && symbols.isWeak(symbol) && (address === undefined || !isForeign(address));
+      const add = (kind: Kind, value: number) => {
+        const address = value - addend;
+        if (this.#isInTable(address) || this.#isInTable(value)) return fail(insideOfTable);
+        let target = -1;
+        if (matches(address)) target = targetAt(address);
+        else if (isMerged(value)) target = this.nodeAt(value);
+        else return fail(`stands for ${hex(address)}, expected ${candidates.map(hex)}`);
+        if (target >= 0) list.push({ offset, kind, target, addend: value - this.#graph.address[target]! });
+        else if (!this.#isUnmoved(address)) fail(`no section at ${hex(address)}`);
+        else if (kind === Kind.Relative32) list.push({ offset, kind: Kind.ToUnmoved32, target: source });
+        else if (kind === Kind.Page21) list.push({ offset, kind: Kind.ToUnmovedPage21, target: source });
+        else if (kind !== Kind.Absolute64 && kind !== Kind.Absolute32 && kind !== Kind.Offset12)
+          fail(`no branch and no short distance leads to ${hex(address)}, which can be written`);
+      };
+      if (isPage(type) || holdsLowBits(type)) {
+        const key = keyOf({ symbol, addend });
+        const value = isPage(type) ? pageIn(wordAt(offset), place) : lowBitsIn(wordAt(offset));
+        if (value === undefined) {
+          fail(`${hex(wordAt(offset))} is another instruction`);
+          continue;
+        }
+        const fits = (address: number) => (isPage(type) ? address - (address % 4096) : address % 4096) === value;
+        const own = [...new Set(candidates)].map(candidate => candidate + addend).filter(fits);
+        const others = (isPage(type) ? lows : pages).get(key);
+        const joined = [...(others ?? [])].map(other => other + value).filter(address => isMerged(address) || matches(address - addend));
+        const possible = new Set(own.length > 0 ? own : joined);
+        const both = [...possible].filter(address => joined.includes(address));
+        const [address] = both.length === 1 ? both : possible;
+        if (isAbsent(address === undefined ? undefined : address - addend)) continue;
+        if (address === undefined || (possible.size > 1 && both.length !== 1))
+          fail(`${hex(value)} fits ${possible.size} of ${candidates.map(hex)}, the other halves are ${[...(others ?? [])].map(hex)}`);
+        else add(isPage(type) ? Kind.Page21 : Kind.Offset12, address);
+        continue;
+      }
+      if (isForThreadLocal(type)) {
+        const page = type === Arm64.ThreadTablePage21 ? pageIn(wordAt(offset), place) : undefined;
+        if (page !== undefined) list.push({ offset, kind: Kind.ToUnmovedPage21, target: source });
+        else if (pageIn(wordAt(offset), place) !== undefined) fail("a thread local whose place the dynamic linker says");
+        continue;
+      }
+      switch (type) {
+        case Arm64.None: {
+          if (symbol === 0) break;
+          let target = known;
+          if (target < 0 && new Set(candidates).size === 1) target = this.nodeAt(candidates[0]!);
+          if (target >= 0)
+            list.push({ offset, kind: Kind.Mark, target, mark: { name: symbols.name(symbol), number: addend } });
+          else fail(`a mark needs one section, the name is at [${[...new Set(candidates)].map(hex)}]`);
+          break;
+        }
+        case Arm64.Absolute64:
+        case Arm64.Absolute32: {
+          const is64 = type === Arm64.Absolute64;
+          const value = is64 ? Number(bytes.readBigInt64LE(base + offset)) : bytes.readUInt32LE(base + offset);
+          if (value === addend && candidates.length === 0) break;
+          add(is64 ? Kind.Absolute64 : Kind.Absolute32, value);
+          break;
+        }
+        case Arm64.Relative32:
+        case Arm64.Plt32: {
+          const value = place + bytes.readInt32LE(base + offset);
+          if (!isAbsent(value - addend)) add(Kind.Relative32, value);
+          break;
+        }
+        case Arm64.Call26:
+        case Arm64.Jump26:
+        case Arm64.Branch19:
+        case Arm64.Branch14:
+        case Arm64.Address21:
+        case Arm64.Literal19: {
+          const value = targetIn(wordAt(offset), place);
+          const kind = {
+            [Arm64.Call26]: Kind.Branch26,
+            [Arm64.Jump26]: Kind.Branch26,
+            [Arm64.Branch19]: Kind.Branch19,
+            [Arm64.Branch14]: Kind.Branch14,
+            [Arm64.Address21]: Kind.Adr21,
+            [Arm64.Literal19]: Kind.Literal19,
+          }[type];
+          if (value === undefined) fail(`${hex(wordAt(offset))} is another instruction`);
+          else if (!isAbsent(value - addend)) add(kind, value);
+          else if (value !== place + 4 && value !== place) fail(`a weak name that is not there leads to ${hex(value)}`);
+          break;
+        }
+        case Arm64.TablePage21:
+        case Arm64.TableLoad12: {
+          const page = pageIn(wordAt(offset), place);
+          const key = keyOf({ symbol, addend });
+          const others = (wanted: number) => entries.filter(entry => entry.type === wanted && keyOf(entry) === key);
+          if (type === Arm64.TableLoad12) {
+            if (others(Arm64.TablePage21).length === 0) fail("no instruction here has the page of its entry of the table");
+            break;
+          }
+          const loads = others(Arm64.TableLoad12);
+          const lows = loads.map(load => lowBitsIn(wordAt(load.offset)));
+          if (lows.includes(undefined)) {
+            fail("another instruction stands where its entry of the table is loaded");
+            break;
+          }
+          const places = new Set(lows.map(low => (page ?? 0) + low!));
+          const [entry] = places;
+          if (page === undefined || entry === undefined || places.size > 1 || !this.#isInTable(entry)) {
+            fail(`the entry of the table is not known, ${[...places].map(hex)}`);
+            break;
+          }
+          const table = this.#table!;
+          let held = Number(table.bytes!.readBigUInt64LE(entry - table.address));
+          const filled = held === 0 ? this.#linked.filledByLoader.get(entry) : undefined;
+          if (filled !== undefined && !spellingsOf(symbols.name(symbol)).includes(filled.name))
+            fail(`the dynamic linker writes the address of ${filled.name} into the table`);
+          if (held === 0 && filled === undefined && !symbols.isWeak(symbol)) fail("nothing fills its entry of the table");
+          if (candidates.length > 0) held ||= filled?.value ?? 0;
+          let target = -1;
+          if (matches(held)) {
+            target = targetAt(held);
+            if (target < 0 && !this.#isUnmoved(held)) fail(`no section at ${hex(held)}, which the table holds`);
+          } else if (held !== 0 || candidates.length > 0)
+            fail(`the table holds ${hex(held)}, expected ${candidates.map(hex)}`);
+          list.push({ offset, kind: Kind.ToUnmovedPage21, target: target >= 0 ? target : source });
+          if (target >= 0) this.#noteReader(entry, target, fail);
+          break;
+        }
+        default:
+          fail("this type is not known");
+      }
+    }
+  }
+
+  /**
+   * Whoever loads an entry of the table of addresses has a reference to what the entry leads to. A cut goes by that alone when it
+   * leaves out what an entry leads to (`ReadsNoLeftOutData` in `cut-rules.ts`), so all readers of an entry have to mean the same
+   * section, and the entry itself too: an address can be the end of one and the start of the next.
+   */
+  #noteReader(entry: number, target: number, fail: (reason: string) => void): void {
+    const known = this.#targetOfEntry.get(entry);
+    if (known !== undefined && known !== target)
+      fail(`the entry ${hex(entry)} is ${this.#describe(known)} for another reader, and ${this.#describe(target)} here`);
+    this.#targetOfEntry.set(entry, target);
   }
 
   #isInTable(address: number): boolean {
@@ -468,10 +705,94 @@ class TableBuilder {
     }
   }
 
+  /**
+   * Every branch of arm64 that leaves its section, and every page that an instruction names, needs a reference at its place: without
+   * one a cut leaves the old distance there, and nobody would see that it leads elsewhere. To be called when all objects are read.
+   */
+  checkCodeOfArm64(): void {
+    const { address, size, output, count } = this.#graph;
+    for (let node = 0; node < count; node++) {
+      const start = address[node]!;
+      const section = codeSections.has(output[node]!) ? this.#linked.at(start) : undefined;
+      if (section?.bytes === undefined) continue;
+      const known = new Map(
+        this.references[node]!.filter(({ kind }) => kind !== Kind.Mark).map(({ offset, kind }) => [offset, kind] as const),
+      );
+      const base = start - section.address;
+      const code = section.bytes.subarray(base, base + size[node]!);
+      for (const [offset, what] of waysWithoutReference(code, start, known))
+        this.failures.add(`${this.#describe(node)} + ${hex(offset)} has ${what}, and no object says so`);
+    }
+  }
+
+  /**
+   * Whether `target` is in the same output section as `node`, and that section stays whole and in its order. `.init` and `.fini` are one
+   * function each, in pieces of several objects, which branch into each other.
+   */
+  #isInSameWhole(node: number, target: number): boolean {
+    const { output } = this.#graph;
+    const other = output[node] === ".text" ? -1 : this.nodeAt(target);
+    return other >= 0 && output[other] === output[node];
+  }
+
+  /**
+   * As `checkCodeOfArm64`, for x64, whose instructions have no fixed length: `disassembler` reads the finished file. The names that
+   * BoringSSL writes behind its assembly are read as jumps too, so a place inside of such a text does not count.
+   */
+  checkCodeOfX64(executable: string, disassembler: string): void {
+    const { address, size, output, count } = this.#graph;
+    const code = Array.from({ length: count }, (_, node) => node).filter(node => codeSections.has(output[node]!));
+    const pieces = 16;
+    for (let piece = 0; piece < pieces; piece++) {
+      const nodes = code.slice(Math.floor((code.length * piece) / pieces), Math.floor((code.length * (piece + 1)) / pieces));
+      if (nodes.length === 0) continue;
+      const last = nodes.at(-1)!;
+      const range = [`--start-address=${address[nodes[0]!]}`, `--stop-address=${address[last]! + size[last]! + 1}`];
+      const listing = spawnSync(disassembler, ["-d", "--no-show-raw-insn", "--no-leading-headers", ...range, executable], {
+        encoding: "latin1",
+        maxBuffer: 1 << 29,
+      });
+      if (listing.status !== 0) throw new BuildError(`${disassembler} failed`, { cause: listing.error ?? listing.stderr });
+      const known = new Set(
+        nodes.flatMap(node =>
+          this.references[node]!.flatMap(({ offset, kind }) => (kind === Kind.Mark ? [] : [address[node]! + offset])),
+        ),
+      );
+      for (const { address: place, end, target } of distancesIn(listing.stdout)) {
+        const node = this.nodeAt(place);
+        if (node < 0 || (target >= address[node]! && target < address[node]! + size[node]!)) continue;
+        let isKnown = false;
+        for (let at = place + 1; at < end && !isKnown; at++) isKnown = known.has(at);
+        if (!isKnown && !this.#isInText(place) && !this.#isInSameWhole(node, target))
+          this.failures.add(`${this.#describe(node)}, ${hex(place)} leads to ${hex(target)}, and no object says so`);
+      }
+    }
+  }
+
+  #isInText(address: number): boolean {
+    const section = this.#linked.at(address);
+    if (section?.bytes === undefined) return false;
+    const at = address - section.address;
+    const start = Math.max(section.bytes.lastIndexOf(0xc3, at), section.bytes.lastIndexOf(0, at)) + 1;
+    const end = section.bytes.indexOf(0, at);
+    return section.bytes.toString("latin1", start, end).includes("CRYPTOGAMS by <");
+  }
+
   /** The two tables that the linker writes by itself: calls into libraries, and addresses that code reads. */
   readLinkerSections(): void {
     const calls = this.#linked.named(".plt");
-    if (calls?.bytes !== undefined) {
+    if (calls?.bytes !== undefined && this.#graph.isArm64) {
+      const node = this.nodeAt(calls.address);
+      for (let offset = 0; offset < calls.size; offset += 4) {
+        const word = calls.bytes.readUInt32LE(offset);
+        const page = pageIn(word, calls.address + offset);
+        if (page === undefined) continue;
+        const entry = page + (lowBitsIn(calls.bytes.readUInt32LE(offset + 4)) ?? 0);
+        if (this.#linked.at(entry)?.name !== ".got.plt")
+          this.failures.add(`.plt + ${hex(offset)} is no jump through .got.plt`);
+        this.references[node]!.push({ offset, kind: Kind.ToUnmovedPage21, target: node });
+      }
+    } else if (calls?.bytes !== undefined) {
       const node = this.nodeAt(calls.address);
       const list = this.references[node]!;
       for (let entry = 0; entry < calls.size; entry += 16) {
@@ -490,7 +811,11 @@ class TableBuilder {
         const value = Number(table.bytes.readBigUInt64LE(offset));
         if (!this.#mayMove(value)) continue;
         const known = this.#targetOfEntry.get(table.address + offset);
-        const target = known !== undefined && this.#touches(known, value) ? known : this.nodeAt(value);
+        const target = known ?? this.nodeAt(value);
+        if (known === undefined && table === this.#table)
+          this.failures.add(`${table.name} + ${hex(offset)} leads to ${hex(value)}, and no reader of this entry is known`);
+        if (known !== undefined && !this.#touches(known, value))
+          this.failures.add(`${table.name} + ${hex(offset)} leads to ${hex(value)}, and its readers mean ${this.#describe(known)}`);
         if (target < 0) this.failures.add(`${table.name} + ${hex(offset)}: no section at ${hex(value)}`);
         else this.references[node]!.push({ offset, kind: Kind.Absolute64, target });
       }
@@ -530,11 +855,12 @@ class ByteWriter {
 }
 
 /** Read by `Tables::decode` in `src/lokma/cut/tables.rs`. Each kind of number is a stream of its own, which compresses better. */
-function encode(graph: SectionGraph, references: Reference[][]): Buffer {
+export function encode(graph: SectionGraph, references: Reference[][]): Buffer {
   const outputs = [...new Set(graph.output)];
   const numberOfOutput = new Map(outputs.map((output, number) => [output, number]));
-  const streams = Array.from({ length: 9 }, () => new ByteWriter());
-  const [names, output, gap, size, alignment, count, offset, kind, target] = streams as [
+  const streams = Array.from({ length: 10 }, () => new ByteWriter());
+  const [names, output, gap, size, alignment, count, offset, kind, target, addend] = streams as [
+    ByteWriter,
     ByteWriter,
     ByteWriter,
     ByteWriter,
@@ -563,6 +889,7 @@ function encode(graph: SectionGraph, references: Reference[][]): Buffer {
       before = reference.offset;
       kind.byte(reference.kind);
       target.signed(reference.target - node);
+      if (reference.kind === Kind.Page21) addend.signed(reference.addend ?? 0);
     }
   }
   const parts = streams.map(stream => stream.finish());
@@ -582,7 +909,7 @@ function openMembers(object: string, archives: ArchiveCache): ElfFile[] {
 }
 
 /** Read by `Rules::decode` in `src/lokma/cut/rules.rs`. */
-function encodeRules(rules: Rules): Buffer {
+export function encodeRules(rules: Rules): Buffer {
   const out = new ByteWriter();
   const list = (numbers: Iterable<number>, near = 0) => {
     const sorted = [...numbers].sort((a, b) => a - b);
@@ -667,21 +994,39 @@ function encodeRules(rules: Rules): Buffer {
   return out.finish();
 }
 
-/**
- * Writes the tables of a linked executable beside it, and gives what is in them. The linker printed `log`, with
- * `--print-icf-sections`.
- */
-export function writeCutTables(
+/** The tables and the rules as they stand in the runtime, with a trailer that says how long they are. */
+export function pack(parts: readonly [tables: Buffer, rules: Buffer]): Buffer {
+  const lengths = Buffer.alloc(8);
+  lengths.writeBigUInt64LE(BigInt(parts[0].length));
+  const tables = Buffer.concat([lengths, ...parts]);
+  const packed = zstdCompressSync(tables, { params: { [constants.ZSTD_c_compressionLevel]: compressionLevel } });
+  const trailer = Buffer.alloc(trailerBytes);
+  trailer.writeBigUInt64LE(BigInt(tables.length), 0);
+  trailer.writeBigUInt64LE(BigInt(packed.length), 8);
+  trailer.writeUInt32LE(tablesVersion, 16);
+  trailer.write(magic, trailerBytes - magic.length, "latin1");
+  return Buffer.concat([packed, trailer]);
+}
+
+/** What a linked executable has for a cut: its nodes, what each of them refers to, and its bytes. */
+interface ReadLink {
+  graph: SectionGraph;
+  linked: LinkedBytes;
+  references: Reference[][];
+  failures: Failures;
+}
+
+const lists = ["lk_builtin_modules", "lk_builtin_functions", "lk_natives", "lk_native_modules"];
+
+function readElf(
   { executable, log }: Pick<Link, "executable" | "log">,
   graph: SectionGraph,
-  { linker, demangler }: { linker: Pick<Linker, "output">; demangler: string | undefined },
-): { rules: Rules; references: Reference[][] } | undefined {
-  if (graph.format !== "elf" || graph.isArm64) return undefined;
+  disassembler: string,
+): ReadLink | undefined {
   const elf = openElf(executable, "r");
   if (elf === undefined) return undefined;
   const linked = new Linked(elf, executable);
   closeSync(elf.fd);
-  const lists = ["lk_builtin_modules", "lk_builtin_functions", "lk_natives", "lk_native_modules"];
   if (lists.every(list => linked.addressesOf(list).length === 0)) return undefined;
   const builder = new TableBuilder(graph, linked, foldedSections(log));
   const archives = new ArchiveCache();
@@ -697,35 +1042,54 @@ export function writeCutTables(
   }
   builder.readLinkerSections();
   builder.checkSections();
-  builder.failures.throwIfAny();
+  if (graph.isArm64) builder.checkCodeOfArm64();
+  else builder.checkCodeOfX64(executable, disassembler);
+  return { graph, linked, references: builder.references, failures: builder.failures };
+}
+
+function readMachO({ executable, map }: Pick<Link, "executable" | "map">, graph: SectionGraph): ReadLink | undefined {
+  if (!graph.isArm64 || !graph.names.some(names => names.some(name => lists.includes(plainName(name))))) return undefined;
+  const linked = new MachOImage(executable);
+  return { linked, ...readMachOTables(linked, map, graph) };
+}
+
+/**
+ * Writes the tables of a linked executable beside it, and gives what is in them. The linker printed `log`, with
+ * `--print-icf-sections`.
+ */
+export function writeCutTables(
+  link: Pick<Link, "executable" | "log" | "map">,
+  graph: SectionGraph,
+  { linker, demangler }: { linker: Pick<Linker, "output">; demangler: string | undefined },
+): { rules: Rules; references: Reference[][] } | undefined {
+  if (graph.format !== "macho" && graph.format !== "elf") return undefined;
   if (demangler === undefined) throw new BuildError("the tables for a cut need llvm-cxxfilt");
+  const disassembler = demangler.replace(/llvm-cxxfilt(?=[^/]*$)/, "llvm-objdump");
+  const read = graph.format === "macho" ? readMachO(link, graph) : readElf(link, graph, disassembler);
+  if (read === undefined) return undefined;
+  read.failures.throwIfAny();
+  const { linked, references } = read;
+  graph = read.graph;
+  const { executable } = link;
   const names = new Demangler(demangler);
   const rules = buildRules({
     graph,
     linked,
-    references: builder.references,
+    references,
     executable,
     texts: join(dirname(linker.output), "codegen", "lokma_builtin_texts.c"),
     asked: resolve(import.meta.dirname, "../../../src/quickjs/glue/asked.tsv"),
     guards: resolve(import.meta.dirname, "../../../src/lokma/cut/conditions.txt"),
     demangle: list => names.demangle(list),
-    disassembler: demangler.replace(/llvm-cxxfilt(?=[^/]*$)/, "llvm-objdump"),
+    disassembler,
   });
-  const parts = [encode(graph, builder.references), encodeRules(rules)];
-  const lengths = Buffer.alloc(8);
-  lengths.writeBigUInt64LE(BigInt(parts[0]!.length));
-  const tables = Buffer.concat([lengths, ...parts]);
-  const packed = zstdCompressSync(tables, { params: { [constants.ZSTD_c_compressionLevel]: compressionLevel } });
-  const trailer = Buffer.alloc(trailerBytes);
-  trailer.writeBigUInt64LE(BigInt(tables.length), 0);
-  trailer.writeBigUInt64LE(BigInt(packed.length), 8);
-  trailer.writeUInt32LE(tablesVersion, 16);
-  trailer.write(magic, trailerBytes - magic.length, "latin1");
-  writeFileSync(tablesOf(executable), Buffer.concat([packed, trailer]));
-  const count = builder.references.reduce((sum, list) => sum + list.length, 0);
+  const parts = [encode(graph, references), encodeRules(rules)] as const;
+  const packed = pack(parts);
+  writeFileSync(tablesOf(executable), packed);
+  const count = references.reduce((sum, list) => sum + list.length, 0);
   console.log(
-    `rules for a cut: ${rules.nodeCount - graph.count} further nodes, ${rules.words.length} words, ${rules.conditions.length} conditions, ${rules.guards.size} guarded functions, ${parts[1]!.length} bytes`,
+    `rules for a cut: ${rules.nodeCount - graph.count} further nodes, ${rules.words.length} words, ${rules.conditions.length} conditions, ${rules.guards.size} guarded functions, ${parts[1].length} bytes`,
   );
-  console.log(`tables for a cut: ${graph.count} sections, ${count} references, ${packed.length + trailerBytes} bytes`);
-  return { rules, references: builder.references };
+  console.log(`tables for a cut: ${graph.count} sections, ${count} references, ${packed.length} bytes`);
+  return { rules, references };
 }

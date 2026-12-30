@@ -1566,7 +1566,6 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
       !asan &&
       !valgrind &&
       linksWithLld({ darwin, crossTarget }) &&
-      !(darwin && engine === "quickjs") &&
       host.os !== "windows",
     relr: partial.relr ?? false,
     pgoGenerate,

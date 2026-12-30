@@ -9,9 +9,11 @@
 pub mod arguments;
 pub mod bunfig;
 pub mod error;
+mod lokma_program;
 
 pub use arguments::{
     Above, ToolReader, load_config, load_config_above_for_tool, load_config_for_tool,
     load_config_path, load_config_with_cmd_args,
 };
 pub use error::{Error, Result};
+pub use lokma_program::settings_for_program;

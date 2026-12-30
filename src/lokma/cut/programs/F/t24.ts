@@ -1,0 +1,11 @@
+import { rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const small = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+const image = new (Bun as any).Image(small);
+const { width, height } = await image.metadata();
+const path = join(tmpdir(), `cut-set-${process.pid}`);
+console.log(width, height, (await image.png().bytes()).length > 0, (await image.png().blob()).type);
+await image.png().write(path);
+console.log((await Bun.file(path).bytes()).length > 0);
+rmSync(path);

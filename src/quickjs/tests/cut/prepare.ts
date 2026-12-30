@@ -5,10 +5,20 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  armsInArm64,
+  lowBitsIn,
+  methodsCalledInArm64,
+  pageIn,
+  targetIn,
+  waysWithoutReference,
+} from "../../../../scripts/build/lokma/cut-arm64.ts";
+import { isRelease, silentFunctions, unwinder } from "../../../../scripts/build/lokma/cut-rules.ts";
 import { readBuiltins, type Piece } from "../../../../scripts/build/lokma/cut-pieces.ts";
 import {
   armsIn,
   classOfConstructor,
+  distancesIn,
   globalsIn,
   hasRegularExpression,
   identifiers,
@@ -116,6 +126,17 @@ for (const [code, places] of [
   ["ff", []],
 ] as const)
   assert.deepEqual([...methodsCalledIn(Buffer.from(code.replaceAll(" ", ""), "hex"))], [...places], code);
+for (const name of [
+  "core::ptr::drop_glue::<core::option::Option<alloc::boxed::Box<bun_runtime::bake::dev_server::DevServer>>>",
+  "core::mem::drop::<bun_watcher::watcher_impl::WatchItem>",
+  "<bun_http::ssl_config::SSLConfig as core::ops::drop::Drop>::drop",
+])
+  assert.ok(isRelease.test(name), name);
+for (const name of ["bun_bundler::transpiler::drop_all", "<bun_io::Pipe>::drop_reader", "lokma_tls_use"])
+  assert.ok(!isRelease.test(name), name);
+for (const name of silentFunctions) assert.ok(!isRelease.test(name), `${name} releases something`);
+assert.ok(unwinder.test("/usr/lib/gcc/x86_64-linux-gnu/12/libgcc_eh.a(unwind-dw2.o)"));
+assert.ok(!unwinder.test("/usr/lib/gcc/x86_64-linux-gnu/12/libgcc.a(cpuinfo.o)"));
 assert.equal(nameInError("fetch", "g:", undefined), "fetch\tg:fetch");
 assert.equal(nameInError("serve", "p:Bun.", ["p:Bun.serve", "p:Bun.*"]), "Bun.serve\tp:Bun.serve");
 assert.equal(nameInError("image", "w:", ["p:Bun.Image", "q:image"]), "image\tw:image,p:Bun.Image");
@@ -205,6 +226,8 @@ const frequentTagFirst = (changes: Record<number, string> = {}) => {
 const known = frequentTagFirst();
 assert.ok(known, "the arms behind a tag that is asked for first");
 assert.deepEqual([known(0x1020), known(0x1030), known(0x1006)], [[0], [1], undefined]);
+const lowTagFirst = frequentTagFirst({ 0x1002: "cmpl\t$0x0, %eax" });
+assert.deepEqual([lowTagFirst?.(0x1020), lowTagFirst?.(0x1030)], [[0], [1]], "a tag above the one that is asked for first");
 for (const changes of [
   { 0x1008: "nop" },
   { 0x1025: "jmp\t0x1010 <f+0x10>" },
@@ -215,6 +238,118 @@ for (const changes of [
   assert.equal(frequentTagFirst(changes), undefined, `no arms with ${JSON.stringify(changes)}`);
 
 assert.equal(armsIn("  1000:      \tretq", 0x1000, 0x1001, entryAt), undefined);
+
+const bytesAtTable = [0, 4, 0];
+function dispatcherOfArm64(before: string[], changes: Record<number, string> = {}, size = bytesAtTable.length) {
+  const lines: Record<number, string> = Object.fromEntries(before.map((text, at) => [0x1000 + at * 4, text]));
+  const jump = 0x1000 + before.length * 4;
+  [
+    "adrp\tx9, 0x5000 <table>",
+    "add\tx9, x9, #0x10",
+    "adr\tx10, 0x1040 <f+0x40>",
+    "ldrb\tw11, [x9, x8]",
+    "add\tx10, x10, x11, lsl #2",
+    "br\tx10",
+  ].forEach((text, at) => (lines[jump + at * 4] = text));
+  Object.assign(lines, {
+    0x1040: "bl\t0x2000 <a>",
+    0x1044: "ret",
+    0x1050: "bl\t0x2100 <b>",
+    0x1054: "ret",
+    0x1058: "bl\t0x2200 <c>",
+    0x105c: "ret",
+    ...changes,
+  });
+  const listing = Object.entries(lines).map(([address, text]) => `  ${Number(address).toString(16)}:      \t${text}`);
+  return armsInArm64(listing.join("\n"), 0x1000, 0x1060, at => (at - 0x5010 < size ? bytesAtTable[at - 0x5010] : undefined));
+}
+for (const before of [
+  ["ldrb\tw8, [x0, #0xc]", "cmp\tw8, #0x2", "b.hi\t0x1058 <f+0x58>"],
+  ["stp\tx29, x30, [sp, #-0x10]!", "mov\tx29, sp", "ldrb\tw8, [x0, #0x28]"],
+  ["and\tw8, w1, #0xff", "cmp\tw8, #0x2", "b.hi\t0x1058 <f+0x58>"],
+  ["ldrb\tw8, [x0, #0x8]", "cmp\tw8, #0x7", "b.ne\t0x1010 <f+0x10>", "ret"],
+]) {
+  const arms = dispatcherOfArm64(before);
+  assert.ok(arms, `the arms of arm64 after ${before.join("; ")}`);
+  assert.deepEqual([arms(0x1040), arms(0x1050), arms(0x1058), arms(0x1000)], [[0, 2], [1], undefined, undefined]);
+}
+for (const [before, changes, size] of [
+  [["ldrb\tw8, [x0, #0xc]", "sub\tw8, w8, #0x5"]],
+  [["ldrb\tw8, [x0, x1]"]],
+  [["ldrb\tw8, [x0, #0xc]", "bl\t0x2300 <d>"]],
+  [["ldrb\tw8, [x0, #0xc]", "swpb\tw1, w2, [x3]"]],
+  [["ldrb\tw8, [x0, #0xc]"], { 0x1044: "b\t0x1008 <f+0x8>" }],
+  [["ldrb\tw8, [x0, #0xc]", "cmp\tw8, #0x5", "b.hi\t0x1058 <f+0x58>"]],
+  [["ldrb\tw8, [x0, #0xc]"], {}, 0],
+  [["mov\tx12, #0x1", "mov\tw8, w12"]],
+] as [string[], Record<number, string>?, number?][])
+  assert.equal(dispatcherOfArm64(before, changes, size), undefined, `no arms of arm64 after ${before.join("; ")}`);
+assert.equal(armsInArm64("  1000:      \tret", 0x1000, 0x1004, () => 0), undefined);
+for (const [words, places] of [
+  [[0xf9400008, 0xf9408d08, 0xd63f0100], [0, 0x118]],
+  [[0xf9400008, 0xf9408d08], []],
+  [[0xf8408c08, 0xd61f0100], [8]],
+  [[0xa9402408, 0xd63f0120], [0, 8]],
+  [[0xd65f03c0], []],
+] as const)
+  assert.deepEqual([...methodsCalledInArm64(new Uint8Array(new Uint32Array(words).buffer))], [...places], `${words.map(word => word.toString(16))}`);
+assert.deepEqual(
+  distancesIn(
+    "\n  1000:      \tcallq\t0x2000 <a>\n  1005:      \tmovq\t0x10(%rip), %rax # 0x3000 <b>\n  100c:      \tjne\t0x1010 <c+0x10>\n  100e:      \tmovl\t$0x2000, %eax\n  1013:      \tjmpq\t*%rax\n  1015:      \tretq",
+  ),
+  [
+    { address: 0x1000, target: 0x2000, end: 0x1005 },
+    { address: 0x1005, target: 0x3000, end: 0x100c },
+    { address: 0x100c, target: 0x1010, end: 0x100e },
+  ],
+);
+const codeOf = (...words: number[]) => Buffer.from(new Uint32Array(words).buffer);
+const planted = codeOf(0x14000001, 0x94000100, 0xd503201f, 0xb0000001, 0x91020c21, 0xb4000020, 0xb4000800);
+const knownKinds = new Map([
+  [4, 5],
+  [12, 6],
+  [16, 7],
+  [24, 8],
+]);
+assert.deepEqual([...waysWithoutReference(planted, 0x1000, knownKinds)], []);
+for (const [forgotten, what] of [
+  [4, "a way to 0x1404"],
+  [12, "a page"],
+  [16, "the place in a page"],
+  [24, "a way to 0x1118"],
+] as const)
+  assert.deepEqual(
+    [...waysWithoutReference(planted, 0x1000, new Map([...knownKinds].filter(([offset]) => offset !== forgotten)))],
+    [[forgotten, what]],
+  );
+const pageThenPair = codeOf(0x90feed09, 0xa940a66a, 0xf9400129);
+assert.deepEqual([...waysWithoutReference(pageThenPair, 0x31f5204, new Map([[0, 6]]))], [], "the pair writes the register of the page");
+assert.equal(pageIn(0xb0000001, 0x10004008), 0x10005000);
+assert.equal(pageIn(0xf0ffffe8, 0x10004008), 0x10003000);
+assert.equal(pageIn(0xd503201f, 0x10004008), undefined);
+for (const [word, low] of [
+  [0x91020c41, 0x83],
+  [0xf9400841, 0x10],
+  [0xb9000c41, 0xc],
+  [0x3dc00441, 0x10],
+  [0x39400c41, 3],
+  [0x91400400, undefined],
+] as const)
+  assert.equal(lowBitsIn(word), low, word.toString(16));
+for (const [word, distance] of [
+  [0x94000002, 8],
+  [0x17ffffff, -4],
+  [0x54000040, 8],
+  [0xb4000040, 8],
+  [0x35ffffe3, -4],
+  [0x36080040, 8],
+  [0xb7ffffe3, -4],
+  [0x70000000, 3],
+  [0x10ffffe1, -4],
+  [0x58000041, 8],
+  [0xd503201f, undefined],
+] as const)
+  assert.equal(targetIn(word, 0x10004008), distance === undefined ? undefined : 0x10004008 + distance, word.toString(16));
 
 const conditions = readFileSync(join(import.meta.dir, "../../../lokma/cut/conditions.txt"), "utf8")
   .split("\n")
@@ -244,7 +379,7 @@ for (const name of [
   "bun_runtime::cli::lokma_start::refuse_options_that_nobody_reads",
   "bun_runtime::cli::lokma_start::is_cut",
 ])
-  assert.notEqual(conditionOf(name), "never", name);
+  assert.doesNotMatch(conditionOf(name) ?? "", /^never/, name);
 for (const name of [
   "lokma_icu_use",
   "bun_jsc::intl_format::languages::with_icu::<bun_jsc::intl_format::Bun__intlResolveLocale::{closure#1}, ()>",
@@ -257,6 +392,23 @@ for (const name of [
   "bun_jsc::intl_format::Bun__intlResolveLocale",
   "bun_icu::sys::lokma_package::take_removed",
   "bun_icu::lokma::locale::tag",
+  "bun_bundler::lokma_defines::say_that_nobody_reads_them",
+  "bun_bundler::lokma_defines::are_read",
+  "bun_http::lokma_left_out::has_http2",
+  "bun_jsc::lokma_clone::has_clone",
+  "bun_runtime::lokma_removed_parts::refuse_build_without_bundler",
+  "bun_runtime::lokma_removed_parts::refuse_ipc_without_channel",
+  "bun_jsc::lokma_preloads::are_there",
+  "bun_jsc::lokma_preloads::left_out",
+  "bun_jsc::lokma_server::refuse_what_nobody_serves",
+  "bun_react_compiler::lokma_left_out::is_there",
+  "bun_runtime::cli::lokma_start::refuse_debugger",
+  "bun_runtime::cli::lokma_start::refuse_installer",
+  "bun_runtime::cli::lokma_start::refuse_preconnect_without_fetch",
+  "bun_runtime::cli::lokma_start::tell_whether_defines_are_read",
+  "bun_runtime::lokma_absent::refuse_debugger",
+  "bun_runtime::lokma_data_files::load",
+  "<bun_runtime::lokma_removed_parts::PartOfOptions>::throw_if_left_out",
 ])
   assert.equal(conditionOf(name), "always", name);
 const transpiles = "build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin";
@@ -280,7 +432,7 @@ for (const name of [
   "Bun__preExecutionBootstrap",
   "lokma_command_line_use",
 ])
-  assert.equal(conditionOf(name), "never", name);
+  assert.match(conditionOf(name), /^never:[\w-]+$/, name);
 for (const name of [
   "bindgen_WebSocket_constructWebSocket",
   "bindgen_WebSocket_constructWebSocket.llvm.123",
@@ -294,10 +446,10 @@ for (const name of ["bun::N_AVX3::IndexOfCharImpl(", "bun::N_AVX3_DL::Crc32(", "
   assert.equal(conditionOf(name), holdsLargeData, name);
 assert.equal(conditionOf("bun::N_AVX2::MemMemImpl("), "always");
 for (const [condition, names] of [
+  ["never:/bun:info", ["<bun_runtime::server::NewServer<false>>::on_bun_info_request"]],
   [
-    "never",
+    "never:HTML-files-as-routes-of-Bun.serve",
     [
-      "<bun_runtime::server::NewServer<false>>::on_bun_info_request",
       "<bun_runtime::server::html_bundle::Route>::on_any_request",
       "<bun_runtime::server::server_body::ServePlugins>::get_or_start_load",
     ],
@@ -324,7 +476,7 @@ for (const [condition, names] of [
       "bun_runtime::webcore::__s3_client::upload",
     ],
   ],
-  ["never", ["bun_runtime::cli::arguments::parse_build_command_options"]],
+  ["never:the-command-line-of-Bun", ["bun_runtime::cli::arguments::parse_build_command_options"]],
   ["p:process.stderr", ["lk_stream_of_errors_use"]],
   [
     "always",
@@ -349,11 +501,27 @@ for (const [condition, names] of [
     "q:h2 q:http2 m:node:http2 q:http3 q:h3 m:node:quic",
     ["bun_http::h2_client::dispatch::is_malformed_response_field"],
   ],
-  ["q:h2 q:http2 m:node:http2", ["bun_http::h2_client::dispatch::parse_frames"]],
+  ["q:h2 q:http2 m:node:http2", ["bun_http::h2_client::dispatch::parse_frames", "lokma_http2_use", "uws_h2_create_app"]],
   [
     "q:perMessageDeflate n:WebSocket m:ws m:undici",
     ["lokma_compression_use", "<bun_websocket::deflate::Deflate>::new"],
   ],
+  [conditionOf("us_internal_ssl_attach"), ["lokma_tls_use", "<bun_http::ssl_config::SSLConfig>::as_usockets", "SSL_new"]],
+  [conditionOf("<bun_brotli::encoder::Encoder>::compress"), ["lokma_packers_use", "bun_zstd::compress_append", "<bun_deflate::encoder::parser::Parser>::parse"]],
+  ["m:node:cluster p:process.channel.handle", ["lokma_channel_use"]],
+  [conditionOf("lk_profiler_sample_from_start"), ["lk_profiler_use"]],
+  ["build:options", ["bun_runtime::cli::compile_options::exit_with_error", "<bun_runtime::cli::compile_options::OptionError>::write_message"]],
+  [conditionOf("<bun_bundler::transpiler::Transpiler>::init"), ["bun_bundler::transpiler::Transpiler>"]],
+  [conditionOf("bun_http::http_thread::init"), ["lokma_fetch_use"]],
+  [conditionOf("bun_runtime::jsc_hooks::begin_preloads"), ["lokma_preloads_use"]],
+  ["g:Bun p:process.mainModule", ["lk_bun_object_use", "createBunObject"]],
+  ["g:File m:node:buffer", ["lk_file_class_use", "createJSDOMFileConstructor"]],
+  ["g:crypto m:node:crypto", ["lk_crypto_use", "CryptoObject__create"]],
+  [conditionOf("bun_sourcemap::mapping::parse"), ["lokma_source_maps_use"]],
+  [conditionOf("bun_bundler::defines::insert_define"), ["lokma_transpiler_use"]],
+  ["q:reactCompiler", ["lokma_react_compiler_use", "bun_react_compiler::program::maybe_compile_pending"]],
+  ["always", ["bun_react_compiler::lokma_left_out::is_left_out", "bun_react_compiler::program::finish", "<bun_react_compiler::program::ReactCompilerState>::may_compile"]],
+  ["w:localeCompare g:Intl q:reactCompiler", ["lk_collation_use", "collation_locale_compare", "bun_icu::bun_collation::compare::<u8>"]],
 ] as const)
   for (const name of names) assert.equal(conditionOf(name), condition, name);
 for (const name of ["Zig__GlobalObject__utilInspectFunction", "mod:internal:util/inspect", "mod:stylizeWithNoColor"]) {
@@ -423,3 +591,4 @@ assert.deepEqual(
 for (const name of ["computed", "method", "accessor", "extending", "block", "field", "member"])
   assert.ok(declaring(values, name).always, `${name} always stays`);
 for (const name of ["symbol", "simple"]) assert.ok(!declaring(values, name).always, `${name} can be left out`);
+assert.equal(conditionOf("_Unwind_Backtrace\nobj:/usr/lib/gcc/x86_64-linux-gnu/12/libgcc_eh.a(unwind-dw2.o)"), "never:the-unwinder");

@@ -44,21 +44,36 @@ pub(crate) fn refuse_runtime_of_bun(
 }
 
 /// Whether the names of functions of JavaScriptCore, `JSC::…`, are in `image`. Every build of Bun has thousands of them, and
-/// Lokma has none. The name is looked for in two parts, so that this function isn't found itself.
+/// Lokma has none.
 fn has_javascriptcore(image: &[u8]) -> bool {
-    let mut rest = image;
-    while let Some(at) = bun_core::strings::index_of(rest, b"JSC:") {
-        rest = &rest[at + b"JSC:".len()..];
-        if rest.first() == Some(&b':') {
-            return true;
-        }
-    }
-    false
+    let name = core::hint::black_box(HIDDEN_NAME).map(|byte| byte ^ HIDING_BIT);
+    bun_core::strings::index_of(image, &name).is_some()
 }
+
+const HIDING_BIT: u8 = 0x80;
+
+/// The text that is looked for, with another bit in each byte, so that Lokma does not find it in itself. A part of the text
+/// would not do: the linker can put a constant such as `:443` right behind it.
+const HIDDEN_NAME: [u8; 5] = {
+    let mut name = *b"JSC::";
+    let mut at = 0;
+    while at < name.len() {
+        name[at] ^= HIDING_BIT;
+        at += 1;
+    }
+    name
+};
 
 #[cfg(test)]
 mod tests {
     use super::has_javascriptcore;
+
+    #[test]
+    fn the_text_does_not_stand_in_lokma() {
+        assert!(super::HIDDEN_NAME.iter().all(|byte| !byte.is_ascii()));
+        assert!(!has_javascriptcore(b"\0JSC\0:443"));
+        assert!(has_javascriptcore(b"JSC::443"));
+    }
 
     #[test]
     fn a_real_bun_is_recognized_by_its_engine() {

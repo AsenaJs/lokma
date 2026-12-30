@@ -11,6 +11,7 @@ use crate::common::memory::set_oom;
 use crate::common::udata::U_ICUDATA_NAME;
 use crate::common::cstring::split_once;
 use bun_core::{Mutex, strings};
+use bun_removable_features::removable_body;
 use bun_zstd_decoder::{ContentSize, Dictionary, Output, decompress, frame_content_size};
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -196,20 +197,24 @@ pub fn language_of_item(name: &[u8]) -> Option<&[u8]> {
 /// Returns whether all data of the language were left out of the executable: `false` for a language that ICU has no data
 /// of.
 ///
-/// The records of the languages table are a code, padded with zeros, and the offset to the table of the language.
+/// The records of the languages table are a code, padded with zeros, and the offset to the table of the language. A
+/// program without that table does not have this function either, so whoever calls it has asked [`crate::has_icu`] before.
+#[inline(never)]
 pub fn is_language_removed(language: &[u8]) -> bool {
-    static HAS_ALL: OnceLock<bool> = OnceLock::new();
-    let all = unsafe { records::<([u8; 4], i32)>(&raw const lokma_icu_languages) };
-    if *HAS_ALL.get_or_init(|| all.iter().all(|(_, offset)| *offset != 0)) {
-        return false;
-    }
-    let mut code = [0; 4];
-    let Some(place) = code.get_mut(..language.len()) else {
-        return false;
-    };
-    place.copy_from_slice(language);
-    let found = all.binary_search_by_key(&code, |language| language.0).ok();
-    found.and_then(|index| all.get(index)).is_some_and(|(_, offset)| *offset == 0)
+    removable_body!(IntlLanguages, Abort, {
+        static HAS_ALL: OnceLock<bool> = OnceLock::new();
+        let all = unsafe { records::<([u8; 4], i32)>(&raw const lokma_icu_languages) };
+        if *HAS_ALL.get_or_init(|| all.iter().all(|(_, offset)| *offset != 0)) {
+            return false;
+        }
+        let mut code = [0; 4];
+        let Some(place) = code.get_mut(..language.len()) else {
+            return false;
+        };
+        place.copy_from_slice(language);
+        let found = all.binary_search_by_key(&code, |language| language.0).ok();
+        found.and_then(|index| all.get(index)).is_some_and(|(_, offset)| *offset == 0)
+    })
 }
 
 /// Returns the languages table and the table of the items that all languages share.
