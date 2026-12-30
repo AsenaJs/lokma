@@ -600,9 +600,20 @@ static bool error_is_maker_of_errors(JSValueConst function)
         && ((const LkHostFunctionData *)object->u.opaque)->function == jsFunctionMakeErrorWithCode;
 }
 
+/// The streams of the web are native code in Bun. What a program calls of them has a host function in front, which is shown as such.
+static bool error_is_inside_of_streams(const JSWalk *walk)
+{
+    static const char folder[] = "internal:webstreams/";
+    char buffer[ATOM_GET_STR_BUF_SIZE];
+    return walk->code && walk->code->is_builtin && walk->code->filename != JS_ATOM_NULL
+        && !strncmp(JS_AtomGetStrRT(lk_thread_runtime->rt, buffer, sizeof(buffer), walk->code->filename), folder, sizeof(folder) - 1);
+}
+
 /// The engine's own closures have no name and are nothing that a program called.
 static bool error_is_shown(const JSWalk *walk)
 {
+    if (error_is_inside_of_streams(walk))
+        return false;
     if (walk->code && JS_IsUndefined(walk->function))
         return true;
     if (!JS_IsObject(walk->function) || error_only_forwards(walk->function) || error_is_emit_of_native_code(walk))

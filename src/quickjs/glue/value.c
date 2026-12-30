@@ -1667,18 +1667,22 @@ static uint8_t value_bindgen_type(const BindgenClass *type)
     }
 }
 
+static bool value_is_global(JSRuntime *rt, const JSObject *p)
+{
+    struct list_head *el;
+    list_for_each(el, &rt->context_list) {
+        JSContext *context = list_entry(el, JSContext, link);
+        if (JS_VALUE_GET_TAG(context->global_obj) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(context->global_obj) == p)
+            return true;
+    }
+    return false;
+}
+
 static uint8_t value_object_type(JSRuntime *rt, JSObject *p)
 {
     switch (p->class_id) {
-    case JS_CLASS_OBJECT: {
-        struct list_head *el;
-        list_for_each(el, &rt->context_list) {
-            JSContext *context = list_entry(el, JSContext, link);
-            if (JS_VALUE_GET_TAG(context->global_obj) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(context->global_obj) == p)
-                return VALUE_TYPE_GLOBAL_OBJECT;
-        }
-        return VALUE_TYPE_FINAL_OBJECT;
-    }
+    case JS_CLASS_OBJECT:
+        return value_is_global(rt, p) ? VALUE_TYPE_GLOBAL_OBJECT : VALUE_TYPE_FINAL_OBJECT;
     case JS_CLASS_ARRAY:
         return p->shape->proto && p->shape->proto->class_id == JS_CLASS_ARRAY ? VALUE_TYPE_ARRAY : VALUE_TYPE_DERIVED_ARRAY;
     case JS_CLASS_ERROR:
@@ -1776,7 +1780,7 @@ static uint8_t value_object_type(JSRuntime *rt, JSObject *p)
         return value_bindgen_type(type);
     if (value_is_callable_object(rt, p))
         return value_function_type(p);
-    return VALUE_TYPE_OBJECT;
+    return value_is_global(rt, p) ? VALUE_TYPE_GLOBAL_OBJECT : VALUE_TYPE_OBJECT;
 }
 
 /// The cell around a thrown value is no object, as in JavaScriptCore: nobody may read a property of it.

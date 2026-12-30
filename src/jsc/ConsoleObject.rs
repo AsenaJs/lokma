@@ -2027,7 +2027,9 @@ pub mod formatter {
                 });
             }
 
-            if js_type == jsc::JSType::GlobalProxy {
+            if js_type == jsc::JSType::GlobalProxy
+                || (js_type == jsc::JSType::GlobalObject && opts.contains(TagOptions::HIDE_GLOBAL))
+            {
                 if !opts.contains(TagOptions::HIDE_GLOBAL) {
                     return Tag::get(value.get_proxy_target(), global_this);
                 }
