@@ -192,9 +192,21 @@ Time to translate: 4 to 8 microseconds for a function, 9 ms for the whole AsenaJ
 
 **Where the time goes afterwards.** With TypeScript 32 % is machine code of the program, 20 % the slow ways of its operations, 19 % calls, 7 % the collector, the rest functions of the engine. It waits for memory: more of the same kind brings little. Tried and taken out again, each 0 to 1 %: frames on a stack of their own so that arguments need no copy, the fields that a call reads in one cache line, two cached shapes in place of four, a longer step between small collections while a program builds up its data.
 
-### 3.2 Two switches
+### 3.2 The switches
 
-- **While running:** `LOKMA_JIT=0` turns it off, `LOKMA_JIT=1` translates each function at its first call, any other number after so many.
+Read once, when the program starts. The table holds with the second compiler ([README of the engine](../../src/quickjs/README.md), Linux x64).
+
+| Switch | What it does |
+|---|---|
+| `LOKMA_JIT=0` | No machine code of JavaScript at all: neither compiler, only the interpreter |
+| `LOKMA_JIT=1`, or another number | The first JIT translates a function at its first call, or after so many. `40` is what a system does where the JIT is on by itself |
+| `LOKMA_JIT2=0` | The second compiler is off, the first JIT stays as it was before there was a second one |
+| `LOKMA_JIT2=1`, or another number | The second compiler is on, with the usual number of runs before it takes a function, or with this one |
+| `LOKMA_INLINE=0` | No function is merged into its caller any more. **It does not turn the second compiler off:** that one still compiles whole functions and loops that run for long, only without what would have been merged |
+| `LOKMA_INLINE=3`, or another number | A function is looked at for merging after so many runs in machine code |
+| `LOKMA_JIT_LOG=<file>`, `LOKMA_JIT2_LOG=<file>` | A line for each function that the first or the second one compiles |
+
+- **To compare:** `LOKMA_JIT=0` is the interpreter, `LOKMA_JIT2=0` the first JIT alone, nothing set is both.
 - **When building:** without `-DLOKMA_JIT` nothing of it is in the engine.
 - **By itself off** where the system allows no new code (tested: `PR_SET_MDWE`), or where the runtime was loaded above 2 GB (a position-independent build). The program then runs as in step 1.
 

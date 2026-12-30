@@ -107,6 +107,7 @@ const program = number => {
   const strikes = [${strikes.map(s => `() => { ${s} }`).join(", ")}];
   const strike = () => { if (++struck > 5000) { struck = 0; throw new RangeError("enough"); } if (armed-- !== 0 || !strikes.length) return; used.push(strikes.length); const s = strikes[current]; if (s) s(); };
   let current = 0;
+  const see = v => { if (typeof total === "string" && total.length > 1e5) total = total.length; return say(v); };
   ${many(hots, (_, i) => make(i)).join("\n  ")}
   const HOT = [${many(hots, (_, i) => `hot${i}`).join()}];
   const run = (f, a, b) => { budget = 60; fuel = 400; struck = 0; hot = m => (budget > 0 ? HOT[0](m) : 0); try { see(b === undefined ? f(a) : f(a, b)); } catch (error) { see(error); } };
@@ -129,7 +130,7 @@ for (let number = first; number < first + count; number++) {
   state = number * 7919 + 29; for (let i = 0; i < 5; i++) next(); helpers = 0;
   const { source, hots, plan } = program(number), seen = [], see = value => { if (seen.length < 20000) seen.push(show(value)); return value; };
   if (SHOW) console.log(source);
-  const world = new Function("see", "collect", "other", source)(see, collect, other);
+  const world = new Function("say", "collect", "other", source)(see, collect, other);
   const calm = n => { for (let i = 0; i < n; i++) for (let k = 0; k < hots; k++) world.run(world.HOT[k], i % 9, i % 3 ? undefined : i % 4); };
   world.restore(); world.reset(); calm(9);
   plan.forEach((step, which) => {

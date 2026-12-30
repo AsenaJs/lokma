@@ -1733,6 +1733,46 @@ static void one_compile_has_a_limit(void)
 #endif
 }
 
+/// A return lets go of every variable. Nothing survives it, so it must not look through all others for each of them. And who has borrowed a value from another variable
+/// must not get its count behind everybody else: a block would be lost with each call.
+static void a_return_looks_at_each_variable_once(void)
+{
+#if J2_IS_BUILT && defined(J2_ASKS)
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    j2_is_on = true;
+    j2_runs_before = 2;
+    second_after(2);
+    translate_after(1);
+    js("globalThis.many = new Function('x', `var ${Array.from({ length: 1000 }, (_, i) => 'v' + i)}; ${Array.from({ length: 120 }, (_, i) => `if (x === ${i + 100}) return ${i};`).join(' ')} return x;`);"
+       "globalThis.heir = o => { let a = null, b = { v: o }; a = b; if (o === 5) return a.v; return b.v; }; undefined");
+    const uint64_t before = j2_looks;
+    CHECK(holds("Array.from({ length: 12 }, (_, i) => many(i)).join() === '0,1,2,3,4,5,6,7,8,9,10,11' && many(219) === 119"));
+    const JSFunctionBytecode *b = bytecode_of("many");
+    const T2Code *code = b->second ? b->second->t2 : b->t2;
+    CHECK(code && code->j2);
+    CHECK(j2_looks > before && j2_looks - before <= J2_MOST_WORK);
+    if (j2_looks - before > J2_MOST_WORK)
+        printf("     looked at %.1f million places\n", (double)(j2_looks - before) / 1e6);
+    int64_t blocks[2];
+    for (int k = 0; k < 2; k++) {
+        JSMemoryUsage usage;
+        js("for (let i = 0; i < 200; i++) heir(i); undefined");
+        JS_RunGC(rt);
+        JS_ComputeMemoryUsage(rt, &usage);
+        blocks[k] = usage.malloc_count;
+    }
+    b = bytecode_of("heir");
+    code = b->second ? b->second->t2 : b->t2;
+    CHECK(code && code->j2);
+    CHECK(blocks[1] < blocks[0] + 100);
+    js("delete globalThis.many; delete globalThis.heir; undefined");
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+    j2_is_on = was_on;
+#endif
+}
+
 RUN_TESTS(
     { "every loop can be stopped", every_loop_can_be_stopped },
     { "a loop is translated while it runs", a_loop_is_translated_while_it_runs },
@@ -1752,6 +1792,7 @@ RUN_TESTS(
     { "functions become these operations", functions_become_these_operations },
     { "notes say what came by", notes_say_what_came_by },
     { "one compile has a limit", one_compile_has_a_limit },
+    { "a return looks at each variable once", a_return_looks_at_each_variable_once },
     { "a constant fills its place again", a_constant_fills_its_place_again },
     { "a stop leaves no frame", a_stop_leaves_no_frame },
     { "functions and loops are translated", functions_and_loops_are_translated },

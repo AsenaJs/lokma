@@ -103,6 +103,14 @@ typedef struct J2Loop {
 #define J2_MOST_WORK 1000000
 #endif
 
+#ifdef J2_ASKS
+/// How many places the compiles of this thread have looked at only because the value of another one goes or gets its count. For tests: that must stay inside of J2_MOST_WORK too.
+static _Thread_local uint64_t j2_looks;
+#define J2_LOOKS_AT(count) ((void)(j2_looks += (uint64_t)(count)))
+#else
+#define J2_LOOKS_AT(count) ((void)0)
+#endif
+
 typedef struct J2 {
     B2 b;
     JSRuntime *rt;
@@ -449,6 +457,7 @@ static void j2_count(J2 *j, int slot) { j2_count_value(j, &j->v[slot], slot); }
 /// Before anything that can let go of a value or change one: whatever is borrowed from the heap gets its count.
 static void j2_settle(J2 *j)
 {
+    J2_LOOKS_AT(j->count);
     for (int i = 0; i < j->first_stack + j->depth + T2_ROOM && i < j->count - 1; i++)
         if (!j->v[i].is_gone && j->v[i].own == J2_HEAP)
             j2_count(j, i);
@@ -479,6 +488,7 @@ static void j2_drop(J2 *j, const J2Val *v)
 /// The value of a place is about to go over to somebody else, with its count. Who has borrowed it from there gets a count of his own.
 static void j2_part_with(J2 *j, int slot)
 {
+    J2_LOOKS_AT(j->count);
     for (int i = 0; i < j->count - 1; i++)
         if (!j->v[i].is_gone && j->v[i].own == J2_LOCAL && j->v[i].lender == slot)
             j2_count(j, i);
@@ -492,6 +502,7 @@ static void j2_let_go(J2 *j, int slot)
     int heir = -1;
     if (gone.is_gone)
         return;
+    J2_LOOKS_AT(j->count);
     for (int i = 0; i < j->count - 1; i++) {
         J2Val *v = &j->v[i];
         if (v->is_gone || v->own != J2_LOCAL || v->lender != slot || i == slot)

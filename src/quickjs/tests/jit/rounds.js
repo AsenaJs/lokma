@@ -29,15 +29,17 @@ function statement() {
 }
 const make = k => { own = k; level = 0; id = 0; labels = []; loops = []; const width = one([2, 4, 9, 20, 45]); names = ["p", "q", "n", ...many(width, i => `u${i}`)]; const start = many(width, i => `u${i} = ${maybe(0.3) ? one(["p", "q"]) : one(VALUES)}`).join(", "); return `const f${k} = function (p, q, n) { if (calls-- < 0) return 1; let ${start}; ${block(1)} ${loop(90)} ${block(1)} ${maybe(0.5) ? loop(40) : ""} return [${names.slice(0, 14).join()}]; };`; };
 const show = (x, deep = 0) => { if (Object.is(x, -0)) return "-0"; if (typeof x === "string") return x.length + x.slice(0, 20); if (typeof x === "function") return "f"; if (typeof x !== "object" || !x) return String(x); if (x instanceof Error) return x.name + x.message.slice(0, 40); if (deep > 1) return "."; return `{${Object.keys(x).slice(0, 14).map(k => k + show(x[k], deep + 1)).join()}}`; };
+/** What is left of `room` behind a value with all that is in it. Lists of lists that hold each other several times make a text without end. */
+const weight = (x, room) => { if (typeof x != "object" || !x || x instanceof Error) return room - 1; for (const k of Object.keys(x)) if ((room = weight(x[k], room - 1)) <= 0) break; return room; };
 for (let number = first; number < first + count; number++) {
   state = number * 15485863 + 3; for (let i = 0; i < 5; i++) next(); let deep = false; const deepen = x => { if (x instanceof RangeError && x.message.includes("call stack")) deep = true; }, seen = [], see = x => { deepen(x); if (seen.length < 5000) seen.push(show(x)); return x; };
   const n = 1 + below(4), source = `let fuel = 0, calls = 0, LIST = [1, 2.5, "l", null, { a: 1 }], NAMES = { a: 1, b: 2, c: 3 }; class K { constructor(a) { this.a = a; this.b = 1; } m(x) { return x ?? this.a; } }
-  const text = x => typeof x == "string" ? x : typeof x, num = x => typeof x == "number" ? x : 3, fit = x => typeof x == "string" && x.length > 700 ? 9 : x;
+  const text = x => typeof x == "string" ? x : typeof x, num = x => typeof x == "number" ? x : 3, fit = x => weight(x, 3000) <= 0 || typeof x == "string" && x.length > 700 ? 9 : x;
   const spoil = (x, how) => { try { if (typeof x == "object" && x) switch (how | 0) { case 0: delete x.a; break; case 1: x.a = "spoilt"; break; case 2: x.c = 1; break; case 3: Object.freeze(x); break; case 4: x.a = 1.5; break; case 5: K.prototype.m = y => "other"; } else return how; } finally { calls--; } return x; };
   ${many(n, make).join("\n  ")}
   return [[${many(n, i => `f${i}`).join()}], () => { fuel = 700; calls = 60; LIST = [1, 2.5, "l", null, { a: 1 }]; }];`;
   if (SHOW) console.log(source);
-  let made; try { made = new Function("see", "collect", "deepen", source.replaceAll(/catch (\(x\) )?\{/g, "catch (x) { deepen(x);"))(see, collect, deepen); } catch (x) { console.log(number, "NOT A PROGRAM", x.message); continue; }
+  let made; try { made = new Function("see", "collect", "deepen", "weight", source.replaceAll(/catch (\(x\) )?\{/g, "catch (x) { deepen(x);"))(see, collect, deepen, weight); } catch (x) { console.log(number, "NOT A PROGRAM", x.message); continue; }
   const [all, begin] = made, plan = many(12, () => [below(n), one([1, "s", .5, null, { a: 1, b: 2 }]), one([2, "t", 1.5, [1]])]);
   if (SHOW) console.log("PLAN " + JSON.stringify(plan));
   for (const [f, p, q] of plan) for (let k = 0; k < 2; k++) { begin(); try { see(all[f].call({ a: k }, p, q, 5)); } catch (x) { see(x); } }
