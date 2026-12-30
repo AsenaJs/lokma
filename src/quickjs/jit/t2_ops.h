@@ -593,11 +593,13 @@ T2_OP(set_element) {
 }
 
 /// `object.#name`. The name is a value, because each evaluation of a class makes a new one. So a place says where one name lies in one layout and both are compared. Only
-/// the object itself is asked: a private name is never looked for in a prototype, and an entry of the table with a holder says that there is none. The name lies in a variable, so
-/// hardly ever a place on the stack owns it: then C does it all.
+/// the object itself is asked: a private name is never looked for in a prototype, and an entry of the table with a holder says that there is none.
+/// The layout of the object holds the name as well, so letting go of the operand frees nothing.
+#undef T2_LET_GO_OF_NAME
+#define T2_LET_GO_OF_NAME do { if (X & T2_X_OWNS_B) JS_REF_COUNT_DEC(JS_VALUE_GET_PTR(SB)); } while (0)
 T2_OP(private_get) {
     T2IC *ic = IC;
-    if (!OWNED_B && likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(SA);
         const void *name = JS_VALUE_GET_PTR(SB);
         uint32_t offset;
@@ -609,6 +611,7 @@ T2_OP(private_get) {
             offset = known->offset;
         }
         JSValue v = js_dup(*t2_found_at(NULL, offset, p));
+        T2_LET_GO_OF_NAME;
         if (OWNED_A) FREE(SA);
         SD = v;
         NEXT;
@@ -620,11 +623,12 @@ in_c:
 /// `object.#name = value`, the value lies at `SD`.
 T2_OP(private_set) {
     T2IC *ic = IC;
-    if (!OWNED_B && likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(SA);
         if (likely(p->shape == ic->way.shape) && likely(JS_VALUE_GET_PTR(SB) == ic->key)) {
             JSValue *at = (JSValue *)t2_found_at(NULL, ic->way.offset, p), old = *at;
             *at = SD;
+            T2_LET_GO_OF_NAME;
             FREE(old);
             if (OWNED_A) FREE(SA);
             NEXT;
@@ -636,7 +640,7 @@ T2_OP(private_set) {
 /// Gives an object, which stays where it is, the field `SB` with the value `SD`.
 T2_OP(private_define) {
     T2IC *ic = IC;
-    if (!OWNED_B && likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(SA);
         JSShape *old = p->shape;
         if (likely(old == ic->way.shape) && likely(JS_VALUE_GET_PTR(SB) == ic->key)) {
@@ -646,6 +650,7 @@ T2_OP(private_define) {
                 JS_REF_COUNT_INC(next);
                 p->shape = next;
                 JS_REF_COUNT_DEC(old);
+                T2_LET_GO_OF_NAME;
                 NEXT;
             }
         }

@@ -1623,12 +1623,12 @@ static void j2_private_set(J2 *j, bool defines)
         return;
     }
     const B2V object = j2_payload(j, a, JS_TAG_OBJECT);
-    if (J2_STEP < 1 && shape && defines == (next != NULL) && (!defines || (next->prop_count == shape->prop_count + 1 && !(J2_X & T2_X_OWNS_B)))) {
+    if (J2_STEP < 1 && shape && defines == (next != NULL) && (!defines || next->prop_count == shape->prop_count + 1)) {
         j2_ask_private(j, name);
         if (defines) {
             j2_ask_steps(j, object, shape, next, ic->atom, true);
             j2_forget_shape(j, shape);
-            j2_add_property(j, object, shape, next, value, -1);
+            j2_add_property(j, object, shape, next, value, J2_X & T2_X_OWNS_B ? name : -1);
         } else {
             j2_ask_shape(j, object, shape, NULL, ic->atom, ic->way.offset, J2_WRITES);
             j2_settle(j);

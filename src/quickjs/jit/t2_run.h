@@ -402,7 +402,7 @@ static no_inline int t2_and_slow(JSContext *ctx, JSStackFrame *sf, JSValue *fp, 
     return JS_VALUE_GET_INT(pair[0]) != 0;
 }
 
-/// A test counts here which way a call took, and how often `===` was left to C.
+/// A test counts here which way a call took, and how often `===` or a private name was left to C.
 #ifndef T2_TAKES
 #define T2_TAKES(way)
 #endif
@@ -1248,6 +1248,7 @@ static const JSValue *t2_find_private(JSContext *ctx, JSObject *p, void *name, T
     T2IC *place = t2_place_of_private(ctx->rt, ic, name, atom);
     const bool wants = place && t2_wants_way(place);
     T2Way way;
+    T2_TAKES(PRIVATE);
     const JSValue *found = t2_find_shared(ctx, p, atom, name, &way, !wants);
     if (unlikely(way.holder != NULL))
         return NULL;
@@ -1272,6 +1273,7 @@ static no_inline JSValue t2_private_get_slow(JSContext *ctx, JSStackFrame *sf, J
 static no_inline int t2_private_set_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValueConst name, JSValue value, T2IC *ic, int kind)
 {
     sf->cur_pc = (uint8_t *)ic->pc;
+    T2_TAKES(PRIVATE);
     if (likely(T2_TAG(object) == JS_TAG_OBJECT && T2_TAG(name) == JS_TAG_SYMBOL)) {
         JSObject *p = JS_VALUE_GET_OBJ(object);
         void *own = JS_VALUE_GET_PTR(name);
@@ -1302,6 +1304,7 @@ static no_inline JSValueConst t2_private_mark_slow(JSContext *ctx, JSStackFrame 
 {
     JSProperty *pr;
     sf->cur_pc = (uint8_t *)ic->pc;
+    T2_TAKES(PRIVATE);
     if (unlikely(JS_AddBrand(ctx, JS_NULL, home) < 0))
         return JS_EXCEPTION;
     JSObject *p = JS_VALUE_GET_OBJ(home);
@@ -1319,6 +1322,7 @@ static no_inline int t2_private_brand_slow(JSContext *ctx, JSStackFrame *sf, JSV
     int ret;
 
     sf->cur_pc = (uint8_t *)ic->pc;
+    T2_TAKES(PRIVATE);
     ret = JS_CheckBrand(ctx, object, function);
     if (!ret)
         js_throw_evaluating(ctx, "Cannot access private method or acessor");
@@ -3175,6 +3179,8 @@ static no_inline int t2_in(JSContext *ctx, JSStackFrame *sf, const JSValue *key,
     const bool is_private = pc[-1] == OP_private_in;
     JSAtom atom = !is_private ? t2_name_of_key(ctx, left) : T2_TAG(left) == JS_TAG_SYMBOL ? js_symbol_to_atom(ctx, left) : JS_ATOM_NULL;
     T2Way way;
+    if (is_private)
+        T2_TAKES(PRIVATE);
     const JSValue *found = T2_TAG(right) != JS_TAG_OBJECT || atom == JS_ATOM_NULL ? NULL : t2_find_shared(ctx, JS_VALUE_GET_OBJ(right), atom, JS_VALUE_GET_PTR(left), &way, true);
     if (found) {
         if (x & T2_X_OWNS_A)

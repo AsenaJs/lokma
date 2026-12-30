@@ -1,5 +1,5 @@
 #ifdef LOKMA_JIT
-enum { SMALL, LARGE, ENGINE, OTHER, ANSWER, LOOKED, SPREAD, COMPARED, WAYS };
+enum { SMALL, LARGE, ENGINE, OTHER, ANSWER, LOOKED, SPREAD, COMPARED, PRIVATE, WAYS };
 static unsigned taken[WAYS];
 #define T2_TAKES(way) (taken[way]++, note_stack())
 
@@ -190,8 +190,21 @@ static void a_large_frame_stays_on_the_stack(void)
 /// A short way that nobody takes is a mistake that no result shows.
 static void each_call_takes_its_way(void)
 {
+    static const char *const private[] = {
+        "class C { #x = 1; static get(o) { return o.#x; } } const o = new C, once = n => C.get(o)",
+        "class C { #x = 1; static get(o) { return o.#x; } } const all = [new C, Object.assign(new C, { a: 1 })], once = n => C.get(all[n % 2])",
+        "class C { #x = 1; put(v) { this.#x = v; return this.#x; } } const o = new C, once = n => o.put(n)",
+        "class C { #x = []; #y; constructor(y) { this.#y = y; } get() { return this.#x.length + this.#y; } } const once = n => new C(n).get()",
+        "class C { #x = 1; #m(n) { return n + this.#x; } m(n) { return this.#m(n); } } const o = new C, once = n => o.m(n)",
+        "class C { #x = 1; #m(n) { return n + this.#x; } m(n) { return this.#m(n); } } const once = n => new C().m(n)",
+        "class C { #x = 1; get #g() { return this.#x; } g() { return this.#g; } } const o = new C, once = n => o.g()",
+        "class C { #x; static has(o) { return #x in o; } } const all = [new C, {}], once = n => C.has(all[n % 2])",
+        "class C { static #x = 1; static get() { return ++C.#x; } } const once = n => C.get() > 1",
+    };
     if (J2_IS_ON)
         j2_is_on = t2_makes_second = false;
+    for (size_t i = 0; i < countof(private); i++)
+        CHECK(takes(PRIVATE, private[i]) <= 4);
     CHECK(takes(SMALL, "const once = n => n") >= 100);
     CHECK(takes(SMALL, "const o = { m(a, b) { return a; } }, once = n => o.m(n)") >= 200);
     CHECK(takes(LARGE, "const once = n => { let a = n; return n < 0 ? () => a : 0; }") >= 100);
