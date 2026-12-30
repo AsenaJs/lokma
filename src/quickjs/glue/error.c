@@ -664,12 +664,31 @@ static int error_role_of_frame(const JSWalk *walk)
     return walk->code->is_builtin || error_implicit_column(walk->code) ? JS_FRAME_OF_HOST : JS_FRAME_OF_SCRIPT;
 }
 
+static bool error_is_eval_function(JSValueConst function)
+{
+    if (!JS_IsObject(function))
+        return false;
+    const JSObject *object = JS_VALUE_GET_OBJ(function);
+    return object->class_id == JS_CLASS_C_FUNCTION && object->u.cfunc.c_function.generic == js_global_eval;
+}
+
+/// Whether the frame runs code of a direct `eval`. The engine runs it without a frame of `eval`, and the stock `bun` lists one
+/// after it.
+static bool error_runs_in_direct_eval(JSContext *ctx, const JSWalk *walk)
+{
+    if (!walk->code || walk->code->func_name != JS_ATOM__eval_ || error_code_type(ctx, walk) != ERROR_CODE_EVAL || !walk->frame->prev_frame)
+        return false;
+    JSWalk caller;
+    js_walk_to(&caller, walk->frame->prev_frame);
+    return caller.code != NULL;
+}
+
 /// What a trace keeps of a function that runs. The function is not counted yet.
 static ErrorFrame error_frame_of(JSContext *ctx, const ErrorWalk *walk)
 {
     JSFunctionBytecode *code = walk->at.code;
     ErrorFrame frame = { .function = code && JS_IsUndefined(walk->at.function) ? JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, code) : walk->at.function, .is_async = walk->is_async };
-    frame.is_host = JS_GetOpaque(frame.function, lk_runtime(ctx)->host_function_class) != NULL;
+    frame.is_host = error_is_eval_function(frame.function) || JS_GetOpaque(frame.function, lk_runtime(ctx)->host_function_class) != NULL;
     if (!code)
         return frame;
     frame.code_type = error_code_type(ctx, &walk->at);
@@ -684,6 +703,13 @@ static ErrorFrame error_frame_of(JSContext *ctx, const ErrorWalk *walk)
     return frame;
 }
 
+static ErrorFrame error_frame_at(JSContext *ctx, const ErrorWalk *walk, size_t index)
+{
+    if (!index)
+        return error_frame_of(ctx, walk);
+    return (ErrorFrame){ .function = walk->at.code->realm->eval_obj, .is_host = true };
+}
+
 static void error_trace_add(ErrorTrace *trace, ErrorFrame frame)
 {
     js_dup(frame.function);
@@ -696,15 +722,19 @@ static JSValue error_trace_create(JSContext *ctx, ErrorWalk start, size_t limit)
     enum { ERROR_USUAL_FRAMES = 16 };
     ErrorFrame usual[ERROR_USUAL_FRAMES];
     ErrorWalk below = { 0 };
-    size_t count = 0;
+    size_t count = 0, below_index = 0;
     for (ErrorWalk walk = start; walk.at.frame && count < limit; error_walk_next(&walk)) {
         if (!error_is_shown(&walk.at))
             continue;
-        if (count < ERROR_USUAL_FRAMES)
-            usual[count] = error_frame_of(ctx, &walk);
-        else if (count == ERROR_USUAL_FRAMES)
-            below = walk;
-        count++;
+        size_t frames = error_runs_in_direct_eval(ctx, &walk.at) ? 2 : 1;
+        for (size_t i = 0; i < frames && count < limit; i++, count++) {
+            if (count < ERROR_USUAL_FRAMES) {
+                usual[count] = error_frame_at(ctx, &walk, i);
+            } else if (count == ERROR_USUAL_FRAMES) {
+                below = walk;
+                below_index = i;
+            }
+        }
     }
     ErrorTrace *trace = js_mallocz(ctx, sizeof(*trace) + sizeof(ErrorFrame) * count);
     if (!trace)
@@ -718,9 +748,14 @@ static JSValue error_trace_create(JSContext *ctx, ErrorWalk start, size_t limit)
     }
     while (trace->count < count && trace->count < ERROR_USUAL_FRAMES)
         error_trace_add(trace, usual[trace->count]);
-    for (ErrorWalk walk = below; walk.at.frame && trace->count < count; error_walk_next(&walk))
-        if (error_is_shown(&walk.at))
-            error_trace_add(trace, error_frame_of(ctx, &walk));
+    for (ErrorWalk walk = below; walk.at.frame && trace->count < count; error_walk_next(&walk)) {
+        if (!error_is_shown(&walk.at))
+            continue;
+        size_t frames = error_runs_in_direct_eval(ctx, &walk.at) ? 2 : 1;
+        for (size_t i = below_index; i < frames && trace->count < count; i++)
+            error_trace_add(trace, error_frame_at(ctx, &walk, i));
+        below_index = 0;
+    }
     JS_SetOpaque(holder, trace);
     return holder;
 }
@@ -1641,7 +1676,9 @@ static JSValue error_call_sites(JSContext *ctx, const ErrorTrace *trace, const E
             || (code->is_builtin && lk_view(ctx, site->url, &url) && url.length == 6 && error_starts_with(&url, 0, 6, "native"));
         bool is_users = code && error_is_function_or_eval(frame) && frame->code_type != ERROR_CODE_EVAL;
         JSCallSiteData data = {
-            .filename = is_native || JS_IsEmptyString(site->url) ? JS_NewString(ctx, "[unknown]") : js_dup(site->url),
+            .filename = is_native || JS_IsEmptyString(site->url)
+                ? JS_NewString(ctx, error_is_eval_function(frame->function) ? "[native code]" : "[unknown]")
+                : js_dup(site->url),
             .func = is_users && !is_strict ? js_dup(frame->function) : JS_UNDEFINED,
             .func_name = error_has_text(site->name) ? js_dup(site->name) : js_empty_string(ctx->rt),
             .native = is_native,
