@@ -201,6 +201,19 @@ impl Needs {
         weight(self).saturating_sub(weight(less))
     }
 
+    /// The bytes that stay only because the program uses the global object as a whole. `None` for any other program.
+    pub fn bytes_of_all_globals(&self, rules: &Rules, tables: &Tables) -> Option<u64> {
+        const EVERY: [&[u8]; 5] = [b"g:*", b"n:*", b"p:Bun.*", b"p:process.*", b"p:console.*"];
+        let is_whole = self.words.iter().any(|word| word == EVERY[0]) && self.words.iter().any(|word| word == EVERY[1]);
+        let bytes = is_whole.then(|| {
+            let words = self.words.iter().map(|word| &word[..]);
+            let less = words.clone().filter(|word| !EVERY.contains(word));
+            let weight = weight_of(tables, &rules.keep(tables, words));
+            weight.saturating_sub(weight_of(tables, &rules.keep(tables, less)))
+        });
+        bytes.filter(|&bytes| bytes > 0)
+    }
+
     /// The bytes of what reads a socket or a server that a child sends, in a program that has it only for the `ipc` of
     /// `Bun.spawn`. `None` for any other.
     pub fn bytes_of_handles_of_children(&self, rules: &Rules, tables: &Tables) -> Option<u64> {
