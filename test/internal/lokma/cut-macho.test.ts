@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { bunEnv, isLinux, tempDir } from "harness";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { registersWrittenIn, waysWithoutReference } from "../../../scripts/build/lokma/cut-arm64.ts";
 import { readMachOTables } from "../../../scripts/build/lokma/cut-macho.ts";
 import { Kind, type Reference } from "../../../scripts/build/lokma/cut-tables.ts";
 import { MachOImage } from "../../../scripts/build/lokma/macho-image.ts";
@@ -140,5 +141,69 @@ describe.if(canLink)("the tables for a cut of a Mach-O executable", () => {
     file.writeUInt32LE(file.readUInt32LE(at) + 1, at);
     writeFileSync(executable, file);
     expect(() => read().failures.throwIfAny()).toThrow(/it branches to 0x[0-9a-f]+, expected/);
+  });
+});
+
+describe("the registers that an instruction of arm64 writes", () => {
+  test.each([
+    ["str x9, [x1]", 0xf9000029, []],
+    ["str x9, [x1, x2]", 0xf8226829, []],
+    ["stur x9, [x1, #-8]", 0xf81f8029, []],
+    ["strb w9, [x1, x2]", 0x38226829, []],
+    ["str x9, [x1, #8]!", 0xf8008c29, [1]],
+    ["str x9, [x1], #8", 0xf8008429, [1]],
+    ["stp x9, x10, [x1]", 0xa9002829, []],
+    ["stnp x9, x10, [x1]", 0xa8002829, []],
+    ["stp x9, x10, [x1, #-16]!", 0xa9bf2829, [1]],
+    ["stp x9, x10, [x1], #16", 0xa8812829, [1]],
+    ["str q9, [x1]", 0x3d800029, []],
+    ["str q9, [x1], #16", 0x3c810429, [1]],
+    ["stp q9, q10, [x1]", 0xad002829, []],
+    ["stp d9, d10, [x1, #-16]!", 0x6dbf2829, [1]],
+    ["ldr x9, [x1]", 0xf9400029, [9]],
+    ["ldr x9, [x1, x2]", 0xf8626829, [9]],
+    ["ldur x9, [x1, #-8]", 0xf85f8029, [9]],
+    ["ldrsw x9, [x1, #4]", 0xb9800429, [9]],
+    ["ldrsb w9, [x1, x2]", 0x38e26829, [9]],
+    ["ldr x9, [x1], #8", 0xf8408429, [1, 9]],
+    ["ldr x9, [x1, #8]!", 0xf8408c29, [1, 9]],
+    ["ldp x9, x10, [x1]", 0xa9402829, [9, 10]],
+    ["ldp x9, x10, [x1], #16", 0xa8c12829, [1, 9, 10]],
+    ["ldpsw x9, x10, [x1]", 0x69402829, [9, 10]],
+    ["ldr q9, [x1]", 0x3dc00029, []],
+    ["ldr d9, [x1, x2]", 0xfc626829, []],
+    ["ldp q9, q10, [x1]", 0xad402829, []],
+    ["ldp q9, q10, [x1], #32", 0xacc12829, [1]],
+    ["prfm pldl1keep, [x1]", 0xf9800020, []],
+    ["prfm pldl1keep, [x1, x2]", 0xf8a26820, []],
+    ["stlr x9, [x1]", 0xc89ffc29, [31]],
+    ["stxr w8, x9, [x1]", 0xc8087c29, [8]],
+    ["stlxr w8, x9, [x1]", 0xc808fc29, [8]],
+    ["ldxr x9, [x1]", 0xc85f7c29, [9, 31]],
+    ["ldar x9, [x1]", 0xc8dffc29, [9, 31]],
+    ["ldxp x9, x10, [x1]", 0xc87f2829, [9, 10, 31]],
+    ["cas x8, x9, [x1]", 0xc8a87c29, [8]],
+    ["swp x8, x9, [x1]", 0xf8288029, [9]],
+    ["ldadd x8, x9, [x1]", 0xf8280029, [9]],
+    ["ldaddal x8, x9, [x1]", 0xf8e80029, [9]],
+    ["ldapr x9, [x1]", 0xf8bfc029, [9]],
+    ["ld1 {v9.16b}, [x1]", 0x4c407029, []],
+    ["ld1 {v9.16b}, [x1], #16", 0x4cdf7029, [1]],
+    ["st1 {v9.16b}, [x1]", 0x4c007029, []],
+    ["add x9, x1, #8", 0x91002029, [9]],
+    ["mov x9, x1", 0xaa0103e9, [9]],
+  ] as [string, number, number[]][])("%s", (_, word, registers) => {
+    expect([...new Set(registersWrittenIn(word))].sort((a, b) => a - b)).toEqual(registers);
+  });
+
+  test.each([
+    ["str x9, [x1]", 0xf9000029],
+    ["str x9, [x1, x2]", 0xf8226829],
+    ["stur x9, [x1, #-8]", 0xf81f8029],
+    ["stp x9, x10, [x1]", 0xa9002829],
+    ["ldr q9, [x1]", 0x3dc00029],
+  ])("the page of a register is still known behind %s", (_, word) => {
+    const code = Buffer.from(new Uint32Array([0x90000009, word, 0xf9400129]).buffer);
+    expect([...waysWithoutReference(code, 0x1000, new Map([[0, Kind.Page21]]))]).toEqual([[8, "the place in a page"]]);
   });
 });

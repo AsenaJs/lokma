@@ -79,11 +79,34 @@ export function targetIn(word: number, place: number): number | undefined {
 const isNearAddress = (word: number) => (word & 0x9f000000) >>> 0 === 0x10000000;
 /** A branch, a call, a return, or anything else behind which another way can lead. */
 const endsStraightCode = (word: number) => (word & 0x1c000000) >>> 0 === 0x14000000;
-/** It has a register that it reads where others have the one that they write. */
-const isStore = (word: number) =>
-  (word & 0x3bc00000) >>> 0 === 0x39000000 || (word & 0xffc00000) >>> 0 === 0x3d800000;
-/** It writes a second register too. */
-const isLoadOfTwo = (word: number) => (word & 0x3e400000) >>> 0 === 0x28400000;
+/**
+ * The general registers that an instruction writes. Where others have the one that they write, a store has one that it only
+ * reads, and so has a load of a vector. One too many hides a missing reference, one too few makes a right one look missing:
+ * an atomic instruction has one too many.
+ */
+export function registersWrittenIn(word: number): number[] {
+  const [first, base, second, status] = [word & 31, (word >>> 5) & 31, (word >>> 10) & 31, (word >>> 16) & 31];
+  const has = (bit: number) => ((word >>> bit) & 1) === 1;
+  if (!has(27) || has(25)) return [first];
+  const [isLoad, isVector] = [has(22), has(26)];
+  switch ((word >>> 27) & 7) {
+    case 0b001:
+      if (isVector) return has(23) ? [base] : [];
+      return isLoad ? [first, second, status] : [status];
+    case 0b101:
+      return [...(isLoad && !isVector ? [first, second] : []), ...(has(23) ? [base] : [])];
+    case 0b111: {
+      const isUnscaled = !has(24) && !has(21);
+      const isAtomic = !has(24) && has(21) && !(has(11) && !has(10));
+      const isPrefetch = !isAtomic && word >>> 30 === 3 && ((word >>> 22) & 3) === 2;
+      const isStore = ((word >>> 22) & 3) === 0 && !isAtomic;
+      const written = isStore || isVector || isPrefetch ? [] : [first];
+      return isUnscaled && has(10) ? [...written, base] : written;
+    }
+    default:
+      return isVector ? [] : [first];
+  }
+}
 
 /**
  * The places in a piece of code at `start` that lead out of it, and at which `known` has no kind of a reference: such a
@@ -107,10 +130,9 @@ export function* waysWithoutReference(
       yield [offset, `a way to 0x${target.toString(16)}`];
     if (lowBitsIn(word) !== undefined && pages.has((word >>> 5) & 31) && !known.has(offset))
       yield [offset, "the place in a page"];
-    if (isLoadOfTwo(word)) pages.delete((word >>> 10) & 31);
     if (endsStraightCode(word)) pages.clear();
-    else if (isPage && known.get(offset) === kindOfPage) pages.add(word & 31);
-    else if (isPage || !isStore(word)) pages.delete(word & 31);
+    else for (const register of registersWrittenIn(word)) pages.delete(register);
+    if (isPage && known.get(offset) === kindOfPage) pages.add(word & 31);
   }
 }
 
