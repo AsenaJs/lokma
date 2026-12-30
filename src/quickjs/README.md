@@ -477,7 +477,7 @@ src/quickjs/tests/run.sh --quick <unit>   # address sanitizer, 2 seconds
 src/quickjs/tests/run.sh <unit>           # address and undefined behaviour, a collection at every allocation, the JIT
 ```
 
-A test with a folder `tests/<unit>/` has it on the include path. Its `prepare.ts` runs first and writes files to include.
+A test with a folder `tests/<unit>/` has it on the include path. Its `prepare.ts` runs first and writes files to include. A number in `seconds` there replaces the 60 seconds that each way of running a unit has, `LIMIT_SECONDS` goes before both.
 
 `tests/out_of_memory.c` lets one allocation fail, each time another one, while a program of `tests/out_of_memory/programs.js` runs, or all from there on, or whatever goes over a limit. The program gives its right result or an error of out of memory, then, with memory there again, the right result, and nothing is left of it. A program is a function that gives the same text each time, and lets every error through that it did not ask for. Who adds a kind of object or a road through the engine adds a program.
 
