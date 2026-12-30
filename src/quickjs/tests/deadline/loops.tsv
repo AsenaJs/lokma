@@ -95,7 +95,8 @@ js_regexp_exec	1	1	short	the groups of a pattern
 JS_RegExpDelete	1	1	calls	each round runs the pattern, or goes over one match that is there
 js_regexp_Symbol_match	1	1	calls	each round runs the pattern, or goes over one match that is there
 value_buffer_free	1	1	once	the matches that this call has collected
-js_regexp_matches_plainly	1	1	short	the letters of the flags
+js_regexp_has_plain_flags	1	1	short	the letters of the flags
+js_regexp_flags_text	1	1	short	the letters of the flags
 js_has_dollar	1	1	once	the matches that this call has collected
 js_regexp_replace_found	1	0	each	the length that the script gives
 js_regexp_Symbol_replace	3	2	rounds	the length that the script gives; one runs the pattern in each round, one goes over the groups of a match
