@@ -19,6 +19,15 @@ pub(crate) struct Export {
 }
 
 impl Export {
+    #[cfg(test)]
+    pub(crate) fn new(name: &[u8], address: u64) -> Self {
+        Self {
+            name: name.to_vec(),
+            flags: 0,
+            address,
+        }
+    }
+
     /// Whether it stands for a place, and not for a number.
     pub(crate) fn has_address(&self) -> bool {
         self.flags & KIND != ABSOLUTE

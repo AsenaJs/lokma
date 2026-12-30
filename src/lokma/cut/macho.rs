@@ -946,3 +946,331 @@ struct NewSymbols {
     names_at: usize,
     names_bytes: u32,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arm64;
+    use crate::compact::{compact, cut};
+    use crate::rules::{Rules, Stubs, flag};
+    use crate::{Reference, ReferenceKind};
+
+    const BASE: u64 = 0x1_0000_0000;
+    const FIRST: u64 = BASE + 0x1000;
+    const SECOND: u64 = FIRST + 0x20;
+    const STUB: u64 = FIRST + 0x40;
+    const TEXTS: u64 = FIRST + 0x60;
+    const TABLE: u64 = BASE + PAGE;
+    const POINTERS: u64 = TABLE + 0x10;
+    const DATA: u64 = BASE + 2 * PAGE;
+    const LAST: u64 = BASE + 3 * PAGE;
+
+    fn put_word(file: &mut [u8], kind: ReferenceKind, word: u32, place: u64, address: u64) {
+        let word = arm64::write(kind, word, place, address).unwrap();
+        put(file, (place - BASE) as usize, word.to_le_bytes());
+    }
+
+    fn segment(name: &str, address: u64, size: u64, sections: &[(&str, u64, u64, u32)]) -> Vec<u8> {
+        let mut bytes = vec![0; SEGMENT_BYTES + sections.len() * SECTION_BYTES];
+        let is_empty = address < BASE;
+        let values = [address, size, if is_empty { 0 } else { address - BASE }, if is_empty { 0 } else { size }];
+        put(&mut bytes, 0, command::SEGMENT.to_le_bytes());
+        bytes[8..8 + name.len()].copy_from_slice(name.as_bytes());
+        for (at, value) in (24..).step_by(8).zip(values) {
+            put(&mut bytes, at, value.to_le_bytes());
+        }
+        put(&mut bytes, 64, (sections.len() as u32).to_le_bytes());
+        for (index, &(section, address, size, alignment)) in sections.iter().enumerate() {
+            let at = SEGMENT_BYTES + index * SECTION_BYTES;
+            bytes[at..at + section.len()].copy_from_slice(section.as_bytes());
+            bytes[at + 16..at + 16 + name.len()].copy_from_slice(name.as_bytes());
+            put(&mut bytes, at + 32, address.to_le_bytes());
+            put(&mut bytes, at + 40, size.to_le_bytes());
+            put(&mut bytes, at + 48, ((address - BASE) as u32).to_le_bytes());
+            put(&mut bytes, at + 52, alignment.to_le_bytes());
+        }
+        bytes
+    }
+
+    fn command_of(kind: u32, words: &[u32]) -> Vec<u8> {
+        let words = [kind, 0].into_iter().chain(words.iter().copied()).flat_map(|word| word.to_le_bytes());
+        words.collect()
+    }
+
+    /// The first function, where the program starts, takes the address of a text and of a pointer, and calls the second one
+    /// and a function of a library. The pointers lead to the second function and to the text, the data to the pointers. The
+    /// second function has a name that a library can ask for.
+    fn runtime() -> (Vec<u8>, Tables) {
+        let mut file = vec![0; 3 * PAGE as usize];
+        put_word(&mut file, ReferenceKind::Page21, 0x9000_0000, FIRST, TEXTS + 0x12);
+        put_word(&mut file, ReferenceKind::Offset12, 0x9100_0000, FIRST + 4, TEXTS + 0x12);
+        put_word(&mut file, ReferenceKind::Page21, 0x9000_0001, FIRST + 8, POINTERS);
+        put_word(&mut file, ReferenceKind::Offset12, 0xF940_0021, FIRST + 12, POINTERS);
+        put_word(&mut file, ReferenceKind::Branch26, 0x9400_0000, FIRST + 16, SECOND);
+        put_word(&mut file, ReferenceKind::Branch26, 0x9400_0000, FIRST + 20, STUB);
+        put_word(&mut file, ReferenceKind::Page21, 0x9000_0010, STUB, TABLE + 8);
+        put_word(&mut file, ReferenceKind::Offset12, 0xF940_0210, STUB + 4, TABLE + 8);
+        file[(TEXTS - BASE) as usize..][..0x20].copy_from_slice(b"a text of 16 byte\0another text\0\0");
+        for (place, address) in [(TABLE, SECOND), (POINTERS, SECOND), (POINTERS + 8, TEXTS + 0x12), (DATA, POINTERS + 8)] {
+            put(&mut file, (place - BASE) as usize, address.to_le_bytes());
+        }
+        let chains = Chains {
+            pointers: vec![TABLE, POINTERS, POINTERS + 8, DATA],
+            imports: vec![(TABLE + 8, IS_IMPORT)],
+            format: 6,
+            imported: vec![1, 2, 0, 0],
+            names: b"\0_puts\0".to_vec(),
+            count: 1,
+        };
+        let places: Vec<NewSegment> = [(0, 0), (BASE, PAGE), (TABLE, PAGE), (DATA, PAGE), (LAST, 0)]
+            .map(|(address, file_size)| NewSegment {
+                address,
+                offset: address.saturating_sub(BASE),
+                file_size,
+                ..NewSegment::default()
+            })
+            .into();
+        let mut tail = chains.write(&mut file, &places, BASE).unwrap();
+        let chains_bytes = tail.len() as u32;
+        tail.resize(tail.len().next_multiple_of(8), 0);
+        let at = |tail: &Vec<u8>| (LAST - BASE) as u32 + tail.len() as u32;
+        let exports_at = at(&tail);
+        let exports = vec![Export::new(b"_second", SECOND - BASE)];
+        tail.extend_from_slice(&write_exports(&exports));
+        let exports_bytes = at(&tail) - exports_at;
+        tail.resize(tail.len().next_multiple_of(8), 0);
+        let symbols_at = at(&tail);
+        for (name, kind, section, address) in [(2_u32, 0xF_u8, 1_u8, FIRST), (9, 0xF, 1, SECOND), (17, 1, 0, 0)] {
+            tail.extend_from_slice(&name.to_le_bytes());
+            tail.extend_from_slice(&[kind, section, 0, 0]);
+            tail.extend_from_slice(&address.to_le_bytes());
+        }
+        let indirect_at = at(&tail);
+        tail.extend([2_u32, 1, 2].iter().flat_map(|number| number.to_le_bytes()));
+        let names_at = at(&tail);
+        tail.extend_from_slice(b" \0_first\0_second\0_puts\0");
+        let names_bytes = at(&tail) - names_at;
+        tail.resize(tail.len().next_multiple_of(16), 0);
+        let signature_at = at(&tail);
+        tail.extend_from_slice(&[0xFA; 0x40]);
+
+        let mut main = command_of(command::MAIN, &[(FIRST - BASE) as u32, 0, 0, 0]);
+        main.truncate(24);
+        let commands = [
+            segment("__PAGEZERO", 0, BASE, &[]),
+            segment(
+                "__TEXT",
+                BASE,
+                PAGE,
+                &[
+                    ("__text", FIRST, 0x40, 4),
+                    ("__stubs", STUB, 12, 2),
+                    ("__const", TEXTS - 8, 4, 2),
+                    ("__cstring", TEXTS, 0x20, 0),
+                ],
+            ),
+            segment("__DATA_CONST", TABLE, PAGE, &[("__got", TABLE, 0x10, 3), ("__const", POINTERS, 0x10, 3)]),
+            segment("__DATA", DATA, PAGE, &[("__data", DATA, 8, 3)]),
+            segment("__LINKEDIT", LAST, tail.len() as u64, &[]),
+            command_of(command::CHAINS, &[(LAST - BASE) as u32, chains_bytes]),
+            command_of(command::EXPORTS, &[exports_at, exports_bytes]),
+            command_of(command::SYMBOLS, &[symbols_at, 3, names_at, names_bytes]),
+            command_of(
+                command::DYNAMIC_SYMBOLS,
+                &[0, 0, 0, 2, 2, 1, 0, 0, 0, 0, 0, 0, indirect_at, 3, 0, 0, 0, 0],
+            ),
+            command_of(0x26, &[0, 0]),
+            main,
+            command_of(command::SIGNATURE, &[signature_at, 0x40]),
+        ];
+        let mut at = HEADER_BYTES;
+        for mut command in commands.iter().cloned() {
+            let size = command.len() as u32;
+            put(&mut command, 4, size.to_le_bytes());
+            file[at..at + command.len()].copy_from_slice(&command);
+            at += command.len();
+        }
+        file[..4].copy_from_slice(&MAGIC);
+        for (place, value) in [
+            (4, ARM64),
+            (12, EXECUTABLE),
+            (16, commands.len() as u32),
+            (20, (at - HEADER_BYTES) as u32),
+        ] {
+            put(&mut file, place, value.to_le_bytes());
+        }
+        file.extend_from_slice(&tail);
+
+        let to = |offset, kind, target, addend| Reference {
+            offset,
+            kind,
+            target,
+            addend,
+        };
+        use ReferenceKind::{Absolute64, Branch26, Offset12, Page21};
+        let tables = Tables::of(
+            &[".text", "__TEXT,__stubs", ".rodata", ".got", "__DATA,__data"],
+            &[
+                (
+                    FIRST,
+                    0x18,
+                    4,
+                    0,
+                    &[
+                        to(0, Page21, 5, 0),
+                        to(4, Offset12, 5, 0),
+                        to(8, Page21, 7, 0),
+                        to(12, Offset12, 7, 0),
+                        to(16, Branch26, 1, 0),
+                        to(20, Branch26, 2, 0),
+                    ],
+                ),
+                (SECOND, 0x20, 16, 0, &[]),
+                (STUB, 12, 4, 1, &[to(0, Page21, 6, 8), to(4, Offset12, 6, 0)]),
+                (TEXTS - 8, 4, 4, 2, &[]),
+                (TEXTS, 0x12, 1, 2, &[]),
+                (TEXTS + 0x12, 0xD, 1, 2, &[]),
+                (TABLE, 0x10, 8, 3, &[to(0, Absolute64, 1, 0)]),
+                (POINTERS, 0x10, 8, 2, &[to(0, Absolute64, 1, 0), to(8, Absolute64, 5, 0)]),
+                (DATA, 8, 8, 4, &[to(0, Absolute64, 7, 0)]),
+            ],
+        );
+        (file, tables)
+    }
+
+    fn word(image: &MachO, address: u64) -> u64 {
+        u64_at(&image.data, image.offset_of(address).unwrap()).unwrap()
+    }
+
+    fn entry_of(image: &MachO) -> u64 {
+        let main = image.command(command::MAIN).unwrap();
+        image.base + u64_at(&image.data, main.start + 8).unwrap()
+    }
+
+    fn led_to(image: &MachO, kind: ReferenceKind, place: u64) -> u64 {
+        arm64::read(kind, word(image, place) as u32, place).unwrap()
+    }
+
+    /// Where the pair of instructions at `place` leads to.
+    fn address_in(image: &MachO, place: u64) -> u64 {
+        led_to(image, ReferenceKind::Page21, place) + led_to(image, ReferenceKind::Offset12, place + 4)
+    }
+
+    fn exports_of(image: &MachO) -> Vec<Export> {
+        let at = image.linkedit_of(command::EXPORTS).unwrap().unwrap();
+        read_exports(&image.data[at]).unwrap()
+    }
+
+    #[test]
+    fn every_order_leads_to_the_same_places() {
+        let (file, tables) = runtime();
+        let mut entries = BTreeSet::new();
+        for order in [Order::AsLinked].into_iter().chain((1..9).map(Order::Shuffled)) {
+            let result = compact(&file, &tables, order).unwrap();
+            let image = MachO::read(&result).unwrap();
+            let first = entry_of(&image);
+            entries.insert(first);
+            let text = address_in(&image, first);
+            let at = image.offset_of(text).unwrap();
+            assert_eq!(&image.data[at..at + 13], b"another text\0");
+            let pointers = address_in(&image, first + 8);
+            let second = led_to(&image, ReferenceKind::Branch26, first + 16);
+            assert_eq!([word(&image, pointers), word(&image, pointers + 8)], [second, text]);
+            let data = image.segments[3].address;
+            assert_eq!(word(&image, data), pointers + 8);
+            let stub = led_to(&image, ReferenceKind::Branch26, first + 20);
+            let imports: Vec<u64> = image.chains.imports.iter().map(|&(place, _)| place).collect();
+            assert_eq!(imports, [address_in(&image, stub)]);
+            assert_eq!(exports_of(&image), [Export::new(b"_second", second - BASE)]);
+            assert!(image.command(0x26).is_none());
+        }
+        assert!(entries.len() > 1);
+    }
+
+    fn without_second_function() -> Vec<u8> {
+        let (file, tables) = runtime();
+        let explicit = flag::ROOT | flag::EXPLICIT;
+        let flags = [
+            explicit,
+            0,
+            explicit,
+            explicit,
+            0,
+            flag::ROOT,
+            explicit | flag::ZEROED,
+            explicit,
+            flag::ROOT,
+        ];
+        let stubs = Stubs {
+            call: 0,
+            throw: 0,
+            nothing: 0,
+            data: 3,
+        };
+        let rules = Rules::of(&flags, &[(1, "Bun.second")], stubs);
+        let kept = rules.keep(&tables, []);
+        assert!(!kept.has_node(1) && kept.has_node(7) && kept.has_node(5) && !kept.has_node(4));
+        cut(&file, &tables, &rules, &kept, &[], Order::AsLinked).unwrap()
+    }
+
+    #[test]
+    fn what_is_left_out_has_no_name_and_no_link() {
+        let image = MachO::read(&without_second_function()).unwrap();
+        let first = entry_of(&image);
+        let table = image.segments[2].address;
+        let pointers = address_in(&image, first + 8);
+        assert_eq!(word(&image, table), 0);
+        assert!(!image.chains.pointers.contains(&table));
+        let stub = word(&image, pointers);
+        assert!(image.chains.pointers.contains(&pointers));
+        let name = image.offset_of(address_in(&image, stub)).unwrap();
+        assert_eq!(&image.data[name..name + 11], b"Bun.second\0");
+        assert_eq!(led_to(&image, ReferenceKind::Branch26, stub + 8), first);
+        assert_ne!(led_to(&image, ReferenceKind::Branch26, first + 16), stub);
+        assert!(exports_of(&image).is_empty());
+        let symbols = image.command(command::SYMBOLS).unwrap().start;
+        assert_eq!(u32_at(&image.data, symbols + 12), Ok(2));
+        let names = image.data.windows(8).filter(|name| name == b"_second\0");
+        assert_eq!(names.count(), 0);
+    }
+
+    #[test]
+    fn a_damaged_runtime_gives_a_result_or_an_error() {
+        let (file, tables) = runtime();
+        let headers = HEADER_BYTES + u32_at(&file, 20).unwrap() as usize;
+        for at in (0..headers).chain((LAST - BASE) as usize..file.len()) {
+            for byte in [0, 1, 0x3F, 0x80, 0xFF] {
+                let mut damaged = file.clone();
+                damaged[at] = byte;
+                let _ = compact(&damaged, &tables, Order::Shuffled(1));
+                let _ = take_tables_out(&mut damaged);
+            }
+        }
+    }
+
+    #[test]
+    fn a_program_does_not_have_the_tables() {
+        let (file, _) = runtime();
+        let start = start_of_signature(&file).unwrap();
+        assert_eq!(file.len() - start, 0x40);
+        assert_eq!(take_tables_out(&mut file.clone()), None);
+        let mut trailer = vec![0; 32];
+        put(&mut trailer, 8, 100_u64.to_le_bytes());
+        trailer[24..].copy_from_slice(b"LOKMACUT");
+        let tables = [vec![7; 100], trailer].concat();
+        let added = tables.len().next_multiple_of(16);
+        let mut whole = file[..start].to_vec();
+        whole.resize(start + added - tables.len(), 0);
+        whole.extend_from_slice(&tables);
+        whole.extend_from_slice(&file[start..]);
+        let signature = find_command(&whole, |kind, _| kind == command::SIGNATURE).unwrap();
+        put(&mut whole, signature + 8, ((start + added) as u32).to_le_bytes());
+        assert_eq!(place_of_tables(&whole).len(), tables.len());
+        let length = take_tables_out(&mut whole).unwrap();
+        whole.truncate(length);
+        assert_eq!(place_of_tables(&whole).len(), 0);
+        let signature = start_of_signature(&whole).unwrap();
+        assert!(signature >= start && signature - start <= 16 && whole.len() == signature + 16);
+        MachO::read(&whole).unwrap();
+    }
+}
