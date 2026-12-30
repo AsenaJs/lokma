@@ -75,6 +75,7 @@ value	engine/quickjs.c	js_make_bound	1	because: a watched object has an unhashed
 value	engine/quickjs.c	js_new_array_around	1	new
 value	engine/quickjs.c	js_new_array_of_values	1	new
 value	engine/quickjs.c	js_new_object_of_values	2	new
+value	engine/quickjs.c	js_put_between	1	length
 value	engine/quickjs.c	js_regexp_constructor_internal	1	new
 value	engine/quickjs.c	js_regexp_exec	4	new
 value	engine/quickjs.c	js_regexp_match_plain	4	length
