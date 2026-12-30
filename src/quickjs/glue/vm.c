@@ -1672,8 +1672,11 @@ static LkValue vm_btoa(JSContext *ctx, LkCallFrame *frame)
         encoded = js_alloc_string(ctx, length, 0);
     }
     if (encoded) {
-        b64_encode(view.characters, view.length, (char *)str8(encoded), b64_enc);
         str8(encoded)[length] = 0;
+        if (!b64_encode(ctx, view.characters, view.length, (char *)str8(encoded), b64_enc) && view.length) {
+            JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, encoded));
+            encoded = NULL;
+        }
     }
     js_free(ctx, copy);
     return encoded ? lk_own(ctx, JS_MKPTR(JS_TAG_STRING, encoded)) : LK_EMPTY;

@@ -215,6 +215,16 @@ static void v8_form_names_what_holds_what(void)
     CHECK(holds("heap.follow(heap.named('GlobalObject')[0], 'kept') === leak"));
 }
 
+static void a_symbol_that_is_a_weak_key_is_one_node(void)
+{
+    js("globalThis.map = new WeakMap; globalThis.owner = { key: Symbol('weak key') }; map.set(owner.key, { again: owner.key, markOfTheValue: {} }); globalThis.fields = read(snapshot('v8')); 0");
+    CHECK(holds("fields.named('Symbol(weak key)').length === 1 && fields.named('Symbol(weak key)')[0].type === 'symbol' && fields.named('Symbol(weak key)')[0].size > 0"));
+    CHECK(holds("fields.nodes.some(n => n.edges.some(e => e.name === 'key' && e.to === fields.named('Symbol(weak key)')[0]))"));
+    CHECK(holds("fields.named('Symbol(weak key)')[0].edges.some(e => e.to.edges.some(f => f.name === 'markOfTheValue') && fields.follow(e.to, 'again') === fields.named('Symbol(weak key)')[0])"));
+    CHECK(holds("!fields.nodes[1].edges.some(e => e.to === fields.named('Symbol(weak key)')[0])"));
+    js("delete globalThis.map; delete globalThis.owner; delete globalThis.fields; 0");
+}
+
 static void fields_of_native_code_have_names(void)
 {
     js("globalThis.owner = { plain: 1 }; globalThis.held = { heldMarker: {} }");
@@ -677,6 +687,7 @@ RUN_TESTS({ "the V8 form is consistent", v8_form_is_consistent },
     { "numbers stay from one snapshot to the next", numbers_stay_from_one_snapshot_to_the_next },
     { "precise coverage", precise_coverage },
     { "the process of a realm has its own class", the_process_of_a_realm_has_its_own_class },
+    { "a symbol that is a weak key is one node", a_symbol_that_is_a_weak_key_is_one_node },
     { "fields of native code have names", fields_of_native_code_have_names },
     { "arguments and counting", arguments_and_counting },
     { "the Inspector form", inspector_form },

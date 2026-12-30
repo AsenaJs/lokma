@@ -471,8 +471,8 @@ static void profiler_add_edge(ProfilerGraph *graph, uint8_t type, uint32_t name_
     graph->covered[to] = graph->from + 1;
 }
 
-/// The node of a value. Strings, symbols and big integers are no cells of the collector: they get a node when the first
-/// cell that holds them is walked.
+/// The node of a value. Strings, big integers and symbols that are no key of a weak map are no cells of the collector: they get a node when the
+/// first cell that holds them is walked.
 static uint32_t profiler_node_of_value(ProfilerGraph *graph, JSValueConst value)
 {
     int tag = JS_VALUE_GET_NORM_TAG(value);
@@ -480,6 +480,8 @@ static uint32_t profiler_node_of_value(ProfilerGraph *graph, JSValueConst value)
         return profiler_node_of_cell(graph, JS_VALUE_GET_PTR(value));
     if (tag != JS_TAG_STRING && tag != JS_TAG_STRING_ROPE && tag != JS_TAG_SYMBOL && tag != JS_TAG_BIG_INT)
         return 0;
+    if (tag == JS_TAG_SYMBOL && js_key_symbol_of(JS_VALUE_GET_PTR(value)))
+        return profiler_node_of_cell(graph, &js_key_symbol_of(JS_VALUE_GET_PTR(value))->header);
     const void *pointer = JS_VALUE_GET_PTR(value);
     bool is_new;
     uint32_t *found = profiler_map_add(&graph->map, (uintptr_t)pointer, &is_new);
@@ -666,6 +668,14 @@ static void profiler_describe_cell(ProfilerGraph *graph, ProfilerNode *node, JSG
         node->name = profiler_intern(&graph->strings, "system / AsyncFunctionState");
         class_name = "AsyncFunctionState";
         break;
+    case JS_GC_OBJ_TYPE_KEY_SYMBOL: {
+        const JSString *symbol = ((const JSKeySymbol *)cell)->symbol;
+        node->type = PROFILER_V8_SYMBOL;
+        node->size = sizeof(JSKeySymbol) + lk_string_memory(symbol);
+        node->name = profiler_intern_atom(rt, &graph->strings, "Symbol(", symbol->hash_next, ")");
+        class_name = "symbol";
+        break;
+    }
     default:
         node->type = PROFILER_V8_NATIVE;
         node->size = sizeof(JSContext);
@@ -899,6 +909,7 @@ static void profiler_graph_build(JSRuntime *rt, ProfilerGraph *graph)
         *index = profiler_add_node(graph, (ProfilerNode){ .pointer = cell });
     }
     graph->cells_end = graph->count;
+    rt->collections++;
     for (size_t i = 2; i < graph->cells_end; i++) {
         JSGCObjectHeader *cell = (JSGCObjectHeader *)graph->nodes[i].pointer;
         profiler_describe_cell(graph, &graph->nodes[i], cell);

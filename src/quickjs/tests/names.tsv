@@ -22,6 +22,7 @@ engine/quickjs.c	JS_AtomIsNumericIndex1	1	reads
 engine/quickjs.c	JS_AtomSymbolHasDescription	1	reads
 engine/quickjs.c	js_empty_string	1	made
 engine/quickjs.c	shape_hash	1	reads
+engine/quickjs.c	js_mark_names	2	own
 engine/quickjs.c	JS_ComputeMemoryUsage	3	table
 engine/quickjs.c	js_is_es_module_atom	1	reads
 engine/quickjs.c	JS_CopyDataProperties	1	reads
