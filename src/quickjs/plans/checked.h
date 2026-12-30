@@ -332,6 +332,7 @@ static void checked_look_around(JSContext *ctx, JSValueConst this_obj, int argc,
     checked_area(rt->atom_hash, rt->atom_hash_size * sizeof(uint32_t), NULL, CHECKED_FIXED);
     checked_area(rt->shape_hash, rt->shape_hash_size * sizeof(JSShape *), NULL, CHECKED_TABLE);
     checked_area(checked_old_table, checked_old_table_bytes, NULL, CHECKED_TABLE);
+    checked_area(rt->shape_history, sizeof(JSShapeHistory), NULL, CHECKED_TABLE);
     for (int i = 0; i < rt->atom_size; i++)
         if (!atom_is_free(rt->atom_array[i]))
             checked_value(JS_MKPTR(JS_TAG_STRING, rt->atom_array[i]), CHECKED_FIXED);
@@ -452,7 +453,7 @@ static bool checked_finds_layout(const CheckedQuestion *a, size_t off)
     case CHECKED_SHAPE: return CHECKED_IS_AT(JSShape, shape_hash_next) || CHECKED_IS_AT(JSShape, next_shape) || CHECKED_IS_AT(JSShape, births);
     case CHECKED_RUNTIME:
         return CHECKED_IS_AT(JSRuntime, hash_key) || CHECKED_IS_AT(JSRuntime, prop_hash_seed) || CHECKED_IS_AT(JSRuntime, shape_hash_mul) || CHECKED_IS_AT(JSRuntime, shape_hash_bits) || CHECKED_IS_AT(JSRuntime, shape_hash_size)
-            || CHECKED_IS_AT(JSRuntime, shape_hash_count) || CHECKED_IS_AT(JSRuntime, shape_hash) || CHECKED_IS_AT(JSRuntime, shape_history) || CHECKED_IS_AT(JSRuntime, kept_shape_index)
+            || CHECKED_IS_AT(JSRuntime, shape_hash_count) || CHECKED_IS_AT(JSRuntime, shape_hash) || CHECKED_IS_AT(JSRuntime, shape_history) || CHECKED_IS_AT(JSRuntime, kept_shape_index) || CHECKED_IS_AT(JSRuntime, seen_coin)
             || CHECKED_IS_AT(JSRuntime, keeps_shapes) || CHECKED_IS_AT(JSRuntime, copied_shapes) || CHECKED_IS_AT(JSRuntime, learns_step) || CHECKED_IS_AT(JSRuntime, forgotten) || CHECKED_IS_AT(JSRuntime, forgets) || CHECKED_IS_AT(JSRuntime, t2_uses_prototypes);
     default: return false;
     }
