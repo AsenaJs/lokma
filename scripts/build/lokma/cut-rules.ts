@@ -483,7 +483,8 @@ class RuleBuilder {
   }
 
   /** Where a reference leads. For a distance, as an instruction means it that ends behind its four bytes. */
-  #addressOf(node: number, { offset, kind }: Reference): number | undefined {
+  #addressOf(node: number, { offset, kind, target, addend }: Reference): number | undefined {
+    if (kind === 6) return this.#graph.address[target]! + (addend ?? 0);
     const place = this.#graph.address[node]! + offset;
     const section = this.#linked.at(place);
     if (section?.bytes === undefined) return undefined;

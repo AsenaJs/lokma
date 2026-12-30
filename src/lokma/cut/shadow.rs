@@ -132,7 +132,7 @@ fn target_of(image: &Image<'_>, source: u64, reference: &Reference) -> Result<Op
             let distance = i64::from(u32_at(image.data, at)?.cast_signed());
             Some((place + 4).wrapping_add_signed(distance))
         }
-        ReferenceKind::ToUnmoved32 | ReferenceKind::Mark => None,
+        _ => None,
     })
 }
 

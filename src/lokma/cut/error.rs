@@ -22,6 +22,8 @@ pub enum Error {
     UnknownAddress(u64),
     #[error("{0} bytes do not fit in front of the data of the runtime")]
     NoRoom(u64),
+    #[error("the reference at {0:#x} is not in an instruction that can hold it")]
+    NotAnInstruction(u64),
     #[error("the reference at {0:#x} does not reach its target any more")]
     OutOfReach(u64),
     #[error(

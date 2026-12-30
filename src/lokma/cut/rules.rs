@@ -961,6 +961,7 @@ pub(crate) mod tests {
         let to = |target| Reference {
             offset: 0,
             kind: ReferenceKind::Mark,
+            addend: 0,
             target,
         };
         let references = [[to(2)], [to(2)]];

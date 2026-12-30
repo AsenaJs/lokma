@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use crate::dynamic::DynamicTables;
 use crate::elf::{self, Image, ProgramHeader, SectionHeader, put, u16_at, u32_at, u64_at};
 use crate::rules::{Kept, Rules, flag};
-use crate::{Error, Reference, ReferenceKind, Tables};
+use crate::{Error, Reference, ReferenceKind, Tables, arm64};
 
 const PAGE: u64 = 4096;
 const LINE: u64 = 64;
@@ -744,6 +744,22 @@ impl<'c> Layout<'c> {
                 let is_call = is_call(image.data, old_start, reference);
                 let aim = self.aim(tables, source, reference, is_call);
                 let shift = shift_of(reference.target as usize);
+                if reference.kind.is_in_instruction() {
+                    let word = u32_at(file, at)?;
+                    let old_place = tables.sections[source].address + u64::from(reference.offset);
+                    let led_to = arm64::read(reference.kind, word, old_place)?;
+                    let address = match (reference.kind, aim) {
+                        (ReferenceKind::ToUnmovedPage21, _) => led_to,
+                        (_, Aim::Nothing) => place,
+                        (_, Aim::Stub(address)) => address,
+                        (ReferenceKind::Page21, Aim::Target) => self.addresses[reference.target as usize]
+                            .wrapping_add_signed(reference.addend.into()),
+                        (_, Aim::Target) => led_to.wrapping_add_signed(shift),
+                    };
+                    let word = arm64::write(reference.kind, word, place, address)?;
+                    put(file, at, word.to_le_bytes());
+                    continue;
+                }
                 let value = match (reference.kind, aim) {
                     (ReferenceKind::Mark, _) => continue,
                     (ReferenceKind::ToUnmoved32, _) => {
@@ -763,6 +779,7 @@ impl<'c> Layout<'c> {
                         address as i64 - (place as i64 + 4)
                     }
                     (_, Aim::Stub(address)) => address as i64,
+                    (_, Aim::Target) => return Err(Error::MalformedTables),
                 };
                 if reference.kind == ReferenceKind::Absolute64 {
                     put(file, at, value.to_le_bytes());
@@ -1049,6 +1066,7 @@ impl<'c> Layout<'c> {
                             .wrapping_add_signed(i64::from(
                                 u32_at(data, start + offset)?.cast_signed(),
                             )),
+                        kind => arm64::read(kind, u32_at(data, start + offset)?, place)?,
                     })
                 };
                 let before = led_to(image.data, old_start, old_address)?;
@@ -1056,10 +1074,27 @@ impl<'c> Layout<'c> {
                 let is_call = is_call(image.data, old_start, reference);
                 let expected = match (reference.kind, self.aim(tables, source, reference, is_call))
                 {
-                    (ReferenceKind::Mark | ReferenceKind::ToUnmoved32, _) => before,
-                    (_, Aim::Target) => before
-                        .wrapping_sub(tables.sections[target].address)
-                        .wrapping_add(self.addresses[target]),
+                    (ReferenceKind::Mark, _) => before,
+                    (kind, _) if kind.is_to_unmoved() => before,
+                    (ReferenceKind::Page21, Aim::Target) => {
+                        let led_to = |start: u64| {
+                            arm64::seen(reference.kind, start.wrapping_add_signed(reference.addend.into()))
+                        };
+                        if before != led_to(tables.sections[target].address) {
+                            return Err(Error::MalformedTables);
+                        }
+                        led_to(self.addresses[target])
+                    }
+                    (kind, Aim::Stub(address)) if kind.is_in_instruction() => arm64::seen(kind, address),
+                    (kind, Aim::Nothing) if kind.is_in_instruction() => {
+                        arm64::seen(kind, new_address + offset as u64)
+                    }
+                    (kind, Aim::Target) => arm64::seen(
+                        kind,
+                        before
+                            .wrapping_sub(tables.sections[target].address)
+                            .wrapping_add(self.addresses[target]),
+                    ),
                     (ReferenceKind::Relative32, Aim::Stub(address)) => address - 4,
                     (_, Aim::Stub(address)) => address,
                     (ReferenceKind::Relative32, Aim::Nothing) => new_address + offset as u64,
@@ -1084,6 +1119,9 @@ impl<'c> Layout<'c> {
 
 /// Whether the four bytes of a reference are the distance of a call or a jump.
 fn is_call(data: &[u8], start: usize, reference: &Reference) -> bool {
+    if reference.kind == ReferenceKind::Branch26 {
+        return true;
+    }
     let before = |bytes: usize| {
         let at = (start + reference.offset as usize).checked_sub(bytes)?;
         data.get(at).copied()
@@ -1208,6 +1246,7 @@ pub(crate) mod tests {
             offset,
             kind,
             target,
+            addend: 0,
         };
         let tables = Tables::of(
             &[".rodata", ".text", ".data"],
@@ -1272,6 +1311,88 @@ pub(crate) mod tests {
         }
         entries.dedup();
         assert!(entries.len() > 1);
+    }
+
+    /// [`runtime`] with code of arm64: the first function takes the address of the bytes of nobody, reads the writable data
+    /// and calls the second one, which branches back and has a page of the writable data that never moves.
+    fn runtime_for_arm64() -> (Vec<u8>, Tables) {
+        let (mut file, _) = runtime();
+        let text = DATA + 0x28;
+        let mut code = |place: u64, kind, word: u32, address: u64| {
+            let word = arm64::write(kind, word, place, address).unwrap();
+            put(&mut file, (0x1040 + place - CODE) as usize, word.to_le_bytes());
+        };
+        code(CODE, ReferenceKind::Page21, 0x9000_0000, text);
+        code(CODE + 4, ReferenceKind::Offset12, 0x9100_0000, text);
+        code(CODE + 8, ReferenceKind::Page21, 0x9000_0001, WRITABLE);
+        code(CODE + 12, ReferenceKind::Offset12, 0xF940_0021, WRITABLE);
+        code(CODE + 16, ReferenceKind::Branch26, 0x9400_0000, CODE + 0x20);
+        code(CODE + 0x20, ReferenceKind::Branch19, 0xB400_0000, CODE);
+        code(CODE + 0x24, ReferenceKind::ToUnmovedPage21, 0x9000_0002, WRITABLE);
+        let to = |offset, kind, target, addend| Reference {
+            offset,
+            kind,
+            target,
+            addend,
+        };
+        let tables = Tables::of(
+            &[".rodata", ".text", ".data"],
+            &[
+                (DATA, 8, 8, 0, &[to(0, ReferenceKind::Absolute64, 3, 0)]),
+                (DATA + 0x20, 0x10, 16, 0, &[]),
+                (
+                    CODE,
+                    0x20,
+                    16,
+                    1,
+                    &[
+                        to(0, ReferenceKind::Page21, 1, 8),
+                        to(4, ReferenceKind::Offset12, 1, 0),
+                        to(8, ReferenceKind::Page21, 4, 0),
+                        to(12, ReferenceKind::Offset12, 4, 0),
+                        to(16, ReferenceKind::Branch26, 3, 0),
+                    ],
+                ),
+                (
+                    CODE + 0x20,
+                    0x20,
+                    16,
+                    1,
+                    &[
+                        to(0, ReferenceKind::Branch19, 2, 0),
+                        to(4, ReferenceKind::ToUnmovedPage21, 3, 0),
+                    ],
+                ),
+                (WRITABLE, 8, 8, 2, &[to(0, ReferenceKind::Absolute64, 1, 0)]),
+            ],
+        );
+        (file, tables)
+    }
+
+    #[test]
+    fn code_of_arm64_leads_to_the_same_places_in_every_order() {
+        let (file, tables) = runtime_for_arm64();
+        for order in [Order::AsLinked]
+            .into_iter()
+            .chain((1..9).map(Order::Shuffled))
+        {
+            let result = compact(&file, &tables, order).unwrap();
+            let image = Image::read(&result).unwrap();
+            let first = image.entry;
+            let led_to = |kind, place| arm64::read(kind, word(&image, place) as u32, place).unwrap();
+            let second = led_to(ReferenceKind::Branch26, first + 16);
+            let text = led_to(ReferenceKind::Page21, first) + led_to(ReferenceKind::Offset12, first + 4);
+            let text = image.offset_of(text).unwrap();
+            assert_eq!(&result[text..text + 8], b" nobody.");
+            let data = led_to(ReferenceKind::Page21, first + 8) + led_to(ReferenceKind::Offset12, first + 12);
+            assert_eq!(data, WRITABLE);
+            assert_eq!(led_to(ReferenceKind::Branch19, second), first);
+            assert_eq!(led_to(ReferenceKind::ToUnmovedPage21, second + 4), WRITABLE & !0xFFF);
+        }
+        let mut streams = streams_of(&tables);
+        streams[9][0] = 2 * 0x1008;
+        let wrong = Tables::decode(&encode(&streams)).unwrap();
+        assert!(compact(&file, &wrong, Order::AsLinked).is_err());
     }
 
     /// Cuts [`runtime`] with `extra` flags for the second function, which nothing lets stay. The first function stands in
@@ -1625,10 +1746,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// The nine streams of numbers that the build writes, those of `gap` and `target` with their signs folded in.
-    fn streams_of(tables: &Tables) -> [Vec<u64>; 9] {
+    /// The ten streams of numbers that the build writes, those of `gap` and `target` with their signs folded in.
+    fn streams_of(tables: &Tables) -> [Vec<u64>; 10] {
         let folded = |value: i64| ((value << 1) ^ (value >> 63)).cast_unsigned();
-        let mut streams: [Vec<u64>; 9] = Default::default();
+        let mut streams: [Vec<u64>; 10] = Default::default();
         let [
             names,
             output,
@@ -1639,6 +1760,7 @@ pub(crate) mod tests {
             offset,
             kind,
             target,
+            addend,
         ] = &mut streams;
         names.push(tables.sections.len() as u64);
         names.push(tables.outputs.len() as u64);
@@ -1660,12 +1782,15 @@ pub(crate) mod tests {
                 before = reference.offset;
                 kind.push(reference.kind as u64);
                 target.push(folded(i64::from(reference.target) - index as i64));
+                if reference.kind == ReferenceKind::Page21 {
+                    addend.push(folded(reference.addend.into()));
+                }
             }
         }
         streams
     }
 
-    fn encode(streams: &[Vec<u64>; 9]) -> Vec<u8> {
+    fn encode(streams: &[Vec<u64>; 10]) -> Vec<u8> {
         fn number(mut value: u64, out: &mut Vec<u8>) {
             while value >= 0x80 {
                 out.push(value as u8 | 0x80);
@@ -1791,6 +1916,7 @@ pub(crate) mod tests {
         let mark = Reference {
             offset: 0,
             kind: ReferenceKind::Mark,
+            addend: 0,
             target: 0,
         };
         let mut marks = streams_of(&Tables::of(&[".rodata"], &[(DATA, 8, 8, 0, &[mark; 3])]));

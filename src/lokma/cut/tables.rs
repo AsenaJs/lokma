@@ -4,9 +4,9 @@ use crate::elf::{ADDRESS_LIMIT, ALIGNMENT_LIMIT, is_within, u32_at, u64_at};
 use crate::{Error, Rules};
 
 const MAGIC: &[u8] = b"LOKMACUT";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const TRAILER_BYTES: usize = 32;
-const STREAMS: usize = 9;
+const STREAMS: usize = 10;
 
 /// How many bytes at the end of an executable are tables: nothing if it has none. No header of the executable names them,
 /// and a program that is packed into it does not need them.
@@ -34,6 +34,22 @@ pub enum ReferenceKind {
     ToUnmoved32,
     /// The source needs the target, and no byte says so.
     Mark,
+    /// A branch or a call of arm64 (`src/lokma/cut/arm64.rs`, as all that follow).
+    Branch26,
+    /// ADRP: the page of the address, [`Reference::addend`] behind the start of the target.
+    Page21,
+    /// An addition, a load or a store with the 12 bits of the address below its page.
+    Offset12,
+    /// A branch under a condition.
+    Branch19,
+    /// A branch that tests one bit.
+    Branch14,
+    /// ADR.
+    Adr21,
+    /// A load from an address that is near.
+    Literal19,
+    /// ADRP with the page of a place that keeps its address. The 12 bits below need no reference.
+    ToUnmovedPage21,
 }
 
 impl ReferenceKind {
@@ -44,6 +60,14 @@ impl ReferenceKind {
             2 => Self::Relative32,
             3 => Self::ToUnmoved32,
             4 => Self::Mark,
+            5 => Self::Branch26,
+            6 => Self::Page21,
+            7 => Self::Offset12,
+            8 => Self::Branch19,
+            9 => Self::Branch14,
+            10 => Self::Adr21,
+            11 => Self::Literal19,
+            12 => Self::ToUnmovedPage21,
             _ => return Err(Error::MalformedTables),
         })
     }
@@ -52,9 +76,22 @@ impl ReferenceKind {
     pub fn width(self) -> usize {
         match self {
             Self::Absolute64 => 8,
-            Self::Absolute32 | Self::Relative32 | Self::ToUnmoved32 => 4,
             Self::Mark => 0,
+            _ => 4,
         }
+    }
+
+    /// Whether it stands in an instruction of arm64.
+    pub(crate) fn is_in_instruction(self) -> bool {
+        !matches!(
+            self,
+            Self::Absolute64 | Self::Absolute32 | Self::Relative32 | Self::ToUnmoved32 | Self::Mark
+        )
+    }
+
+    /// Whether the place that it leads to never moves, so that only its own place counts.
+    pub(crate) fn is_to_unmoved(self) -> bool {
+        matches!(self, Self::ToUnmoved32 | Self::ToUnmovedPage21)
     }
 }
 
@@ -76,6 +113,9 @@ pub struct Reference {
     pub kind: ReferenceKind,
     /// The section that it needs, as an index into [`Tables::sections`]. The address that it has may lie outside of it.
     pub target: u32,
+    /// Of [`ReferenceKind::Page21`]: how far behind the start of its target the address lies whose page it has. Zero for the
+    /// others, whose bytes say it.
+    pub addend: i32,
 }
 
 /// The sections are in the order of their addresses, and no two of them overlap.
@@ -139,6 +179,7 @@ impl Tables {
             mut offset,
             mut kind,
             mut target,
+            mut addend,
         ] = streams;
         let section_count = names.length()?;
         let output_count = names.length()?;
@@ -192,6 +233,12 @@ impl Tables {
                     offset: place,
                     kind,
                     target: target.ok_or(Error::MalformedTables)? as u32,
+                    addend: match kind {
+                        ReferenceKind::Page21 => {
+                            i32::try_from(addend.signed()?).map_err(|_| Error::MalformedTables)?
+                        }
+                        _ => 0,
+                    },
                 });
             }
             tables.sections.push(section);

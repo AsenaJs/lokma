@@ -22,14 +22,14 @@ import { Demangler } from "../trim/report.ts";
 import { buildRules, type Rules } from "./cut-rules.ts";
 import { tablesOf } from "./link-inputs.ts";
 
-const tablesVersion = 4;
+const tablesVersion = 5;
 const magic = "LOKMACUT";
 const trailerBytes = 32;
 const compressionLevel = 19;
 const maxListedFailures = 20;
 
 /** How a place refers to its target. The numbers are those of `ReferenceKind` in `src/lokma/cut/tables.rs`. */
-const Kind = {
+export const Kind = {
   /** Eight bytes with the address of the target. */
   Absolute64: 0,
   /** Four bytes with the address of the target. */
@@ -40,6 +40,22 @@ const Kind = {
   ToUnmoved32: 3,
   /** A mark: the source needs the target, and no byte says so. */
   Mark: 4,
+  /** A branch or a call of arm64. This and what follows stands in one instruction (`src/lokma/cut/arm64.rs`). */
+  Branch26: 5,
+  /** ADRP: the page of the address that lies `addend` bytes behind the start of the target. */
+  Page21: 6,
+  /** An addition, a load or a store with the 12 bits of the address below its page. */
+  Offset12: 7,
+  /** A branch under a condition. */
+  Branch19: 8,
+  /** A branch that tests one bit. */
+  Branch14: 9,
+  /** ADR. */
+  Adr21: 10,
+  /** A load from an address that is near. */
+  Literal19: 11,
+  /** ADRP with the page of a place that keeps its address. The 12 bits below need no reference. */
+  ToUnmovedPage21: 12,
 } as const;
 
 type Kind = (typeof Kind)[keyof typeof Kind];
@@ -48,6 +64,8 @@ export interface Reference {
   offset: number;
   kind: Kind;
   target: number;
+  /** Of a `Page21`: how far behind the start of the target the address lies whose page the instruction has. */
+  addend?: number;
   /**
    * Of a mark: the name that it refers to, and the number that it adds. The name says more than the target, since the
    * linker makes one section of two that are equal.
@@ -533,8 +551,9 @@ class ByteWriter {
 function encode(graph: SectionGraph, references: Reference[][]): Buffer {
   const outputs = [...new Set(graph.output)];
   const numberOfOutput = new Map(outputs.map((output, number) => [output, number]));
-  const streams = Array.from({ length: 9 }, () => new ByteWriter());
-  const [names, output, gap, size, alignment, count, offset, kind, target] = streams as [
+  const streams = Array.from({ length: 10 }, () => new ByteWriter());
+  const [names, output, gap, size, alignment, count, offset, kind, target, addend] = streams as [
+    ByteWriter,
     ByteWriter,
     ByteWriter,
     ByteWriter,
@@ -563,6 +582,7 @@ function encode(graph: SectionGraph, references: Reference[][]): Buffer {
       before = reference.offset;
       kind.byte(reference.kind);
       target.signed(reference.target - node);
+      if (reference.kind === Kind.Page21) addend.signed(reference.addend ?? 0);
     }
   }
   const parts = streams.map(stream => stream.finish());

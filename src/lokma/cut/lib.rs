@@ -12,6 +12,7 @@
 //! x86-64 ELF only.
 
 mod add_on;
+mod arm64;
 mod code_text;
 mod compact;
 mod dynamic;
