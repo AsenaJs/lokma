@@ -202,6 +202,9 @@ static no_inline __attribute__((cold)) void t2_judge(JSStackFrame *sf)
     if (code->waits_for_second) {
         t2_run_from(code->b->parts ? code->b->parts->list[0].code : code->b, code, (const char *)first);
         j2_judge(code);
+#ifdef LOKMA_PLANS
+        p_is_hot(code->b->realm->rt, code->b->parts ? code->b->parts->list[0].code : code->b, true);
+#endif
         return;
     }
     if (code->b->realm->rt->t2_has_room_again)
@@ -209,6 +212,9 @@ static no_inline __attribute__((cold)) void t2_judge(JSStackFrame *sf)
     code->waits_for_room = t2_can_have_second(code) && code->b->realm->rt->t2_second_bytes >= t2_second_room;
     if (!code->waits_for_room && t2_can_have_second(code) && code->watched < t2_runs_watched) {
         code->runs_left = t2_runs_apart;
+#ifdef LOKMA_PLANS
+        p_is_hot(code->b->realm->rt, code->b, false);
+#endif
         if (t2_begin_watched_run(code, sf, (uintptr_t)__builtin_frame_address(0))) {
             code->watched++;
             if (code->b->func_kind == JS_FUNC_ASYNC && sf->cur_gc_obj) {
@@ -224,6 +230,9 @@ static no_inline __attribute__((cold)) void t2_judge(JSStackFrame *sf)
         t2_make_second(code);
     if (code->b->t2 == code)
         j2_judge(code);
+#ifdef LOKMA_PLANS
+    p_is_hot(code->b->realm->rt, code->b, code->b->t2 == code);
+#endif
 }
 
 /// An exception: the stack is as deep as `x` says. Places that hold no value yet, because the value is still only named, get
@@ -1290,7 +1299,7 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
         return t2_call_asked(caller_ctx, p, this_obj, new_target, argc, argv, flags);
 #endif
 #ifdef LOKMA_PLANS
-    if (unlikely(b->plans) && !moves && !(flags & JS_CALL_FLAG_CONSTRUCTOR) && p_asks(rt, b) && p_answer(caller_ctx, p, this_obj, argc, vc(argv), &ret))
+    if (unlikely(code->asks_plans) && !moves && !(flags & JS_CALL_FLAG_CONSTRUCTOR) && p_answer(caller_ctx, p, this_obj, argc, vc(argv), &ret))
         return ret;
 #endif
     if (code->j2)
@@ -1764,7 +1773,7 @@ static no_inline int t2_enter_large(JSContext *ctx, JSStackFrame *caller, JSValu
 #ifdef LOKMA_PLANS
     JSObject *f = JS_VALUE_GET_OBJ(argv[-1]);
     JSValue planned;
-    if (unlikely(f->u.func.function_bytecode->plans) && p_asks(ctx->rt, f->u.func.function_bytecode)
+    if (unlikely(f->u.func.function_bytecode->t2->asks_plans)
         && p_answer(ctx, f, is_method ? argv[-2] : JS_UNDEFINED, argc, vc(argv), &planned)) {
         t2_free_values(ctx, argv, argc);
         return t2_leave_call(ctx->rt, argv, is_method, planned);

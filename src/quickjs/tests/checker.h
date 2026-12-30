@@ -565,7 +565,7 @@ static bool checker_keeps_house(uintptr_t pc)
         js_malloc_rt, js_calloc_rt, js_malloc_slow, js_free_rt, js_realloc_rt, js_arena_malloc, js_arena_calloc, js_arena_free, js_arena_realloc, js_trigger_gc,
         JS_FreeValueRT, js_free_value_rt, js_dup, free_zero_refcount, arena_malloc_large, js_arena_usable_size, list_add_tail, __list_add, list_del, list_add, list_empty, js_free_value_slow, js_free_first, js_count_growth, arena_calloc_large, js_new_shape_nohash, js_open_var_ref,
 #ifdef LOKMA_PLANS
-        p_asks, p_answer, p_open_plans,
+        p_asks, p_answer, p_open_plans, p_begin, p_pause, p_has_room,
 #endif
 #ifdef LOKMA_JIT
         t2_copies_whole, t2_learn_copy,

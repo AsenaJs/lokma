@@ -123,6 +123,10 @@ typedef struct T2Code {
     /// Whether a call asks t2_looks.h for the answer first. Such a function has no small frame for the calls, so that nobody else is asked.
     bool only_looks;
     bool fits_small_frame : 1;
+#ifdef LOKMA_PLANS
+    /// Its calls ask for a plan first, see ../plans.
+    bool asks_plans : 1;
+#endif
     bool is_worth_looking : 1;
     /// How many answers in a row were none for the table in front. From T2_FRONT_TRIES on that one is not asked, until there is one again.
     uint8_t look_behind;
@@ -265,6 +269,9 @@ static void j2_forget(JSRuntime *rt, T2Code *code, bool only_prototypes);
 static void j2_forget_names(JSRuntime *rt);
 static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves);
 static void j2_judge(T2Code *code);
+#ifdef LOKMA_PLANS
+static void j2_choose_entry(T2Code *code);
+#endif
 static void j2_looks_no_more(T2Code *code);
 #ifdef J2_TALLY
 static const char *j2_say_frames(const JSStackFrame *sf);

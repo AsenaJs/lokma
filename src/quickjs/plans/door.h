@@ -40,8 +40,9 @@ typedef struct PEntry {
     PTicket value;
 } PEntry;
 
-enum { P_MOST_TICKETS = 6000, P_MOST_SLOTS = 3000, P_MOST_LINES = 4000, P_MOST_HELD = 2000, P_MOST_PASSPORTS = 1000, P_MOST_STEPS = 50000, P_HEADS = 256, P_MOST_PAPERS = 1000, P_MOST_ENTRIES = 8000,
-    P_MOST_SOURCES = 8000, P_MOST_BOXES = 2000, P_MOST_DEPTH = 60, P_STACK = 200 << 10 };
+/// The largest plan of Drizzle needs 800 tickets, 1,500 lines and 1,400 entries, one of `tsc` 230 and 1,050. Twice that has room here. The desk is what a rehearsal costs in memory, see p_has_room().
+enum { P_MOST_TICKETS = 2500, P_MOST_SLOTS = 1200, P_MOST_LINES = 3000, P_MOST_HELD = 500, P_MOST_PASSPORTS = 250, P_MOST_STEPS = 50000, P_HEADS = 256, P_MOST_PAPERS = 1000, P_MOST_ENTRIES = 4000,
+    P_MOST_SOURCES = 1000, P_MOST_BOXES = 800, P_MOST_DEPTH = 60, P_STACK = 200 << 10 };
 struct PDesk {
     JSContext *ctx;
     const JSFunctionBytecode *b;

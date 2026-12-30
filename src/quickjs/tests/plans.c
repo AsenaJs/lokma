@@ -71,6 +71,7 @@ static void rehearsals_share_a_desk_until_a_collection(void)
     memset(&p_counts, 0, sizeof(p_counts));
     p_setting = 1;
     p_calls_before = 2;
+    p_is_strict = false;
     const size_t size = rt->malloc_state.malloc_size;
     js(warm);
     CHECK(p_counts.rehearsals >= 30);

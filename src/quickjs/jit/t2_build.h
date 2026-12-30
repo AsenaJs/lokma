@@ -1879,7 +1879,8 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     code->only_looks = !b->parts && t2_may_only_look(b);
     code->has_calls = t->has_calls;
 #ifdef LOKMA_PLANS
-    code->small_frame &= !p_will_ask(rt, b);
+    code->asks_plans = p_will_ask(rt, b);
+    code->small_frame &= !code->asks_plans;
 #endif
     code->small_frame &= !code->only_looks;
     code->entries = js_malloc_rt(rt, sizeof(T2Entry) * (t->entries + 1));
