@@ -85,6 +85,7 @@ unit() {
   esac
   include=
   [ -d "$here/$name" ] && include="-I$here/.. -I$here/$name -I$out/$name"
+  [ -f "$here/$name/flags-$(uname -s)" ] && include="$include $(cat "$here/$name/flags-$(uname -s)")"
   [ -f "$here/$name/flags" ] && include="$include $(cat "$here/$name/flags")"
   time=${LIMIT_SECONDS:-60}
   [ "$mode" != asan_jit2 ] || { time=280 && export LIMIT_MEMORY=3G; }
@@ -161,7 +162,10 @@ for name in "$@"; do
     continue
   fi
   only=$modes
-  [ "$name" = jit ] && only=$translating
+  case $name in
+    jit | checker) only=$translating ;;
+    plans_checker) only=$(echo "$modes" | sed 's/stress//') ;;
+  esac
   if [ "$name" = code_image ]; then
     case $(uname -s) in
       Linux | Darwin)

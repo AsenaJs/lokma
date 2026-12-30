@@ -69,8 +69,6 @@ memcmp	compares bytes
 min_int	numbers only
 set_value	lets go of a value: what a finalizer does is no script and asks nobody
 t2_empty_way	picks an entry of a cache
-t2_far_literal	makes a value of the engine, with no script and no stack in it
-t2_far_object	makes a value of the engine, with no script and no stack in it
 t2_far_object_from	makes a value of the engine, with no script and no stack in it
 t2_find_shared	looks a layout up in the table of the runtime
 t2_free	lets go of a value: what a finalizer does is no script and asks nobody
@@ -85,3 +83,20 @@ t2_throw	the operation that has failed has written the place
 t2_translate	makes machine code, which calls no script
 t2_truth	no object has a say in it
 t2k_part	reads the operand
+j2_element_all() 1	only `t2_element_slow()` fails there, which says where
+j2_letter() 1	where it fails it writes the place, on the way in front of the last ones
+j2_step() 8	hands each operation to the function that the JIT calls for it, and each of them is read here
+t2_compare_slow() 6	`===` and the comparisons of numbers cannot fail, everything else comes behind the place
+t2_element_slow() 1	what is found in front of the place is there already
+t2_far_element_null() 2	only `t2_element_of()` fails, which says where
+t2_far_get_var() 1	only `t2_get_var_slow()` fails, which says where
+t2_far_set() 1	only `t2_set_slow()` fails, which says where
+t2_far_set_element() 1	only `t2_set_element_slow()` fails, which says where
+t2_in() 1	what the table of the runtime says is no exception
+t2_instanceof() 1	the way along the prototypes is no exception
+t2_return_from_finally() 1	looks an address up
+t2_same_text() 1	compares bytes
+t2_throw() 1	the operation that has failed has written the place
+t2_truth() 1	no object has a say in it
+t2h_define_method() 1	both ways to it write the place
+t2h_is_mark() 1	a debug build says what is wrong and stops

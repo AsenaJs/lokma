@@ -1912,6 +1912,8 @@ static void error_forget_position(JSContext *ctx, JSValueConst error)
     }
 }
 
+/// Whoever asks to cut at `call` or `apply` gets no frames, whether machine code has left them out or not: they are on no stack (error_only_forwards). The stock Bun compares
+/// names, so there a function of the program that is called `call` as well is cut at.
 static JSValue error_capture_stack_trace(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     JSValueConst target = argv[0];
@@ -1924,7 +1926,8 @@ static JSValue error_capture_stack_trace(JSContext *ctx, JSValueConst this_value
         return JS_UNDEFINED;
     ErrorWalk walk = error_walk_here(ctx, true);
     if (JS_IsObject(argv[1])) {
-        while (walk.at.frame && !walk.is_async && !error_same_value(walk.at.function, argv[1]))
+        const bool is_never_there = error_only_forwards(argv[1]);
+        while (walk.at.frame && !walk.is_async && (is_never_there || !error_same_value(walk.at.function, argv[1])))
             error_walk_next(&walk);
         if (walk.is_async)
             js_walk_to(&walk.at, NULL);

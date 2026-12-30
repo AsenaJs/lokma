@@ -1,0 +1,40 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -420,6 +420,8 @@ static void t2_forget(JSRuntime *rt, boo
+ struct JSPlans;
+ static void p_read_switch(void);
+ static void p_forget_unused(JSRuntime *rt);
++static void p_wake(JSRuntime *rt);
++static void p_is_exchanged(JSRuntime *rt, const JSObject *p);
+ static void p_close(JSRuntime *rt);
+ static void p_free_all(JSRuntime *rt, struct JSPlans *plans);
+ static void p_mark(JSRuntime *rt, const struct JSPlans *plans, JS_MarkFunc *mark);
+@@ -9073,6 +9075,9 @@ static void js_replace_c_function(JSRunt
+     JSObject *p = JS_VALUE_GET_OBJ(object);
+ 
+     t2_forget(rt, true);
++#ifdef LOKMA_PLANS
++    p_is_exchanged(rt, p);
++#endif
+     p->u.cfunc.c_function.generic = func;
+     p->u.cfunc.t2_answer = t2_answer_of(func, p->u.cfunc.magic);
+ }
+@@ -12205,6 +12210,9 @@ static no_inline __exception int __js_po
+     if (unlikely(rt->stopped_host) && js_works_for_stopped_host(ctx))
+         return 0;
+     ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
++#ifdef LOKMA_PLANS
++    p_wake(rt);
++#endif
+     if (rt->interrupt_handler) {
+         if (js_ask_host(ctx)) {
+             JS_ThrowInterrupted(ctx);
+@@ -22848,6 +22856,8 @@ static void close_lexical_var(JSContext
+ #ifdef LOKMA_PLANS
+ static bool p_asks(JSRuntime *rt, JSFunctionBytecode *b);
+ static bool p_will_ask(JSRuntime *rt, JSFunctionBytecode *b);
++static void p_is_hot(JSRuntime *rt, JSFunctionBytecode *b, bool is_settled);
++static bool p_is_heavy(const JSFunctionBytecode *b);
+ static bool p_answer(JSContext *caller, JSObject *function, JSValueConst this_obj, int argc, JSValueConst *argv, JSValue *ret);
+ #endif
+ 

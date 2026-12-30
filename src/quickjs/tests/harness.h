@@ -80,6 +80,25 @@ static void jobs(void)
         ;
 }
 
+/// Runs a script as a module. Whatever it throws is an answer of the promise that it gives, so that has to be asked, or a script that stops in the middle says nothing. False if it did
+/// not run to its end.
+static bool ran_to_its_end(JSContext *of, const char *source, const char *name)
+{
+    JSValue ran = JS_Eval(of, source, strlen(source), name, JS_EVAL_TYPE_MODULE), error = JS_UNDEFINED;
+    jobs();
+    bool is_done = !JS_IsException(ran) && JS_PromiseState(of, ran) == JS_PROMISE_FULFILLED;
+    if (!is_done)
+        error = JS_IsException(ran) ? JS_GetException(of) : JS_PromiseState(of, ran) == JS_PROMISE_REJECTED ? JS_PromiseResult(of, ran) : JS_NewString(of, "it still waits");
+    if (!is_done) {
+        const char *text = JS_ToCString(of, error);
+        printf("     %s threw %s\n", name, text ? text : "?");
+        JS_FreeCString(of, text);
+    }
+    JS_FreeValue(of, error);
+    JS_FreeValue(of, ran);
+    return is_done;
+}
+
 typedef struct LkTest {
     const char *name;
     void (*run)(void);
