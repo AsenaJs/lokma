@@ -1,26 +1,35 @@
-diff --git a/quickjs.c b/quickjs.c
-index c19c886..a0edab0 100644
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -414,6 +414,7 @@ static void t2_forget(JSRuntime *rt, bool only_prototypes);
+@@ -420,6 +420,8 @@ static void t2_forget(JSRuntime *rt, boo
  struct JSPlans;
  static void p_read_switch(void);
  static void p_forget_unused(JSRuntime *rt);
 +static void p_wake(JSRuntime *rt);
++static void p_forget_all(JSRuntime *rt);
  static void p_close(JSRuntime *rt);
  static void p_free_all(JSRuntime *rt, struct JSPlans *plans);
  static void p_mark(JSRuntime *rt, const struct JSPlans *plans, JS_MarkFunc *mark);
-@@ -11262,6 +11263,9 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
-     if (rt->t2_watch)
-         t2_leave_watched_run(ctx);
+@@ -9073,6 +9075,9 @@ static void js_replace_c_function(JSRunt
+     JSObject *p = JS_VALUE_GET_OBJ(object);
+ 
+     t2_forget(rt, true);
++#ifdef LOKMA_PLANS
++    p_forget_all(rt);
++#endif
+     p->u.cfunc.c_function.generic = func;
+     p->u.cfunc.t2_answer = t2_answer_of(func, p->u.cfunc.magic);
+ }
+@@ -12205,6 +12210,9 @@ static no_inline __exception int __js_po
+     if (unlikely(rt->stopped_host) && js_works_for_stopped_host(ctx))
+         return 0;
      ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
 +#ifdef LOKMA_PLANS
 +    p_wake(rt);
 +#endif
      if (rt->interrupt_handler) {
-         if (rt->interrupt_handler(ctx, rt->interrupt_opaque)) {
+         if (js_ask_host(ctx)) {
              JS_ThrowInterrupted(ctx);
-@@ -21681,6 +21685,8 @@ static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
+@@ -22848,6 +22856,8 @@ static void close_lexical_var(JSContext
  #ifdef LOKMA_PLANS
  static bool p_asks(JSRuntime *rt, JSFunctionBytecode *b);
  static bool p_will_ask(JSRuntime *rt, JSFunctionBytecode *b);

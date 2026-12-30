@@ -584,6 +584,25 @@ static void nobody_looks_into_a_body_that_was_not_read(void)
     }
 }
 
+/// A host can put another function of C into the object of one of the engine. It stays the same object, and that is all that a plan asks for.
+static void a_function_that_is_exchanged_has_no_plans(void)
+{
+    const uint32_t calls_before = p_calls_before, probation = p_probation;
+    js("globalThis.f = x => [Array.isArray(x, 0)]; undefined");
+    plan_that_gives("5", 0);
+    p_let_go(rt, JS_VALUE_GET_OBJ(lk_decode(js("f")))->u.func.function_bytecode->plans);
+    p_calls_before = 1;
+    p_probation = 0;
+    CHECK(holds("[f([]), f([]), f([]), f([])].join() === 'true,true,true,true'"));
+    CHECK(p_counts.answers >= 2);
+    js_replace_c_function(rt, lk_decode(js("Array.isArray")), (JSCFunction *)js_object_is);
+    CHECK(holds("[f([]), f([]), f([])].join() === 'false,false,false'"));
+    js_replace_c_function(rt, lk_decode(js("Array.isArray")), js_array_isArray);
+    CHECK(holds("[f([]), f([]), f([])].join() === 'true,true,true'"));
+    p_calls_before = calls_before;
+    p_probation = probation;
+}
+
 /// While somebody counts which blocks run, every function runs.
 static void a_coverage_sees_every_call(void)
 {
@@ -771,4 +790,4 @@ RUN_TESTS({ "a stop goes on", a_stop_goes_on }, { "a question of the host makes 
     { "every way in asks", every_way_in_asks }, { "the heavy stay calls", the_heavy_stay_calls },
 #endif
     { "who gets no plan stops asking", who_gets_no_plan_stops_asking }, { "a plan needs its room on the stack", a_plan_needs_its_room_on_the_stack },
-    { "a coverage sees every call", a_coverage_sees_every_call }, { "nobody looks into a body that was not read", nobody_looks_into_a_body_that_was_not_read })
+    { "a coverage sees every call", a_coverage_sees_every_call }, { "a function that is exchanged has no plans", a_function_that_is_exchanged_has_no_plans }, { "nobody looks into a body that was not read", nobody_looks_into_a_body_that_was_not_read })
