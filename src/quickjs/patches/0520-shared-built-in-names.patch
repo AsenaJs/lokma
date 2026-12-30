@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index 939a72b469d..33989590937 100644
+index 0767dc81ac3..19378e8ecdb 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -41,6 +41,12 @@
@@ -24,7 +24,7 @@ index 939a72b469d..33989590937 100644
  };
  
  typedef struct JSStackFrame {
-@@ -1784,6 +1792,46 @@ typedef enum OPCodeEnum {
+@@ -1790,6 +1798,49 @@ typedef enum OPCodeEnum {
  } OPCodeEnum;
  
  static int JS_InitAtoms(JSRuntime *rt);
@@ -49,8 +49,10 @@ index 939a72b469d..33989590937 100644
 +
 +static const JSSharedNames *js_shared_names;
 +
++#if JS_HAS_SHARED_NAMES
 +static void js_make_shared_names(void);
 +static js_once_t js_shared_names_once = JS_ONCE_INIT;
++#endif
 +
 +static inline bool js_atom_is_shared(const JSRuntime *rt, JSAtom atom)
 +{
@@ -58,6 +60,7 @@ index 939a72b469d..33989590937 100644
 +}
 +
 +static no_inline JSString *js_own_atom_string(JSRuntime *rt, JSAtom atom);
++static inline size_t js_own_name_excess(void *block, size_t len);
 +
 +/// The text of a name as a string of this runtime, which may be counted and kept. It cannot fail: the room was charged at the birth of
 +/// the runtime, and a process without memory in the C library ends.
@@ -71,7 +74,7 @@ index 939a72b469d..33989590937 100644
  static JSAtom __JS_NewAtomInit(JSRuntime *rt, const char *str, int len,
                                 int atom_type);
  static void JS_FreeAtomStruct(JSRuntime *rt, JSAtomStruct *p);
-@@ -3125,7 +3173,7 @@ static int js_random_bytes(JSRuntime *rt, void *buf, size_t len)
+@@ -3131,7 +3182,7 @@ static int js_random_bytes(JSRuntime *rt, void *buf, size_t len)
  
  static const JSMallocFunctions def_malloc_funcs;
  
@@ -80,18 +83,20 @@ index 939a72b469d..33989590937 100644
  {
      const JSMallocFunctions *mf;
      JSRandomBytesFunc *random_bytes;
-@@ -3203,6 +3251,10 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
+@@ -3209,6 +3260,12 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
      rt->prop_hash_seed = random[2] & 0x7FFFFFFF;
      memcpy(rt->hash_key, &random[3], sizeof(rt->hash_key));
  
++#if JS_HAS_SHARED_NAMES
 +    if (shares_names) {
 +        js_once(&js_shared_names_once, js_make_shared_names);
 +        rt->shared_names = js_shared_names;
 +    }
++#endif
      if (JS_InitAtoms(rt))
          goto fail;
  
-@@ -3395,6 +3447,26 @@ JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque)
+@@ -3401,6 +3458,26 @@ JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque)
      return JS_NewRuntime3(&options);
  }
  
@@ -118,7 +123,7 @@ index 939a72b469d..33989590937 100644
  void JS_SetMemoryLimit(JSRuntime *rt, size_t limit)
  {
      rt->malloc_state.malloc_limit = limit;
-@@ -3870,13 +3942,18 @@ void JS_FreeRuntime(JSRuntime *rt)
+@@ -3876,13 +3953,20 @@ void JS_FreeRuntime(JSRuntime *rt)
      /* free the atoms */
      for(i = 0; i < rt->atom_size; i++) {
          JSAtomStruct *p = rt->atom_array[i];
@@ -128,8 +133,10 @@ index 939a72b469d..33989590937 100644
              list_del(&p->link);
  #endif
 -            js_free_rt(rt, p);
-+            if (rt->shared_names && i < JS_ATOM_END && i != 0)
++            if (rt->shared_names && i < JS_ATOM_END && i != 0) {
++                rt->malloc_state.malloc_size -= js_own_name_excess(js_rc(p), p->len);
 +                (free)(js_rc(p));
++            }
 +            else
 +                js_free_rt(rt, p);
          }
@@ -139,7 +146,7 @@ index 939a72b469d..33989590937 100644
      js_free_rt(rt, rt->atom_array);
      js_free_rt(rt, rt->atom_hash);
      js_free_rt(rt, rt->shape_hash);
-@@ -4343,6 +4420,40 @@ static inline bool is_strict_mode(JSContext *ctx)
+@@ -4349,6 +4433,41 @@ static inline bool is_strict_mode(JSContext *ctx)
  /* return the max count from the hash size */
  #define JS_ATOM_COUNT_RESIZE(n) ((n) * 2)
  
@@ -150,7 +157,8 @@ index 939a72b469d..33989590937 100644
 +
 +#define JS_SHARED_HASH_SEED 0x811c9dc5u
 +
-+/// The built-in name with the text of `str`, or JS_ATOM_NULL.
++/// The built-in name with the text of `str`, or JS_ATOM_NULL. While a script runs, a name that is found this way gets its copy, so that
++/// the next lookup finds it in the table of the runtime; the names that only make a context stay shared.
 +static no_inline JSAtom js_find_shared_name(const JSSharedNames *names, const JSString *str)
 +{
 +    size_t len = str->len;
@@ -180,7 +188,7 @@ index 939a72b469d..33989590937 100644
  static inline bool __JS_AtomIsConst(JSAtom v)
  {
      return (int32_t)v < JS_ATOM_END;
-@@ -4652,11 +4763,176 @@ static int JS_ResizeAtomHash(JSRuntime *rt, int new_hash_size)
+@@ -4658,11 +4777,193 @@ static int JS_ResizeAtomHash(JSRuntime *rt, int new_hash_size)
      js_free_rt(rt, rt->atom_hash);
      rt->atom_hash = new_hash;
      rt->atom_hash_size = new_hash_size;
@@ -193,6 +201,20 @@ index 939a72b469d..33989590937 100644
 +static inline size_t js_own_name_size(size_t len)
 +{
 +    return sizeof(JSMallocBlockHeader) + sizeof(JSString) + len + 1;
++}
++
++/// What one own copy takes off the limit: the chunk of the C library that it asks for.
++static inline size_t js_own_name_charge(size_t len)
++{
++    size_t chunk = (js_own_name_size(len) + 8 + 15) & ~(size_t)15;
++    return chunk > 32 ? chunk : 32;
++}
++
++/// What a chunk that the C library has made larger takes beyond its charge.
++static inline size_t js_own_name_excess(void *block, size_t len)
++{
++    size_t taken = js__malloc_usable_size(block) + 8, charged = js_own_name_charge(len);
++    return taken > charged ? taken - charged : 0;
 +}
 +
 +static JSString *js_new_shared_text(uint8_t **at, const char *text, int len, int atom_type, int atom)
@@ -229,10 +251,10 @@ index 939a72b469d..33989590937 100644
 +    return atom >= JS_ATOM_Symbol_toPrimitive ? JS_ATOM_TYPE_SYMBOL : JS_ATOM_TYPE_STRING;
 +}
 +
++#if JS_HAS_SHARED_NAMES
 +/// Leaves js_shared_names NULL when the system gives no memory or does not protect it, then every runtime makes its own.
 +static void js_make_shared_names(void)
 +{
-+#if JS_HAS_SHARED_NAMES
 +    size_t size = sizeof(JSSharedNames), held_back;
 +    const char *p = js_atom_init;
 +    JSSharedNames *names;
@@ -246,8 +268,8 @@ index 939a72b469d..33989590937 100644
 +    held_back = 0;
 +    p = js_atom_init;
 +    for (int i = 1; i < JS_ATOM_END; i++) {
-+        size_t len = strlen(p), block = (js_own_name_size(len) + 8 + 15) & ~(size_t)15;
-+        held_back += block > 32 ? block : 32;
++        size_t len = strlen(p);
++        held_back += js_own_name_charge(len);
 +        p += len + 1;
 +    }
 +    names = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -271,11 +293,13 @@ index 939a72b469d..33989590937 100644
 +        }
 +        p += len + 1;
 +    }
-+    if (mprotect(names, size, PROT_READ))
++    if (mprotect(names, size, PROT_READ)) {
++        munmap(names, size);
 +        return;
++    }
 +    js_shared_names = names;
-+#endif
 +}
++#endif
 +
 +/// The names that are asked for as values by places that do not go through js_atom_string(): the empty string and what `typeof` hands
 +/// out.
@@ -329,6 +353,7 @@ index 939a72b469d..33989590937 100644
 +        fputs("quickjs: out of memory for a built-in name\n", stderr);
 +        abort();
 +    }
++    rt->malloc_state.malloc_size += js_own_name_excess(b, shared->len);
 +    b->u.block_idx = JS_ARENA_FREE_NIL;
 +    b->block_size_idx = 0xff;
 +    b->ref_count = 1;
@@ -358,7 +383,7 @@ index 939a72b469d..33989590937 100644
  static int JS_InitAtoms(JSRuntime *rt)
  {
      int i, len, atom_type;
-@@ -4667,6 +4943,8 @@ static int JS_InitAtoms(JSRuntime *rt)
+@@ -4673,6 +4974,8 @@ static int JS_InitAtoms(JSRuntime *rt)
      rt->atom_count = 0;
      rt->atom_size = 0;
      rt->atom_free_index = 0;
@@ -367,19 +392,22 @@ index 939a72b469d..33989590937 100644
      if (JS_ResizeAtomHash(rt, 1024)) // there are at least 587 predefined atoms
          return -1;
  
-@@ -4796,6 +5074,11 @@ static JSAtom __JS_NewAtom(JSRuntime *rt, JSString *str, int atom_type)
+@@ -4802,6 +5105,14 @@ static JSAtom __JS_NewAtom(JSRuntime *rt, JSString *str, int atom_type)
              }
              i = p->hash_next;
          }
 +        if (rt->shared_names && atom_type == JS_ATOM_TYPE_STRING) {
 +            i = js_find_shared_name(rt->shared_names, str);
-+            if (i)
++            if (i) {
++                if (rt->current_stack_frame)
++                    js_atom_string(rt, i);
 +                goto done;
++            }
 +        }
      } else {
          h1 = 0; /* avoid warning */
          if (atom_type == JS_ATOM_TYPE_SYMBOL) {
-@@ -4960,6 +5243,19 @@ static JSAtom __JS_FindAtom(JSRuntime *rt, const char *str, size_t len,
+@@ -4966,6 +5277,19 @@ static JSAtom __JS_FindAtom(JSRuntime *rt, const char *str, size_t len,
          }
          i = p->hash_next;
      }
@@ -399,7 +427,7 @@ index 939a72b469d..33989590937 100644
      return JS_ATOM_NULL;
  }
  
-@@ -5104,7 +5400,7 @@ static JSValue JS_NewSymbolFromAtom(JSContext *ctx, JSAtom descr,
+@@ -5110,7 +5434,7 @@ static JSValue JS_NewSymbolFromAtom(JSContext *ctx, JSAtom descr,
  
      assert(!__JS_AtomIsTaggedInt(descr));
      assert(descr < rt->atom_size);
@@ -408,7 +436,7 @@ index 939a72b469d..33989590937 100644
      js_dup(JS_MKPTR(JS_TAG_STRING, p));
      return JS_NewSymbolInternal(ctx, p, atom_type);
  }
-@@ -5191,7 +5487,7 @@ static JSValue __JS_AtomToValue(JSContext *ctx, JSAtom atom, bool force_string)
+@@ -5197,7 +5521,7 @@ static JSValue __JS_AtomToValue(JSContext *ctx, JSAtom atom, bool force_string)
          JSRuntime *rt = ctx->rt;
          JSAtomStruct *p;
          assert(atom < rt->atom_size);
@@ -417,7 +445,7 @@ index 939a72b469d..33989590937 100644
          if (p->atom_type == JS_ATOM_TYPE_STRING) {
              goto ret_string;
          } else if (force_string) {
-@@ -5307,6 +5603,7 @@ static JSValue JS_AtomIsNumericIndex1(JSContext *ctx, JSAtom atom)
+@@ -5313,6 +5637,7 @@ static JSValue JS_AtomIsNumericIndex1(JSContext *ctx, JSAtom atom)
                  return JS_UNDEFINED;
          }
      }
@@ -425,7 +453,7 @@ index 939a72b469d..33989590937 100644
      /* this is ECMA CanonicalNumericIndexString primitive */
      num = JS_ToNumber(ctx, JS_MKPTR(JS_TAG_STRING, p));
      if (JS_IsException(num))
-@@ -6983,7 +7280,7 @@ static uint32_t shape_hash(JSRuntime *rt, uint32_t h, JSAtom atom,
+@@ -6989,7 +7314,7 @@ static uint32_t shape_hash(JSRuntime *rt, uint32_t h, JSAtom atom,
  {
      uint64_t x;
  
@@ -434,7 +462,7 @@ index 939a72b469d..33989590937 100644
          atom ^= rt->atom_array[atom]->hash * 0x9e3779b1u;
      x = atom | (uint64_t)h << 32;
      x *= rt->shape_hash_mul[0];
-@@ -10027,7 +10324,7 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
+@@ -10033,7 +10358,7 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
          sizeof(rt->atom_hash[0]) * rt->atom_hash_size;
      for(i = 0; i < rt->atom_size; i++) {
          JSAtomStruct *p = rt->atom_array[i];
@@ -443,7 +471,7 @@ index 939a72b469d..33989590937 100644
              s->atom_size += (sizeof(*p) + (p->len << p->is_wide_char) +
                               1 - p->is_wide_char);
          }
-@@ -49385,6 +49682,7 @@ static no_inline __attribute__((minsize)) JSValue js_list_plain_object(JSContext
+@@ -49443,6 +49768,7 @@ static no_inline __attribute__((minsize)) JSValue js_list_plain_object(JSContext
              JSString *name = ctx->rt->atom_array[atom];
              if (name->atom_type != JS_ATOM_TYPE_STRING)
                  continue;
@@ -452,10 +480,10 @@ index 939a72b469d..33989590937 100644
                  assert(kind == JS_ITERATOR_KIND_KEY || (prs[i].flags & JS_PROP_TMASK) == JS_PROP_NORMAL);
                  JSValue made = JS_MKPTR(JS_TAG_STRING, name);
 diff --git a/quickjs.h b/quickjs.h
-index b9389d693f8..104177b8da3 100644
+index 8c9de08140f..094505b828c 100644
 --- a/quickjs.h
 +++ b/quickjs.h
-@@ -570,6 +570,13 @@ JS_EXTERN JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);
+@@ -571,6 +571,13 @@ JS_EXTERN JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);
  // |options| can be NULL. Returns NULL when the version of |options| is not
  // JS_RUNTIME_OPTIONS_VERSION, and when no random bytes can be obtained.
  JS_EXTERN JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options);

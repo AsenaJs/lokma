@@ -193,10 +193,12 @@ static bool start_pages_are_right(JSRuntime *of)
 static void a_runtime_starts_in_pages_for_all_sizes(void)
 {
     JSRuntime *other = JS_NewRuntime();
+    size_t bare = other->malloc_state.malloc_count;
     JSContext *context = JS_NewContext(other);
     JS_FreeContext(context);
     JS_RunGC(other);
     js_flush_block_caches(other);
+    CHECK(other->shared_names || other->malloc_state.malloc_count == bare);
     size_t after_one = other->malloc_state.malloc_count;
     context = JS_NewContext(other);
     JS_FreeContext(context);
@@ -312,7 +314,10 @@ static void layouts_have_no_room_until_one_is_written_down(void)
 /// be without the bytes that are held back: the copies come from the C library, past the allocator of the runtime.
 static void every_built_in_name_fits_under_the_limit(void)
 {
+    JSRuntime *plain = JS_NewRuntime();
     JSRuntime *other = JS_NewRuntimeWithSharedNames(NULL, NULL);
+    CHECK(other->malloc_state.malloc_size >= plain->malloc_state.malloc_size);
+    JS_FreeRuntime(plain);
     JSContext *context = JS_NewContext(other);
     size_t held_back = JS_GetHeldBackBytes(other), limit;
     static JSValue kept[JS_ATOM_END];

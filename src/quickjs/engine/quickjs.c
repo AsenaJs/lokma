@@ -1819,8 +1819,10 @@ typedef struct JSSharedNames {
 
 static const JSSharedNames *js_shared_names;
 
+#if JS_HAS_SHARED_NAMES
 static void js_make_shared_names(void);
 static js_once_t js_shared_names_once = JS_ONCE_INIT;
+#endif
 
 static inline bool js_atom_is_shared(const JSRuntime *rt, JSAtom atom)
 {
@@ -1828,6 +1830,7 @@ static inline bool js_atom_is_shared(const JSRuntime *rt, JSAtom atom)
 }
 
 static no_inline JSString *js_own_atom_string(JSRuntime *rt, JSAtom atom);
+static inline size_t js_own_name_excess(void *block, size_t len);
 
 /// The text of a name as a string of this runtime, which may be counted and kept. It cannot fail: the room was charged at the birth of
 /// the runtime, and a process without memory in the C library ends.
@@ -3257,10 +3260,12 @@ static JSRuntime *js_new_runtime(const JSRuntimeOptions *options, bool shares_na
     rt->prop_hash_seed = random[2] & 0x7FFFFFFF;
     memcpy(rt->hash_key, &random[3], sizeof(rt->hash_key));
 
+#if JS_HAS_SHARED_NAMES
     if (shares_names) {
         js_once(&js_shared_names_once, js_make_shared_names);
         rt->shared_names = js_shared_names;
     }
+#endif
     if (JS_InitAtoms(rt))
         goto fail;
 
@@ -3952,8 +3957,10 @@ void JS_FreeRuntime(JSRuntime *rt)
 #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
             list_del(&p->link);
 #endif
-            if (rt->shared_names && i < JS_ATOM_END && i != 0)
+            if (rt->shared_names && i < JS_ATOM_END && i != 0) {
+                rt->malloc_state.malloc_size -= js_own_name_excess(js_rc(p), p->len);
                 (free)(js_rc(p));
+            }
             else
                 js_free_rt(rt, p);
         }
@@ -4433,7 +4440,8 @@ static inline uint32_t js_shared_hash_step(uint32_t h, uint32_t c)
 
 #define JS_SHARED_HASH_SEED 0x811c9dc5u
 
-/// The built-in name with the text of `str`, or JS_ATOM_NULL.
+/// The built-in name with the text of `str`, or JS_ATOM_NULL. While a script runs, a name that is found this way gets its copy, so that
+/// the next lookup finds it in the table of the runtime; the names that only make a context stay shared.
 static no_inline JSAtom js_find_shared_name(const JSSharedNames *names, const JSString *str)
 {
     size_t len = str->len;
@@ -4779,6 +4787,20 @@ static inline size_t js_own_name_size(size_t len)
     return sizeof(JSMallocBlockHeader) + sizeof(JSString) + len + 1;
 }
 
+/// What one own copy takes off the limit: the chunk of the C library that it asks for.
+static inline size_t js_own_name_charge(size_t len)
+{
+    size_t chunk = (js_own_name_size(len) + 8 + 15) & ~(size_t)15;
+    return chunk > 32 ? chunk : 32;
+}
+
+/// What a chunk that the C library has made larger takes beyond its charge.
+static inline size_t js_own_name_excess(void *block, size_t len)
+{
+    size_t taken = js__malloc_usable_size(block) + 8, charged = js_own_name_charge(len);
+    return taken > charged ? taken - charged : 0;
+}
+
 static JSString *js_new_shared_text(uint8_t **at, const char *text, int len, int atom_type, int atom)
 {
     JSMallocBlockHeader *b = (JSMallocBlockHeader *)*at;
@@ -4813,10 +4835,10 @@ static inline int js_builtin_atom_type(int atom)
     return atom >= JS_ATOM_Symbol_toPrimitive ? JS_ATOM_TYPE_SYMBOL : JS_ATOM_TYPE_STRING;
 }
 
+#if JS_HAS_SHARED_NAMES
 /// Leaves js_shared_names NULL when the system gives no memory or does not protect it, then every runtime makes its own.
 static void js_make_shared_names(void)
 {
-#if JS_HAS_SHARED_NAMES
     size_t size = sizeof(JSSharedNames), held_back;
     const char *p = js_atom_init;
     JSSharedNames *names;
@@ -4830,8 +4852,8 @@ static void js_make_shared_names(void)
     held_back = 0;
     p = js_atom_init;
     for (int i = 1; i < JS_ATOM_END; i++) {
-        size_t len = strlen(p), block = (js_own_name_size(len) + 8 + 15) & ~(size_t)15;
-        held_back += block > 32 ? block : 32;
+        size_t len = strlen(p);
+        held_back += js_own_name_charge(len);
         p += len + 1;
     }
     names = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -4855,11 +4877,13 @@ static void js_make_shared_names(void)
         }
         p += len + 1;
     }
-    if (mprotect(names, size, PROT_READ))
+    if (mprotect(names, size, PROT_READ)) {
+        munmap(names, size);
         return;
+    }
     js_shared_names = names;
-#endif
 }
+#endif
 
 /// The names that are asked for as values by places that do not go through js_atom_string(): the empty string and what `typeof` hands
 /// out.
@@ -4913,6 +4937,7 @@ static no_inline JSString *js_own_atom_string(JSRuntime *rt, JSAtom atom)
         fputs("quickjs: out of memory for a built-in name\n", stderr);
         abort();
     }
+    rt->malloc_state.malloc_size += js_own_name_excess(b, shared->len);
     b->u.block_idx = JS_ARENA_FREE_NIL;
     b->block_size_idx = 0xff;
     b->ref_count = 1;
@@ -5082,8 +5107,11 @@ static JSAtom __JS_NewAtom(JSRuntime *rt, JSString *str, int atom_type)
         }
         if (rt->shared_names && atom_type == JS_ATOM_TYPE_STRING) {
             i = js_find_shared_name(rt->shared_names, str);
-            if (i)
+            if (i) {
+                if (rt->current_stack_frame)
+                    js_atom_string(rt, i);
                 goto done;
+            }
         }
     } else {
         h1 = 0; /* avoid warning */

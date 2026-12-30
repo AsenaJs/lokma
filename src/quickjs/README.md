@@ -478,6 +478,15 @@ into one. The sum of all those copies is charged to its memory limit at birth (`
 runtime takes more than its limit. Without that function, and in Lokma, every runtime has all names of its own. `-DJS_SHARES_NAMES=true`
 makes every runtime share: the units run both ways (`UNIT_FLAGS=-DJS_SHARES_NAMES=true src/quickjs/tests/run.sh`).
 
+**Who owns a shared name.** The process. The table is made under `pthread_once` by the first runtime that asks for it, then its pages
+are read-only for good: no function frees or changes them, so a host cannot take them away from runtimes that live, and nothing runs at
+exit. A runtime points into the table without counting and frees only its own copies, in `JS_FreeRuntime()`, with the C library.
+
+**Which thread may do what.** Any thread may make a runtime that shares, at any time: whoever comes while the table is made waits in
+`pthread_once`, afterwards all threads only read. A runtime itself is used by one thread at a time, as always, and no value goes from one
+runtime to another. A child of `fork()` reads the same pages; a `fork()` while another thread is making the table is not allowed for, as with
+every `pthread_once`.
+
 **Who may reach into `atom_array`** is listed in `tests/names.tsv`, with the reason of each, and `tests/names.ts` checks the list against
 the source. A value of a name is made with `js_atom_string()`.
 
@@ -684,4 +693,4 @@ Bun words many errors differently from quickjs-ng. Where every place that throws
 | `0458-shape-history-when-written.patch` | The two tables of layouts, 12 KiB of the structure of a runtime, are made when a layout is first written down. A runtime that keeps no layouts, as lokma-core's, never has them, and nothing is written down while `keeps_shapes` is off. Test: `memory.c` |
 | `0474-weak-ref-dies-with-its-target.patch` | A weak key that dies lets its `WeakRef`s go before any value that it held is freed. A value could hold the last reference to a `WeakRef` of the key, which then found itself half reset, and the process ended with `abort()`. Test: `engine.c` |
 | `0475-recursion-asks-the-stack.patch` | No script ends the process by recursion in the engine's C: questions on the stack where rings had none, `JS_GetFunctionRealm` as a loop, values that die with a weak key are freed from a list, and `JS_ReadObject` refuses a property named by atom 0, which it leaked. Tests: `recursion.c`, `bytecode.c`, `rings.ts` |
-| `0520-shared-built-in-names.patch` | A runtime can read the texts of the built-in names together with the others of its process: 95 KiB instead of 118 per runtime with a context, and it opens in 50 µs instead of 63 (10,000 runtimes, the flags of lokma-core). The names have a hash and a table of their own, the key of a runtime stays its own. The hash of a built-in name is no part of the hash of a shape any more: its number is never given to another. Test: `memory.c` |
+| `0520-shared-built-in-names.patch` | A runtime can read the texts of the built-in names together with the others of its process: 98 KiB instead of 118 per runtime with a context (102 instead of 122 after a small JSON request), and it opens in 58 µs instead of 63 (10,000 runtimes, the flags of lokma-core). The names have a hash and a table of their own, the key of a runtime stays its own. The hash of a built-in name is no part of the hash of a shape any more: its number is never given to another. Test: `memory.c` |
