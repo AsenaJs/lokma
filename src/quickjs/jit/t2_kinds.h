@@ -123,7 +123,12 @@ static no_inline bool t2_run_kind(JSContext *ctx, JSStackFrame *sf, JSValue **sp
     };
     const JSFunctionBytecode *listing = js_code_of(sf);
     assert(*kind < countof(runs));
-    return runs[*kind](ctx, sf->var_buf + listing->var_count, sp, t2k_part(listing, kind), kind, jumps);
+    const bool is_done = runs[*kind](ctx, sf->var_buf + listing->var_count, sp, t2k_part(listing, kind), kind, jumps);
+#ifndef NDEBUG
+    if (is_done && (*kind == T2K_leave || *kind == T2K_end))
+        sf->cur_pc = (uint8_t *)js_nowhere;
+#endif
+    return is_done;
 }
 
 /// The same for machine code, which knows by itself how deep the stack is afterwards. -1 after an exception, 1 if the step jumps.

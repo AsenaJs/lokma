@@ -36,6 +36,11 @@ static const char properties[] = {
     , 0
 };
 
+static const char unwound[] = {
+#embed "jit/unwound.js"
+    , 0
+};
+
 static const char names[] = {
 #embed "jit/names.js"
     , 0
@@ -1773,6 +1778,26 @@ static void a_return_looks_at_each_variable_once(void)
 #endif
 }
 
+/// While a function is left, an iterator gets its `return` called, and other pieces of a script can run too. What stood in place of a call is gone by then, with the function object
+/// that a stack or a CallSite would show. The interpreter says what is right.
+static void who_has_gone_is_not_found(void)
+{
+    static const uint32_t settings[] = { 1, 2, 7 };
+    char *right = seen_by(NEVER, unwound, "unwound.js", JS_EVAL_TYPE_MODULE, 0, 0);
+    CHECK(right && strstr(right, "destructuring") && !strstr(right, "changes at"));
+    second_after(2);
+    for (size_t i = 0; i < countof(settings); i++) {
+        char *seen = seen_by(settings[i], unwound, "unwound.js", JS_EVAL_TYPE_MODULE, 0, 0);
+        CHECK(right && seen && !strcmp(seen, right));
+        if (right && seen && strcmp(seen, right))
+            printf("     right:\n%s\n     translated after %u calls:\n%s\n", right, settings[i], seen);
+        free(seen);
+    }
+    second_after(T2_RUNS_BEFORE);
+    translate_after(1);
+    free(right);
+}
+
 RUN_TESTS(
     { "every loop can be stopped", every_loop_can_be_stopped },
     { "a loop is translated while it runs", a_loop_is_translated_while_it_runs },
@@ -1829,4 +1854,5 @@ RUN_TESTS(
     { "what hides a name is not remembered at any price", what_hides_a_name_is_not_remembered_at_any_price },
     { "the programs of every run", the_programs_of_every_run },
     { "a module is linked in a watched run", a_module_is_linked_in_a_watched_run },
-    { "programs that no run had before", programs_that_no_run_had_before })
+    { "programs that no run had before", programs_that_no_run_had_before },
+    { "who has gone is not found", who_has_gone_is_not_found })

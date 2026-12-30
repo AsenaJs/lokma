@@ -2019,7 +2019,7 @@ static bool j2_helper(J2 *j)
     const uint8_t *pc = (const uint8_t *)(uintptr_t)J2_P;
     switch (J2_B) {
 #ifndef NDEBUG
-    case T2H_is_still_lent: case T2H_is_empty: case T2H_is_mark: return true;
+    case T2H_is_still_lent: case T2H_is_empty: case T2H_is_mark: case T2H_left: return true;
 #endif
     case T2H_shuffle: return j2_shuffle(j);
     case T2H_for_of_start: return *pc == OP_for_of_start && j2_begin_list(j);

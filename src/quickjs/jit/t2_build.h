@@ -981,6 +981,9 @@ static void t2_leave_part(T2Builder *t, const JSPart *part)
         t2_place(t, below);
     }
     t->depth = below + 1;
+#ifndef NDEBUG
+    t2_emit(t, OP_WORD(helper), STACK_AT(t->depth), T2H_left, 0, 0, t->code);
+#endif
 }
 
 /// The `return` at `at` leaves a `try` or a loop over an iterator: what lies above the mark of its handler goes, and the value takes the place

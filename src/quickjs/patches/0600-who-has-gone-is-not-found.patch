@@ -1,0 +1,162 @@
+diff --git a/quickjs.c b/quickjs.c
+index 0767dc8..9eb83d0 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1306,6 +1306,33 @@ static int js_part_of(const JSParts *parts, uint32_t at, uint32_t *position)
+     return range->part;
+ }
+ 
++#ifndef NDEBUG
++/// What a debug build puts into `cur_pc` when a part has ended. Whoever runs something of the script, or asks who is running, first says where the frame is, so nobody finds this there.
++static const uint8_t js_nowhere[1] = { 0 };
++#endif
++
++/// An error is on its way out of a second listing, and `depth` entries of the stack are left. A part whose function is not among them any more has ended.
++/// Gives the place that says so: that of `pc` if its part is still there, otherwise the one behind the call in the part around it. In front of each part stands the
++/// question for it, and that comes from the call.
++static no_inline __attribute__((cold)) uint8_t *js_pc_at_depth(const JSFunctionBytecode *listing, uint8_t *pc, int depth)
++{
++    const JSParts *parts = listing->parts;
++    uint32_t position;
++    int number = pc ? js_part_of(parts, pc - listing->byte_code_buf - 1, &position) : 0;
++    if (!number || parts->list[number].function_at < depth)
++        return pc;
++    for (; number && parts->list[number].function_at >= depth; number = parts->list[number].parent)
++        position = parts->list[number].call_at;
++    for (int i = 0; i < parts->range_count; i++) {
++        const JSPartRange *range = &parts->ranges[i];
++        uint32_t end = i + 1 < parts->range_count ? range[1].start : listing->byte_code_len, ahead = position - range->from;
++        if (range->part == number && position >= range->from && ahead <= range->last && ahead < end - range->start)
++            return listing->byte_code_buf + range->start + ahead + 1;
++    }
++    assert(!"a part without a question in front of it");
++    return pc;
++}
++
+ typedef struct JSBoundFunction {
+     JSValue func_obj;
+     JSValue this_val;
+@@ -8270,6 +8297,7 @@ static void js_walk_to(JSWalk *walk, JSStackFrame *frame)
+     *walk = (JSWalk){ .frame = frame, .function = JS_UNDEFINED };
+     if (!frame)
+         return;
++    assert(frame->cur_pc != js_nowhere);
+     walk->function = frame->cur_func;
+     walk->code = JS_GetFunctionBytecode(frame->cur_func);
+     walk->pc = walk->code ? frame->cur_pc : NULL;
+@@ -21912,6 +21940,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+             sp = sf->cur_sp;
+             sf->cur_sp = NULL;
+             pc = sf->cur_pc;
++            assert(pc != js_nowhere);
+             if (sf->t2_status == T2_THROWN)
+                 goto exception;
+             goto restart;
+@@ -22052,6 +22081,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+             sp = sf->cur_sp;
+             sf->cur_sp = NULL;
+             pc = sf->cur_pc;
++            assert(pc != js_nowhere);
+             if (sf->t2_status == T2_THROWN)
+                 goto exception;
+         }
+@@ -22228,6 +22258,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                         goto exception;
+                     break;
+                 case OP_SPECIAL_OBJECT_IMPORT_META:
++                    sf->cur_pc = pc;
+                     *sp++ = js_import_meta(ctx);
+                     if (unlikely(JS_IsException(sp[-1])))
+                         goto exception;
+@@ -22729,6 +22760,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+         CASE(OP_get_super):
+             {
+                 JSValue proto;
++                sf->cur_pc = pc;
+                 proto = JS_GetPrototype(ctx, sp[-1]);
+                 if (JS_IsException(proto))
+                     goto exception;
+@@ -22791,6 +22823,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 atom = get_u32(pc);
+                 flags = pc[4];
+                 pc += 5;
++                sf->cur_pc = pc;
+                 if (JS_CheckDefineGlobalVar(ctx, atom, flags))
+                     goto exception;
+             }
+@@ -22802,6 +22835,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 atom = get_u32(pc);
+                 flags = pc[4];
+                 pc += 5;
++                sf->cur_pc = pc;
+                 if (JS_DefineGlobalVar(ctx, atom, flags))
+                     goto exception;
+             }
+@@ -22813,6 +22847,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 atom = get_u32(pc);
+                 flags = pc[4];
+                 pc += 5;
++                sf->cur_pc = pc;
+                 if (JS_DefineGlobalFunction(ctx, atom, sp[-1], flags))
+                     goto exception;
+                 JS_FreeValue(ctx, sp[-1]);
+@@ -23093,6 +23128,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 atom = get_u32(pc);
+                 pc += 4;
+ 
++                sf->cur_pc = pc;
+                 if (JS_GetGlobalVarRef(ctx, atom, sp))
+                     goto exception;
+                 sp += 2;
+@@ -23436,6 +23472,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 JSValue error_state = sp[-2];
+                 sp--;
+                 if (!JS_IsUninitialized(error_state)) {
++                    sf->cur_pc = pc;
+                     JSValue se = js_new_suppressed_error(ctx, new_error,
+                                                          error_state);
+                     JS_FreeValue(ctx, new_error);
+@@ -23740,6 +23777,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 JSAtom atom;
+                 atom = get_u32(pc);
+                 pc += 4;
++                sf->cur_pc = pc;
+ 
+                 ret = JS_DefinePropertyValue(ctx, sp[-2], atom, sp[-1],
+                                              JS_PROP_C_W_E | JS_PROP_THROW);
+@@ -23854,6 +23892,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 atom = get_u32(pc);
+                 class_flags = pc[4];
+                 pc += 5;
++                sf->cur_pc = pc;
+                 if (js_op_define_class(ctx, sp, atom, class_flags,
+                                        var_refs, sf,
+                                        (opcode == OP_define_class_computed)) < 0)
+@@ -24082,6 +24121,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+         CASE(OP_define_array_el):
+             {
+                 int ret;
++                sf->cur_pc = pc;
+                 ret = JS_DefinePropertyValueValue(ctx, sp[-3], js_dup(sp[-2]), sp[-1],
+                                                   JS_PROP_C_W_E | JS_PROP_THROW);
+                 sp -= 1;
+@@ -24952,6 +24992,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+             if (JS_VALUE_GET_TAG(val) == JS_TAG_CATCH_OFFSET) {
+                 int pos = JS_VALUE_GET_INT(val);
+                 if (pos == 0) {
++                    if (unlikely(b->parts != NULL))
++                        sf->cur_pc = js_pc_at_depth(b, pc, sp - stack_buf);
+                     if (unlikely(JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_UNINITIALIZED)) {
+                         JSValue next = *--sp;
+                         js_for_of_close_uninit_throw(ctx, sp[-1], next);
+@@ -24966,6 +25008,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                     JS_FreeValueRT(rt, ctx->error_back_trace);
+                     ctx->error_back_trace = JS_UNDEFINED;
+                     pc = b->byte_code_buf + pos;
++#ifndef NDEBUG
++                    if (b->parts)
++                        sf->cur_pc = (uint8_t *)js_nowhere;
++#endif
+                     if (*pc != OP_keep_thrown)
+                         set_value(ctx, &rt->exception_async_context, JS_UNDEFINED);
+                     goto enter;

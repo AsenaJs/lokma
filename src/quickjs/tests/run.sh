@@ -52,6 +52,7 @@ within free bun "$here/asked.ts"
 within free bun "$here/not-made-yet.ts"
 within free bun "$here/writers.ts" "$out/codegen"
 within free bun "$here/names.ts"
+within free bun "$here/positions.ts"
 
 prepare() {
   mode=${1%_jit*}
