@@ -185,8 +185,9 @@ readableStreamToText registerMacro resolve resolveSync revision s3 secrets semve
 spawn spawnSync stderr stdin stdout stringWidth unsafe version version_with_sha which write";
 
 /// What opens the channel to the parent. A message of the parent can carry a socket or a server, which the runtime makes
-/// before it asks any listener, so [`Feature::Sockets`] stays.
-const OPENS_CHANNEL: &str = "process.channel process.connected process.disconnect process.send";
+/// before it asks any listener, so [`Feature::Sockets`] stays. `process.anyEvent` is a listener for an event whose name the
+/// reader does not know.
+const OPENS_CHANNEL: &str = "process.anyEvent process.channel process.connected process.disconnect process.send";
 
 /// What opens that channel if the event is one of [`CHANNEL_EVENTS`].
 const LISTENS_ON_PROCESS: &str = "process.addListener process.on process.once process.prependListener process.prependOnceListener";
@@ -941,6 +942,7 @@ mod tests {
             "process.channel",
             "process.connected",
             "process.disconnect",
+            "process.anyEvent",
         ] {
             assert!(
                 keeps_sockets(&[ProgramUse::Path(path.as_bytes())]),

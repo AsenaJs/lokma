@@ -11,6 +11,7 @@
 //!
 //! x86-64 ELF only.
 
+mod add_on;
 mod code_text;
 mod compact;
 mod dynamic;
@@ -27,9 +28,9 @@ mod words;
 pub use compact::{Order, compact, cut};
 pub use error::Error;
 pub use features::mark_features;
-pub use keep::{bytes_of_languages, modules_in_doubt, words_to_keep};
+pub use keep::{asks_for_bundler, asks_for_test_runner, bytes_of_languages, loadable_modules, modules_in_doubt, served, words_to_keep};
 pub use languages::codes_of_tag;
 pub use rules::{Backwards, Kept, Missing, Rules};
 pub use shadow::shadow;
 pub use tables::{Reference, ReferenceKind, Section, Tables, length_of_tables};
-pub use words::{Needs, Words, identifiers};
+pub use words::{DEFAULT_EXPORT, Needs, Words, identifiers};
