@@ -292,6 +292,9 @@ bool Bun__isTimeZoneName(const char *name, size_t length)
 
 const void *Bun__ownTimeZoneOfProcess(void)
 {
+    const char *given = getenv("TZ");
+    if (!given || strcasecmp(given, "Own/Zone"))
+        return NULL;
     own_zone_asked++;
     return own_zone;
 }
@@ -371,8 +374,7 @@ static void uses_a_zone_that_the_system_has_no_file_for(void)
     CHECK(!uses_zone("Nowhere/City") && holds("new Date(0).getHours() === 2"));
     CHECK(uses_zone("Asia/Tokyo") && holds("new Date(0).getHours() === 9") && own_zone_asked == 1);
     CHECK(uses_zone("own/zone") && holds("new Date(0).getHours() === 2") && own_zone_asked == 2);
-    CHECK(uses_zone(""));
-    CHECK(!atomic_load(&lk_offset_without_library));
+    CHECK(uses_zone("") && uses_zone("Asia/Tokyo") && holds("new Date(0).getHours() === 9"));
 }
 
 static void does_not_trust_a_zone_file_that_is_cut_off(void)
@@ -393,6 +395,28 @@ static void does_not_trust_a_zone_file_that_is_cut_off(void)
     CHECK(!unlink(path) && !rmdir(part) && !rmdir(folder));
 }
 
+static void goes_by_its_own_zone_and_not_by_a_file_of_the_system(void)
+{
+    char folder[] = "/tmp/lokma-zones-XXXXXX", part[64], path[64], bytes[8192];
+    CHECK(mkdtemp(folder));
+    snprintf(part, sizeof(part), "%s/Own", folder);
+    snprintf(path, sizeof(path), "%s/Own/Zone", folder);
+    FILE *other = fopen("/usr/share/zoneinfo/Europe/Berlin", "rb");
+    size_t length = other ? fread(bytes, 1, sizeof(bytes), other) : 0;
+    CHECK(length && length < sizeof(bytes) && !fclose(other));
+    FILE *false_file = mkdir(part, 0700) ? NULL : fopen(path, "wb");
+    CHECK(false_file && fwrite(bytes, 1, length, false_file) == length && !fclose(false_file));
+    setenv("TZDIR", folder, 1);
+    CHECK(uses_zone("Own/Zone") && holds("new Date(0).getTimezoneOffset() === -120"));
+    CHECK(uses_zone(""));
+    zone("Own/Zone");
+    atomic_store(&services_own_zone, NULL);
+    CHECK(holds("new Date(0).getTimezoneOffset() === -120"));
+    unsetenv("TZDIR");
+    CHECK(uses_zone(""));
+    CHECK(!unlink(path) && !rmdir(part) && !rmdir(folder));
+}
+
 RUN_TESTS(
     { "creates and tests", creates_and_tests },
     { "refuses a pattern that is not valid", refuses_a_pattern_that_is_not_valid },
@@ -407,4 +431,5 @@ RUN_TESTS(
     { "changes the time zone", changes_the_time_zone },
     { "keeps the seconds of an old zone", keeps_the_seconds_of_an_old_zone },
     { "uses a zone that the system has no file for", uses_a_zone_that_the_system_has_no_file_for },
-    { "does not trust a zone file that is cut off", does_not_trust_a_zone_file_that_is_cut_off })
+    { "does not trust a zone file that is cut off", does_not_trust_a_zone_file_that_is_cut_off },
+    { "goes by its own zone and not by a file of the system", goes_by_its_own_zone_and_not_by_a_file_of_the_system })

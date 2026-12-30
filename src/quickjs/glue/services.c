@@ -367,10 +367,12 @@ static bool services_zone_exists(const char *name)
 }
 
 static pthread_mutex_t services_zone_lock = PTHREAD_MUTEX_INITIALIZER;
-/// The zone of `TZ` if the system has no file for it (`src/jsc/own_zones.rs`). NULL until a local time is asked for.
+/// What `services_own_zone` holds once it is known that the program does not carry the zone of the process.
+static const char services_zone_of_library;
+/// The zone of the process if the program carries it (`src/jsc/own_zones.rs`). NULL until a local time is asked for.
 static const void *_Atomic services_own_zone;
 
-static int services_own_offset(int64_t time)
+static bool services_own_offset(int64_t time, int *seconds)
 {
     const void *zone = atomic_load_explicit(&services_own_zone, memory_order_acquire);
     if (unlikely(!zone)) {
@@ -378,22 +380,26 @@ static int services_own_offset(int64_t time)
         zone = atomic_load_explicit(&services_own_zone, memory_order_acquire);
         if (!zone) {
             zone = Bun__ownTimeZoneOfProcess();
+            if (!zone)
+                zone = &services_zone_of_library;
             atomic_store_explicit(&services_own_zone, zone, memory_order_release);
         }
         pthread_mutex_unlock(&services_zone_lock);
     }
-    return Bun__offsetInOwnTimeZone(zone, time);
+    if (zone == &services_zone_of_library)
+        return false;
+    *seconds = Bun__offsetInOwnTimeZone(zone, time);
+    return true;
 }
 
-/// Whether the name is that of a zone, and the C library cannot find it.
-static bool services_zone_lacks_file(const char *name)
+__attribute__((constructor)) static void services_zone_start(void)
 {
-    return !services_zone_exists(name) && Bun__isTimeZoneName(name, strlen(name));
+    atomic_store_explicit(&lk_offset_of_zone, services_own_offset, memory_order_release);
 }
 #endif
 
-/// The time zone of the whole process, as in WTF: the engine asks the C library, which reads `TZ`, and
-/// `src/jsc/own_zones.rs` for a zone that the C library has no file for. An empty name goes back to
+/// The time zone of the whole process, as in WTF: `TZ` names it, and its history is the one that the program carries, or the
+/// C library's for any other (`src/jsc/own_zones.rs`). An empty name goes back to
 /// the zone that the process was started with. False for a name that nobody knows, and then nothing changes.
 bool JSGlobalObject__setTimeZone(JSContext *ctx, const EncodedSlice *time_zone)
 {
@@ -407,8 +413,7 @@ bool JSGlobalObject__setTimeZone(JSContext *ctx, const EncodedSlice *time_zone)
         memcpy(name, "UTC", 4);
     else if (time_zone->len && !services_zone_name(*time_zone, name))
         return false;
-    bool is_own = *name && !services_zone_exists(name);
-    if (is_own && !Bun__isTimeZoneName(name, strlen(name)))
+    if (*name && !Bun__isTimeZoneName(name, strlen(name)) && !services_zone_exists(name))
         return false;
     pthread_mutex_lock(&services_zone_lock);
     if (!is_known) {
@@ -417,12 +422,9 @@ bool JSGlobalObject__setTimeZone(JSContext *ctx, const EncodedSlice *time_zone)
         is_known = true;
     }
     const char *wanted = time_zone->len ? name : at_start;
-    if (!time_zone->len && at_start)
-        is_own = services_zone_lacks_file(*at_start == ':' ? at_start + 1 : at_start);
     bool is_changed = !(wanted ? setenv("TZ", wanted, 1) : unsetenv("TZ"));
     tzset();
     atomic_store_explicit(&services_own_zone, NULL, memory_order_relaxed);
-    atomic_store_explicit(&lk_offset_without_library, is_own ? services_own_offset : NULL, memory_order_release);
     pthread_mutex_unlock(&services_zone_lock);
     return is_changed;
 #endif

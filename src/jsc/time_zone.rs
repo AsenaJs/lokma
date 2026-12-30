@@ -1,9 +1,8 @@
-//! Time zones by name for SQL and `Bun.cron`, from the zone files of the system, or from `own_zones.rs` for a zone that it has
-//! no file for.
+//! Time zones by name, from `own_zones.rs`, or from the zone files of the system for a zone that the program does not carry.
 //!
 //! A `TimeZoneID` counts the zones in the order in which they were asked for. The zones stay for as long as the process
-//! runs. `Date` does not come here: it asks the C library, which goes by `TZ`. The zone of the process is the one that the
-//! C library would take, also where `TZ` is a POSIX rule and names no file.
+//! runs. `Date` comes here for a zone of the process that is carried, and asks the C library for any other one. The zone of
+//! the process is the one that the C library would take, also where `TZ` is a POSIX rule and names no file.
 
 use bun_core::strings;
 use bun_paths::Path;
@@ -37,6 +36,8 @@ struct Known {
     name: Vec<u8>,
     id: u32,
     zone: Zone,
+    /// If the history is the one that the program carries.
+    is_carried: bool,
 }
 
 static KNOWN: RwLock<Vec<&'static Known>> = RwLock::new(Vec::new());
@@ -92,7 +93,19 @@ fn find(name: &[u8]) -> Option<&'static Known> {
     if let Some(known) = known_in(&KNOWN.read(), &name) {
         return Some(known);
     }
-    let zone = if name.is_empty() {
+    let carried = if name.is_empty() {
+        own_zones::carried(name_of_system_zone())
+    } else if is_path {
+        name_in_path(&name).and_then(|name| own_zones::carried(without_variant(name)))
+    } else if rule.is_some() || UTC_NAMES.contains(&name.as_slice()) {
+        None
+    } else {
+        own_zones::carried(&name)
+    };
+    let is_carried = carried.is_some();
+    let zone = if let Some(zone) = carried {
+        zone
+    } else if name.is_empty() {
         read(SYSTEM_ZONE).unwrap_or(Zone::UTC)
     } else if is_path {
         read(&name)?
@@ -108,7 +121,12 @@ fn find(name: &[u8]) -> Option<&'static Known> {
         return Some(known);
     }
     let id = u32::try_from(zones.len()).ok()?;
-    let known: &'static Known = Box::leak(Box::new(Known { name, id, zone }));
+    let known: &'static Known = Box::leak(Box::new(Known {
+        name,
+        id,
+        zone,
+        is_carried,
+    }));
     zones.push(known);
     Some(known)
 }
@@ -124,7 +142,7 @@ fn of_process() -> Option<&'static Known> {
     let Some(name) = bun_core::getenv_z(bun_core::zstr!("TZ")) else {
         return find(b"");
     };
-    let name = name.strip_prefix(b":").unwrap_or(name);
+    let name = without_variant(name.strip_prefix(b":").unwrap_or(name));
     let known = if name.is_empty() {
         None
     } else if SPELLINGS_OF_UTC.contains(&name) {
@@ -137,6 +155,13 @@ fn of_process() -> Option<&'static Known> {
             .or_else(|| find(&rule))
     };
     known.or_else(|| find(b"utc"))
+}
+
+/// `posix/` and `right/` name the same zone as what follows them, which the stock Bun takes them for.
+fn without_variant(name: &[u8]) -> &[u8] {
+    name.strip_prefix(b"posix/")
+        .or_else(|| name.strip_prefix(b"right/"))
+        .unwrap_or(name)
 }
 
 /// The part of the path of a zone file that is the name of the zone, `None` for a path that leads elsewhere.
@@ -187,8 +212,10 @@ pub(crate) fn id_of_process() -> u32 {
     of_process().map_or(0, |known| known.id)
 }
 
-pub(crate) fn zone_of_process() -> Option<&'static Zone> {
-    of_process().map(|known| &known.zone)
+pub(crate) fn carried_zone_of_process() -> Option<&'static Zone> {
+    of_process()
+        .filter(|known| known.is_carried)
+        .map(|known| &known.zone)
 }
 
 pub(crate) fn offset_seconds(ms: i64, id: u32) -> i64 {

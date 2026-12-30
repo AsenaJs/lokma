@@ -1,0 +1,82 @@
+import { describe, expect, test } from "bun:test";
+import { bunEnv, bunExe, isLinux, tempDir } from "harness";
+import { join } from "node:path";
+
+const zones = ["Pacific/Chuuk", "Indian/Mayotte", "Europe/Stockholm", "Asia/Aden", "America/Grenada"];
+
+const program = `
+  const at = -1619143385444;
+  const zone = process.argv[2];
+  const answer = [
+    new Date(at).getTimezoneOffset(),
+    Temporal.Instant.fromEpochMilliseconds(at).toZonedDateTimeISO(zone).offset,
+  ];
+  for (const language of ["en-US", "de-DE"]) {
+    const format = new Intl.DateTimeFormat(language, { timeZone: zone, timeZoneName: "longOffset" });
+    answer.push(format.formatToParts(at).find(part => part.type === "timeZoneName").value);
+  }
+  console.log(answer.join(" "));
+`;
+
+const expected: Record<string, string> = {
+  "Pacific/Chuuk": "-600 +10:00 GMT+10:00 GMT+10:00",
+  "Indian/Mayotte": "-150 +02:30 GMT+02:30 GMT+02:30",
+  "Europe/Stockholm": "-120 +02:00 GMT+02:00 GMT+02:00",
+  "Asia/Aden": "-186 +03:06:52 GMT+03:06:52 GMT+03:06:52",
+  "America/Grenada": "240 -04:00 GMT-04:00 GMT-04:00",
+};
+
+/** A zone file that says five hours ahead of UTC for all times. */
+function falseZoneFile() {
+  const file = Buffer.alloc(54);
+  file.write("TZif");
+  file.writeUInt32BE(1, 36);
+  file.writeUInt32BE(4, 40);
+  file.writeInt32BE(5 * 3600, 44);
+  file.write("XXX", 50);
+  return file;
+}
+
+const files = Object.fromEntries(zones.map(zone => [`zoneinfo/${zone}`, falseZoneFile()]));
+
+async function outputOf(command: string[], timeZone: string) {
+  await using proc = Bun.spawn(command, { env: { ...bunEnv, TZ: timeZone }, stdout: "pipe", stderr: "pipe" });
+  const [out, err, code] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited]);
+  return { out: out.trim(), code, err: code === 0 ? "" : err };
+}
+
+const unshare = ["unshare", "--user", "--map-root-user", "--mount"];
+const canMount =
+  isLinux &&
+  Bun.which("unshare") !== null &&
+  Bun.spawnSync([...unshare, "mount", "--bind", "/tmp", "/mnt"]).exitCode === 0;
+
+describe.skipIf(!isLinux)("the zones that the program carries go before the files of the system", () => {
+  test.each(zones)("a path in TZ to another file of %s", async zone => {
+    using folder = tempDir("own-time-zones", { "program.js": program, ...files });
+    const result = await outputOf(
+      [bunExe(), join(String(folder), "program.js"), zone],
+      join(String(folder), "zoneinfo", zone),
+    );
+    expect(result).toEqual({ out: expected[zone], code: 0, err: "" });
+  });
+
+  test.skipIf(!canMount).each(zones)("another /usr/share/zoneinfo/%s", async zone => {
+    using folder = tempDir("own-time-zones", { "program.js": program, ...files });
+    const result = await outputOf(
+      [
+        ...unshare,
+        "sh",
+        "-c",
+        'mount --bind "$1" /usr/share/zoneinfo && exec "$2" "$3" "$4"',
+        "sh",
+        join(String(folder), "zoneinfo"),
+        bunExe(),
+        join(String(folder), "program.js"),
+        zone,
+      ],
+      zone,
+    );
+    expect(result).toEqual({ out: expected[zone], code: 0, err: "" });
+  });
+});
