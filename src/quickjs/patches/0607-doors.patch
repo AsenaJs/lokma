@@ -3872,7 +3872,7 @@
 +#endif
 --- /dev/null
 +++ b/doors_today.h
-@@ -0,0 +1,454 @@
+@@ -0,0 +1,490 @@
 +/// The bodies of the doors for quickjs-ng's own core. `core/convert.c` includes them, when all of the core but calls and coroutines is there.
 +#ifndef LOKMA_DOORS_TODAY_H
 +#define LOKMA_DOORS_TODAY_H
@@ -4161,21 +4161,42 @@
 +        JS_ThrowRangeError(ctx, "too many properties");
 +        return NULL;
 +    }
-+    for (uint32_t i = 0; i < count; i++) {
-+        if ((attributes[i] & JS_PROP_TMASK) != JS_PROP_NORMAL) {
-+            JS_ThrowTypeError(ctx, "expected a data property");
++    bool array = classID == JS_CLASS_ARRAY;
++    if (classID != JS_CLASS_OBJECT && !array) {
++        JS_ThrowTypeError(ctx, "unsupported object class");
++        return NULL;
++    }
++    if (array && (!count || names[0] != JS_ATOM_length || attributes[0] != (JS_PROP_WRITABLE | JS_PROP_LENGTH))) {
++        JS_ThrowTypeError(ctx, "invalid array length property");
++        return NULL;
++    }
++    for (uint32_t i = array; i < count; i++) {
++        uint32_t index;
++        if (names[i] == JS_ATOM_NULL || (attributes[i] & ~JS_PROP_C_W_E) || (array && JS_AtomIsArrayIndex(ctx, &index, names[i]))) {
++            JS_ThrowTypeError(ctx, "expected a named data property");
 +            return NULL;
 +        }
 +    }
-+    JSShapeProperty local[8];
-+    JSShapeProperty *properties = count <= countof(local) ? local : js_malloc(ctx, count * sizeof(*properties));
-+    if (!properties)
++    uint32_t hash_size = JS_PROP_INITIAL_HASH_SIZE;
++    while (hash_size < count)
++        hash_size *= 2;
++    Structure *structure = js_new_shape2(ctx, prototype, hash_size, count);
++    if (!structure)
 +        return NULL;
-+    for (uint32_t i = 0; i < count; i++)
-+        properties[i] = (JSShapeProperty){ .atom = names[i], .flags = attributes[i] };
-+    Structure *structure = js_new_shape_with2(ctx, prototype, count, properties);
-+    if (properties != local)
-+        js_free(ctx, properties);
++    for (uint32_t i = 0; i < count; i++) {
++        if (add_shape_property(ctx, &structure, NULL, names[i], attributes[i])) {
++            js_free_shape(ctx->rt, structure);
++            return NULL;
++        }
++        JSShapeProperty *slots = get_shape_prop(structure);
++        for (uint32_t next = slots[i].hash_next; next; next = slots[next - 1].hash_next) {
++            if (slots[next - 1].atom == names[i]) {
++                js_free_shape(ctx->rt, structure);
++                JS_ThrowTypeError(ctx, "duplicate property name");
++                return NULL;
++            }
++        }
++    }
 +    return structure;
 +}
 +JS_DOOR void js_structure_free(JSRuntime *rt, Structure *structure)
@@ -4186,20 +4207,35 @@
 +/// `classID` is the one that the structure was made for. As many values as it has names, in their order; they go over also if it is NULL, after an exception.
 +JS_DOOR JSObject *js_new_with(JSContext *ctx, Structure *structure, int classID, const JSValue *owned, uint32_t count)
 +{
-+    assert(count == (uint32_t)structure->prop_count);
++    if (!structure || count != (uint32_t)structure->prop_count ||
++        (classID != JS_CLASS_OBJECT && classID != JS_CLASS_ARRAY) ||
++        (classID == JS_CLASS_ARRAY) != (count && (get_shape_prop(structure)[0].flags & JS_PROP_LENGTH))) {
++        JS_ThrowTypeError(ctx, "invalid object layout");
++        goto fail;
++    }
++    uint32_t length = 0;
++    if (classID == JS_CLASS_ARRAY) {
++        if (!JS_IsNumber(owned[0])) {
++            JS_ThrowTypeError(ctx, "expected an array length");
++            goto fail;
++        }
++        if (JS_ToArrayLengthFree(ctx, &length, owned[0], false))
++            goto fail;
++    }
 +    JSProperty local[8];
 +    JSProperty *properties = count <= countof(local) ? local : js_malloc(ctx, count * sizeof(*properties));
-+    if (!properties) {
-+        for (uint32_t i = 0; i < count; i++)
-+            JS_FreeValue(ctx, owned[i]);
-+        return NULL;
-+    }
++    if (!properties)
++        goto fail;
 +    for (uint32_t i = 0; i < count; i++)
-+        *(JSValue *)&properties[i].u.value = owned[i];
++        *(JSValue *)&properties[i].u.value = classID == JS_CLASS_ARRAY && !i ? js_uint32(length) : owned[i];
 +    JSValue made = JS_NewObjectFromShape(ctx, js_dup_shape(structure), classID, properties);
 +    if (properties != local)
 +        js_free(ctx, properties);
 +    return unlikely(JS_IsException(made)) ? NULL : JS_VALUE_GET_OBJ(made);
++fail:
++    for (uint32_t i = 0; i < count; i++)
++        JS_FreeValue(ctx, owned[i]);
++    return NULL;
 +}
 +
 +/// A function that waits for a promise. JSWaiting is what the job holds.

@@ -215,6 +215,22 @@ static void ready_objects(void)
         CHECK(threw("TypeError"));
     }
     uint32_t attributes[] = { JS_PROP_C_W_E, JS_PROP_ENUMERABLE };
+    JSAtom repeated[] = { JS_ATOM_done, JS_ATOM_done };
+    CHECK(!js_structure_from_names(ctx, NULL, JS_CLASS_OBJECT, repeated, attributes, 2) && threw("TypeError"));
+    CHECK(!js_structure_from_names(ctx, NULL, JS_CLASS_ARRAY, names, attributes, 2) && threw("TypeError"));
+    CHECK(!js_structure_from_names(ctx, NULL, JS_CLASS_ARRAY, NULL, NULL, 0) && threw("TypeError"));
+    JSAtom fields[] = { JS_ATOM_length, JS_ATOM_index };
+    uint32_t array_flags[] = { JS_PROP_WRITABLE | JS_PROP_LENGTH, JS_PROP_C_W_E };
+    Structure *array = js_structure_from_names(ctx, NULL, JS_CLASS_ARRAY, fields, array_flags, 2);
+    CHECK(array);
+    JSValue bad[] = { js_int32(-1), JS_NewString(ctx, "invalid") };
+    CHECK(!js_new_with(ctx, array, JS_CLASS_ARRAY, bad, 2) && threw("RangeError"));
+    JSValue items[] = { js_int32(0), js_int32(7) };
+    JSObject *result = js_new_with(ctx, array, JS_CLASS_ARRAY, items, 2);
+    CHECK(result);
+    give("result", lk_own(ctx, JS_MKPTR(JS_TAG_OBJECT, result)));
+    CHECK(holds("Array.isArray(result) && result.index === 7 && result.length === 0 && (result[1] = 3, result.length === 2)"));
+    js_structure_free(rt, array);
     Structure *structure = js_structure_from_names(ctx, object("base"), JS_CLASS_OBJECT, names, attributes, 2);
     CHECK(structure);
     for (int round = 0; round < 2; round++) {
