@@ -220,8 +220,11 @@ void BytecodeRewriter_execute(BytecodeRewriter *r) {
         handler->start = (uint32_t)adjustAbsoluteOffset(r, handler->start);
         handler->end = (uint32_t)adjustAbsoluteOffset(r, handler->end);
     }
-    Vector_for(&g->opProfileControlFlowBytecodeOffsets, i)
-        g->opProfileControlFlowBytecodeOffsets.data[i] = (uint32_t)adjustAbsoluteOffset(r, g->opProfileControlFlowBytecodeOffsets.data[i]);
+    Vector_for(&g->opProfileControlFlowBytecodeOffsets, i) {
+        BytecodeIndex index = g->opProfileControlFlowBytecodeOffsets.data[i];
+        uint32_t offset = (uint32_t)adjustAbsoluteOffset(r, BytecodeIndex_offset(index));
+        g->opProfileControlFlowBytecodeOffsets.data[i] = BytecodeIndex_make(offset, BytecodeIndex_checkpoint(index));
+    }
 
     Vector(InstPC) labels = { 0 };
     Vector_for(&r->insertions, i) {

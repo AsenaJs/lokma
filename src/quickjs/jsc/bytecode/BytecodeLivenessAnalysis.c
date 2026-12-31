@@ -139,7 +139,7 @@ void BytecodeGraph_compute(BytecodeGraph *g, Arena *arena, const UnlinkedCodeBlo
     for (uint32_t offset = 0; offset < u->instructionsSize;) {
         JSInstruction i = JSInstructionStream_at(u->instructions, offset);
         OpcodeID op = (OpcodeID)i.opcodeID;
-        if (nextInstructionIsLeader || isJumpTarget(op, jumpTargets, jumpTargetCount, offset))
+        if (offset && (nextInstructionIsLeader || isJumpTarget(op, jumpTargets, jumpTargetCount, offset)))
             current = appendBlock(g, offset, 0, delta);
         nextInstructionIsLeader = isBranch(op) || isTerminal(op) || isThrow(op);
         *delta++ = i.size;
