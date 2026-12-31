@@ -18,9 +18,6 @@ from ctypes import byref, c_uint
 import os
 import sys
 
-import clang.cindex as c
-from clang.cindex import CursorKind as K
-
 sys.setrecursionlimit(100000)
 sys.dont_write_bytecode = True
 home = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -34,7 +31,8 @@ std_promise_species std_promise_resolve interrupt_counter""".split())
 DOORS = {"engine/doors.h", "engine/doors_today.h", "engine/doors_code_today.h", "engine/write_barrier.h", "engine/parser/bindings_today.h"}
 
 
-def usage(stack):
+def usage(stack, c):
+    K = c.CursorKind
     child = stack[-1]
     storage = child.type.get_canonical().kind
     for parent in reversed(stack[:-1]):
@@ -64,7 +62,7 @@ def usage(stack):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--codegen", type=os.path.abspath)
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--count", action="store_true")
@@ -73,6 +71,11 @@ def main():
     codegen, quick, only_count, asked = args.codegen, args.quick, args.count, args.files
     if not quick and not codegen:
         parser.error("--codegen <folder> is missing, or --quick for the engine alone")
+    try:
+        import clang.cindex as c
+    except ImportError as error:
+        parser.error(f"cannot load the Python clang bindings: {error}")
+    K = c.CursorKind
     shared = {f"engine/{row.split(chr(9))[0]}" for row in open(f"{home}/engine/cut.tsv").read().split("\n")[1:] if "\tshared\t" in row}
     os.chdir(home)
     flags = ["-std=gnu17", "-D_GNU_SOURCE", "-funsigned-char", "-ferror-limit=0", "-w", "-I" + os.popen("clang -print-resource-dir").read().strip() + "/include"]
@@ -83,7 +86,7 @@ def main():
         text = '#define LOKMA_WASM_HOSTED 1\n#include "core.c"\n' + "".join(f'#include "glue/{name}"\n' for name in sorted(os.listdir("glue")) if name.endswith(".c"))
     try:
         unit = c.Index.create().parse("doors-left.c", args=flags, options=c.TranslationUnit.PARSE_DETAILED_PROCESSING_RECORD, unsaved_files=[("doors-left.c", text)])
-    except c.TranslationUnitLoadError as error:
+    except (c.LibclangError, c.TranslationUnitLoadError) as error:
         parser.error(str(error))
     errors = [str(one) for one in unit.diagnostics if one.severity >= 3]
     if errors:
@@ -140,7 +143,7 @@ def main():
                 if owner == "JSObject" and path_of(cursor, owner).startswith("u.") and through_fields(cursor):
                     hidden += 1
                 else:
-                    left.append((place_of(cursor), cursor.location.line, start.column, function, f"{owner}.{path_of(cursor, owner)}", usage(stack + [cursor])))
+                    left.append((place_of(cursor), cursor.location.line, start.column, function, f"{owner}.{path_of(cursor, owner)}", usage(stack + [cursor], c)))
         elif cursor.kind == K.CXX_UNARY_EXPR:
             for child in cursor.get_children():
                 name = child.type.get_canonical().get_declaration()
