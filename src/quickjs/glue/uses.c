@@ -234,6 +234,12 @@ typedef struct UsesReader {
     /// `Function` went to a function of `Reflect`, or of `Object`, that does not call it.
     bool trusts_reflect;
     bool trusts_object;
+    /// `Function.prototype` is the prototype of something else than a function of the program, first at `inherits_at`.
+    bool inherits_from_function;
+    UsesPlace inherits_at;
+    /// Something is asked for its `constructor`, or the program has that word as a text, which can become a key: in
+    /// `Reflect.get(o, "constructor")`, `super.constructor`, or a variable.
+    bool asks_for_constructor;
     UsesPlace trusted_at;
     /// The global object went to `defineProperty`, which defines a variable on it and hands it to nobody.
     bool trusts_define_property;
@@ -838,6 +844,7 @@ static UsesValue uses_text(UsesReader *reader, JSAtom atom)
 {
     if (atom == JS_ATOM_NULL || __JS_AtomIsTaggedInt(atom))
         return uses_other();
+    reader->asks_for_constructor |= atom == JS_ATOM_constructor;
     int64_t found = uses_find_in_index(reader, &reader->text_index, atom, 0, uses_numbers_of_text);
     if (found >= 0)
         return (UsesValue){ USES_TEXT, (uint32_t)found };
@@ -1038,13 +1045,29 @@ static void uses_arrive(UsesWalk *walk, int position, int extra)
     walk->now.depth = depth;
 }
 
-static bool uses_is_get_prototype_of(const UsesReader *reader, UsesValue function)
+/// Whether `function` is `Object.name` or `Reflect.name`.
+static bool uses_is_of_object_or_reflect(const UsesReader *reader, UsesValue function, const char *name)
 {
     if (function.kind != USES_PATH || function.index < USES_FIRST_NAMED)
         return false;
     UsesValue holder = uses_path(reader->paths[function.index].parent);
-    return uses_atom_is(reader->ctx, reader->paths[function.index].name, "getPrototypeOf")
+    return uses_atom_is(reader->ctx, reader->paths[function.index].name, name)
         && (uses_path_is(reader, holder, USES_ROOT, "Object") || uses_path_is(reader, holder, USES_ROOT, "Reflect"));
+}
+
+static bool uses_is_get_prototype_of(const UsesReader *reader, UsesValue function)
+{
+    return uses_is_of_object_or_reflect(reader, function, "getPrototypeOf");
+}
+
+/// Whether `value` is `Function.prototype` and `function` only makes it the prototype of something, as every function has it.
+/// In a program that asks something for its `constructor` it counts as handed on all the same.
+static bool uses_inherits_from_function(const UsesReader *reader, UsesValue function, UsesValue value)
+{
+    return value.kind == USES_PATH && value.index >= USES_FIRST_NAMED
+        && uses_atom_is(reader->ctx, reader->paths[value.index].name, "prototype")
+        && uses_path_is(reader, uses_path(reader->paths[value.index].parent), USES_ROOT, "Function")
+        && uses_is_of_object_or_reflect(reader, function, "setPrototypeOf");
 }
 
 /// `process.on` and its kin.
@@ -1413,7 +1436,13 @@ static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
             second = value;
         else if (i == 0 && count > 1)
             uses_note_event(reader, function, value, second);
-        if (i == 0 && uses_path_is(reader, value, USES_ROOT, "Function") && uses_is_get_prototype_of(reader, function)) {
+        bool asks_for_prototype = i == 0 && uses_path_is(reader, value, USES_ROOT, "Function") && uses_is_get_prototype_of(reader, function);
+        bool inherits = i == 1 && uses_inherits_from_function(reader, function, value);
+        if (inherits) {
+            reader->inherits_from_function = true;
+            uses_note_first(&reader->inherits_at, reader->here);
+        }
+        if (asks_for_prototype || inherits) {
             bool is_of_object = uses_path_is(reader, uses_path(reader->paths[function.index].parent), USES_ROOT, "Object");
             reader->trusts_object |= is_of_object;
             reader->trusts_reflect |= !is_of_object;
@@ -1616,6 +1645,7 @@ static void uses_check_constructor(UsesWalk *walk, int position, UsesValue objec
     const uint8_t *at = code->byte_code_buf + position;
     if (get_u32(at + 1) != JS_ATOM_constructor)
         return;
+    walk->reader->asks_for_constructor = true;
     int next = position + short_opcode_info(at[0]).size;
     bool is_twice = next < code->byte_code_len && (code->byte_code_buf[next] == OP_get_field || code->byte_code_buf[next] == OP_get_field2)
         && get_u32(code->byte_code_buf + next + 1) == JS_ATOM_constructor;
@@ -2420,6 +2450,10 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
     uses_note_replaced_function(reader);
     uses_note_replaced_define_property(reader);
     uses_note_hidden_global_object(reader);
+    if (reader->inherits_from_function && reader->asks_for_constructor) {
+        reader->here = reader->inherits_at;
+        uses_let_go(reader, uses_prototype_of_function(reader));
+    }
     uses_note_escapes(reader);
     for (uint32_t i = USES_META; i < USES_FIRST_NAMED; i++)
         if (reader->paths[i].is_whole) {

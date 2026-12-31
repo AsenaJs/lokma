@@ -121,10 +121,29 @@ extern "C" fn Lokma__hasChannel() -> bool {
 }
 
 /// Whether the listener that was added has to throw, because the build did not see that the program listens to its parent.
-/// Then the error is pending. Without it the first message would end the program.
+/// Then the error is pending. Without it the first message would end the program, or the program would wait for ever where
+/// only the feature was left out.
 #[unsafe(no_mangle)]
 extern "C" fn Lokma__throwIfChannelIsLeftOut(global: &JSGlobalObject) -> bool {
     PartOfOptions::Channel.throw_if_left_out(global).is_err()
+        || refuse_left_out_channel(global).is_err()
+}
+
+/// The same for `process.disconnect()`, which needs less of the channel: only what a build without a cut can leave out.
+#[unsafe(no_mangle)]
+extern "C" fn Lokma__throwIfChannelIsRemoved(global: &JSGlobalObject) -> bool {
+    refuse_left_out_channel(global).is_err()
+}
+
+/// Throws if the channel to the parent process is not in an executable that no runtime was written for. Code from text can ask
+/// for it unseen: `[f][0].constructor("process.send('a')")()`. Nobody would hear it, and nothing would say so. An executable
+/// built with `--trim-without=ipc` has no [`Feature::ProcessIpc`] either: it runs as if it had no parent, as it was asked to.
+pub(crate) fn refuse_left_out_channel(global: &JSGlobalObject) -> JsResult<()> {
+    let is_wanted = bun_removable_features::is_removed(Feature::ProcessIpc);
+    if !is_wanted && throws_for(global, Feature::Ipc) {
+        return Err(JsError::Thrown);
+    }
+    Ok(())
 }
 
 /// Throws if `Bun.spawn` gets an `ipc` whose name comes out of data, so that the build has not seen it. Without the

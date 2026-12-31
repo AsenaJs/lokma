@@ -996,8 +996,7 @@ fn names_testing_module(output_files: &[OutputFile]) -> bool {
 
 /// What the uses of a program are read for.
 enum Reader<'r, 'p> {
-    /// For `--sealed`, with the reader of the bytecode that the cut has (`src/quickjs/glue/uses.c`). The others have the one
-    /// that a build without `--sealed` has always had (`uses_plain.c`).
+    /// For `--sealed`.
     Sealed { goes_by_name: bool },
     /// A module whose name is computed counts as none.
     ByName,
@@ -1098,12 +1097,6 @@ struct Reading<'a, 'p> {
 }
 
 unsafe extern "C" {
-    fn lk_uses_of_compiled_plain(
-        bytes: *const u8,
-        length: usize,
-        report: unsafe extern "C" fn(*mut core::ffi::c_void, u32, *const u8, usize, u32, u32),
-        reading: *mut core::ffi::c_void,
-    ) -> bool;
     fn lk_uses_of_compiled(
         bytes: *const u8,
         length: usize,
@@ -1173,12 +1166,8 @@ unsafe extern "C" fn note_use(
 
 /// The reader only borrows the bytes, and calls `note_use` before it returns.
 fn read_uses(bytecode: &[u8], reading: &mut Reading<'_, '_>) -> bool {
-    let read = match reading.is_sealed {
-        true => lk_uses_of_compiled,
-        false => lk_uses_of_compiled_plain,
-    };
     let reading = core::ptr::from_mut(reading).cast();
-    unsafe { read(bytecode.as_ptr(), bytecode.len(), note_use, reading) }
+    unsafe { lk_uses_of_compiled(bytecode.as_ptr(), bytecode.len(), note_use, reading) }
 }
 
 /// `what` with the place in the source where it stands, or with the file of the program if no map leads there. `line` and

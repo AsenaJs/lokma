@@ -310,6 +310,7 @@ pub(crate) fn send<'a>(
     bun_jsc::mark_binding!();
     let global = cx.global();
     let vm = global.bun_vm();
+    crate::removed_feature::refuse_left_out_channel(global)?;
     let ipc = get_ipc_instance(vm).map(IPCInstance::data);
     #[cfg(windows)]
     let peer_pid = ipc.map_or(0, SendQueue::parent_pid);

@@ -33,4 +33,4 @@ pub(crate) fn throw_for_removed_feature(global: &JSGlobalObject, feature: Featur
 
 #[path = "lokma_removed_parts.rs"]
 mod parts;
-pub(crate) use parts::{PartOfOptions, has_secure_context, refuse_build_without_bundler, refuse_ipc_without_channel, throw_if_cut};
+pub(crate) use parts::{PartOfOptions, has_secure_context, refuse_build_without_bundler, refuse_ipc_without_channel, refuse_left_out_channel, throw_if_cut};
