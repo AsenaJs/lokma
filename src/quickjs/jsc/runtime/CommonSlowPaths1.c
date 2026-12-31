@@ -2,8 +2,8 @@
 #include "CommonSlowPaths.h"
 #include "NumbersForCode.h"
 
-static bool isHeapBigInt(JSValue v) { return JSValue_isCell(v) && JSValue_asCell(v)->type == HeapBigIntType; }
-static void observeNumber(ArithProfile *profile, JSValue result, bool operandsAreInt32)
+static bool CommonSlowPaths1_isHeapBigInt(JSValue v) { return JSValue_isCell(v) && JSValue_asCell(v)->type == HeapBigIntType; }
+static void CommonSlowPaths1_observeNumber(ArithProfile *profile, JSValue result, bool operandsAreInt32)
 {
     if (JSValue_isInt32(result))
         return;
@@ -15,20 +15,20 @@ static void observeNumber(ArithProfile *profile, JSValue result, bool operandsAr
         bits |= ObservedResults_NonNegZeroDouble | (ObservedResults_isInt52Overflow(value) ? ObservedResults_Int52Overflow : 0);
     ArithProfile_setObserved(profile, bits);
 }
-static void updateArithProfileForUnaryArithOp(ArithProfile *profile, JSValue result, JSValue operand)
+static void CommonSlowPaths1_updateArithProfileForUnaryArithOp(ArithProfile *profile, JSValue result, JSValue operand)
 {
     ArithProfile_observeArg(profile, operand);
-    if (isHeapBigInt(result))
+    if (CommonSlowPaths1_isHeapBigInt(result))
         ArithProfile_setObserved(profile, ObservedResults_HeapBigInt);
     else
-        observeNumber(profile, result, JSValue_isInt32(operand));
+        CommonSlowPaths1_observeNumber(profile, result, JSValue_isInt32(operand));
 }
-static void updateArithProfileForBinaryArithOp(ArithProfile *profile, JSValue result, JSValue left, JSValue right)
+static void CommonSlowPaths1_updateArithProfileForBinaryArithOp(ArithProfile *profile, JSValue result, JSValue left, JSValue right)
 {
     if (JSValue_isNumber(result))
-        observeNumber(profile, result, JSValue_isInt32(left) && JSValue_isInt32(right));
+        CommonSlowPaths1_observeNumber(profile, result, JSValue_isInt32(left) && JSValue_isInt32(right));
     else
-        ArithProfile_setObserved(profile, isHeapBigInt(result) ? ObservedResults_HeapBigInt : ObservedResults_NonNumeric);
+        ArithProfile_setObserved(profile, CommonSlowPaths1_isHeapBigInt(result) ? ObservedResults_HeapBigInt : ObservedResults_NonNumeric);
 }
 #define BINARY_PROFILE(index) (&codeBlock->unlinkedCode->binaryArithProfiles[bytecode.operands[index]])
 #define UNARY_PROFILE(index) (&codeBlock->unlinkedCode->unaryArithProfiles[bytecode.operands[index]])
@@ -45,7 +45,7 @@ static void updateArithProfileForBinaryArithOp(ArithProfile *profile, JSValue re
         JSValue result = JSValue_normalizeNumber(operator(globalObject, left, right)); \
         CHECK_EXCEPTION(); \
         STORE(result); \
-        updateArithProfileForBinaryArithOp(profile, result, left, right); \
+        CommonSlowPaths1_updateArithProfileForBinaryArithOp(profile, result, left, right); \
         END(); \
     }
 BINARY(add, jsAdd, true)
@@ -70,7 +70,7 @@ SLOW_PATH(slow_path_negate)
     JSValue operand = OPERAND(1), result = JSValue_normalizeNumber(jsNegate(globalObject, operand));
     CHECK_EXCEPTION();
     STORE(result);
-    updateArithProfileForUnaryArithOp(UNARY_PROFILE(2), result, operand);
+    CommonSlowPaths1_updateArithProfileForUnaryArithOp(UNARY_PROFILE(2), result, operand);
     END();
 }
 SLOW_PATH(slow_path_bitnot)
