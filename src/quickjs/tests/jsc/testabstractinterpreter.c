@@ -681,7 +681,22 @@ static Outcome stepOfRow(Run *run, DFGNode *n, const Real *a, const Real *b, Rea
         *to = number(zeros);
         return GoesOn;
     }
-    case DFG_MakeRope: case DFG_MakeAtomString: case DFG_StringTrim: *to = randomText(); return GoesOn;
+    case DFG_MakeAtomString: {
+        uint32_t left = textLength(a->value), right = textLength(b->value);
+        CHECK(left <= UINT32_MAX - right);
+        char *data = Arena_allocate(&run->arena, (size_t)left + right + 1);
+        memcpy(data, textLetters(a->value), left);
+        memcpy(data + left, textLetters(b->value), right);
+        StringImpl *impl = Arena_allocate(&run->arena, sizeof *impl);
+        *impl = (StringImpl){ .refCount = 2, .length = left + right, .data = data, .hashAndFlags = StringImpl_flagIs8Bit | StringImpl_flagIsAtom };
+        JSString *atom = Arena_allocate(&run->arena, sizeof *atom);
+        atom->cell.type = StringType;
+        atom->cell.flags = TypeInfoPerCellBit;
+        atom->fiber = (uintptr_t)impl;
+        *to = (Real){ .form = Boxed, .what = Text, .value = cellValue(&atom->cell) };
+        return GoesOn;
+    }
+    case DFG_MakeRope: case DFG_StringTrim: *to = randomText(); return GoesOn;
     case DFG_StringValueOf:
         if (a->what == Object)
             scriptRuns(run);
