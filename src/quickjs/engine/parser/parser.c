@@ -5944,7 +5944,7 @@ static __exception int get_lvalue(JSParseState *s, int *popcode, int *pscope,
             emit_op(s, OP_get_array_el);
             break;
         case OP_get_super_value:
-            emit_op(s, OP_to_propkey);
+            emit_op(s, OP_to_propkey2);
             emit_op(s, OP_dup3);
             emit_op(s, OP_get_super_value);
             break;
@@ -6777,6 +6777,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
     JSImportPhase import_phase;
     bool is_meta;
     int new_line_num = 0, new_col_num = 0;
+    JSSourceLoc super_loc = { 0, 0 };
+    int super_this_end = -1;
     bool accept_lparen = (parse_flags & PF_POSTFIX_CALL) != 0;
     const uint8_t *start_ptr = s->new_ptr ? s->new_ptr : s->token.ptr;
 
@@ -7010,6 +7012,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
         }
         break;
     case TOK_SUPER:
+        super_loc = js_token_loc(s);
         if (next_token(s))
             return -1;
         if (s->token.val == '(') {
@@ -7026,6 +7029,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             emit_op(s, OP_scope_get_var);
             emit_atom(s, JS_ATOM_this);
             emit_u16(s, 0);
+            super_this_end = s->cur_func->byte_code.size;
+            emit_op(s, OP_nop);
             emit_op(s, OP_scope_get_var);
             emit_atom(s, JS_ATOM_home_object);
             emit_u16(s, 0);
@@ -7232,7 +7237,15 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                     }
                     break;
                 case OP_get_super_value:
-                    fd->byte_code.buf[fd->last_opcode_pos] = OP_get_array_el;
+                    if (super_this_end >= 0) {
+                        fd->byte_code.buf[super_this_end] = OP_dup;
+                    } else {
+                        fd->byte_code.size = fd->last_opcode_pos;
+                        emit_op(s, OP_dup3);
+                        emit_op(s, OP_get_super_value);
+                        emit_op(s, OP_nip);
+                        emit_op(s, OP_nip);
+                    }
                     /* on stack: this func_obj */
                     opcode = OP_get_array_el;
                     drop_count = 2;
@@ -7444,6 +7457,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                     JS_FreeValue(s->ctx, val);
                     if (ret)
                         return -1;
+                    emit_source_loc_at(s, super_loc.line_num, super_loc.col_num);
+                    emit_source_range(s, start_ptr, s->buf_ptr);
                     emit_op(s, OP_get_super_value);
                 } else {
                     if (has_optional_chain) {
@@ -7472,6 +7487,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             if (js_parse_expect(s, ']'))
                 return -1;
             if (prev_op == OP_get_super) {
+                emit_source_loc_at(s, super_loc.line_num, super_loc.col_num);
+                emit_source_range(s, start_ptr, s->last_ptr);
                 emit_op(s, OP_get_super_value);
             } else {
                 emit_source_loc_at(s, line_num, col_num);

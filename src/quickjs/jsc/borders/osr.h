@@ -26,8 +26,9 @@ typedef enum ExitKind {
     ExitKind_StoreToHole, ExitKind_LoadFromHole, ExitKind_OutOfBounds, ExitKind_InadequateCoverage, ExitKind_ArgumentsEscaped, ExitKind_ExoticObjectMode,
     ExitKind_VarargsOverflow, ExitKind_TDZFailure, ExitKind_HoistingFailed, ExitKind_Uncountable, ExitKind_UncountableInvalidation, ExitKind_WatchdogTimerFired,
     ExitKind_DebuggerEvent, ExitKind_ExceptionCheck, ExitKind_WillThrowOutOfMemoryError, ExitKind_GenericUnwind, ExitKind_UnexpectedResizableArrayBufferView,
+    ExitKind_SparseIndex,
 } ExitKind;
-/// False for Uncountable, UncountableInvalidation, ExceptionCheck, GenericUnwind, WillThrowOutOfMemoryError, WatchdogTimerFired, DebuggerEvent.
+/// False for ExceptionCheck and GenericUnwind alone: every other exit is counted and remembered as a FrequentExitSite.
 bool exitKindMayJettison(ExitKind kind);
 const char *exitKindToString(ExitKind kind);
 
