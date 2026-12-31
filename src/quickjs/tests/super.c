@@ -62,6 +62,9 @@ static void a_getter_of_the_parent_gets_the_object(void)
     SAYS(IN_METHOD("super.none(note('argument', me))"), "get,argument", "'TypeError'");
     SAYS(IN_METHOD("(super.f)(1)"), "get,call", "1");
     SAYS(IN_METHOD("super.f(super.f())"), "get,get,call,call", "1");
+    CHECK(holds("(() => { const base = new Uint8Array(1); const o = { __proto__: base, x: 4, m() { return super.f() } };"
+                "  for (const n of [1, 2]) { Object.defineProperty(base, 'f', { configurable: true, get() { return () => this.x + n } });"
+                "    for (let i = 0; i < " ROUNDS "; i++) if (o.m() !== 4 + n) return false } return true })()"));
     CHECK(holds("(() => { let calls = 0; const proxy = new Proxy({}, { get(target, name, receiver) { calls++; return () => receiver } });"
                 "  const o = { __proto__: Object.create(Object.create(proxy)), m() { return super.f() } };"
                 "  for (let i = 0; i < " ROUNDS "; i++) if (o.m() !== o) return false; return calls === " ROUNDS " })()"));

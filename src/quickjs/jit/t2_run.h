@@ -898,6 +898,7 @@ static const JSValue *t2_find(JSObject *p, JSAtom atom, JSObject **holder, uint3
         }
         if (!t2_passes_names(p)) {
             *holder = p == start ? NULL : p;
+            *offset = UINT32_MAX;
             return NULL;
         }
         p = p->shape->proto;
@@ -970,7 +971,7 @@ static inline JSValue t2_get_with_receiver(JSContext *ctx, JSValueConst object, 
             return js_dup(*found);
         }
         JSObject *holder = way.holder ? way.holder : p;
-        if (!t2_passes_names(holder))
+        if (way.offset == UINT32_MAX)
             return JS_GetPropertyInternal(ctx, JS_MKPTR(JS_TAG_OBJECT, holder), atom, receiver, false);
         JSShapeProperty *prs = &get_shape_prop(holder->shape)[way.offset / sizeof(JSProperty)];
         if ((prs->flags & JS_PROP_TMASK) != JS_PROP_GETSET)
