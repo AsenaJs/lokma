@@ -69,11 +69,33 @@ static void nothing_else_has_changed(void)
                 "  new Uint16Array(b).set(source); return asked === 0 && new Uint16Array(b, 0, 4).join() === '1,2,3,4' })()"));
 }
 
+static int narrowing_work(JSValue dst, JSValue src, int offset)
+{
+    int saved = ctx->interrupt_counter;
+    ctx->interrupt_counter = 10000;
+    JSValue result = js_typed_array_set_internal(ctx, dst, src, JS_NewInt32(ctx, offset));
+    int work = 10000 - ctx->interrupt_counter;
+    ctx->interrupt_counter = saved;
+    CHECK(JS_IsUndefined(result));
+    JS_FreeValue(ctx, result);
+    return work;
+}
+
+static void only_a_snapshot_counts_as_an_extra_pass(void)
+{
+    JSValue src = lk_decode(js("globalThis.words = new Uint32Array(1024)"));
+    JSValue dst = lk_decode(js("new Uint8Array(words.buffer)"));
+    int direct = narrowing_work(dst, src, 0);
+    CHECK(narrowing_work(dst, src, 3) == direct);
+    CHECK(narrowing_work(dst, src, 4) >= direct + 16);
+}
+
 int main(void)
 {
     static const LkTest tests[] = {
         { "prepare", prepare },
         { "set reads everything before it writes", set_reads_everything_before_it_writes },
+        { "snapshot work", only_a_snapshot_counts_as_an_extra_pass },
         { "slice copies in turn", slice_copies_in_turn },
         { "other copies are whole", other_copies_are_whole },
         { "nothing else has changed", nothing_else_has_changed },

@@ -1060,8 +1060,11 @@ static JSValue js_typed_array_set_internal(JSContext *ctx,
         uintptr_t to = (uintptr_t)dest_abuf->data + dest_ta->offset + (offset << shift);
         uintptr_t from = (uintptr_t)src_abuf->data + src_ta->offset;
         int src_shift = typed_array_size_log2(src_p->class_id);
-        bool overlaps = to < from + (src_len << src_shift) && from < to + (src_len << shift);
-        if (overlaps && (to > from || shift > src_shift)) {
+        int64_t boundary = shift > src_shift ? src_len - 1 : 1;
+        if (src_len > 1 && to < from + (src_len << src_shift) &&
+            to + (boundary << shift) > from + (boundary << src_shift)) {
+            if (js_poll_work(ctx, src_len / 64))
+                goto fail;
             JSValue copy = js_typed_array_constructor_ta(ctx, JS_UNDEFINED, src_obj, src_p->class_id, src_len);
             JS_FreeValue(ctx, src_obj);
             src_obj = copy;
