@@ -146,8 +146,32 @@ def main():
                 return name
         return None
 
+    def stride(cursor):
+        if cursor.kind == K.ARRAY_SUBSCRIPT_EXPR:
+            return opaque_value(cursor.type)
+        if cursor.kind == K.UNARY_OPERATOR:
+            t = cursor.type.get_canonical()
+            if t.kind == c.TypeKind.POINTER:
+                owner = opaque_value(t.get_pointee())
+                if owner:
+                    words = [token.spelling for token in cursor.get_tokens()]
+                    if words and (words[0] in ("++", "--") or words[-1] in ("++", "--")):
+                        return owner
+        if cursor.kind in (K.BINARY_OPERATOR, K.COMPOUND_ASSIGNMENT_OPERATOR):
+            op = c.BinaryOperator
+            if cursor.binary_operator in (op.Add, op.Sub, op.AddAssign, op.SubAssign):
+                for child in cursor.get_children():
+                    t = child.type.get_canonical()
+                    if t.kind == c.TypeKind.POINTER:
+                        return opaque_value(t.get_pointee())
+        return None
+
     def walk(cursor, function, stack):
         nonlocal hidden
+        if cursor.kind in (K.ARRAY_SUBSCRIPT_EXPR, K.UNARY_OPERATOR, K.BINARY_OPERATOR, K.COMPOUND_ASSIGNMENT_OPERATOR):
+            owner = stride(cursor)
+            if owner:
+                left.append((place_of(cursor), cursor.location.line, cursor.extent.start.column, function, owner, "stride"))
         if cursor.kind == K.MEMBER_REF_EXPR and cursor.referenced is not None and cursor.referenced.kind == K.FIELD_DECL and cursor.referenced.spelling:
             owner, field = record(cursor.referenced), cursor.referenced.spelling
             inner = stack[-1] if stack else None

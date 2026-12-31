@@ -56,6 +56,10 @@ JS_DOOR bool js_find_own(JSContext *ctx, JSObject *p, JSAtom name, JSPlace *plac
 JS_DOOR JSValue js_place_get(JSObject *p, JSPlace place) { return place.property->u.value; }
 JS_DOOR void js_place_set(JSContext *ctx, JSObject *p, JSPlace place, JSValue owned)
 {
+    if (unlikely(place.attributes & JS_PROP_LENGTH)) {
+        JS_SetProperty(ctx, JS_MKPTR(JS_TAG_OBJECT, p), JS_ATOM_length, owned);
+        return;
+    }
     if (unlikely(p->is_prototype))
         js_check_std_array_iterator(ctx, p, place.name->atom);
     js_write_value(ctx, p, place.property, owned);
@@ -68,7 +72,9 @@ JS_DOOR void js_place_get_accessor(JSObject *p, JSPlace place, JSObject **getter
 /// The name is new to the object: whoever calls has looked.
 JS_DOOR int js_add_own(JSContext *ctx, JSObject *p, JSAtom name, uint32_t attributes, JSValue owned)
 {
-    if (unlikely(name == JS_ATOM_NULL || (attributes & ~JS_PROP_C_W_E))) {
+    uint32_t index;
+    if (unlikely(name == JS_ATOM_NULL || (attributes & ~JS_PROP_C_W_E) ||
+                 (p->class_id == JS_CLASS_ARRAY && JS_AtomIsArrayIndex(ctx, &index, name)))) {
         JS_FreeValue(ctx, owned);
         JS_ThrowTypeError(ctx, "expected a data property");
         return -1;
@@ -85,6 +91,12 @@ JS_DOOR int js_add_own(JSContext *ctx, JSObject *p, JSAtom name, uint32_t attrib
 JS_DOOR int js_remove_own(JSContext *ctx, JSObject *p, JSAtom name) { return delete_property(ctx, p, name); }
 JS_DOOR int js_change_attributes(JSContext *ctx, JSObject *p, JSPlace place, uint32_t attributes)
 {
+    if (unlikely(place.attributes & JS_PROP_LENGTH)) {
+        int flags = JS_PROP_THROW | JS_PROP_HAS_CONFIGURABLE | JS_PROP_HAS_ENUMERABLE | JS_PROP_HAS_WRITABLE;
+        int result = JS_DefineProperty(ctx, JS_MKPTR(JS_TAG_OBJECT, p), JS_ATOM_length, JS_UNDEFINED,
+                                       JS_UNDEFINED, JS_UNDEFINED, flags | (attributes & JS_PROP_C_W_E));
+        return result < 0 ? -1 : 0;
+    }
     uint32_t mask = JS_PROP_C_W_E;
     if ((place.name->flags & JS_PROP_TMASK) == JS_PROP_GETSET)
         mask &= ~JS_PROP_WRITABLE;
