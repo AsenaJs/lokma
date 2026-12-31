@@ -1,0 +1,114 @@
+#include "quickjs.h"
+#include "../../../jsc/borders/doors.h"
+#include <assert.h>
+#include <math.h>
+
+const ClassInfo JSModuleRecord_info = { .className = "ModuleRecord" };
+static const ClassInfo ordinary = { .className = "Object" };
+
+const ClassInfo *JSCell_classInfo(const JSCell *cell)
+{
+    assert(cell->type == ObjectType);
+    assert(cell->structureID == 1 || cell->structureID == 2);
+    return cell->structureID == 1 ? &JSModuleRecord_info : &ordinary;
+}
+
+static void check(JSValue value, int tag)
+{
+    assert(JS_VALUE_GET_TAG(value) == tag);
+    assert(JS_VALUE_GET_NORM_TAG(value) == tag);
+    assert(js_is_string(value) == (tag == JS_TAG_STRING));
+    assert(js_is_symbol(value) == (tag == JS_TAG_SYMBOL));
+    assert(js_is_big_int(value) == (tag == JS_TAG_BIG_INT || tag == JS_TAG_SHORT_BIG_INT));
+    assert(js_is_object(value) == (tag == JS_TAG_OBJECT));
+    assert(js_is_exception(value) == (tag == JS_TAG_EXCEPTION));
+    assert(js_is_uninitialized(value) == (tag == JS_TAG_UNINITIALIZED));
+}
+
+static void checkCells(void)
+{
+    _Alignas(16) JSCell cells[2];
+    const struct {
+        JSType type;
+        StructureID id;
+        int tag;
+    } cases[] = {
+        { StringType, 0, JS_TAG_STRING },
+        { SymbolType, 0, JS_TAG_SYMBOL },
+        { HeapBigIntType, 0, JS_TAG_BIG_INT },
+        { ObjectType, 1, JS_TAG_MODULE },
+        { ObjectType, 2, JS_TAG_OBJECT },
+        { UnlinkedFunctionExecutableType, 0, JS_TAG_FUNCTION_BYTECODE },
+        { FunctionExecutableType, 0, JS_TAG_FUNCTION_BYTECODE },
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        for (unsigned j = 0; j < 2; ++j) {
+            cells[j] = (JSCell){ .type = cases[i].type, .structureID = cases[i].id };
+            JSValue value = JS_MKPTR(cases[i].tag, &cells[j]);
+            assert(JS_VALUE_GET_PTR(value) == &cells[j]);
+            check(value, cases[i].tag);
+        }
+    }
+    for (unsigned type = ObjectType + 1; type <= MaxJSType; ++type) {
+        cells[0] = (JSCell){ .type = type };
+        check(JSValue_fromCell(cells), JS_TAG_OBJECT);
+    }
+}
+
+static void checkPayloads(void)
+{
+    const int32_t edges[] = { INT32_MIN, -1, 0, 1, INT32_MAX };
+    for (unsigned i = 0; i < sizeof edges / sizeof *edges; ++i) {
+        int32_t n = edges[i];
+        JSValue integer = JSValue_fromInt32(n);
+        check(integer, JS_TAG_INT);
+        assert(JS_VALUE_GET_INT(integer) == n);
+        JSValue small = JSValue_fromShortBigInt(n);
+        check(small, JS_TAG_SHORT_BIG_INT);
+        assert(JS_VALUE_GET_SHORT_BIG_INT(small) == n);
+        JSValue offset = JS_NewCatchOffset(NULL, n);
+        check(offset, JS_TAG_CATCH_OFFSET);
+        assert(offset == JSValue_fromCatchOffset((uint32_t)n));
+        assert(JS_VALUE_GET_PAYLOAD(offset) == n);
+        JSValue index = JSValue_fromIterationIndex((uint32_t)n);
+        check(index, JS_TAG_UNINITIALIZED);
+        assert(JS_VALUE_GET_PAYLOAD(index) == n);
+        assert(!JSValue_isCell(small) && !JSValue_isCell(offset) && !JSValue_isCell(index));
+    }
+}
+
+static void checkDouble(uint64_t bits)
+{
+    double input;
+    memcpy(&input, &bits, sizeof input);
+    JSValue value = JS_NewFloat64(NULL, input);
+    assert(JS_VALUE_GET_TAG(value) == JS_TAG_FLOAT64);
+    double output = JS_VALUE_GET_FLOAT64(value);
+    uint64_t result;
+    memcpy(&result, &output, sizeof result);
+    assert(result == (isnan(input) ? PNaN_BITS : bits));
+}
+
+int main(void)
+{
+    check(JS_UNINITIALIZED, JS_TAG_UNINITIALIZED);
+    check(ValueDeleted, JS_TAG_UNINITIALIZED);
+    check(JS_NULL, JS_TAG_NULL);
+    check(JS_UNDEFINED, JS_TAG_UNDEFINED);
+    check(JS_EXCEPTION, JS_TAG_EXCEPTION);
+    check(JS_FALSE, JS_TAG_BOOL);
+    check(JS_TRUE, JS_TAG_BOOL);
+    check(JS_NAN, JS_TAG_FLOAT64);
+    checkCells();
+    checkPayloads();
+    const uint64_t bits[] = { 0, 1, UINT64_C(0x8000000000000000), UINT64_C(0x7fefffffffffffff),
+        UINT64_C(0x7ff0000000000000), UINT64_C(0xfff0000000000000), UINT64_C(0x7ff0000000000001),
+        UINT64_C(0xfffc000000000000), UINT64_C(0xfffe000000000000), UINT64_MAX };
+    for (unsigned i = 0; i < sizeof bits / sizeof *bits; ++i)
+        checkDouble(bits[i]);
+    uint64_t state = 1;
+    for (uint64_t i = 0; i < (UINT64_C(1) << 32); ++i) {
+        state = state * UINT64_C(6364136223846793005) + 1;
+        checkDouble(state);
+    }
+}
