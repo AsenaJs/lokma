@@ -3872,7 +3872,7 @@
 +#endif
 --- /dev/null
 +++ b/doors_today.h
-@@ -0,0 +1,404 @@
+@@ -0,0 +1,443 @@
 +/// The bodies of the doors for quickjs-ng's own core. `core/convert.c` includes them, when all of the core but calls and coroutines is there.
 +#ifndef LOKMA_DOORS_TODAY_H
 +#define LOKMA_DOORS_TODAY_H
@@ -3929,7 +3929,12 @@
 +}
 +/// Of a place that holds a value: `(attributes & JS_PROP_TMASK) == JS_PROP_NORMAL`.
 +JS_DOOR JSValue js_place_get(JSObject *p, JSPlace place) { return place.property->u.value; }
-+JS_DOOR void js_place_set(JSContext *ctx, JSObject *p, JSPlace place, JSValue owned) { js_write_value(ctx, p, place.property, owned); }
++JS_DOOR void js_place_set(JSContext *ctx, JSObject *p, JSPlace place, JSValue owned)
++{
++    if (unlikely(p->is_prototype))
++        js_check_std_array_iterator(ctx, p, place.name->atom);
++    js_write_value(ctx, p, place.property, owned);
++}
 +JS_DOOR void js_place_get_accessor(JSObject *p, JSPlace place, JSObject **getter, JSObject **setter)
 +{
 +    *getter = place.property->u.getset.getter;
@@ -4034,6 +4039,10 @@
 +JS_DOOR JSAtom js_text_atom(JSContext *ctx, const JSString *s) { return js_get_atom_index(ctx->rt, (JSString *)s); }
 +JS_DOOR JSString *js_text_begin(JSContext *ctx, uint32_t capacity, bool isWide, void **letters)
 +{
++    if (unlikely(capacity > JS_STRING_LEN_MAX)) {
++        JS_ThrowRangeError(ctx, "invalid string length");
++        return NULL;
++    }
 +    JSString *text = js_alloc_string(ctx, capacity, isWide);
 +    if (likely(text))
 +        *letters = strv(text);
@@ -4110,12 +4119,17 @@
 +{
 +    JSObject *p = (JSObject *)object;
 +    switch (what) {
-+    case Untouched_arrayIteratorProtocol: return ctx->std_array_iterator;
-+    case Untouched_arrayPrototype: return ctx->std_array_prototype;
++    case Untouched_arrayIteratorProtocol:
++    case Untouched_arrayPrototype:
++        if (p && (p->class_id != JS_CLASS_ARRAY || p->shape->proto != JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY])))
++            return false;
++        if (what == Untouched_arrayPrototype)
++            return ctx->std_array_prototype;
++        return ctx->std_array_iterator && (!p || !find_own_property1(p, JS_ATOM_Symbol_iterator));
 +    case Untouched_arraySpecies: return p && js_has_plain_species(ctx, JS_MKPTR(JS_TAG_OBJECT, p));
 +    case Untouched_promiseThen: return ctx->std_promise_then && (!p || js_promise_inherits(ctx, JS_MKPTR(JS_TAG_OBJECT, p), JS_ATOM_then));
 +    case Untouched_promiseSpecies: return ctx->std_promise_species && (!p || js_promise_inherits(ctx, JS_MKPTR(JS_TAG_OBJECT, p), JS_ATOM_constructor));
-+    case Untouched_promiseResolve: return ctx->std_promise_resolve;
++    case Untouched_promiseResolve: return ctx->std_promise_resolve && (!p || p == JS_VALUE_GET_OBJ(ctx->promise_ctor));
 +    case Untouched_regExpPrimordialProperties: return p && js_regexp_matches_plainly(ctx, p);
 +    case Untouched_regExpReplace: return p && js_regexp_is_untouched(ctx, p);
 +    case Untouched_regExpSplit: return p && js_regexp_splits_plainly(ctx, p);
@@ -4222,10 +4236,11 @@
 +    JSContext *ctx;
 +    const JSObject **objects;
 +    size_t count, capacity;
-+    const JSObject *local[8];
++    const JSObject *local[16];
 +} JSSeenObjects;
 +JS_DOOR void js_seen_begin(JSContext *ctx, JSSeenObjects *seen)
 +{
++    memset(seen->local, 0, sizeof(seen->local));
 +    seen->ctx = ctx;
 +    seen->objects = seen->local;
 +    seen->count = 0;
@@ -4237,38 +4252,62 @@
 +    if (seen->objects != seen->local)
 +        js_free(seen->ctx, seen->objects);
 +}
++JS_DOOR size_t js_seen_home(const JSObject *p, size_t capacity)
++{
++    return hash_uintptr((uintptr_t)p) >> (1 + clz_uintptr(capacity));
++}
++JS_DOOR size_t js_seen_slot(const JSSeenObjects *seen, const JSObject *p)
++{
++    size_t i = js_seen_home(p, seen->capacity);
++    while (seen->objects[i] && seen->objects[i] != p)
++        i = (i + 1) & (seen->capacity - 1);
++    return i;
++}
 +JS_DOOR_FAR JSSeenResult js_seen_add(JSSeenObjects *seen, const JSObject *p)
 +{
-+    for (size_t i = 0; i < seen->count; i++)
-+        if (seen->objects[i] == p)
-+            return JS_SEEN_DUPLICATE;
-+    if (seen->count == seen->capacity) {
++    size_t slot = js_seen_slot(seen, p);
++    if (seen->objects[slot])
++        return JS_SEEN_DUPLICATE;
++    if (seen->count == seen->capacity / 2) {
 +        if (seen->capacity > SIZE_MAX / sizeof(*seen->objects) / 2) {
 +            JS_ThrowOutOfMemory(seen->ctx);
 +            return JS_SEEN_ERROR;
 +        }
 +        size_t capacity = seen->capacity * 2;
-+        bool local = seen->objects == seen->local;
-+        const JSObject **objects = js_realloc(seen->ctx, local ? NULL : seen->objects, capacity * sizeof(*objects));
++        const JSObject **objects = js_mallocz(seen->ctx, capacity * sizeof(*objects));
 +        if (!objects)
 +            return JS_SEEN_ERROR;
-+        if (local)
-+            memcpy(objects, seen->local, sizeof(seen->local));
++        const JSObject **old = seen->objects;
 +        seen->objects = objects;
 +        seen->capacity = capacity;
++        for (size_t i = 0; i < capacity / 2; i++) {
++            if (old[i])
++                objects[js_seen_slot(seen, old[i])] = old[i];
++        }
++        if (old != seen->local)
++            js_free(seen->ctx, old);
++        slot = js_seen_slot(seen, p);
 +    }
-+    seen->objects[seen->count++] = p;
++    seen->objects[slot] = p;
++    seen->count++;
 +    return JS_SEEN_ADDED;
 +}
 +JS_DOOR bool js_seen_remove(JSSeenObjects *seen, const JSObject *p)
 +{
-+    for (size_t i = seen->count; i-- > 0;) {
-+        if (seen->objects[i] == p) {
-+            seen->objects[i] = seen->objects[--seen->count];
-+            return true;
++    size_t hole = js_seen_slot(seen, p);
++    if (!seen->objects[hole])
++        return false;
++    size_t mask = seen->capacity - 1;
++    for (size_t i = (hole + 1) & mask; seen->objects[i]; i = (i + 1) & mask) {
++        size_t home = js_seen_home(seen->objects[i], seen->capacity);
++        if (((hole - home) & mask) < ((i - home) & mask)) {
++            seen->objects[hole] = seen->objects[i];
++            hole = i;
 +        }
 +    }
-+    return false;
++    seen->objects[hole] = NULL;
++    seen->count--;
++    return true;
 +}
 +
 +/// For tests: the next place that asks for stops asks the host.

@@ -544,6 +544,14 @@ Use `engine-join.ts join <file>` to recover the single source and `engine-join.t
 
 The shared operators, parser, image code and library use `engine/doors.h` to access objects, strings and frames independently of the core layout. Run `python3 tools/doors-left.py --codegen <folder>` from this directory to list remaining direct accesses. Exit status 1 means the inventory is nonempty. `tests/doors.c` exercises the accessors.
 
+A recursive writer calls `js_seen_begin(ctx, &seen)` once per walk. The set borrows each object while it is on the active path. Handle the result of `js_seen_add` explicitly.
+
+- `JS_SEEN_ADDED` means the writer must call `js_seen_remove` when it leaves the object, including on error.
+- `JS_SEEN_DUPLICATE` means the object is already on this path. Report a circular reference and leave the original entry in place.
+- `JS_SEEN_ERROR` leaves the set unchanged. Propagate the pending exception without replacing it with a cycle error.
+
+Call `js_seen_end` after unwinding the path. Each walk has its own open-addressed table with room for eight objects before the first allocation. The table doubles at half capacity and uses the runtime allocator. Lookup and removal take expected constant time. Removing an object shifts later entries back when their probe sequence crossed the vacated slot.
+
 A change is one patch in `patches/`, made against the original files, with a test that fails without it. `engine/` is always the original plus all patches in order. A patch adds nothing to `quickjs-atom.h`: the bytecode of `Iterator.zip` and the other functions that come compiled refers to atoms by number. A function of a table can have a plain string for its name.
 
 Bun words many errors differently from quickjs-ng. Where every place that throws a text means the same, the engine keeps its words and `engine/error-texts.h` (patch 0017) has the pair: `JS_MakeError` asks it once for each message. The table and the words of quickjs-ng that it keeps in the binary cost 5.0 KB (engine alone, `-Os`, no PIE: 902,725 bytes before, 907,753 after). Only a text that means different things in different places is changed in `quickjs.c`. After an update `tests/error-texts.c` names the pairs whose left side the engine does not say any more.

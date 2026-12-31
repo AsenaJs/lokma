@@ -100,6 +100,8 @@ static void texts_are_read_and_made(void)
     CHECK(length == JS_ATOM_Symbol_iterator);
     for (int isWide = 0; isWide < 2; isWide++) {
         void *letters;
+        CHECK(!js_text_begin(ctx, JS_STRING_LEN_MAX + 1u, isWide, &letters) && threw("RangeError"));
+        CHECK(!js_text_begin(ctx, UINT32_MAX, isWide, &letters) && threw("RangeError"));
         CHECK((text = js_text_begin(ctx, 9, isWide, &letters)));
         for (int i = 0; i < 9; i++)
             isWide ? (void)(((uint16_t *)letters)[i] = 0x410 + i) : (void)(((uint8_t *)letters)[i] = 'a' + i);
@@ -157,6 +159,9 @@ static void the_library_is_untouched_or_not(void)
         JSUntouched what;
         const char *object, *touch, *repair;
     } rows[] = {
+        { Untouched_arrayIteratorProtocol, "globalThis.o = []", "Object.defineProperty(o, Symbol.iterator, { get() { throw 1 } })", NULL },
+        { Untouched_arrayIteratorProtocol, "globalThis.o = []", "Object.setPrototypeOf(o, null)", NULL },
+        { Untouched_arrayPrototype, "globalThis.o = []", "Object.setPrototypeOf(o, {})", NULL },
         { Untouched_arraySpecies, "globalThis.o = [1]", "o.constructor = Object", NULL },
         { Untouched_promiseThen, "globalThis.o = Promise.resolve()", "o.then = 1", NULL },
         { Untouched_promiseSpecies, "globalThis.o = Promise.resolve()", "o.constructor = Object", NULL },
@@ -168,6 +173,9 @@ static void the_library_is_untouched_or_not(void)
         { Untouched_regExpMatch, "globalThis.o = /a/", "Object.defineProperty(RegExp.prototype, Symbol.match, { get() { return 1 } })", NULL },
     };
     CHECK(js_is_untouched(ctx, NULL, Untouched_promiseResolve));
+    CHECK(js_is_untouched(ctx, object("Promise"), Untouched_promiseResolve));
+    CHECK(!js_is_untouched(ctx, object("(class extends Promise { static resolve() {} })"), Untouched_promiseResolve));
+    CHECK(!js_is_untouched(ctx, object("({})"), Untouched_arrayIteratorProtocol));
     js("globalThis.o = /a/g; for (const name of ['exec', 'flags', 'constructor', Symbol.match, Symbol.replace, Symbol.split]) o[name]; RegExp[Symbol.species]; 'a'.replace(o, 'b')");
     CHECK(js_is_untouched(ctx, NULL, Untouched_regExpMatch));
     CHECK(js_is_untouched(ctx, NULL, Untouched_promiseThen) && js_is_untouched(ctx, NULL, Untouched_promiseSpecies));
@@ -184,6 +192,11 @@ static void the_library_is_untouched_or_not(void)
         }
     }
     CHECK(js_is_untouched(ctx, NULL, Untouched_arrayIteratorProtocol) && js_is_untouched(ctx, NULL, Untouched_arrayPrototype));
+    JSObject *proto = object("Promise.prototype.then; Promise.prototype");
+    JSPlace then;
+    CHECK(js_find_own(ctx, proto, JS_ATOM_then, &then) && (then.attributes & JS_PROP_TMASK) == JS_PROP_NORMAL);
+    js_place_set(ctx, proto, then, JS_UNDEFINED);
+    CHECK(!js_is_untouched(ctx, NULL, Untouched_promiseThen));
     js("Array.prototype[3] = 1; delete Array.prototype[3]");
     CHECK(!js_is_untouched(ctx, NULL, Untouched_arrayPrototype) && js_is_untouched(ctx, NULL, Untouched_arrayIteratorProtocol));
     js("Array.prototype[Symbol.iterator] = function* () {}");
@@ -296,11 +309,13 @@ static void a_walk_and_the_rest(void)
     CHECK(js_seen_add(&seen, a) == JS_SEEN_DUPLICATE);
     CHECK(js_seen_remove(&seen, a) && !js_seen_remove(&seen, a) && js_seen_add(&seen, a) == JS_SEEN_ADDED);
     CHECK(js_seen_remove(&seen, a) && js_seen_remove(&seen, b));
-    JSValue roots[17];
+    JSValue roots[257];
+    size_t failures_injected = 0;
     for (size_t i = 0; i < countof(roots); i++) {
         roots[i] = JS_NewObject(ctx);
         JSObject *p = JS_VALUE_GET_OBJ(roots[i]);
-        if (seen.count == seen.capacity) {
+        if (seen.count == seen.capacity / 2) {
+            failures_injected++;
             size_t limit = rt->malloc_state.malloc_limit;
             JS_SetMemoryLimit(rt, 1);
             JSSeenResult result = js_seen_add(&seen, p);
@@ -312,6 +327,11 @@ static void a_walk_and_the_rest(void)
         }
         CHECK(js_seen_add(&seen, p) == JS_SEEN_ADDED);
     }
+    CHECK(failures_injected == 6);
+    for (size_t i = 0; i < countof(roots); i += 2)
+        CHECK(js_seen_remove(&seen, JS_VALUE_GET_OBJ(roots[i])));
+    for (size_t i = 0; i < countof(roots); i++)
+        CHECK(js_seen_add(&seen, JS_VALUE_GET_OBJ(roots[i])) == (i % 2 ? JS_SEEN_DUPLICATE : JS_SEEN_ADDED));
     for (size_t i = countof(roots); i-- > 0;) {
         CHECK(js_seen_remove(&seen, JS_VALUE_GET_OBJ(roots[i])));
         JS_FreeValue(ctx, roots[i]);

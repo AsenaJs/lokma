@@ -6,7 +6,7 @@ usage: python3 tools/doors-left.py [--quick] [--count] [--codegen <folder>] [<fi
     --count     a number for each file, no places
     --codegen   the folder of the generated headers, needed without --quick
 
-A line is: file:line, function, struct.field, how it is used. The end is 0 if nothing is left in the files that were named, 1 if something is. The bodies of the doors themselves are not places,
+A line is: file:line, function, struct.field, how it is used. The end is 0 if nothing is left in the files that were named, 1 if something is, 2 if a requested file cannot be checked. The bodies of the doors themselves are not places,
 and fields of the realm and the runtime that both cores have are none either: only the names in REALM are.
 
 It reads the syntax tree with libclang, so a macro that hides a field is found where it is used, and a text in a comment is not. What stands behind an `#if` that is off is not seen:
@@ -107,8 +107,7 @@ def main():
 
     paths = {}
 
-    def place_of(cursor):
-        file = cursor.location.file
+    def eligible(file):
         if file is None:
             return None
         if file.name not in paths:
@@ -116,6 +115,16 @@ def main():
             belongs = path in shared or path == "core.c" or path.startswith(("glue/", "wasm/", "engine/shared/"))
             paths[file.name] = path if belongs and path not in DOORS else None
         return paths[file.name]
+
+    if asked:
+        included = {eligible(entry.include) for entry in unit.get_includes()}
+        missing = sorted(set(asked) - included)
+        if missing:
+            print("doors-left: files outside this scan: " + ", ".join(missing), file=sys.stderr)
+            sys.exit(2)
+
+    def place_of(cursor):
+        return eligible(cursor.location.file)
 
     left = []
     hidden = 0
@@ -170,7 +179,7 @@ def main():
 
     for cursor in unit.cursor.get_children():
         path = place_of(cursor)
-        if path and (not asked or path in asked) and cursor.kind in (K.FUNCTION_DECL, K.VAR_DECL):
+        if path and (not asked or path in asked) and cursor.kind in (K.FUNCTION_DECL, K.VAR_DECL, K.STATIC_ASSERT):
             walk(cursor, cursor.spelling or "?", [])
     found = sorted(set(left))
     if only_count:
