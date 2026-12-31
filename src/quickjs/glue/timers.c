@@ -599,7 +599,7 @@ LkValue Bun__FakeTimers__dateConstructor(JSContext *ctx)
 bool Bun__FakeTimers__isNativeFunction(LkValue value)
 {
     JSValueConst function = lk_decode(value);
-    if (!JS_IsObject(function) || JS_GetFunctionBytecode(function) || JSMock__stateOf(value) != LK_EMPTY)
+    if (!JS_IsObject(function) || js_function_code(function) || JSMock__stateOf(value) != LK_EMPTY)
         return false;
     JSClassID id = js_class_of(JS_VALUE_GET_OBJ(function));
     return id == JS_CLASS_C_FUNCTION || id == JS_CLASS_C_FUNCTION_DATA || id == JS_CLASS_C_CLOSURE || id == JS_CLASS_BOUND_FUNCTION

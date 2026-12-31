@@ -1647,8 +1647,8 @@ static __exception int js_operator_delete(JSContext *ctx, JSValue *sp)
 static JSValue js_throw_type_error(JSContext *ctx, JSValueConst this_val,
                                    int argc, JSValueConst *argv)
 {
-    JSFunctionBytecode *b = JS_GetFunctionBytecode(this_val);
-    if (!b || b->is_strict_mode || !b->has_prototype) {
+    JSCode *b = js_function_code(this_val);
+    if (!b || js_code_is(b, JSCodeFlag_strict) || !js_code_is(b, JSCodeFlag_prototype)) {
         return JS_ThrowTypeError(ctx, "invalid property access");
     }
     return JS_UNDEFINED;
@@ -1657,21 +1657,20 @@ static JSValue js_throw_type_error(JSContext *ctx, JSValueConst this_val,
 static JSValue js_function_proto_fileName(JSContext *ctx,
                                           JSValueConst this_val)
 {
-    JSFunctionBytecode *b = JS_GetFunctionBytecode(this_val);
+    JSCode *b = js_function_code(this_val);
     if (b) {
-        return JS_AtomToString(ctx, b->filename);
+        return JS_AtomToString(ctx, js_code_file(b));
     }
     return JS_UNDEFINED;
 }
 
-static JSValue js_function_proto_int32(JSContext *ctx,
+static JSValue js_function_proto_place(JSContext *ctx,
                                        JSValueConst this_val,
-                                       int magic)
+                                       int is_column)
 {
-    JSFunctionBytecode *b = JS_GetFunctionBytecode(this_val);
+    JSCode *b = js_function_code(this_val);
     if (b) {
-        int *field = (int *) ((char *)b + magic);
-        return js_int32(*field);
+        return js_int32(is_column ? js_code_column(b) : js_code_line(b));
     }
     return JS_UNDEFINED;
 }

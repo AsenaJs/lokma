@@ -1364,16 +1364,16 @@ static int js_create_module_bytecode_function(JSContext *ctx, JSModuleDef *m)
     JS_REF_COUNT_INC(b);
     p->u.func.home_object = NULL;
     p->u.func.var_refs = NULL;
-    if (b->closure_var_count) {
-        var_refs = js_mallocz(ctx, sizeof(var_refs[0]) * b->closure_var_count);
+    if (js_code_captured_count(b)) {
+        var_refs = js_mallocz(ctx, sizeof(var_refs[0]) * js_code_captured_count(b));
         if (!var_refs)
             goto fail;
         p->u.func.var_refs = var_refs;
 
         /* create the global variables. The other variables are
            imported from other modules */
-        for(i = 0; i < b->closure_var_count; i++) {
-            JSClosureVar *cv = &b->closure_var[i];
+        for(i = 0; i < js_code_captured_count(b); i++) {
+            const JSClosureVar *cv = js_listing_captured(b, i);
             JSVarRef *var_ref;
             if (cv->closure_type == JS_CLOSURE_MODULE_DECL) {
                 var_ref = js_create_module_var(ctx, cv->is_lexical);
@@ -1721,9 +1721,9 @@ static int js_link_module(JSContext *ctx, JSModuleDef *m)
 /* return JS_ATOM_NULL if the name cannot be found. Only works with
    not striped bytecode functions. */
 /// The script or module that a function belongs to. The code of `eval` and `new Function` belongs to the one that made it.
-static JSAtom js_script_of(const JSFunctionBytecode *b)
+static JSAtom js_script_of(const JSCode *b)
 {
-    return b->text && b->text->script != JS_ATOM_NULL ? b->text->script : b->filename;
+    return js_code_script(b);
 }
 
 /// The script or module whose code runs. JS_ATOM_NULL if there is none: a timer calls `eval` itself, or code of the host does. Only a function that has called another one can
@@ -1736,7 +1736,7 @@ static inline JSAtom js_running_script(JSContext *ctx)
     for (JSWalk walk = js_walk_begin(rt); walk.frame; js_walk_next(&walk), has_called = true) {
         if (!walk.code)
             continue;
-        int role = rt->role_of_frame ? rt->role_of_frame(&walk) : walk.code->is_builtin ? JS_FRAME_OF_HOST : JS_FRAME_OF_SCRIPT;
+        int role = rt->role_of_frame ? rt->role_of_frame(&walk) : js_code_is(walk.code, JSCodeFlag_builtin) ? JS_FRAME_OF_HOST : JS_FRAME_OF_SCRIPT;
         if (role == JS_FRAME_HAS_LEFT && has_called)
             continue;
         return role == JS_FRAME_OF_HOST ? JS_ATOM_NULL : JS_DupAtom(ctx, js_script_of(walk.code));

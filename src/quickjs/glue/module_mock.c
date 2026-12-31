@@ -357,7 +357,7 @@ static LkValue module_mock_caller(JSContext *ctx)
 {
     JSAtom name = JS_ATOM_NULL;
     for (JSWalk walk = js_walk_begin(ctx->rt); walk.frame && name == JS_ATOM_NULL; js_walk_next(&walk))
-        name = walk.code ? JS_DupAtom(ctx, walk.code->filename) : JS_ATOM_NULL;
+        name = walk.code ? JS_DupAtom(ctx, js_code_file(walk.code)) : JS_ATOM_NULL;
     if (name == JS_ATOM_NULL)
         return LK_UNDEFINED;
     size_t length;
@@ -1454,11 +1454,7 @@ static bool module_mock_awaits(JSValueConst function)
 {
     if (JS_GetClassID(function) != JS_CLASS_ASYNC_FUNCTION)
         return false;
-    const JSFunctionBytecode *bytecode = JS_VALUE_GET_OBJ(function)->u.func.function_bytecode;
-    for (int at = 0; at < bytecode->byte_code_len; at += short_opcode_info(bytecode->byte_code_buf[at]).size)
-        if (bytecode->byte_code_buf[at] == OP_await)
-            return true;
-    return false;
+    return js_code_awaits(js_object_code(JS_VALUE_GET_OBJ(function)));
 }
 
 /// A factory that awaits and that nobody has called: `require()` cannot wait for it, and gets the original.
@@ -2364,13 +2360,13 @@ static bool module_mock_names_original(JSContext *ctx, LkValue factory, LkValue 
     JSClassID id = JS_GetClassID(function);
     if (id != JS_CLASS_BYTECODE_FUNCTION && id != JS_CLASS_ASYNC_FUNCTION && id != JS_CLASS_GENERATOR_FUNCTION && id != JS_CLASS_ASYNC_GENERATOR_FUNCTION)
         return false;
-    const JSFunctionBytecode *bytecode = JS_VALUE_GET_OBJ(function)->u.func.function_bytecode;
-    if (bytecode->arg_count)
+    const JSCode *bytecode = js_object_code(JS_VALUE_GET_OBJ(function));
+    if (js_code_argument_count(bytecode))
         return true;
-    if (!bytecode->source)
+    if (!js_code_text(bytecode))
         return false;
-    const char *text = bytecode->source;
-    size_t length = bytecode->source_len;
+    const char *text = js_code_text(bytecode);
+    size_t length = js_code_text_length(bytecode);
     return memmem(text, length, "importOriginal", strlen("importOriginal"))
         || module_mock_asks_for_actual(ctx, text, length, "importActual", specifier, from)
         || module_mock_asks_for_actual(ctx, text, length, "requireActual", specifier, from);

@@ -411,27 +411,25 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
 
     p = JS_VALUE_GET_OBJ(this_val);
     if (js_class_has_bytecode(js_class_of(p))) {
-        JSFunctionBytecode *b = p->u.func.function_bytecode;
+        JSCode *b = js_object_code(p);
         /* `b->source` must be pure ASCII or UTF-8 encoded */
         JSPlace place;
-        if (b->source && !b->is_builtin)
-            return JS_NewStringLen(ctx, b->source, b->source_len);
-        if (b->has_place)
-            return js_sub_string(ctx, b->program, b->source_pos,
-                                 b->source_pos + b->source_len);
+        JSValue text = js_code_text_value(ctx, b);
+        if (!JS_IsUndefined(text))
+            return text;
         if (js_find_own(ctx, p, JS_ATOM_name, &place) && (place.attributes & JS_PROP_TMASK) == JS_PROP_NORMAL &&
             JS_IsString(js_place_get(p, place)))
             name = js_dup(js_place_get(p, place));
         else
             name = js_empty_string(ctx->rt);
-        if (!b->is_builtin) {
-            if (b->super_allowed && js_has_flag(p, JSObjectFlag_constructor)) {
+        if (!js_code_is(b, JSCodeFlag_builtin)) {
+            if (js_code_is(b, JSCodeFlag_mayUseSuperProperty) && js_has_flag(p, JSObjectFlag_constructor)) {
                 bool is_anonymous = JS_VALUE_GET_TAG(name) == JS_TAG_STRING &&
                                     js_text_length(JS_VALUE_GET_STRING(name)) == 0;
                 suff = is_anonymous ? "{ [bytecode] }" : " { [bytecode] }";
                 return JS_ConcatString3(ctx, "class ", name, suff);
             }
-            func_kind = b->func_kind;
+            func_kind = js_code_kind(b);
             suff = "() { [bytecode] }";
         }
     }
@@ -484,9 +482,7 @@ static const JSCFunctionListEntry js_function_proto_funcs[] = {
     JS_CFUNC_DEF(&builtin[JS_ATOM_toString], 0, js_function_toString ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_Symbol_hasInstance], 1, js_function_hasInstance ),
     JS_CGETSET_DEF(&builtin[JS_ATOM_fileName], js_function_proto_fileName, NULL ),
-    JS_CGETSET_MAGIC_DEF(&builtin[JS_ATOM_lineNumber], js_function_proto_int32, NULL,
-                         offsetof(JSFunctionBytecode, line_num)),
-    JS_CGETSET_MAGIC_DEF(&builtin[JS_ATOM_columnNumber], js_function_proto_int32, NULL,
-                         offsetof(JSFunctionBytecode, col_num)),
+    JS_CGETSET_MAGIC_DEF(&builtin[JS_ATOM_lineNumber], js_function_proto_place, NULL, 0),
+    JS_CGETSET_MAGIC_DEF(&builtin[JS_ATOM_columnNumber], js_function_proto_place, NULL, 1),
 };
 

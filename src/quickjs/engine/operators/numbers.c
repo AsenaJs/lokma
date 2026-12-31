@@ -745,12 +745,12 @@ static __maybe_unused void JS_DumpObject(JSRuntime *rt, JSObject *p)
     }
 
     if (js_class_has_bytecode(js_class_of(p))) {
-        JSFunctionBytecode *b = p->u.func.function_bytecode;
+        JSCode *b = js_object_code(p);
         JSVarRef **var_refs;
-        if (b->closure_var_count) {
+        if (js_code_captured_count(b)) {
             var_refs = p->u.func.var_refs;
             printf(" Closure:");
-            for(i = 0; i < b->closure_var_count; i++) {
+            for(i = 0; i < js_code_captured_count(b); i++) {
                 printf(" ");
                 JS_DumpValue(rt, var_refs[i]->value);
             }
@@ -867,10 +867,10 @@ static __maybe_unused void JS_DumpValue(JSRuntime *rt, JSValueConst val)
         break;
     case JS_TAG_FUNCTION_BYTECODE:
         {
-            JSFunctionBytecode *b = JS_VALUE_GET_PTR(val);
+            JSCode *b = JS_VALUE_GET_PTR(val);
             char buf[ATOM_GET_STR_BUF_SIZE];
-            if (b->func_name) {
-                printf("[bytecode %s]", JS_AtomGetStrRT(rt, buf, sizeof(buf), b->func_name));
+            if (js_code_name(b)) {
+                printf("[bytecode %s]", JS_AtomGetStrRT(rt, buf, sizeof(buf), js_code_name(b)));
             } else {
                 printf("[bytecode (anonymous)]");
             }

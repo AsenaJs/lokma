@@ -777,7 +777,7 @@ static void dump_byte_code(JSContext *ctx, int pass,
                            const JSClosureVar *closure_var, int closure_var_count,
                            const JSValue *cpool, uint32_t cpool_count,
                            const char *source, int line_num,
-                           const LabelSlot *label_slots, JSFunctionBytecode *b,
+                           const LabelSlot *label_slots, JSCode *b,
                            int start_pos)
 {
     const JSOpCode *oi;
@@ -842,7 +842,7 @@ static void dump_byte_code(JSContext *ctx, int pass,
         if (source) {
             if (b) {
                 int col1;
-                line1 = find_line_num(ctx, b, pos, &col1) - line_num + 1;
+                line1 = js_code_position(ctx, b, pos, &col1) - line_num + 1;
             } else if (op == OP_source_loc) {
                 line1 = get_u32(tab + pos + 1) - line_num + 1;
             }
@@ -1052,26 +1052,26 @@ static void dump_byte_code(JSContext *ctx, int pass,
 // and only works for pass3 bytecode
 static __maybe_unused void dump_single_byte_code(JSContext *ctx,
                                                  const uint8_t *pc,
-                                                 JSFunctionBytecode *b,
+                                                 JSCode *b,
                                                  int start_pos)
 {
-    JSVarDef *args, *vars;
+    const JSVarDef *args, *vars;
 
-    args = vars = b->vardefs;
+    args = vars = js_listing_variables(b);
     if (vars)
-        vars = &vars[b->arg_count];
+        vars = &vars[js_code_argument_count(b)];
 
     dump_byte_code(ctx, /*pass*/3, pc, short_opcode_info(*pc).size,
-                   args, b->arg_count, vars, b->var_count,
-                   b->closure_var, b->closure_var_count,
-                   b->cpool, b->cpool_count,
-                   NULL, b->line_num,
+                   args, js_code_argument_count(b), vars, js_code_variable_count(b),
+                   js_listing_captured(b, 0), js_code_captured_count(b),
+                   js_listing_constants(b), js_listing_constant_count(b),
+                   NULL, js_code_line(b),
                    NULL, b, start_pos);
 }
 
-static __maybe_unused void print_func_name(JSFunctionBytecode *b)
+static __maybe_unused void print_func_name(JSCode *b)
 {
-    print_lines(b->source, 0, 1);
+    print_lines(js_code_text(b), 0, 1);
 }
 
 static __maybe_unused void dump_pc2line(JSContext *ctx,
@@ -1130,33 +1130,33 @@ fail:
     printf("invalid pc2line encode pos=%d\n", (int)(p - buf));
 }
 
-static __maybe_unused void js_dump_function_bytecode(JSContext *ctx, JSFunctionBytecode *b)
+static __maybe_unused void js_dump_function_bytecode(JSContext *ctx, JSCode *b)
 {
     int i;
     char atom_buf[ATOM_GET_STR_BUF_SIZE];
     const char *str;
     const uint8_t *op;
 
-    if (b->filename != JS_ATOM_NULL) {
-        str = JS_AtomGetStr(ctx, atom_buf, sizeof(atom_buf), b->filename);
-        printf("%s:%d:%d: ", str, b->line_num, b->col_num);
+    if (js_code_file(b) != JS_ATOM_NULL) {
+        str = JS_AtomGetStr(ctx, atom_buf, sizeof(atom_buf), js_code_file(b));
+        printf("%s:%d:%d: ", str, js_code_line(b), js_code_column(b));
     }
 
-    str = JS_AtomGetStr(ctx, atom_buf, sizeof(atom_buf), b->func_name);
-    printf("function: %s%s\n", &"*"[b->func_kind != JS_FUNC_GENERATOR], str);
-    printf("  mode: %s\n", b->is_strict_mode ? "strict" : "sloppy");
-    if (b->arg_count && b->vardefs) {
+    str = JS_AtomGetStr(ctx, atom_buf, sizeof(atom_buf), js_code_name(b));
+    printf("function: %s%s\n", &"*"[js_code_kind(b) != JS_FUNC_GENERATOR], str);
+    printf("  mode: %s\n", js_code_is(b, JSCodeFlag_strict) ? "strict" : "sloppy");
+    if (js_code_argument_count(b) && js_listing_variables(b)) {
         printf("  args:");
-        for(i = 0; i < b->arg_count; i++) {
+        for(i = 0; i < js_code_argument_count(b); i++) {
             printf(" %s", JS_AtomGetStr(ctx, atom_buf, sizeof(atom_buf),
-                                        b->vardefs[i].var_name));
+                                        js_listing_variables(b)[i].var_name));
         }
         printf("\n");
     }
-    if (b->var_count && b->vardefs) {
+    if (js_code_variable_count(b) && js_listing_variables(b)) {
         printf("  locals:\n");
-        for(i = 0; i < b->var_count; i++) {
-            JSVarDef *vd = &b->vardefs[b->arg_count + i];
+        for(i = 0; i < js_code_variable_count(b); i++) {
+            const JSVarDef *vd = &js_listing_variables(b)[js_code_argument_count(b) + i];
             printf("%5d: %s %s", i,
                    vd->var_kind == JS_VAR_CATCH ? "catch" :
                    (vd->var_kind == JS_VAR_FUNCTION_DECL ||
@@ -1169,10 +1169,10 @@ static __maybe_unused void js_dump_function_bytecode(JSContext *ctx, JSFunctionB
             printf("\n");
         }
     }
-    if (b->closure_var_count) {
+    if (js_code_captured_count(b)) {
         printf("  closure vars:\n");
-        for(i = 0; i < b->closure_var_count; i++) {
-            JSClosureVar *cv = &b->closure_var[i];
+        for(i = 0; i < js_code_captured_count(b); i++) {
+            const JSClosureVar *cv = js_listing_captured(b, i);
             printf("%5d: %s %s",
                    i,
                    cv->is_const ? "const" :
@@ -1209,23 +1209,25 @@ static __maybe_unused void js_dump_function_bytecode(JSContext *ctx, JSFunctionB
             }
         }
     }
-    printf("  stack_size: %d\n", b->stack_size);
-    printf("  byte_code_len: %d\n", b->byte_code_len);
-    op = b->byte_code_buf;
-    for (i = 0; op < &b->byte_code_buf[b->byte_code_len]; i++)
+    printf("  stack_size: %d\n", js_listing_stack_size(b));
+    printf("  byte_code_len: %d\n", js_listing_length(b));
+    op = js_listing_bytes(b);
+    for (i = 0; op < &js_listing_bytes(b)[js_listing_length(b)]; i++)
         op += short_opcode_info(*op).size;
     printf("  opcodes: %d\n", i);
-    dump_byte_code(ctx, 3, b->byte_code_buf, b->byte_code_len,
-                   b->vardefs, b->arg_count,
-                   b->vardefs ? b->vardefs + b->arg_count : NULL, b->var_count,
-                   b->closure_var, b->closure_var_count,
-                   b->cpool, b->cpool_count,
-                   b->source, b->line_num, NULL, b, 0);
+    dump_byte_code(ctx, 3, js_listing_bytes(b), js_listing_length(b),
+                   js_listing_variables(b), js_code_argument_count(b),
+                   js_listing_variables(b) ? js_listing_variables(b) + js_code_argument_count(b) : NULL, js_code_variable_count(b),
+                   js_listing_captured(b, 0), js_code_captured_count(b),
+                   js_listing_constants(b), js_listing_constant_count(b),
+                   js_code_text(b), js_code_line(b), NULL, b, 0);
 #ifdef ENABLE_DUMPS // JS_DUMP_BYTECODE_PC2LINE
-    if (check_dump_flag(ctx->rt, JS_DUMP_BYTECODE_PC2LINE))
-        dump_pc2line(ctx, b->pc2line_buf, js_pc2line_len(b), b->line_num, b->col_num);
+    if (check_dump_flag(ctx->rt, JS_DUMP_BYTECODE_PC2LINE)) {
+        const uint8_t *positions = js_listing_positions(b, &i);
+        dump_pc2line(ctx, positions, i, js_code_line(b), js_code_column(b));
+    }
 #endif
     printf("\n");
 }
 #endif
-
+#include "../doors_listing_today.h"

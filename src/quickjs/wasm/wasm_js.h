@@ -41,7 +41,7 @@ static void JS_PRINTF_FORMAT_ATTR(4, 5) wasm_throw(JSContext *ctx, int class_id,
         JS_FreeValue(ctx, error);
         return;
     }
-    if ((!frame || !JS_GetFunctionBytecode(frame->cur_func)) && build_backtrace(ctx, error, JS_UNDEFINED, NULL, 0, 0, 0)) {
+    if ((!frame || !js_function_code(frame->cur_func)) && build_backtrace(ctx, error, JS_UNDEFINED, NULL, 0, 0, 0)) {
         JS_FreeValue(ctx, error);
         return;
     }
