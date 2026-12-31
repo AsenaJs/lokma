@@ -1,5 +1,19 @@
 #include "CodeLife.h"
 
+void *CodeLife_grown(void *data, uint32_t *capacity, uint32_t count, size_t size)
+{
+    if (count < *capacity)
+        return data;
+    uint32_t next = count > UINT32_MAX / 2 ? UINT32_MAX : count ? count * 2 : 8;
+    if (next <= count || size > SIZE_MAX / next)
+        crashBecauseMemoryIsExhausted("code lifetime list capacity");
+    void *result = realloc(data, next * size);
+    if (!result)
+        crashBecauseMemoryIsExhausted("code lifetime list");
+    *capacity = next;
+    return result;
+}
+
 static uint32_t codeBlockLowerBound(const CodeLife *life, uintptr_t address)
 {
     uint32_t first = 0, end = life->codeBlocks.count;
@@ -19,12 +33,14 @@ bool CodeBlockSet_contains(const CodeLife *life, const CodeBlock *candidate)
     return i < life->codeBlocks.count && life->codeBlocks.data[i] == candidate;
 }
 
-void CodeBlockSet_add(VM *vm, CodeBlock *code)
+static void registerCodeBlockPasses(void);
+
+void CodeBlockSet_add(CodeLife *life, CodeBlock *code)
 {
-    CodeLife_initialize(vm);
-    CodeLife *life = *VM_codeLife(vm);
     Lock_lock(&life->codeBlocksLock);
     uint32_t count = life->codeBlocks.count;
+    if (!life->codeBlocks.capacity)
+        registerCodeBlockPasses();
     uint32_t index = codeBlockLowerBound(life, (uintptr_t)code);
     if (index == count || life->codeBlocks.data[index] != code) {
         CodeBlock **data = CodeLife_grown(life->codeBlocks.data, &life->codeBlocks.capacity, count, sizeof *data);
@@ -40,19 +56,18 @@ void CodeBlockSet_add(VM *vm, CodeBlock *code)
     Lock_unlock(&life->codeBlocksLock);
 }
 
-static void forgetCodeBlock(CodeBlock **data, uint32_t *count, CodeBlock *code)
+static void forgetCodeBlock(CodeBlockList *list, CodeBlock *code)
 {
-    for (uint32_t i = 0; i < *count; i++) {
-        if (data[i] == code) {
-            data[i] = data[--*count];
+    for (uint32_t i = 0; i < list->count; i++) {
+        if (list->data[i] == code) {
+            list->data[i] = list->data[--list->count];
             return;
         }
     }
 }
 
-void CodeBlockSet_remove(VM *vm, CodeBlock *code)
+void CodeBlockSet_remove(CodeLife *life, CodeBlock *code)
 {
-    CodeLife *life = *VM_codeLife(vm);
     Lock_lock(&life->codeBlocksLock);
     CodeBlock **data = life->codeBlocks.data;
     uint32_t index = code->indexInCodeBlockSet;
@@ -63,9 +78,9 @@ void CodeBlockSet_remove(VM *vm, CodeBlock *code)
             data[i]->indexInCodeBlockSet = i;
         }
         code->indexInCodeBlockSet = UINT32_MAX;
-        forgetCodeBlock(life->executing.data, &life->executing.count, code);
+        forgetCodeBlock(&life->currentlyExecuting, code);
         if (code->isInCodeBlockSpaceSet) {
-            forgetCodeBlock(life->visited.data, &life->visited.count, code);
+            forgetCodeBlock(&life->visited, code);
             code->isInCodeBlockSpaceSet = false;
         }
     }
@@ -77,11 +92,17 @@ bool CodeBlockSet_isCurrentlyExecuting(VM *vm, CodeBlock *code)
     CodeLife *life = *VM_codeLife(vm);
     if (!life)
         return false;
-    for (uint32_t i = 0; i < life->executing.count; i++) {
-        if (life->executing.data[i] == code)
+    for (uint32_t i = 0; i < life->currentlyExecuting.count; i++) {
+        if (life->currentlyExecuting.data[i] == code)
             return true;
     }
     return false;
+}
+
+static void appendCodeBlock(CodeBlockList *list, CodeBlock *code)
+{
+    list->data = CodeLife_grown(list->data, &list->capacity, list->count, sizeof *list->data);
+    list->data[list->count++] = code;
 }
 
 void CodeBlockSet_mark(VM *vm, void *candidate)
@@ -89,8 +110,7 @@ void CodeBlockSet_mark(VM *vm, void *candidate)
     CodeLife *life = *VM_codeLife(vm);
     if (!life || !CodeBlockSet_contains(life, candidate) || CodeBlockSet_isCurrentlyExecuting(vm, candidate))
         return;
-    life->executing.data = CodeLife_grown(life->executing.data, &life->executing.capacity, life->executing.count, sizeof *life->executing.data);
-    life->executing.data[life->executing.count++] = candidate;
+    appendCodeBlock(&life->currentlyExecuting, candidate);
 }
 
 void CodeBlockSet_didVisit(VM *vm, CodeBlock *code)
@@ -98,8 +118,7 @@ void CodeBlockSet_didVisit(VM *vm, CodeBlock *code)
     if (code->isInCodeBlockSpaceSet)
         return;
     CodeLife *life = *VM_codeLife(vm);
-    life->visited.data = CodeLife_grown(life->visited.data, &life->visited.capacity, life->visited.count, sizeof *life->visited.data);
-    life->visited.data[life->visited.count++] = code;
+    appendCodeBlock(&life->visited, code);
     code->isInCodeBlockSpaceSet = true;
     code->ownDataReconciledAtGCEnd = false;
     code->callLinkInfosNeedReconciliationAtGCEnd = true;
@@ -135,14 +154,14 @@ static void barrierExecutingCode(VM *vm, CollectionScope scope)
     CodeLife *life = *VM_codeLife(vm);
     if (!life)
         return;
-    for (uint32_t i = 0; i < life->executing.count; i++) {
-        if (Heap_isMarked(life->executing.data[i]))
-            Heap_writeBarrierOwner(vm, life->executing.data[i]);
+    for (uint32_t i = 0; i < life->currentlyExecuting.count; i++) {
+        if (Heap_isMarked(life->currentlyExecuting.data[i]))
+            Heap_writeBarrierOwner(vm, life->currentlyExecuting.data[i]);
     }
-    life->executing.count = 0;
+    life->currentlyExecuting.count = 0;
 }
 
-void CodeBlockSet_registerPasses(void)
+static void registerCodeBlockPasses(void)
 {
     Heap_registerEndOfCollectionPass(End_reconcileCodeBlockOwnData, reconcileVisitedCode);
     Heap_registerEndOfCollectionPass(End_codeBlocks, finalizeVisitedCode);
