@@ -168,6 +168,8 @@ static void the_library_is_untouched_or_not(void)
         { Untouched_regExpPrimordialProperties, "globalThis.o = /a/", "o.exec = 1", NULL },
         { Untouched_regExpReplace, "globalThis.o = /a/", "globalThis.kept = RegExp.prototype[Symbol.replace]; RegExp.prototype[Symbol.replace] = () => 1", "RegExp.prototype[Symbol.replace] = kept" },
         { Untouched_regExpSplit, "globalThis.o = /a/", "globalThis.kept = RegExp.prototype.constructor; RegExp.prototype.constructor = Object", "RegExp.prototype.constructor = kept" },
+        { Untouched_regExpSplit, "globalThis.o = /a/", "globalThis.kept = RegExp.prototype[Symbol.split]; RegExp.prototype[Symbol.split] = () => []", "RegExp.prototype[Symbol.split] = kept" },
+        { Untouched_regExpSplit, "globalThis.o = /a/", "Object.defineProperty(o, Symbol.split, { get() { throw 1 } })", NULL },
         { Untouched_regExpMatch, "globalThis.o = /a/", "Object.defineProperty(o, Symbol.match, { get() { throw 1 } })", NULL },
         { Untouched_regExpMatch, "globalThis.o = /a/", "globalThis.kept = RegExp.prototype[Symbol.match]; RegExp.prototype[Symbol.match] = () => 1", "RegExp.prototype[Symbol.match] = kept" },
         { Untouched_regExpMatch, "globalThis.o = /a/", "Object.defineProperty(RegExp.prototype, Symbol.match, { get() { return 1 } })", NULL },

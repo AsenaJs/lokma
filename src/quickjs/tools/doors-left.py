@@ -155,6 +155,10 @@ def main():
                     left.append((place_of(cursor), cursor.location.line, cursor.extent.start.column, function, f"{owner}.{field}", "offsetof"))
         elif cursor.kind == K.CXX_UNARY_EXPR:
             for child in cursor.get_children():
+                if child.kind == K.TYPE_REF:
+                    declarator = next((t.spelling for t in cursor.get_tokens() if t.spelling in ("*", "[", ")")), None)
+                    if declarator == "*":
+                        break
                 name = child.type.get_canonical().get_declaration()
                 if name.spelling in OPAQUE or names.get(name.hash) in OPAQUE - {"WriteBarrier", "JSWalk"}:
                     left.append((place_of(cursor), cursor.location.line, cursor.extent.start.column, function, f"{names.get(name.hash) or name.spelling}", "sizeof"))

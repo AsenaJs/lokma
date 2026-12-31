@@ -240,6 +240,7 @@ static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p);
 static bool js_regexp_splits_plainly(JSContext *ctx, JSObject *p);
 static inline bool js_is_own_method(JSContext *ctx, JSValueConst v, JSCFunction *function);
 static JSCFunction js_regexp_Symbol_match;
+static JSCFunction js_regexp_Symbol_split;
 JS_DOOR bool js_is_untouched(JSContext *ctx, const JSObject *object, JSUntouched what)
 {
     JSObject *p = (JSObject *)object;
@@ -257,17 +258,21 @@ JS_DOOR bool js_is_untouched(JSContext *ctx, const JSObject *object, JSUntouched
     case Untouched_promiseResolve: return ctx->std_promise_resolve && (!p || p == JS_VALUE_GET_OBJ(ctx->promise_ctor));
     case Untouched_regExpPrimordialProperties: return p && js_regexp_matches_plainly(ctx, p);
     case Untouched_regExpReplace: return p && js_regexp_is_untouched(ctx, p);
-    case Untouched_regExpSplit: return p && js_regexp_splits_plainly(ctx, p);
+    case Untouched_regExpSplit:
     case Untouched_regExpMatch: {
+        bool split = what == Untouched_regExpSplit;
+        if (split && (!p || !js_regexp_splits_plainly(ctx, p)))
+            return false;
+        JSAtom atom = split ? JS_ATOM_Symbol_split : JS_ATOM_Symbol_match;
         JSValue proto = ctx->class_proto[JS_CLASS_REGEXP];
         if (!JS_IsObject(proto))
             return false;
         JSObject *base = JS_VALUE_GET_OBJ(proto);
-        if (p && (p->class_id != JS_CLASS_REGEXP || p->shape->proto != base || find_own_property1(p, JS_ATOM_Symbol_match)))
+        if (p && (p->class_id != JS_CLASS_REGEXP || p->shape->proto != base || find_own_property1(p, atom)))
             return false;
         JSProperty *property;
-        JSShapeProperty *slot = find_own_property(&property, base, JS_ATOM_Symbol_match);
-        return slot && (slot->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && js_is_own_method(ctx, property->u.value, js_regexp_Symbol_match);
+        JSShapeProperty *slot = find_own_property(&property, base, atom);
+        return slot && (slot->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && js_is_own_method(ctx, property->u.value, split ? js_regexp_Symbol_split : js_regexp_Symbol_match);
     }
     case numberOfUntouched: break;
     }
