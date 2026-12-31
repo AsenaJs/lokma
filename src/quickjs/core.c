@@ -2,7 +2,11 @@
 #if !defined(_WIN32)
 #include "local_time.h"
 #endif
+#ifdef LOKMA_CORE
+#include "jsc/engine.c"
+#else
 #include "engine/quickjs.c"
+#endif
 #include "lokma.h"
 
 _Static_assert(JS_ARENA_ALIGN == 8, "three bits of a heap pointer are free");
