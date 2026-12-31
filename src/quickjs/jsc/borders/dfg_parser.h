@@ -152,7 +152,7 @@ DFGInliningCost DFGByteCodeParser_inliningCost(DFGByteCodeParser *p, CallVariant
 /// Behind it the current block is the one that the callee returns to. `checks` NULL: the caller has proved the callee.
 void DFGByteCodeParser_inlineCall(DFGByteCodeParser *p, DFGNode *callTarget, const DFGOperand *result, CallVariant callee, int32_t registerOffset, uint32_t argumentCountIncludingThis, InlineCallFrameKind kind, DFGBasicBlock *continuation, DFGCalleeChecks *checks);
 
-/// P3. DidNothing (false) if the call stays one, and the graph is as it was. Else everything is written: the checks through `checks`, and the result. P2 writes the Phantoms of the callee and the arguments.
+/// P3. Compare the result explicitly with CallOptimizationResult_DidNothing. That value leaves the call and graph unchanged. Else everything is written: the checks through `checks`, and the result. P2 writes the Phantoms of the callee and the arguments.
 DFGCallOptimizationResult DFGByteCodeParser_handleIntrinsicCall(DFGByteCodeParser *p, DFGNode *callee, VirtualRegister result, CallVariant variant, uint32_t intrinsic, int32_t registerOffset, uint32_t argumentCountIncludingThis, BytecodeIndex osrExitIndex, DFGNodeType callOp, InlineCallFrameKind kind, SpeculatedType prediction, DFGCalleeChecks *checks);
 bool DFGByteCodeParser_handleIntrinsicGetter(DFGByteCodeParser *p, VirtualRegister result, SpeculatedType prediction, const ICVariant *variant, DFGNode *thisNode);
 bool DFGByteCodeParser_handleConstantFunction(DFGByteCodeParser *p, DFGNode *callTarget, VirtualRegister result, JSObject *function, int32_t registerOffset, uint32_t argumentCountIncludingThis, CodeSpecializationKind kind, SpeculatedType prediction, DFGCalleeChecks *checks);

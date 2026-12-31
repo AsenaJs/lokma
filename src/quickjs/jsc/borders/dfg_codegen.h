@@ -181,7 +181,7 @@ DFGRegisterOperand DFGRegisterOperand_begin(DFGSpeculativeJIT *j, DFGRegisterOpe
 Reg DFGRegisterOperand_reg(DFGRegisterOperand *o);
 /// SpeculateInt32Operand::format(): DataFormatInt32 or DataFormatJSInt32.
 DataFormat DFGRegisterOperand_format(DFGRegisterOperand *o);
-/// use(): the node is done with the value although its operand still stands. Then noResult...(…, false): useChildren was called by hand.
+/// use(): the node is done with the value although its operand still stands. After consuming the children manually, omit DFGSpeculativeJIT_noResult, which would consume them again. Use the Used form for a result.
 void DFGRegisterOperand_use(DFGRegisterOperand *o), DFGRegisterOperand_end(DFGRegisterOperand *o);
 /// GPRTemporary and FPRTemporary: any register; a certain one; that of an operand whose last use this is; and behind flushRegisters() the one in which C gives its result.
 DFGRegisterOperand DFGRegisterOperand_temporary(DFGSpeculativeJIT *j), DFGRegisterOperand_specific(DFGSpeculativeJIT *j, Reg r), DFGRegisterOperand_fprTemporary(DFGSpeculativeJIT *j), DFGRegisterOperand_reuse(DFGRegisterOperand *a, DFGRegisterOperand *b);

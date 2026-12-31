@@ -489,7 +489,7 @@ void FTLLowerDFGToB3_appendOSRExit(FTLLowerDFGToB3 *l, ExitKind kind, FTLFormatt
 void FTLLowerDFGToB3_blessSpeculation(FTLLowerDFGToB3 *l, B3CheckValue *check, ExitKind kind, FTLFormattedValue lowValue, DFGNode *highValue, DFGNodeOrigin origin);
 void FTLLowerDFGToB3_blessSpeculationWithProfile(FTLLowerDFGToB3 *l, B3CheckValue *check, ExitKind kind, FTLFormattedValue lowValue, const MethodOfGettingAValueProfile *profile, DFGNodeOrigin origin, bool isExceptionHandler);
 /// The values that an exit to `exitOrigin` needs, behind the operands that `to` has already, any place will do for them; the descriptor learns where each is. For a patchpoint of one's own (InvalidationPoint,
-/// a patchpoint with a handler): count its children first, that number is the `offset` of FTLOSRExitDescriptor_emitOSRExitLater().
+/// a patchpoint with a handler): the `offset` of FTLOSRExitDescriptor_emitOSRExitLater() counts all result reps plus the child reps present before appending exit arguments.
 void FTLLowerDFGToB3_buildExitArguments(FTLLowerDFGToB3 *l, FTLOSRExitDescriptor *d, CodeOrigin exitOrigin, FTLFormattedValue lowValue, B3StackmapValue *to);
 /// What the generator of a check gets (generatorData): the exit that is not written yet.
 typedef struct FTLOSRExitSite { FTLState *state; FTLOSRExitDescriptor *descriptor; DFGNodeOrigin origin; uint32_t nodeIndex; ExitKind kind; } FTLOSRExitSite;

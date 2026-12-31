@@ -1,6 +1,10 @@
 /// Layout and opcode checks for the JavaScriptCore port. See README.md and LICENSE-JavaScriptCore.md for the BSD sources of the tables.
 #include "baseline.h"
 #include "executable.h"
+#define X(n) ((n) + 1)
+#include "error_type.h"
+_Static_assert(X(ErrorType_SuppressedError) == ErrorType_OutOfMemoryError, "error type extension");
+#undef X
 
 #define SAME(a, b) _Static_assert((a) == (b), #a)
 

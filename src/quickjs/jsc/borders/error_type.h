@@ -5,9 +5,9 @@
 
 #define FOR_EACH_ERROR_TYPE(X) X(Error) X(EvalError) X(RangeError) X(ReferenceError) X(SyntaxError) X(TypeError) X(URIError) X(AggregateError) X(SuppressedError)
 typedef enum ErrorType : uint8_t {
-#define X(name) ErrorType_##name,
-    FOR_EACH_ERROR_TYPE(X)
-#undef X
+#define LOKMA_DECLARE_ERROR_TYPE(name) ErrorType_##name,
+    FOR_EACH_ERROR_TYPE(LOKMA_DECLARE_ERROR_TYPE)
+#undef LOKMA_DECLARE_ERROR_TYPE
 } ErrorType;
 enum { NumberOfErrorType = ErrorType_SuppressedError + 1 };
 /// ErrorTypeWithExtension of Bun's version: one more behind the others.

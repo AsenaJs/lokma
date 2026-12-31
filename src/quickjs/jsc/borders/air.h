@@ -349,9 +349,9 @@ typedef struct AirRegLocalCalc { const AirRegActions *actions; RegisterSet live;
 static inline AirRegLocalCalc AirRegLocalCalc_begin(const AirRegLiveness *l, const AirBasicBlock *block) { return (AirRegLocalCalc){ l->actions[block->index], l->atTail[block->index] }; }
 static inline void AirRegLocalCalc_execute(AirRegLocalCalc *l, uint32_t instIndex)
 {
-    uint64_t defs = l->actions[instIndex + 1].def.bits;
-    l->live.bits = (l->live.bits & ~defs) | l->actions[instIndex].use.bits;
-    l->live.upper = (l->live.upper & ~defs) | l->actions[instIndex].use.upper;
+    RegisterSet defs = l->actions[instIndex + 1].def;
+    l->live.bits = (l->live.bits & ~defs.bits) | l->actions[instIndex].use.bits;
+    l->live.upper = (l->live.upper & ~(defs.bits | defs.upper)) | l->actions[instIndex].use.upper;
 }
 static inline bool AirRegLocalCalc_isLive(const AirRegLocalCalc *l, Reg reg) { return l->live.bits & RegisterSet_bit(reg); }
 /// For who works on the allocator: each instruction with the registers that live in front of it. Test builds only.
