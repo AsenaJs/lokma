@@ -20,7 +20,7 @@ export interface Piece {
 }
 
 export const engineFolder = resolve(import.meta.dirname, "../engine");
-const included = /^\s*#\s*include\s*"([^"]+)"/;
+const included = /^\s*#\s*include\s*(?:"([^"]+)"|<([^>]+)>)/;
 
 export function pieces(engine = engineFolder): Piece[] {
   const [header, ...rows] = readFileSync(join(engine, "cut.tsv"), "utf8").trimEnd().split("\n");
@@ -74,6 +74,7 @@ export function pieceOf(line: number, engine = engineFolder): { file: string; li
 /// `borders`: the first line of each piece, and of what stays in `quickjs.c`, in `text`.
 function writePieces(text: string, all: Piece[], borders: number[], engine: string) {
   const lines = text.split("\n");
+  if (lines.indexOf("#undef malloc") + 1 !== borders.at(-1)) throw new Error("the cut would move the tail marker");
   if (borders.length !== all.length + 1 || borders.at(-1)! > lines.length || borders.some((line, i) => i > 0 && line <= borders[i - 1]))
     throw new Error("the cut would leave an empty or missing piece");
   all.forEach((piece, at) => {
@@ -124,6 +125,10 @@ function patch(files: string[]) {
       const run = Bun.spawnSync(["patch", "--no-backup-if-mismatch", "-s", "-p1", "-i", resolve(file)], { cwd: folder });
       if (run.exitCode !== 0) throw new Error(`${file} does not apply, nothing is written:\n${run.stdout}${run.stderr}`);
     }
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      if (!entry.isFile() || (entry.name !== "cut.tsv" && !/\.[ch]$/.test(entry.name)))
+        throw new Error("unsupported patch output: " + entry.name);
+    }
     const before = join(folder, "before.txt");
     writeFileSync(before, text);
     const borders = moveBorders(bordersOf(engineFolder, all), before, join(folder, "quickjs.c"));
@@ -161,8 +166,11 @@ function check(patched?: string) {
     if (actual[i] !== piece.firstLine) throw new Error(`cut.tsv: wrong first line for ${piece.file}, expected ${actual[i]}`);
   function checkIncludes(folder: string, source: string) {
     for (const line of source.split("\n")) {
-      const file = included.exec(line)?.[1];
-      if (file && named.has(relative(engineFolder, resolve(folder, file)).replaceAll("\\", "/")))
+      const match = included.exec(line);
+      if (!match) continue;
+      const file = match[1] ?? match[2];
+      const roots = match[1] ? [folder, engineFolder] : [engineFolder];
+      if (roots.some(root => named.has(relative(engineFolder, resolve(root, file)).replaceAll("\\", "/"))))
         throw new Error(`a piece is included twice: ${line}`);
     }
   }

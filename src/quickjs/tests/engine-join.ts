@@ -29,6 +29,8 @@ try {
   succeeds("check");
   put("quickjs.c", driver + '# include "./core/../core/a.c"\n');
   assert.match(run("check").stderr.toString(), /included twice/);
+  put("quickjs.c", driver + "#include <core/a.c>\n");
+  assert.match(run("check").stderr.toString(), /included twice/);
   put("quickjs.c", driver.replace('#include "shared/b.c"\n', ""));
   put("cut.tsv", manifest.split("shared/b.c")[0]);
   assert.match(run("check").stderr.toString(), /not in cut.tsv/);
@@ -49,6 +51,12 @@ try {
   assert.match(run("patch", change).stderr.toString(), /goes over the border/);
   assert.equal(get("core/a.c"), "int a;\nint x;\nint aa;\n");
   succeeds("check");
+  writeFileSync(change, "--- a/quickjs.c\n+++ b/quickjs.c\n@@ -5 +5 @@\n-#undef malloc\n+#undef  malloc\n");
+  assert.match(run("patch", change).stderr.toString(), /tail marker/);
+  assert.equal(get("quickjs.c"), driver);
+  writeFileSync(change, '--- a/quickjs.c\n+++ b/quickjs.c\n@@ -1 +1 @@\n-int a;\n+#include "table.inc"\n--- /dev/null\n+++ b/table.inc\n@@ -0,0 +1 @@\n+int a;\n');
+  assert.match(run("patch", change).stderr.toString(), /unsupported.*table\.inc/);
+  assert.equal(get("core/a.c"), "int a;\nint x;\nint aa;\n");
   const spaced = '  # include "quickjs.h"\n\t#\tinclude"local.h"\n#include "/absolute.h"\nint b;\n#undef malloc\n';
   writeFileSync(join(root, "spaced.c"), spaced);
   succeeds("split", "spaced.c");
