@@ -20,7 +20,7 @@ typedef uint32_t BytecodeIndex;
 struct UnlinkedCodeBlock;
 enum { numberOfCheckpointBits = 2 };
 #define invalidBytecodeIndex UINT32_C(0xffffffff)
-static inline BytecodeIndex BytecodeIndex_make(uint32_t offset, uint32_t checkpoint) { return offset << numberOfCheckpointBits | checkpoint; }
+static inline BytecodeIndex BytecodeIndex_make(uint32_t offset, uint32_t checkpoint) { if (offset > (UINT32_MAX >> numberOfCheckpointBits) || checkpoint >= (1u << numberOfCheckpointBits)) __builtin_trap(); return offset << numberOfCheckpointBits | checkpoint; }
 static inline uint32_t BytecodeIndex_offset(BytecodeIndex i) { return i >> numberOfCheckpointBits; }
 static inline uint32_t BytecodeIndex_checkpoint(BytecodeIndex i) { return i & ((1u << numberOfCheckpointBits) - 1); }
 

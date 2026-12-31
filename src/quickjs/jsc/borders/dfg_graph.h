@@ -254,7 +254,7 @@ DFGNode *DFGGraph_addNode(DFGGraph *g, DFGNodeType op, DFGNodeOrigin origin, uin
 DFGNode *DFGGraph_addVarArgNode(DFGGraph *g, DFGNodeType op, DFGNodeOrigin origin, uint64_t opInfo, uint64_t opInfo2, uint32_t firstChild, uint32_t count);
 void DFGGraph_deleteNode(DFGGraph *g, DFGNode *node);
 void DFGNode_setOpAndDefaultFlags(DFGNode *node, DFGNodeType op);
-static inline DFGNodeFlags DFG_canonicalResultRepresentation(DFGNodeFlags flags) { return flags == NodeResultDouble || flags == NodeResultInt52 || flags == NodeResultStorage ? flags : NodeResultJS; }
+static inline DFGNodeFlags DFG_canonicalResultRepresentation(DFGNodeFlags flags) { flags &= NodeResultMask; return flags == NodeResultDouble || flags == NodeResultInt52 || flags == NodeResultStorage ? flags : NodeResultJS; }
 static inline DFGUseKind DFG_useKindForResult(DFGNodeFlags result) { return result == NodeResultInt52 ? Int52RepUse : result == NodeResultDouble ? DoubleRepUse : result == NodeResultStorage ? KnownStorageUse : UntypedUse; }
 static inline bool DFGNode_hasVarArgs(const DFGNode *n) { return n->flags & NodeHasVarArgs; }
 static inline DFGEdge DFGNode_defaultEdge(DFGNode *n) { return DFGEdge_make(n, DFG_useKindForResult(n->flags & NodeResultMask)); }
@@ -376,7 +376,7 @@ static inline DFGEdge *DFGGraph_varArgChild(DFGGraph *g, const DFGNode *node, ui
 #define DFG_DO_TO_CHILDREN(g, node, edge) \
     for (uint32_t edge##_count, edge##_i = 0, edge##_once = 1; edge##_once; edge##_once = 0) \
         for (DFGEdge *edge = DFGGraph_children(g, node, &edge##_count); edge##_i < edge##_count; edge++, edge##_i++) \
-            if (edge->word)
+            if (!edge->word) { } else
 DFGNode *DFGBasicBlock_terminal(const DFGBasicBlock *b, uint32_t *index);
 uint32_t DFGBasicBlock_numSuccessors(const DFGBasicBlock *b);
 DFGBasicBlock **DFGBasicBlock_successor(DFGBasicBlock *b, uint32_t number);

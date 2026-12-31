@@ -290,5 +290,5 @@ static inline ValueProfile *MetadataTable_valueProfileForOffset(MetadataTable *t
 {
     return (ValueProfile *)(void *)((char *)t - sizeof(MetadataTableLinkingData)) - profileOffset;
 }
-static inline int32_t valueProfileOffsetFor(uint32_t profileOffset) { return -(int32_t)sizeof(MetadataTableLinkingData) - (int32_t)(profileOffset * sizeof(ValueProfile)); }
+static inline int32_t valueProfileOffsetFor(uint32_t profileOffset) { int64_t bytes = sizeof(MetadataTableLinkingData) + (int64_t)profileOffset * sizeof(ValueProfile); if (bytes > -(int64_t)INT32_MIN) __builtin_trap(); return (int32_t)-bytes; }
 #endif

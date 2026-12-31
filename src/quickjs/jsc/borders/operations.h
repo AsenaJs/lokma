@@ -5,11 +5,11 @@
 /// writes it, and what the function does. From the rows come the declarations below, the stand-ins of the unit shell, and the list of addresses that code may call.
 ///
 /// "Declared as throwing" is a calling convention (JSC_DECLARE_JIT_OPERATION against JSC_DECLARE_NOEXCEPT_JIT_OPERATION), not a promise about the body: 1 brings the exception back in a register,
-/// 0 gives the bare value. Of the 97 with a 0, 25 may allocate or start a collection when they return, 5 set an exception on purpose and 3 can leave one in VM.exception. What an operation does
+/// 0 gives the bare value. Of the 97 with a 0, 25 may allocate or start a collection when they return, 3 set an exception on purpose and 5 can leave one in VM.exception. What an operation does
 /// stands in operation_effects.def.
 ///
 /// Rules for each body:
-/// 1. JIT_OPERATION_PROLOGUE first. The arguments are values of the frame: nobody has protected them, and they stay alive because the frame or a callee-saved register has them.
+/// 1. JIT_OPERATION_PROLOGUE first for traced frames. Omit it for frame=none. The arguments are values of the frame: nobody has protected them, and they stay alive because the frame or a callee-saved register has them.
 /// 2. What a function of quickjs-ng gives protected goes through OPERATION_RETURN_OWNED. What it takes over (its `Free` variants) is protected first.
 /// 3. A failure of quickjs-ng (ValueException, -1) has filled VM.exception. The value that comes with it means nothing.
 /// 4. An operation whose effects are a bound (JITOperationEffects) may collect, run a script, throw and write everywhere, whatever its declaration. Whoever writes the body may prove less.
@@ -147,7 +147,7 @@ void JITMathIC_generateOutOfLine(VM *vm, CodeBlock *code, JITMathIC *ic, const v
 /// SlowPathCall: one of the instructions for which JavaScriptCore's Baseline has no code of its own (DEFINE_SLOW_OP of jit/JIT.cpp) calls the body that the interpreter has for it. Never one that
 /// calls, jumps, catches, switches or has checkpoints: the thunk comes back to the next instruction and nowhere else. One thunk for each body: it writes the bytecode index into the frame, passes the
 /// frame and the address of the instruction, calls, and goes to the thunk that asks for the exception.
-typedef UGPRPair SlowPathFunction(CallFrame *frame, const uint8_t *instruction);
+typedef JIT_OPERATION_ATTRIBUTES UGPRPair SlowPathFunction(CallFrame *frame, const uint8_t *instruction);
 void JITSlowPathCall_call(MacroAssembler *jit, VM *vm, uint32_t bytecodeOffset, SlowPathFunction *function);
 
 /// The register question of FTL: the place that calls saves only the registers of the arguments, a shared thunk saves what else lives there. The key is the set, the target and the offset.

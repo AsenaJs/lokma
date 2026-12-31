@@ -27,7 +27,7 @@
     X(bool, scribbleFreeCells, false) \
     X(bool, usePollingTraps, false) X(bool, useArrayAllocationProfiling, true) X(bool, useAirTailCallCodeGenerator, true) \
     X(bool, useJIT, true) X(bool, useBaselineJIT, true) X(bool, useDFGJIT, true) X(bool, useFTLJIT, true) \
-    X(bool, useConcurrentJIT, true) X(bool, useLLIntICs, true) X(bool, useBaselineJITCodeSharing, true) \
+    X(bool, forceEagerCompilation, false) X(bool, useConcurrentJIT, true) X(bool, useLLIntICs, true) X(bool, useBaselineJITCodeSharing, true) \
     X(bool, useOSREntryToDFG, true) X(bool, useOSREntryToFTL, true) X(bool, forceOSRExitToLLInt, false) \
     X(double, jitPolicyScale, 1.0) \
     X(int32_t, thresholdForJITAfterWarmUp, 500) X(int32_t, thresholdForJITSoon, 100) \

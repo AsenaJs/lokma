@@ -86,11 +86,12 @@ static inline struct DFGNode *DFGEdge_node(DFGEdge e) { return (struct DFGNode *
 static inline DFGUseKind DFGEdge_useKind(DFGEdge e) { return (DFGUseKind)(e.word >> 50 & 0x3f); }
 static inline bool DFGEdge_isProved(DFGEdge e) { return e.word >> 48 & 1; }
 static inline bool DFGEdge_doesKill(DFGEdge e) { return e.word >> 49 & 1; }
-static inline DFGEdge DFGEdge_make(struct DFGNode *node, DFGUseKind use) { return (DFGEdge){ (uint64_t)(uintptr_t)node | (uint64_t)use << 50 }; }
+static inline uint64_t DFGEdge_address(struct DFGNode *node) { uintptr_t address = (uintptr_t)node; if (address & ~DFG_EDGE_ADDRESS) __builtin_trap(); return address; }
+static inline DFGEdge DFGEdge_make(struct DFGNode *node, DFGUseKind use) { return (DFGEdge){ DFGEdge_address(node) | (uint64_t)use << 50 }; }
 static inline DFGEdge DFGEdge_withProofStatus(DFGEdge e, bool proved) { return (DFGEdge){ (e.word & ~(UINT64_C(1) << 48)) | (uint64_t)proved << 48 }; }
 static inline DFGEdge DFGEdge_withKillStatus(DFGEdge e, bool kills) { return (DFGEdge){ (e.word & ~(UINT64_C(1) << 49)) | (uint64_t)kills << 49 }; }
 static inline DFGEdge DFGEdge_withUseKind(DFGEdge e, DFGUseKind use) { return (DFGEdge){ (e.word & ~(UINT64_C(0x3f) << 50)) | (uint64_t)use << 50 }; }
-static inline DFGEdge DFGEdge_withNode(DFGEdge e, struct DFGNode *node) { return (DFGEdge){ (e.word & ~DFG_EDGE_ADDRESS) | (uint64_t)(uintptr_t)node }; }
+static inline DFGEdge DFGEdge_withNode(DFGEdge e, struct DFGNode *node) { return (DFGEdge){ (e.word & ~DFG_EDGE_ADDRESS) | DFGEdge_address(node) }; }
 static inline bool DFGEdge_willHaveCheck(DFGEdge e) { return !DFGEdge_isProved(e) && !DFG_shouldNotHaveTypeCheck(DFGEdge_useKind(e)); }
 _Static_assert(DFG_USE_KIND_COUNT <= 64, "six bits");
 #endif

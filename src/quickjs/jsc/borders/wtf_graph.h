@@ -32,13 +32,13 @@ uintptr_t *IndexSparseSet_get(const IndexSparseSet *s, uint32_t key);
 bool IndexSparseSet_remove(IndexSparseSet *s, uint32_t key);
 /// By key, ascending.
 void IndexSparseSet_sort(IndexSparseSet *s);
-static inline bool IndexSparseSet_contains(const IndexSparseSet *s, uint32_t key) { uint32_t at = s->place[key]; return at < s->size && s->member[at] == key; }
+static inline bool IndexSparseSet_contains(const IndexSparseSet *s, uint32_t key) { if (key >= s->capacity) return false; uint32_t at = s->place[key]; return at < s->size && s->member[at] == key; }
 static inline void IndexSparseSet_clear(IndexSparseSet *s) { s->size = 0; }
 
 /// Range<uint64_t>, half open. RangeSet: what is added is only appended; a question sorts first and joins neighbours. An empty range is never in the set and overlaps nothing.
 /// Call RangeSet_compact() before walking over `ranges`.
 typedef struct Range { uint64_t begin, end; } Range;
-static inline bool Range_overlaps(Range a, Range b) { return a.begin < b.end && b.begin < a.end; }
+static inline bool Range_overlaps(Range a, Range b) { return a.begin < a.end && b.begin < b.end && a.begin < b.end && b.begin < a.end; }
 typedef struct RangeSet { Vector(Range) ranges; bool needsCompact; } RangeSet;
 void RangeSet_add(Arena *arena, RangeSet *s, Range r);
 void RangeSet_addAll(Arena *arena, RangeSet *s, const RangeSet *other);

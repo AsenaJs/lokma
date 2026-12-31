@@ -1,4 +1,4 @@
-# What compiled code calls: names and kinds out of JavaScriptCore 84806acd06f (jit/JITOperations.h, dfg/DFGOperations.h, ftl/FTLOperations.h; two-clause BSD), the columns from `part` on are ours. Made by spikes/lokma-jit/operations/make.py
+# What compiled code calls: names and kinds out of JavaScriptCore 84806acd06f (jit/JITOperations.h, dfg/DFGOperations.h, ftl/FTLOperations.h; two-clause BSD), the columns from `part` on are ours.
 operation	declared_for	declared	result	arguments	part	family	stands_on	frame	collects	script	exception	writes	evidence
 LookupExceptionHandler	jit	noexcept	VOID	VM *	C4	exceptions, stops, tier-up	+genericUnwind of block 4	traced	no	no	pending	vm	read
 LookupExceptionHandlerFromCallerFrame	jit	noexcept	VOID	VM *	C4	exceptions, stops, tier-up	+genericUnwind of block 4	traced	no	no	pending	vm	read
@@ -187,8 +187,8 @@ ReallocateButterflyAndTransition	jit	noexcept	VOID	VM *, JSObject *, const struc
 WriteBarrierSlowPath	jit	noexcept	VOID	VM *, JSCell *	C4	exceptions, stops, tier-up	+Heap_writeBarrierSlowPath of block 4	traced	no	no	none	collector	read
 OSRWriteBarrier	jit	noexcept	VOID	VM *, JSCell *	C4	exceptions, stops, tier-up	+Heap_writeBarrierSlowPath of block 4	traced	no	no	none	collector	read
 OSRExitReportGeneratorLocals	jit	noexcept	VOID	struct CodeBlock *, const uint8_t *, JSCell *	C4	exceptions, stops, tier-up	+blocks 1, 2 and 3 write the body	none	no	no	none	profile	read
-ExceptionFuzz	jit	noexcept	VOID	JSGlobalObject *	C4	exceptions, stops, tier-up	JS_Throw, JS_ThrowStackOverflow, JS_ThrowOutOfMemory, js_ask_host	traced	deferred	no	sets	heap	read
-ExceptionFuzzWithCallFrame	jit	noexcept	VOID	VM *	C4	exceptions, stops, tier-up	JS_Throw, JS_ThrowStackOverflow, JS_ThrowOutOfMemory, js_ask_host	traced	deferred	no	sets	heap	read
+ExceptionFuzz	jit	noexcept	VOID	JSGlobalObject *	C4	exceptions, stops, tier-up	JS_Throw, JS_ThrowStackOverflow, JS_ThrowOutOfMemory, js_ask_host	traced	deferred	no	vm	heap	read
+ExceptionFuzzWithCallFrame	jit	noexcept	VOID	VM *	C4	exceptions, stops, tier-up	JS_Throw, JS_ThrowStackOverflow, JS_ThrowOutOfMemory, js_ask_host	traced	deferred	no	vm	heap	read
 RetrieveAndClearExceptionIfCatchable	jit	noexcept	POINTER	VM *	C4	exceptions, stops, tier-up	+genericUnwind of block 4	traced	no	no	pending	vm	read
 InstanceOfCustom	jit	throwing	WORD	JSGlobalObject *, EncodedJSValue, JSObject *, EncodedJSValue	C2	names and elements	JS_OrdinaryIsInstanceOf, JS_IsInstanceOf	traced	yes	yes	returned	heap	bound
 IteratorNextTryFast	jit	throwing	PAIR	JSGlobalObject *, JSObject *, JSCell *, void *	C8	births of objects	map_find_record, map_add_record, map_delete_record, js_map_iterator_next, js_array_iterator_next, js_create_iterator_result	traced	yes	yes	vm	heap	bound

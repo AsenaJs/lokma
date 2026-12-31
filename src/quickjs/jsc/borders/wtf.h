@@ -47,6 +47,7 @@ void *Vector_reserveBuffer(Arena *arena, void *data, uint32_t *capacity, uint32_
 #define Vector_reserve(arena, v, wanted) ((v)->data = Vector_reserveBuffer((arena), (v)->data, &(v)->capacity, (wanted), sizeof *(v)->data))
 /// The value is evaluated first, so that it may read the vector.
 #define Vector_append(arena, v, ...) ({ __typeof__(*(v)->data) Vector_value_ = __VA_ARGS__; \
+    if ((v)->size == UINT32_MAX) __builtin_trap(); \
     if ((v)->size == (v)->capacity) (v)->data = Vector_grow((arena), (v)->data, &(v)->capacity, (v)->size + 1, sizeof *(v)->data); \
     (v)->data[(v)->size++] = Vector_value_; })
 #define Vector_last(v) ((v)->data[(v)->size - 1])
@@ -65,12 +66,13 @@ void *Vector_reserveBuffer(Arena *arena, void *data, uint32_t *capacity, uint32_
 void *SegmentedVector_expand(Arena *arena, void *segments, uint32_t *segmentCount, uint32_t *segmentCapacity, uint32_t wanted, size_t segmentBytes);
 #define SegmentedVector_segmentSize(v) ((uint32_t)(sizeof *(v)->segments[0] / sizeof (*(v)->segments[0])[0]))
 /// The address of element `i`.
-#define SegmentedVector_at(v, i) (&(*(v)->segments[(i) / SegmentedVector_segmentSize(v)])[(i) % SegmentedVector_segmentSize(v)])
+#define SegmentedVector_at(v, i) ({ uint32_t SegmentedVector_index_ = (i); &(*(v)->segments[SegmentedVector_index_ / SegmentedVector_segmentSize(v)])[SegmentedVector_index_ % SegmentedVector_segmentSize(v)]; })
 #define SegmentedVector_last(v) SegmentedVector_at((v), (v)->size - 1)
 #define SegmentedVector_reserveSegments(arena, v, elements) ((v)->segments = SegmentedVector_expand((arena), (v)->segments, &(v)->segmentCount, &(v)->segmentCapacity, \
-    ((elements) + SegmentedVector_segmentSize(v) - 1) / SegmentedVector_segmentSize(v), sizeof *(v)->segments[0]))
+    ((uint64_t)(elements) + SegmentedVector_segmentSize(v) - 1) / SegmentedVector_segmentSize(v), sizeof *(v)->segments[0]))
 /// The address of the new element.
 #define SegmentedVector_append(arena, v, ...) ({ __typeof__((*(v)->segments[0])[0]) SegmentedVector_value_ = __VA_ARGS__; \
+    if ((v)->size == UINT32_MAX) __builtin_trap(); \
     SegmentedVector_reserveSegments((arena), (v), (v)->size + 1); \
     __typeof__(&(*(v)->segments[0])[0]) SegmentedVector_place_ = SegmentedVector_at((v), (v)->size); \
     *SegmentedVector_place_ = SegmentedVector_value_; (v)->size++; SegmentedVector_place_; })

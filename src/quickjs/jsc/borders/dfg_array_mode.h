@@ -47,7 +47,7 @@ static inline DFGArrayMode DFGArrayMode_withConversion(DFGArrayMode m, DFGArrayC
 static inline DFGArrayMode DFGArrayMode_withTypeAndConversion(DFGArrayMode m, DFGArrayType type, DFGArrayConversion conversion) { m.type = type; m.conversion = conversion; return m; }
 static inline DFGArrayMode DFGArrayMode_withArrayClass(DFGArrayMode m, DFGArrayClass arrayClass) { m.arrayClass = arrayClass; return m; }
 /// As in JavaScriptCore without the action: a mode for reading equals one for writing.
-static inline bool DFGArrayMode_equals(DFGArrayMode a, DFGArrayMode b) { a.action = b.action; return a.word == b.word; }
+static inline bool DFGArrayMode_equals(DFGArrayMode a, DFGArrayMode b) { return a.type == b.type && a.arrayClass == b.arrayClass && a.speculation == b.speculation && a.conversion == b.conversion && a.mayBeLargeTypedArray == b.mayBeLargeTypedArray && a.mayBeResizable == b.mayBeResizable; }
 
 /// From a copy of the profile, taken under the lock of the code block that has recorded. `makeSafe`: a failure was seen, so out of bounds is taken for granted.
 DFGArrayMode DFGArrayMode_fromObserved(const ArrayProfile *profile, DFGArrayAction action, bool makeSafe);

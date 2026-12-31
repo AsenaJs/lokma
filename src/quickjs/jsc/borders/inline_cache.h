@@ -170,7 +170,7 @@ void PropertyInlineCache_reset(CodeBlock *code, PropertyInlineCache *cache);
 /// InlineCacheCompiler.
 InlineCacheHandler *InlineCacheCompiler_compileHandler(JSGlobalObject *ctx, CodeBlock *code, HandlerPropertyInlineCache *cache, AccessCase *accessCase);
 struct PolymorphicAccessJITStubRoutine *InlineCacheCompiler_compile(JSGlobalObject *ctx, CodeBlock *code, RepatchingPropertyInlineCache *cache, PolymorphicAccess *access);
-/// The shared handlers, JITThunks::getCTIStub with CommonJITThunkID: made once, by kind of case and of place.
+/// Only megamorphic and indexed handlers. The compiler selects own and prototype loads from the full case.
 const void *JITThunks_handlerThunk(VM *vm, AccessCaseType type, AccessType access);
 
 enum {

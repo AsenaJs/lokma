@@ -16,7 +16,7 @@ typedef enum YarrCharSize { Char8, Char16 } YarrCharSize;
 typedef enum YarrExecutionMode { MatchOnly, IncludeSubpatterns, InlineTest } YarrExecutionMode;
 typedef enum YarrCompileMode { CompileMode_Legacy, CompileMode_Unicode, CompileMode_UnicodeSets } YarrCompileMode;
 typedef enum YarrMatchFrom { MatchFrom_VMThread, MatchFrom_CompilerThread } YarrMatchFrom;
-/// JSRegExpResult. Inside of the interpreter an int; out of machine code the same number, widened to 64 bits with its sign, in `start`.
+/// JSRegExpResult. Interpreter status. Machine code returns a start offset, JSRegExpNoMatch or JSRegExpJITCodeFailure in MatchResult.start.
 typedef enum JSRegExpResult {
     JSRegExpResult_Match = 1, JSRegExpResult_NoMatch = 0, JSRegExpResult_ErrorNoMatch = -1, JSRegExpResult_JITCodeFailure = -2, JSRegExpResult_ErrorHitLimit = -3, JSRegExpResult_ErrorNoMemory = -4,
     JSRegExpResult_ErrorInternal = -5

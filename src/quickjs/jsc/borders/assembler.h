@@ -114,7 +114,7 @@ typedef enum CPUFeature {
 uint32_t CPUFeatures_supported(void);
 extern uint32_t CPUFeatures_mask;
 
-/// One operand of an Air instruction once its registers are known (Air::Arg, Tmp gone). `value` is the number, the condition, or the Extend of an Arg_Index. BitImm and FPImm are Arg_Imm (an FPImm
+/// One operand of an Air instruction once its registers are known (Air::Arg, Tmp gone). `value` is the number, the condition, or the Extend of an Arg_Index. BitImm and scalar FPImm are Arg_Imm (an FPImm
 /// with its bits), ZeroReg is the register `zeroRegister`.
 typedef enum ArgKind { Arg_Invalid, Arg_Reg, Arg_Imm, Arg_BigImm, Arg_Addr, Arg_Index, Arg_PreIndex, Arg_PostIndex, Arg_RelCond, Arg_ResCond, Arg_DoubleCond, Arg_StatusCond, Arg_Width, Arg_SIMDInfo } ArgKind;
 typedef struct EmitArg { uint8_t kind; Reg reg; Reg index; uint8_t scale; int32_t offset; int64_t value; } EmitArg;
@@ -901,6 +901,13 @@ void store32_rm(MacroAssembler *jit, GPRReg src, Address a);
 void store32_rx(MacroAssembler *jit, GPRReg src, BaseIndex a);
 void store64_rm(MacroAssembler *jit, GPRReg src, Address a);
 void store64_rx(MacroAssembler *jit, GPRReg src, BaseIndex a);
+void loadVector_mf(MacroAssembler *jit, Address a, FPRReg dest);
+void loadVector_xf(MacroAssembler *jit, BaseIndex a, FPRReg dest);
+void storeVector_fm(MacroAssembler *jit, FPRReg src, Address a);
+void storeVector_fx(MacroAssembler *jit, FPRReg src, BaseIndex a);
+void moveVector_mmf(MacroAssembler *jit, Address src, Address dest, FPRReg temp);
+void moveVector_ff(MacroAssembler *jit, FPRReg src, FPRReg dest);
+
 #if defined(__x86_64__) || defined(_M_X64)
 void x86Lea32_mr(MacroAssembler *jit, Address a, GPRReg dest);
 void x86Lea64_mr(MacroAssembler *jit, Address a, GPRReg dest);
@@ -928,12 +935,8 @@ void load8SignedExtendTo32_ar(MacroAssembler *jit, AbsoluteAddress a, GPRReg des
 void load16SignedExtendTo32_ar(MacroAssembler *jit, AbsoluteAddress a, GPRReg dest);
 void store16_ra(MacroAssembler *jit, GPRReg src, AbsoluteAddress a);
 void loadFloat_af(MacroAssembler *jit, AbsoluteAddress a, FPRReg dest);
-void loadVector_mf(MacroAssembler *jit, Address a, FPRReg dest);
-void loadVector_xf(MacroAssembler *jit, BaseIndex a, FPRReg dest);
 void loadVector_af(MacroAssembler *jit, AbsoluteAddress a, FPRReg dest);
 void storeFloat_fa(MacroAssembler *jit, FPRReg src, AbsoluteAddress a);
-void storeVector_fm(MacroAssembler *jit, FPRReg src, Address a);
-void storeVector_fx(MacroAssembler *jit, FPRReg src, BaseIndex a);
 void storeVector_fa(MacroAssembler *jit, FPRReg src, AbsoluteAddress a);
 void store16_ia(MacroAssembler *jit, Imm imm, AbsoluteAddress a);
 void load32_pr(MacroAssembler *jit, PreIndexAddress a, GPRReg dest);
@@ -964,7 +967,6 @@ void pushToSave_m(MacroAssembler *jit, Address a);
 void pushToSave_i(MacroAssembler *jit, Imm imm);
 void pushToSave_f(MacroAssembler *jit, FPRReg src);
 void popToRestore_f(MacroAssembler *jit, FPRReg dest);
-void moveVector_mmf(MacroAssembler *jit, Address src, Address dest, FPRReg temp);
 void addZeroExtend64_rrr(MacroAssembler *jit, GPRReg src, GPRReg srcExtend, GPRReg dest);
 void addSignExtend64_rrr(MacroAssembler *jit, GPRReg src, GPRReg srcExtend, GPRReg dest);
 void reverseBits32_rr(MacroAssembler *jit, GPRReg src, GPRReg dest);
@@ -1082,7 +1084,6 @@ void setOnFlags_cr(MacroAssembler *jit, RelationalCondition cond, GPRReg dest);
 void setCarry_r(MacroAssembler *jit, GPRReg dest);
 void addOneConditionally32_crr(MacroAssembler *jit, ResultCondition cond, GPRReg src, GPRReg dest);
 Jump branchMul64_crrrr(MacroAssembler *jit, ResultCondition cond, GPRReg src1, GPRReg src2, GPRReg scratch1, GPRReg dest);
-void moveVector_ff(MacroAssembler *jit, FPRReg src, FPRReg dest);
 void multiplyNegDouble_fff(MacroAssembler *jit, FPRReg op1, FPRReg op2, FPRReg dest);
 Jump branchDoubleWithZero_cf(MacroAssembler *jit, DoubleCondition cond, FPRReg left);
 void compareDoubleWithZero_cfr(MacroAssembler *jit, DoubleCondition cond, FPRReg left, GPRReg dest);

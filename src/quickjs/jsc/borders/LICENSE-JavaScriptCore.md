@@ -6,6 +6,10 @@ The lists named in `README.md`, "Taken out of JSC by a script", come from these 
 
 | File in `Source/JavaScriptCore` | Copyright |
 |---|---|
+| `runtime/JSBigInt.cpp` | Copyright (C) 2017 Caio Lima <ticaiolima@gmail.com><br>Copyright (C) 2017-2024 Apple Inc. All rights reserved. |
+| `dfg/DFGSpeculativeJIT64.cpp` | Copyright (C) 2011-2024 Apple Inc. All rights reserved. |
+| `dfg/DFGSpeculativeJIT.cpp` | Copyright (C) 2011-2025 Apple Inc. All rights reserved. |
+| `runtime/AtomicsObject.h` | Copyright (C) 2016-2022 Apple Inc. All rights reserved. |
 | `jit/JITOperations.h` | Copyright (C) 2013-2024 Apple Inc. All rights reserved. |
 | `dfg/DFGOperations.h` | Copyright (C) 2011-2024 Apple Inc. All rights reserved. |
 | `ftl/FTLOperations.h` | Copyright (C) 2014-2020 Apple Inc. All rights reserved. |
@@ -24,7 +28,6 @@ The lists named in `README.md`, "Taken out of JSC by a script", come from these 
 | `dfg/DFGClobbersExitState.cpp` | Copyright (C) 2015 Apple Inc. All rights reserved. |
 | `jit/JITThunks.h` | Copyright (C) 2012-2023 Apple Inc. All rights reserved. |
 | `bytecode/BytecodeList.rb` | Copyright (C) 2018-2026 Apple Inc. All rights reserved. |
-| `parser/ParserModes.h` | Copyright (C) 2012-2013, 2015-2016 Apple Inc. All rights reserved. |
 | `runtime/ErrorType.h` | Copyright (C) 2019 Apple Inc. All rights reserved. |
 | `runtime/OptionsList.h` | Copyright (C) 2019-2026 Apple Inc. All rights reserved. |
 | `b3/B3AbstractHeapRepository.h` | Copyright (C) 2013-2018 Apple Inc. All rights reserved. |
@@ -111,9 +114,9 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 | File in `Source/JavaScriptCore` | Copyright |
 |---|---|
+| `parser/ParserModes.h` | Copyright (C) 2012-2013, 2015-2016 Apple Inc. All rights reserved. |
 | `b3/air/AirOpcode.opcodes` | Copyright (C) 2015-2017 Apple Inc. All rights reserved. |
 | `runtime/Microtask.h` | Copyright (C) 2014 Apple Inc. All rights reserved. |
-| `runtime/JSBigInt.cpp` | Copyright (C) 2017 Caio Lima. Copyright (C) 2017-2024 Apple Inc. All rights reserved. |
 
 ```text
 Redistribution and use in source and binary forms, with or without

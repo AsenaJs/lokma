@@ -32,11 +32,10 @@ typedef enum AirArgKind {
     AirArg_SimpleAddr, AirArg_Addr, AirArg_ExtendedOffsetAddr, AirArg_Stack, AirArg_CallArg, AirArg_Index, AirArg_PreIndex, AirArg_PostIndex,
     AirArg_RelCond, AirArg_ResCond, AirArg_DoubleCond, AirArg_StatusCond, AirArg_Special, AirArg_WidthArg, AirArg_ZeroReg, AirArg_SIMDInfo
 } AirArgKind;
-/// MacroAssembler::Extend, numbered as there: how the index of an AirArg_Index is widened before it is shifted (arm64). None is 2 and not 0, so nobody makes an AirArg_Index without AirArg_index().
+/// Air encoding, translated to MacroAssembler::Extend at emission: how the index of an AirArg_Index is widened before it is shifted (arm64). None is 2 and not 0, so nobody makes an AirArg_Index without AirArg_index().
 typedef enum AirArgExtend { AirArgExtend_ZExt32, AirArgExtend_SExt32, AirArgExtend_None } AirArgExtend;
 /// Air::Arg, 32 bytes. Two are the same if all bytes are; `extend` is 0 for every kind but AirArg_Index. `scale` is the logarithm (Scale of assembler.h). `condition` holds a RelationalCondition,
 /// ResultCondition, DoubleCondition or StatusCondition. AirArg_WidthArg: `value` is the number of bytes. AirArg_SIMDInfo: `scale` is the lane, `condition` the sign mode.
-typedef enum StatusCondition { Success, Failure } StatusCondition;
 typedef struct AirArg {
     uint8_t kind, scale, condition, extend;
     AirTmp base, index;

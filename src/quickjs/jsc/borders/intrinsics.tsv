@@ -1,4 +1,4 @@
-# runtime/Intrinsic.h of JavaScriptCore 84806acd06f (two-clause BSD) and who gets each name here. Made by spikes/lokma-jit/operations/intrinsics.py. The column nodes comes from a text search and can miss some.
+# runtime/Intrinsic.h of JavaScriptCore 84806acd06f (two-clause BSD) and who gets each name here. The column nodes comes from a text search and can miss some.
 intrinsic	where	function_of_quickjs	thunk	known_to_dfg_parser	nodes
 AbsIntrinsic	js_math_funcs: abs	js_math_fabs	absThunkGenerator	yes	ArithAbs
 SignIntrinsic	js_math_funcs: sign	js_math_sign	signThunkGenerator	yes	ArithSign
@@ -139,26 +139,26 @@ ArrayBufferIsViewIntrinsic	js_array_buffer_funcs: isView	js_array_buffer_isView	
 BoundFunctionCallIntrinsic	a class	js_call_bound_function	boundFunctionCallGenerator	yes	
 IteratorIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	ToThis
 JSMapGetIntrinsic	js_map_proto_funcs: get	js_map_get		yes	NormalizeMapKey MapHash MapGet LoadMapValue
-JSMapHasIntrinsic	js_map_proto_funcs: has	js_map_has		yes	NormalizeMapKey MapHash SetObjectUse MapObjectUse MapGet IsEmptyStorage LogicalNot
+JSMapHasIntrinsic	js_map_proto_funcs: has	js_map_has		yes	NormalizeMapKey MapHash MapGet IsEmptyStorage LogicalNot
 JSMapSetIntrinsic	js_map_proto_funcs: set	js_map_set		yes	NormalizeMapKey MapHash MapSet
-JSMapDeleteIntrinsic	js_map_proto_funcs: delete	js_map_delete		yes	NormalizeMapKey MapHash SetObjectUse MapObjectUse MapOrSetDelete
+JSMapDeleteIntrinsic	js_map_proto_funcs: delete	js_map_delete		yes	NormalizeMapKey MapHash MapOrSetDelete
 JSMapValuesIntrinsic	js_map_proto_funcs: values	js_create_map_iterator		yes	MapStorage NewInternalFieldObject PutInternalField
 JSMapKeysIntrinsic	js_map_proto_funcs: keys	js_create_map_iterator		yes	MapStorage NewInternalFieldObject PutInternalField
 JSMapEntriesIntrinsic	js_map_proto_funcs: entries	js_create_map_iterator		yes	MapStorage NewInternalFieldObject PutInternalField
-JSMapStorageIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	SetObjectUse MapObjectUse MapStorageOrSentinel
+JSMapStorageIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapStorageOrSentinel
 JSMapIterationNextIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapIterationNext
 JSMapIterationEntryIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapIterationEntry
 JSMapIterationEntryKeyIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapIterationEntryKey
 JSMapIterationEntryValueIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapIterationEntryValue
-JSSetStorageIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	SetObjectUse MapObjectUse MapStorageOrSentinel
+JSSetStorageIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapStorageOrSentinel
 JSSetIterationNextIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapIterationNext
 JSSetIterationEntryIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapIterationEntry
 JSSetIterationEntryKeyIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapIterationEntryKey
-JSMapIteratorNextIntrinsic	js_map_iterator_proto_funcs: next	js_map_iterator_next		yes	MapIteratorObjectUse SetIteratorObjectUse MapObjectUse SetObjectUse SpecMapObject SpecSetObject CheckStructure GetInternalField MapIteratorNext ExtractFromTuple CompareEqPtr Branch Jump Switch MapIter
-JSSetIteratorNextIntrinsic	js_set_iterator_proto_funcs: next	js_map_iterator_next		yes	MapIteratorObjectUse SetIteratorObjectUse MapObjectUse SetObjectUse SpecMapObject SpecSetObject CheckStructure GetInternalField MapIteratorNext ExtractFromTuple CompareEqPtr Branch Jump Switch MapIter
-JSSetHasIntrinsic	js_set_proto_funcs: has	js_map_has		yes	NormalizeMapKey MapHash SetObjectUse MapObjectUse MapGet IsEmptyStorage LogicalNot
+JSMapIteratorNextIntrinsic	js_map_iterator_proto_funcs: next	js_map_iterator_next		yes	CheckStructure Check GetInternalField MapIteratorNext ExtractFromTuple CompareEqPtr Branch Jump Switch MapIteratorKey MapIteratorValue NewArray Phantom NewObject PutInternalField
+JSSetIteratorNextIntrinsic	js_set_iterator_proto_funcs: next	js_map_iterator_next		yes	CheckStructure Check GetInternalField MapIteratorNext ExtractFromTuple CompareEqPtr Branch Jump Switch MapIteratorKey MapIteratorValue NewArray Phantom NewObject PutInternalField
+JSSetHasIntrinsic	js_set_proto_funcs: has	js_map_has		yes	NormalizeMapKey MapHash MapGet IsEmptyStorage LogicalNot
 JSSetAddIntrinsic	js_set_proto_funcs: add	js_map_set		yes	NormalizeMapKey MapHash SetAdd
-JSSetDeleteIntrinsic	js_set_proto_funcs: delete	js_map_delete		yes	NormalizeMapKey MapHash SetObjectUse MapObjectUse MapOrSetDelete
+JSSetDeleteIntrinsic	js_set_proto_funcs: delete	js_map_delete		yes	NormalizeMapKey MapHash MapOrSetDelete
 JSSetValuesIntrinsic	js_set_proto_funcs: values	js_create_map_iterator		yes	MapStorage NewInternalFieldObject PutInternalField
 JSSetEntriesIntrinsic	js_set_proto_funcs: entries	js_create_map_iterator		yes	MapStorage NewInternalFieldObject PutInternalField
 JSStringIteratorIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	NewInternalFieldObject PutInternalField

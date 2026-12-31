@@ -50,7 +50,7 @@ AT(CallFrame, returnPC, 8); AT(CallFrame, codeBlock, 16); AT(CallFrame, callee, 
 AT(CallFrame, thisArgument, 40); AT(CallFrame, arguments, 48);
 IS(NeedTermination, 2); IS(NeedStopTheWorld, 16); IS(NeedExceptionHandling, 32); IS(sizeof(ExceptionOperationVoidResult), 8);
 IS(JSAsyncGenerator_DrainingQueue, -3); IS(JSAsyncFunctionGenerator_numberOfInternalFields, 4); IS(JSPromise_inlineReactionAsyncContextFlag, 0x4000);
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(_M_X64)
 IS(argumentGPR0, 7); IS(regT1, 6); IS(metadataTableRegister, 12); IS(jitDataRegister, 13); IS(numberTagRegister, 14); IS(notCellMaskRegister, 15); IS(handlerGPR, 0);
 IS(sizeof(VMEntryRecord), 72);
 #else

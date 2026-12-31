@@ -1,4 +1,4 @@
-/// The names of runtime/Intrinsic.h of JavaScriptCore (two-clause BSD) in their order, made by spikes/lokma-jit/operations/intrinsics.py. Who gets each one here: intrinsics.tsv.
+/// The names of runtime/Intrinsic.h of JavaScriptCore (two-clause BSD) in their order. Who gets each one here: intrinsics.tsv.
 JSC_INTRINSIC(NoIntrinsic)
 JSC_INTRINSIC(AbsIntrinsic)
 JSC_INTRINSIC(SignIntrinsic)

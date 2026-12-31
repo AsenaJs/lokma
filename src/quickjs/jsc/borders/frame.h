@@ -130,18 +130,18 @@ void VMTraps_handleTraps(JSGlobalObject *ctx, CallFrame *frame);
 typedef struct ExceptionOperationResult { uint64_t value; JSCell *exception; } ExceptionOperationResult;
 typedef struct ExceptionOperationVoidResult { JSCell *exception; } ExceptionOperationVoidResult;
 VMFields *VM_fields(VM *vm);
-#if defined(_WIN32) && defined(__x86_64__)
+#if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64))
 #define JIT_OPERATION_ATTRIBUTES __attribute__((sysv_abi))
 #else
 #define JIT_OPERATION_ATTRIBUTES
 #endif
 #define JSC_DECLARE_JIT_OPERATION(name, ...) JIT_OPERATION_ATTRIBUTES ExceptionOperationResult name(__VA_ARGS__)
 #define JSC_DECLARE_VOID_JIT_OPERATION(name, ...) JIT_OPERATION_ATTRIBUTES ExceptionOperationVoidResult name(__VA_ARGS__)
-/// First line of each operation: the frame that called is the top one. The caller has stored it already where it must (prepareCallOperation); a debug build compares, and writes rubbish into
-/// topCallFrame when the operation returns, so that a caller that forgets it is found. Only code of a JavaScript frame may call one: a C function that does puts its own frame there.
+/// Operations with a traced frame publish their caller before any work that can collect or unwind.
 #define JIT_OPERATION_PROLOGUE(vm) (VM_fields(vm)->topCallFrame = (CallFrame *)__builtin_frame_address(1))
 #define OPERATION_RETURN_VOID(vm) return (ExceptionOperationVoidResult){ VM_fields(vm)->exception }
-#define OPERATION_RETURN(vm, x) return (ExceptionOperationResult){ (uint64_t)(x), VM_fields(vm)->exception }
+static inline ExceptionOperationResult operationReturn(VM *vm, uint64_t value) { return (ExceptionOperationResult){ value, VM_fields(vm)->exception }; }
+#define OPERATION_RETURN(vm, x) return operationReturn((vm), (uint64_t)(x))
 static inline ExceptionOperationResult operationReturnOwned(VM *vm, JSValue v)
 {
     if (v == ValueException)
@@ -191,6 +191,6 @@ void VM_popCheckpointOSRSideStateUntil(VM *vm, const CallFrame *target);
 /// MicrotaskCall: the same for jobs, eight of them in the VM, outside of any CodeBlock. The end of a collection clears those whose executable or code died, and so does whoever throws code away.
 typedef struct CachedCall { VM *vm; CodeBlock *codeBlock; void *addressForCall; JSCell *functionExecutable; uint32_t numParameters, argumentCountIncludingThis; } CachedCall;
 enum { VM_microtaskCallCacheSize = 8 };
-CachedCall *VM_microtaskCallCache(VM *vm);
+struct MicrotaskCallCache *VM_microtaskCallCache(VM *vm);
 void VM_clearMicrotaskCallCaches(VM *vm);
 #endif

@@ -43,7 +43,7 @@ static Row *find(const char *name)
 }
 static bool isAbove(const Row *above, const Row *r)
 {
-    for (; r; r = r->parent ? find(r->parent) : NULL)
+    for (int depth = 0; r && depth < count; depth++, r = r->parent ? find(r->parent) : NULL)
         if (r == above)
             return true;
     return false;
@@ -72,6 +72,13 @@ int main(void)
 #define ABSTRACT_PARENT(c, p) find(#c)->parent = #p, find(#p);
 #define ABSTRACT_ALIAS(n, h) find(#h);
 #include "abstract_heaps.def"
+    find("ArrayStorage_vector")->of = "ArrayStorage";
+    find("DirectArguments_storage")->of = "DirectArguments";
+    find("JSLexicalEnvironment_variables")->of = "JSLexicalEnvironment";
+    find("JSInternalFieldObjectImpl_internalFields")->of = "JSInternalFieldObject";
+    for (int i = 0; i < count; i++)
+        if (rows[i].parent && isAbove(&rows[i], find(rows[i].parent)))
+            printf("parent cycle: %s\n", rows[i].name), bad++;
     for (int i = 0; i < count; i++)
         for (int j = 0; j < i; j++) {
             Row *a = &rows[i], *b = &rows[j];

@@ -239,11 +239,11 @@ ArraySplice	yes	JS	must,varargs	World	Heap			by its operands		compileArraySplice
 RegExpExec	yes	JS	must	World	Heap			by its operands		compileRegExpExec	RegExpExec,RegExpExecGeneric,RegExpExecString
 RegExpExecNonGlobalOrSticky	yes	JS	must	RegExpState	RegExpState			by its operands		compileRegExpExecNonGlobalOrSticky	RegExpExecNonGlobalOrSticky
 RegExpExecSticky	yes	JS	must	RegExpState,RegExpObject_lastIndex	RegExpState,RegExpObject_lastIndex			by its operands		compileRegExpExecSticky	RegExpExecStickyKnownRegExp
-RegExpTest	yes	JS	must	World	Heap			by its operands		compileRegExpTest	Cases,RegExpTest,RegExpTestGeneric,RegExpTestString,WriteBarrierSlowPath
+RegExpTest	yes	JS	must	World	Heap			by its operands		compileRegExpTest	RegExpTest,RegExpTestGeneric,RegExpTestString,WriteBarrierSlowPath
 RegExpTestInline	yes	JS	must	World	Heap			by its operands		compileRegExpTestInline	RegExpTest,RegExpTestString
 RegExpMatchFast	yes	JS	must	RegExpState,RegExpObject_lastIndex	RegExpState,RegExpObject_lastIndex			by its operands		compileRegExpMatchFast	RegExpMatchFastString
 RegExpMatchFastGlobal	yes	JS	must	RegExpState	RegExpState			by its operands		compileRegExpMatchFastGlobal	RegExpMatchFastGlobalString
-RegExpSearch	yes	Int32	must	World	Heap			by its operands		compileRegExpSearch	Cases,RegExpSearch,RegExpSearchString,WriteBarrierSlowPath
+RegExpSearch	yes	Int32	must	World	Heap			by its operands		compileRegExpSearch	RegExpSearch,RegExpSearchString,WriteBarrierSlowPath
 RegExpSplitFast	yes	JS	must	World	Heap			by its operands		compileRegExpSplitFast	RegExpSplitFast
 RegExpStringIteratorNext	yes	JS	must	World	Heap			by its operands		compileRegExpStringIteratorNext	CreateIteratorResultObject,RegExpStringIteratorNext
 GetRegExpFlag	yes	Boolean		MiscFields		GetRegExpFlagLoc		no		compileGetRegExpFlag	
@@ -293,7 +293,7 @@ CallDirectEval	yes	JS	must,varargs	World	Heap			by its operands		emitCall	CallDi
 CallWasm	no: serves functions of WebAssembly with machine code. The one in quickjs-ng is an interpreter and is called as a native function; comes back with a compiler for it	JS	must,varargs	World	Heap			by its operands			
 TailCallInlinedCallerWasm	no: as CallWasm	JS	must,varargs	World	Heap			by its operands			
 CallCustomAccessorGetter	yes	JS	must	World	Heap			by its operands		compileCallCustomAccessorGetter	
-CallCustomAccessorSetter	yes		must	World	Heap			by its operands		compileCallCustomAccessorSetter	ExceptionCheck
+CallCustomAccessorSetter	yes		must	World	Heap			by its operands		compileCallCustomAccessorSetter	
 LogShadowChickenPrologue	no: serves the debugger's stack of tail calls; quickjs-ng has no debugger		must		SideState			no	yes	compileLogShadowChickenPrologue	
 LogShadowChickenTail	no: as LogShadowChickenPrologue		must		SideState			no	yes	compileLogShadowChickenTail	
 NewObject	yes	JS		HeapObjectCount	HeapObjectCount			by its operands		compileNewObject	NewObject
@@ -409,8 +409,8 @@ PhantomCreateRest	yes	JS	must	HeapObjectCount	HeapObjectCount			no
 PhantomSpread	yes	JS	must	HeapObjectCount	HeapObjectCount			no			
 PhantomNewArrayWithSpread	yes	JS	must,varargs	HeapObjectCount	HeapObjectCount			no			
 PhantomNewArrayBuffer	yes	JS	must	HeapObjectCount	HeapObjectCount			no			
-CreateScopedArguments	yes	JS		Stack,HeapObjectCount	HeapObjectCount			by its operands		compileCreateScopedArguments	CreateScopedArguments,ExceptionCheck
-CreateClonedArguments	yes	JS		Stack,HeapObjectCount	HeapObjectCount			by its operands		compileCreateClonedArguments	CreateClonedArguments,ExceptionCheck
+CreateScopedArguments	yes	JS		Stack,HeapObjectCount	HeapObjectCount			by its operands		compileCreateScopedArguments	CreateScopedArguments
+CreateClonedArguments	yes	JS		Stack,HeapObjectCount	HeapObjectCount			by its operands		compileCreateClonedArguments	CreateClonedArguments
 PhantomClonedArguments	yes	JS	must	Stack,HeapObjectCount	HeapObjectCount		yes	no			
 GetFromArguments	yes	JS		DirectArgumentsProperties[x]		DirectArgumentsLoc		no		compileGetFromArguments	
 PutToArguments	yes		must		DirectArgumentsProperties[x]	DirectArgumentsLoc		by its operands		compilePutToArguments	
@@ -442,11 +442,11 @@ StoreBarrier	yes		must	JSCell_cellState	JSCell_cellState			no	yes	compileStoreBa
 FencedStoreBarrier	yes		must	Heap	JSCell_cellState			no	yes	compileStoreBarrier	WriteBarrierSlowPath
 HasIndexedProperty	yes	Boolean	must,varargs	World JSObject_butterfly,NamedProperties,JSCell_structureID,Butterfly_publicLength,IndexedInt32Properties,IndexedDoubleProperties,IndexedContiguousProperties,Butterfly_vectorLength,IndexedArrayStorageProperties	Heap SideState	locationKind	yes	by its operands		compileHasIndexedProperty	HasIndexedProperty,InByValOptimize
 GetPropertyEnumerator	yes	JS	must	World	Heap			by its operands		compileGetPropertyEnumerator	GetPropertyEnumerator,GetPropertyEnumeratorCell
-EnumeratorNextUpdateIndexAndMode	yes		varargs	World JSObject_butterfly,NamedProperties,JSCell_structureID,Butterfly_publicLength,IndexedInt32Properties,IndexedDoubleProperties,IndexedContiguousProperties,Butterfly_vectorLength,IndexedArrayStorageProperties	Heap SideState	locationKind	yes	by its operands		compileEnumeratorNextUpdateIndexAndMode	Cases,EnumeratorNextUpdateIndexAndMode,HasEnumerableIndexedProperty
-EnumeratorNextUpdatePropertyName	yes	JS				PureValue		by its operands		compileEnumeratorNextUpdatePropertyName	Call,EnumeratorNextUpdatePropertyName
+EnumeratorNextUpdateIndexAndMode	yes		varargs	World JSObject_butterfly,NamedProperties,JSCell_structureID,Butterfly_publicLength,IndexedInt32Properties,IndexedDoubleProperties,IndexedContiguousProperties,Butterfly_vectorLength,IndexedArrayStorageProperties	Heap SideState	locationKind	yes	by its operands		compileEnumeratorNextUpdateIndexAndMode	EnumeratorNextUpdateIndexAndMode,HasEnumerableIndexedProperty
+EnumeratorNextUpdatePropertyName	yes	JS				PureValue		by its operands		compileEnumeratorNextUpdatePropertyName	EnumeratorNextUpdatePropertyName
 EnumeratorGetByVal	yes	JS	varargs,must	World	Heap			by its operands		compileEnumeratorGetByVal	EnumeratorRecoverNameAndGetByVal,GetByValArrayStorageInt,GetByValGeneric,GetByValObjectInt,GetByValObjectString,GetByValObjectSymbol,GetByValOptimize,GetByValStringInt,SingleCharacterString
-EnumeratorInByVal	yes	Boolean	varargs,must	World	Heap			by its operands		compileEnumeratorInByVal	Cases,EnumeratorInByVal
-EnumeratorHasOwnProperty	yes	Boolean	varargs,must	World	Heap			by its operands		compileEnumeratorHasOwnProperty	Cases,EnumeratorHasOwnProperty
+EnumeratorInByVal	yes	Boolean	varargs,must	World	Heap			by its operands		compileEnumeratorInByVal	EnumeratorInByVal
+EnumeratorHasOwnProperty	yes	Boolean	varargs,must	World	Heap			by its operands		compileEnumeratorHasOwnProperty	EnumeratorHasOwnProperty
 EnumeratorPutByVal	yes		varargs,must	World	Heap			yes		compileEnumeratorPutByVal	EnumeratorRecoverNameAndPutByVal,PutByValSloppyOptimize,PutByValStrictOptimize
 MapHash	yes	Int32				PureValue		by its operands			MapHash,MapHashHeapBigInt
 NormalizeMapKey	yes	JS				PureValue		no		compileNormalizeMapKey	NormalizeMapKeyHeapBigInt

@@ -82,7 +82,7 @@ LocalAllocator *const *Heap_allocatorTable(VM *vm, CellAttributes attributes);
 
 /// AllocationFailureMode. Assert: a birth that cannot fail, NULL never comes back, no exception is thrown; if the system refuses a block the process ends. ReturnNull: the size was
 /// chosen by a script (lists, letters, buffers, digits, storages); NULL comes back and the caller throws the error of the operation. Which operation has which mode is JavaScriptCore's
-/// choice, and `operations.tsv` says it.
+/// choice at each allocation site.
 typedef enum AllocationFailureMode { AllocationFailureMode_Assert, AllocationFailureMode_ReturnNull } AllocationFailureMode;
 /// Memory for a cell or a butterfly, not initialized. May collect. The type must be written before the next allocation.
 void *Heap_allocate(VM *vm, size_t size, CellAttributes attributes, AllocationFailureMode mode);
@@ -130,7 +130,7 @@ HeapBarrierState *Heap_barrierState(VM *vm);
 void Heap_writeBarrierSlowPath(VM *vm, const JSCell *from);
 static inline void Heap_writeBarrier(VM *vm, const JSCell *from, JSValue to)
 {
-    if (JSValue_isCell(to) && from->cellState <= Heap_barrierState(vm)->barrierThreshold)
+    if (JSValue_isCell(to) && __atomic_load_n(&from->cellState, __ATOMIC_RELAXED) <= Heap_barrierState(vm)->barrierThreshold)
         Heap_writeBarrierSlowPath(vm, from);
 }
 /// The slots of an object, a butterfly or an environment, whose owner is the cell that they lie in. A slot is written once, as a whole, so that a compiler or a marker beside the program sees the
@@ -208,7 +208,7 @@ void gcSafeMemcpy(JSValue *dst, const JSValue *src, size_t bytes), gcSafeMemmove
 /// Heap::writeBarrier(from) without a value: for whoever has written several slots of `from`.
 static inline void Heap_writeBarrierOwner(VM *vm, const JSCell *from)
 {
-    if (from->cellState <= Heap_barrierState(vm)->barrierThreshold)
+    if (__atomic_load_n(&from->cellState, __ATOMIC_RELAXED) <= Heap_barrierState(vm)->barrierThreshold)
         Heap_writeBarrierSlowPath(vm, from);
 }
 
