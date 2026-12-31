@@ -406,7 +406,7 @@ static const JSString *v8_external_string(V8Local this)
     if (JS_VALUE_GET_TAG(value) != JS_TAG_STRING)
         return NULL;
     const JSString *text = JS_VALUE_GET_STRING(value);
-    return text->kind == JS_STRING_KIND_EXTERNAL ? text : NULL;
+    return js_text_is_outside(text) ? text : NULL;
 }
 
 /// `v8::String::IsExternal() const`.
@@ -1044,7 +1044,7 @@ static void v8_view_range(V8Local this, size_t *offset, size_t *length)
 V8_EXPORT V8Local _ZN2v815ArrayBufferView6BufferEv(V8Local this)
 {
     V8Isolate *isolate = v8_current();
-    JSObject *buffer = v8_array_view(this)->u.typed_array->buffer;
+    JSObject *buffer = js_fields(v8_array_view(this), typed_array)->buffer;
     return v8_local(isolate, JS_DupValue(v8_realm(isolate), JS_MKPTR(JS_TAG_OBJECT, buffer)));
 }
 
@@ -1139,10 +1139,8 @@ V8_EXPORT V8Local _ZNK2v88Function7GetNameEv(V8Local this)
     V8Isolate *isolate = v8_current();
     JSRuntime *rt = isolate->runtime->rt;
     JSValue function = v8_get(this);
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(function), JS_ATOM_name);
-    bool is_text = shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && JS_IsString(property->u.value);
-    return v8_local(isolate, is_text ? JS_DupValueRT(rt, property->u.value) : js_empty_string(rt));
+    JSValueConst name = js_own_data(JS_VALUE_GET_OBJ(function), JS_ATOM_name);
+    return v8_local(isolate, JS_IsString(name) ? JS_DupValueRT(rt, name) : js_empty_string(rt));
 }
 
 /// `v8::ScriptOrigin`.

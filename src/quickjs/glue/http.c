@@ -257,8 +257,7 @@ int64_t NodeHTTPServer__latin1TextsOf(LkValue array, HttpBytes *texts, size_t ca
     uint32_t count;
     if (!js_get_fast_array(NULL, lk_decode(array), &values, &count))
         return -1;
-    JSValue length = JS_VALUE_GET_OBJ(lk_decode(array))->prop[0].u.value;
-    if (JS_VALUE_GET_TAG(length) != JS_TAG_INT || (uint32_t)JS_VALUE_GET_INT(length) != count)
+    if (!js_array_length_is(JS_VALUE_GET_OBJ(lk_decode(array)), count))
         return -1;
     if (count > capacity)
         return count;
@@ -290,18 +289,21 @@ void NodeHTTPServer__copyAccessors(JSContext *ctx, LkValue to, LkValue from)
     if (!JS_IsObject(target) || !JS_IsObject(source))
         return;
     JSObject *p = JS_VALUE_GET_OBJ(source);
-    JSShapeProperty *properties = get_shape_prop(p->shape);
     HttpAccessor accessors[HTTP_COPIED_ACCESSORS];
     int count = 0;
-    for (int i = 0; i < p->shape->prop_count && count < HTTP_COPIED_ACCESSORS; i++) {
-        JSShapeProperty *property = &properties[i];
-        if (property->atom == JS_ATOM_NULL || (property->flags & JS_PROP_TMASK) != JS_PROP_GETSET)
+    uint32_t cursor = 0;
+    JSAtom name;
+    JSPlace place;
+    while (count < HTTP_COPIED_ACCESSORS && js_next_own(p, &cursor, &name, &place)) {
+        if ((place.attributes & JS_PROP_TMASK) != JS_PROP_GETSET)
             continue;
+        JSObject *getter, *setter;
+        js_place_get_accessor(p, place, &getter, &setter);
         accessors[count++] = (HttpAccessor){
-            .name = JS_DupAtom(ctx, property->atom),
-            .getter = http_accessor_half(p->prop[i].u.getset.getter),
-            .setter = http_accessor_half(p->prop[i].u.getset.setter),
-            .flags = property->flags & (JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE),
+            .name = JS_DupAtom(ctx, name),
+            .getter = http_accessor_half(getter),
+            .setter = http_accessor_half(setter),
+            .flags = place.attributes & (JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE),
         };
     }
     int has = JS_PROP_HAS_GET | JS_PROP_HAS_SET | JS_PROP_HAS_CONFIGURABLE | JS_PROP_HAS_ENUMERABLE | JS_PROP_THROW;

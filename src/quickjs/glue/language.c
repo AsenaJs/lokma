@@ -361,8 +361,8 @@ static JSValue language_evaluate(JSContext *ctx, JSValueConst this_value, int ar
     JSValue program = language_compile(ctx, realm, source, length, true);
     JS_FreeCString(ctx, source);
     if (JS_IsException(program)) {
-        JSValueConst thrown = ctx->rt->current_exception;
-        bool is_syntax_error = JS_IsError(thrown) && JS_VALUE_GET_OBJ(thrown)->shape->proto == JS_VALUE_GET_OBJ(realm->native_error_proto[JS_SYNTAX_ERROR]);
+        JSValueConst thrown = js_exception_get(ctx->rt);
+        bool is_syntax_error = JS_IsError(thrown) && js_proto_of(JS_VALUE_GET_OBJ(thrown)) == JS_VALUE_GET_OBJ(realm->native_error_proto[JS_SYNTAX_ERROR]);
         return is_syntax_error ? language_throw_copy(ctx, JS_SYNTAX_ERROR) : language_throw_across(ctx, true);
     }
     JSValue value = JS_EvalFunction(realm, program);

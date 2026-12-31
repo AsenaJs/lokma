@@ -469,7 +469,7 @@ static void v8_failed(V8Isolate *isolate)
 {
     V8TryCatch *tried = isolate->try_catch;
     JSRuntime *rt = isolate->runtime->rt;
-    if (!tried || tried->frame != isolate->frame || !JS_HasException(isolate->env->ctx) || JS_IsUncatchableError(rt->current_exception))
+    if (!tried || tried->frame != isolate->frame || !JS_HasException(isolate->env->ctx) || JS_IsUncatchableError(js_exception_get(rt)))
         return;
     JSContext *ctx = v8_realm(isolate);
     JSValue error = JS_GetException(ctx);

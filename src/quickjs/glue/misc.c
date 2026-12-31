@@ -58,21 +58,7 @@ void Bun__JSValue__setPrototypeDirect(LkValue value, LkValue prototype, JSContex
     JSObject *object = JS_VALUE_GET_OBJ(lk_decode(value));
     JSValueConst next = lk_decode(prototype);
     JSObject *proto = JS_IsObject(next) ? JS_VALUE_GET_OBJ(next) : NULL;
-    if (object->shape->proto == proto || js_shape_prepare_update(ctx, object, NULL))
-        return;
-    JSShape *shape = object->shape;
-    if (proto) {
-        js_dup(next);
-        proto->is_prototype = true;
-    }
-    if (shape->proto)
-        JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, shape->proto));
-    shape->proto = proto;
-    if (object->is_prototype) {
-        js_check_std_array_iterator(ctx, object, JS_ATOM_NULL);
-        if (js_class_of(object) == JS_CLASS_ARRAY)
-            js_lose_std_array_prototype(ctx->rt, object);
-    }
+    js_set_prototype_unasked(ctx, object, proto);
 }
 
 static JSObject *misc_object(LkValue value)
@@ -121,7 +107,7 @@ bool Bun__JSValue__isAsyncFunction(LkValue value)
     case JS_CLASS_BYTECODE_FUNCTION:
     case JS_CLASS_GENERATOR_FUNCTION:
     case JS_CLASS_ASYNC_FUNCTION:
-        return function->shape->proto && misc_is_prototype_of_a_realm(function->shape->proto, JS_CLASS_ASYNC_FUNCTION);
+        return js_proto_of(function) && misc_is_prototype_of_a_realm(js_proto_of(function), JS_CLASS_ASYNC_FUNCTION);
     default:
         return false;
     }
@@ -170,7 +156,7 @@ bool Bun__JSValue__hasErrorToStringTag(JSContext *ctx, LkValue value)
     if (JS_IsException(object))
         return false;
     bool result = false;
-    for (JSObject *p = JS_VALUE_GET_OBJ(object); p && js_class_of(p) != JS_CLASS_PROXY; p = p->shape->proto) {
+    for (JSObject *p = JS_VALUE_GET_OBJ(object); p && js_class_of(p) != JS_CLASS_PROXY; p = js_proto_of(p)) {
         JSPropertyDescriptor descriptor;
         int found = JS_GetOwnPropertyInternal(ctx, &descriptor, p, JS_ATOM_Symbol_toStringTag);
         if (!found)

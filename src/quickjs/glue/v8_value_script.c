@@ -36,7 +36,7 @@ V8_EXPORT V8TryCatch *_ZN2v88TryCatchC1EPNS_7IsolateE(V8TryCatch *this, V8Isolat
     *this = (V8TryCatch){ .isolate = isolate, .next = isolate->try_catch, .frame = isolate->frame };
     isolate->try_catch = this;
     JSRuntime *rt = isolate->runtime->rt;
-    if (JS_HasException(isolate->env->ctx) && !JS_IsUncatchableError(rt->current_exception)) {
+    if (JS_HasException(isolate->env->ctx) && !JS_IsUncatchableError(js_exception_get(rt))) {
         v8_cell_of_value(isolate, JS_GetException(isolate->env->ctx), &this->exception);
         this->holds_earlier = true;
     }
@@ -67,13 +67,13 @@ V8_EXPORT V8TryCatch *_ZN2v88TryCatchD1Ev(V8TryCatch *this)
 V8_EXPORT bool _ZNK2v88TryCatch9HasCaughtEv(const V8TryCatch *this)
 {
     v8_failed(this->isolate);
-    return this->has_caught || JS_IsUncatchableError(this->isolate->runtime->rt->current_exception);
+    return this->has_caught || JS_IsUncatchableError(js_exception_get(this->isolate->runtime->rt));
 }
 
 /// `v8::TryCatch::HasTerminated() const`: the program is being stopped, which nothing catches.
 V8_EXPORT bool _ZNK2v88TryCatch13HasTerminatedEv(const V8TryCatch *this)
 {
-    return JS_IsUncatchableError(this->isolate->runtime->rt->current_exception);
+    return JS_IsUncatchableError(js_exception_get(this->isolate->runtime->rt));
 }
 
 /// `v8::TryCatch::CanContinue() const`.

@@ -498,11 +498,10 @@ static JSValue buffer_new_view(JSContext *ctx, JSClassID class_id, JSValue buffe
     array->length = bytes;
     array->track_rab = track;
     list_add_tail(&array->link, &storage->array_list);
-    view->u.typed_array = array;
+    js_fields(view, typed_array) = array;
     if (class_id != JS_CLASS_DATAVIEW) {
         bool within = offset <= available && bytes <= available - offset;
-        view->u.array.count = within ? length : 0;
-        view->u.array.u.ptr = within ? storage->data + offset : NULL;
+        js_view_set(view, within ? storage->data + offset : NULL, within ? length : 0);
     }
     return object;
 }
@@ -597,17 +596,17 @@ bool JSC__JSArrayBufferView__isOutOfBounds(LkValue view)
 
 bool JSC__JSArrayBufferView__isAutoLength(LkValue view)
 {
-    return buffer_view_of(view)->u.typed_array->track_rab;
+    return js_fields(buffer_view_of(view), typed_array)->track_rab;
 }
 
 bool JSC__JSArrayBufferView__hasArrayBuffer(LkValue view)
 {
-    return buffer_view_of(view)->u.typed_array->buffer != NULL;
+    return js_fields(buffer_view_of(view), typed_array)->buffer != NULL;
 }
 
 LkValue JSC__JSArrayBufferView__buffer(LkValue view, JSContext *ctx)
 {
-    JSValue buffer = JS_MKPTR(JS_TAG_OBJECT, buffer_view_of(view)->u.typed_array->buffer);
+    JSValue buffer = JS_MKPTR(JS_TAG_OBJECT, js_fields(buffer_view_of(view), typed_array)->buffer);
     return lk_own(ctx, JS_DupValue(ctx, buffer));
 }
 

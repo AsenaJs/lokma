@@ -876,15 +876,13 @@ static bool intl_format_replace(JSContext *ctx, JSClassID class_id, const JSCFun
         JSAtom name = JS_NewAtom(ctx, entries[i].name);
         if (name == JS_ATOM_NULL)
             return false;
-        JSProperty *slot;
-        JSShapeProperty *property = find_own_property(&slot, JS_VALUE_GET_OBJ(ctx->class_proto[class_id]), name);
+        JSPlace place;
+        bool is_there = js_find_own(ctx, JS_VALUE_GET_OBJ(ctx->class_proto[class_id]), name, &place);
         JS_FreeAtom(ctx, name);
-        if (!property || (property->flags & JS_PROP_TMASK) != JS_PROP_AUTOINIT || js_autoinit_get_id(slot) != JS_AUTOINIT_ID_PROP)
+        const JSCFunctionListEntry *old = is_there ? js_place_library_entry(place) : NULL;
+        if (!old || old->def_type != JS_DEF_CFUNC || old == &entries[i])
             return false;
-        const JSCFunctionListEntry *old = slot->u.init.opaque;
-        if (old->def_type != JS_DEF_CFUNC || old == &entries[i])
-            return false;
-        slot->u.init.opaque = (void *)&entries[i];
+        js_place_set_library_entry(place, &entries[i]);
     }
     return true;
 }

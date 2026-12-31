@@ -230,13 +230,11 @@ static const JSCFunctionListEntry collation_function = JS_CFUNC_DEF("localeCompa
 /// Puts this `localeCompare` in the place of the engine's, which compares code points, in a realm that has not read it yet.
 bool collation_install(JSContext *ctx)
 {
-    JSProperty *slot;
-    JSShapeProperty *property = find_own_property(&slot, JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_STRING]), JS_ATOM_localeCompare);
-    if (!property || (property->flags & JS_PROP_TMASK) != JS_PROP_AUTOINIT || js_autoinit_get_id(slot) != JS_AUTOINIT_ID_PROP)
+    JSPlace place;
+    bool is_there = js_find_own(ctx, JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_STRING]), JS_ATOM_localeCompare, &place);
+    const JSCFunctionListEntry *entry = is_there ? js_place_library_entry(place) : NULL;
+    if (!entry || entry->def_type != JS_DEF_CFUNC || entry->u.func.cfunc.generic != js_string_localeCompare)
         return false;
-    const JSCFunctionListEntry *entry = slot->u.init.opaque;
-    if (entry->def_type != JS_DEF_CFUNC || entry->u.func.cfunc.generic != js_string_localeCompare)
-        return false;
-    slot->u.init.opaque = (void *)&collation_function;
+    js_place_set_library_entry(place, &collation_function);
     return true;
 }

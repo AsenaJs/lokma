@@ -655,7 +655,7 @@ bool JSBuffer__isBuffer(JSContext *ctx, LkValue value)
     JSObject *object = JS_VALUE_GET_OBJ(lk_decode(value));
     if (js_class_of(object) != JS_CLASS_UINT8_ARRAY)
         return false;
-    JSObject *prototype = object->shape->proto;
+    JSObject *prototype = js_proto_of(object);
     return prototype && js_class_of(prototype) == node_buffer_runtime(ctx->rt)->prototype_class;
 }
 
@@ -671,21 +671,20 @@ static bool node_buffer_append(JSContext *ctx, JSValueConst array, uint32_t inde
 
 LkValue JSBuffer__ownProperties(JSContext *ctx, LkValue view, bool include_dont_enum)
 {
-    JSShape *shape = JS_VALUE_GET_OBJ(lk_decode(view))->shape;
+    JSOwnWalk names = js_own_walk(JS_VALUE_GET_OBJ(lk_decode(view)));
     JSValue pairs = JS_NewArray(ctx);
     if (JS_IsException(pairs))
         return LK_EMPTY;
     static const JSAtomKindEnum order[] = { JS_ATOM_KIND_STRING, JS_ATOM_KIND_SYMBOL };
     uint32_t length = 0;
     for (size_t kind = 0; kind < countof(order); kind++) {
-        const JSShapeProperty *property = get_shape_prop(shape);
-        for (int i = 0; i < shape->prop_count; i++, property++) {
-            if (property->atom == JS_ATOM_NULL || JS_AtomGetKind(ctx, property->atom) != order[kind])
+        for (int i = 0; i < js_own_walk_end(&names); i++) {
+            if (js_own_walk_name(&names, i) == JS_ATOM_NULL || JS_AtomGetKind(ctx, js_own_walk_name(&names, i)) != order[kind])
                 continue;
-            if (!include_dont_enum && !(property->flags & JS_PROP_ENUMERABLE))
+            if (!include_dont_enum && !(js_own_walk_attributes(&names, i) & JS_PROP_ENUMERABLE))
                 continue;
-            if (!node_buffer_append(ctx, pairs, length++, JS_AtomToString(ctx, property->atom))
-                || !node_buffer_append(ctx, pairs, length++, JS_AtomToValue(ctx, property->atom))) {
+            if (!node_buffer_append(ctx, pairs, length++, JS_AtomToString(ctx, js_own_walk_name(&names, i)))
+                || !node_buffer_append(ctx, pairs, length++, JS_AtomToValue(ctx, js_own_walk_name(&names, i)))) {
                 JS_FreeValue(ctx, pairs);
                 return LK_EMPTY;
             }

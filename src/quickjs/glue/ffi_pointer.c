@@ -7,7 +7,7 @@ void FFI__ptr__put(JSContext *ctx, LkValue object);
 /// A buffer whose address `ptr()` of `bun:ffi` gave to a function that is still running. The address is a number, so it
 /// does not keep the buffer alive, and `native(ptr(new Uint8Array(8)))` would read freed memory.
 typedef struct FfiRoot {
-    const JSStackFrame *frame;
+    const CallFrame *frame;
     const void *function;
     const uint8_t *place;
     JSValue buffer;
@@ -37,9 +37,9 @@ static const LkStateOps ffi_pointers_ops = {
 
 static bool ffi_pointer_is_running(JSRuntime *rt, const FfiRoot *root)
 {
-    for (const JSStackFrame *frame = rt->current_stack_frame; frame; frame = frame->prev_frame)
+    for (const CallFrame *frame = js_top_frame(rt); frame; frame = js_caller_frame(frame))
         if (frame == root->frame)
-            return JS_IsObject(frame->cur_func) && JS_VALUE_GET_PTR(frame->cur_func) == root->function;
+            return JS_IsObject(js_frame_function(frame)) && JS_VALUE_GET_PTR(js_frame_function(frame)) == root->function;
     return false;
 }
 
@@ -76,11 +76,11 @@ static JSValue ffi_pointers_job(JSContext *ctx, int argc, JSValueConst *argv)
 }
 
 /// The innermost function on the stack that is JavaScript. Native code can call `ptr()` too, as in `buffers.map(ptr)`.
-static const JSStackFrame *ffi_pointer_caller(JSRuntime *rt)
+static const CallFrame *ffi_pointer_caller(JSRuntime *rt)
 {
-    const JSStackFrame *frame = rt->current_stack_frame;
-    while (frame && !(JS_IsObject(frame->cur_func) && js_class_has_bytecode(js_class_of(JS_VALUE_GET_OBJ(frame->cur_func)))))
-        frame = frame->prev_frame;
+    const CallFrame *frame = js_top_frame(rt);
+    while (frame && !(JS_IsObject(js_frame_function(frame)) && js_class_has_bytecode(js_class_of(JS_VALUE_GET_OBJ(js_frame_function(frame))))))
+        frame = js_caller_frame(frame);
     return frame;
 }
 
@@ -88,12 +88,12 @@ static const JSStackFrame *ffi_pointer_caller(JSRuntime *rt)
 static bool ffi_pointer_keep(JSContext *ctx, JSValueConst buffer)
 {
     JSRuntime *rt = ctx->rt;
-    const JSStackFrame *frame = ffi_pointer_caller(rt);
+    const CallFrame *frame = ffi_pointer_caller(rt);
     if (!frame)
         return true;
     FfiPointers *pointers = lk_runtime_state(rt, LK_UNIT_FFI, &ffi_pointers_ops);
     ffi_pointers_prune(rt, pointers);
-    FfiRoot root = { frame, JS_VALUE_GET_PTR(frame->cur_func), frame->cur_pc, JS_DupValue(ctx, buffer) };
+    FfiRoot root = { frame, JS_VALUE_GET_PTR(js_frame_function(frame)), js_frame_place(frame), JS_DupValue(ctx, buffer) };
     for (int i = 0; i < pointers->count; i++) {
         FfiRoot *other = &pointers->roots[i];
         if (other->frame == root.frame && other->place == root.place) {

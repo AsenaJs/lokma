@@ -361,7 +361,7 @@ static JSValue string_part_of_kept_text(JSContext *ctx, const LkStringImpl *impl
 {
     LkRuntime *runtime = lk_runtime(ctx);
     const LkStringImpl *whole = runtime->text_impl;
-    if (!whole || runtime->text->kind == JS_STRING_KIND_SLICE || string_ownership(impl) != LK_IMPL_SUBSTRING || ((const StringImplOwner *)impl)->owner.base != whole)
+    if (!whole || js_text_is_part(runtime->text) || string_ownership(impl) != LK_IMPL_SUBSTRING || ((const StringImplOwner *)impl)->owner.base != whole)
         return JS_UNINITIALIZED;
     bool is_wide = !(string_flags(whole) & LK_IMPL_8_BIT);
     if (is_wide != js_text_is_wide(runtime->text))
@@ -492,11 +492,8 @@ static JSString *string_flat(JSValueConst value)
         return JS_VALUE_GET_STRING(value);
     if (JS_VALUE_GET_TAG(value) != JS_TAG_STRING_ROPE)
         return NULL;
-    JSStringRope *rope = JS_VALUE_GET_STRING_ROPE(value);
-    if (JS_VALUE_GET_TAG(rope->right) != JS_TAG_STRING || js_text_length(JS_VALUE_GET_STRING(rope->right))
-        || JS_VALUE_GET_TAG(rope->left) != JS_TAG_STRING)
-        return NULL;
-    return JS_VALUE_GET_STRING(rope->left);
+    JSValueConst whole = js_rope_whole(JS_VALUE_GET_STRING_ROPE(value));
+    return JS_VALUE_GET_TAG(whole) == JS_TAG_STRING ? JS_VALUE_GET_STRING(whole) : NULL;
 }
 
 static JSString *string_resolve(JSContext *ctx, LkValue string)
@@ -511,11 +508,7 @@ static JSString *string_resolve(JSContext *ctx, LkValue string)
     if (string_flat(value)) {
         JS_FreeValue(ctx, resolved);
     } else {
-        JSStringRope *rope = JS_VALUE_GET_STRING_ROPE(value);
-        JS_FreeValue(ctx, rope->left);
-        JS_FreeValue(ctx, rope->right);
-        rope->left = resolved;
-        rope->right = js_empty_string(ctx->rt);
+        js_rope_set_whole(ctx, JS_VALUE_GET_STRING_ROPE(value), resolved);
     }
     return string_flat(value);
 }
@@ -1019,7 +1012,7 @@ static size_t string_length_of(LkValue string)
 {
     JSValue value = lk_decode(string);
     if (JS_VALUE_GET_TAG(value) == JS_TAG_STRING_ROPE)
-        return JS_VALUE_GET_STRING_ROPE(value)->len;
+        return js_rope_length(JS_VALUE_GET_STRING_ROPE(value));
     return js_text_length(JS_VALUE_GET_STRING(value));
 }
 
@@ -1039,7 +1032,7 @@ uint32_t JSC__JSString__lengthIfLatin1Rope(LkValue string)
     if (JS_VALUE_GET_TAG(value) != JS_TAG_STRING_ROPE || string_flat(value))
         return 0;
     JSStringRope *rope = JS_VALUE_GET_STRING_ROPE(value);
-    return rope->is_wide_char ? 0 : rope->len;
+    return js_rope_is_wide(rope) ? 0 : js_rope_length(rope);
 }
 
 typedef struct StringIterator StringIterator;
@@ -1109,9 +1102,10 @@ uint32_t JSC__JSString__addressVersion(LkValue string)
     JSValue value = lk_decode(string);
     uint64_t version = string_length_of(string);
     if (JS_VALUE_GET_TAG(value) == JS_TAG_STRING_ROPE) {
-        JSStringRope *rope = JS_VALUE_GET_STRING_ROPE(value);
-        version = version * 1099511628211ull ^ (uintptr_t)JS_VALUE_GET_PTR(rope->left);
-        version = version * 1099511628211ull ^ (uintptr_t)JS_VALUE_GET_PTR(rope->right);
+        const void *left, *right;
+        js_rope_halves(JS_VALUE_GET_STRING_ROPE(value), &left, &right);
+        version = version * 1099511628211ull ^ (uintptr_t)left;
+        version = version * 1099511628211ull ^ (uintptr_t)right;
     }
     return version ^ version >> 32;
 }
@@ -1128,7 +1122,7 @@ BunString JSC__JSString__view(LkValue string, JSContext *ctx, LkValue *owner)
 bool JSC__JSString__ownsItsCharacters(LkValue string)
 {
     JSString *flat = string_flat(lk_decode(string));
-    return flat && flat->kind != JS_STRING_KIND_SLICE && flat->kind != JS_STRING_KIND_EXTERNAL;
+    return flat && !js_text_is_part(flat) && !js_text_is_outside(flat);
 }
 
 LkValue JSC__JSString__createByCopying(JSContext *ctx, const uint8_t *characters, size_t byte_length, bool is_8_bit)

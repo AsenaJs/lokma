@@ -507,7 +507,7 @@ static int process_env_delete(JSContext *ctx, JSValueConst object, JSAtom name)
 /// comes back through `process_env_define`.
 static int process_env_pass_on(JSContext *ctx, ProcessEnv *env, JSValueConst object, JSAtom name, JSValueConst value, int flags)
 {
-    JSValue above = js_dup(JS_MKPTR(JS_TAG_OBJECT, JS_VALUE_GET_OBJ(object)->shape->proto));
+    JSValue above = js_dup(JS_MKPTR(JS_TAG_OBJECT, js_proto_of(JS_VALUE_GET_OBJ(object))));
     JSAtom outer = env->passed_on;
     env->passed_on = name;
     int result = JS_SetPropertyInternal2(ctx, above, name, js_dup(value), object, flags);
@@ -544,7 +544,7 @@ static int process_env_put(JSContext *ctx, JSValueConst object, ProcessEnv *env,
         return -1;
     bool is_ordinary = index == PROCESS_ENV_FOLLOWED_COUNT || index == PROCESS_ENV_VERBOSE_FETCH;
     if (!exists && is_ordinary) {
-        if (asks_above && JS_VALUE_GET_OBJ(object)->shape->proto)
+        if (asks_above && js_proto_of(JS_VALUE_GET_OBJ(object)))
             return process_env_pass_on(ctx, env, object, name, value, flags);
         if (!js_is_extensible(JS_VALUE_GET_OBJ(object)))
             return JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
@@ -567,7 +567,7 @@ static int process_env_assign_symbol(JSContext *ctx, JSValueConst object, Proces
         return -1;
     if (exists)
         return JS_SetPropertyInternal2(ctx, env->values, name, js_dup(value), env->values, flags);
-    if (JS_VALUE_GET_OBJ(object)->shape->proto)
+    if (js_proto_of(JS_VALUE_GET_OBJ(object)))
         return process_env_pass_on(ctx, env, object, name, value, flags);
     if (!js_is_extensible(JS_VALUE_GET_OBJ(object)))
         return JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
@@ -622,7 +622,7 @@ static int process_env_set(JSContext *ctx, JSValueConst object, JSAtom name, JSV
         if (!is_writable)
             return JS_ThrowTypeErrorReadOnly(ctx, flags, name);
     }
-    JSObject *parent = found ? NULL : JS_VALUE_GET_OBJ(object)->shape->proto;
+    JSObject *parent = found ? NULL : js_proto_of(JS_VALUE_GET_OBJ(object));
     JSValue next = parent ? js_dup(JS_MKPTR(JS_TAG_OBJECT, parent)) : JS_NewObjectProto(ctx, JS_NULL);
     if (JS_IsException(next))
         return -1;
@@ -692,7 +692,7 @@ static JSValue process_env_get(JSContext *ctx, JSValueConst object, JSAtom name,
     if (found < 0)
         return JS_EXCEPTION;
     if (!found) {
-        JSObject *parent = JS_VALUE_GET_OBJ(object)->shape->proto;
+        JSObject *parent = js_proto_of(JS_VALUE_GET_OBJ(object));
         if (!parent)
             return JS_UNDEFINED;
         JSValue above = js_dup(JS_MKPTR(JS_TAG_OBJECT, parent));

@@ -153,11 +153,11 @@ static bool foreach_property_is_quick(JSContext *ctx, JSValueConst object)
     }
     if (foreach_property_realm_of_global(ctx->rt, object))
         return false;
-    JSShapeProperty *prs = get_shape_prop(p->shape);
-    for (uint32_t i = 0; i < p->shape->prop_count; i++, prs++) {
-        if (prs->atom == JS_ATOM_NULL)
+    JSOwnWalk names = js_own_walk(p);
+    for (int i = 0; i < js_own_walk_end(&names); i++) {
+        if (js_own_walk_name(&names, i) == JS_ATOM_NULL)
             continue;
-        if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET || prs->atom == JS_ATOM___proto__ || foreach_property_is_index(ctx, prs->atom))
+        if ((js_own_walk_attributes(&names, i) & JS_PROP_TMASK) == JS_PROP_GETSET || js_own_walk_name(&names, i) == JS_ATOM___proto__ || foreach_property_is_index(ctx, js_own_walk_name(&names, i)))
             return false;
     }
     return true;
@@ -165,10 +165,9 @@ static bool foreach_property_is_quick(JSContext *ctx, JSValueConst object)
 
 static bool foreach_property_is_bare(JSValueConst object)
 {
-    JSShape *sh = JS_VALUE_GET_OBJ(object)->shape;
-    JSShapeProperty *prs = get_shape_prop(sh);
-    for (uint32_t i = 0; i < sh->prop_count; i++)
-        if (prs[i].atom != JS_ATOM_NULL)
+    JSOwnWalk names = js_own_walk(JS_VALUE_GET_OBJ(object));
+    for (int i = 0; i < js_own_walk_end(&names); i++)
+        if (js_own_walk_name(&names, i) != JS_ATOM_NULL)
             return false;
     return true;
 }
@@ -196,9 +195,9 @@ static int foreach_property_find(JSContext *ctx, JSValueConst object, JSAtom ato
                 break;
             }
         }
-        if (result || !p->shape->proto)
+        if (result || !js_proto_of(p))
             break;
-        JSValue prototype = js_dup(JS_MKPTR(JS_TAG_OBJECT, p->shape->proto));
+        JSValue prototype = js_dup(JS_MKPTR(JS_TAG_OBJECT, js_proto_of(p)));
         JS_FreeValue(ctx, holder);
         holder = prototype;
     }
@@ -276,12 +275,12 @@ static bool foreach_property_list(JSContext *ctx, ForeachPropertyAtoms *list, JS
     JSObject *p = JS_VALUE_GET_OBJ(object);
     if (skips_indices && (js_has_fast_elements(p) || js_class_of(p) == JS_CLASS_ARRAY || js_class_of(p) == JS_CLASS_STRING || is_typed_array(js_class_of(p)))) {
         for (int kind = JS_ATOM_KIND_STRING; kind <= JS_ATOM_KIND_SYMBOL; kind++) {
-            JSShapeProperty *prs = get_shape_prop(p->shape);
-            for (uint32_t i = 0; i < p->shape->prop_count; i++, prs++) {
-                if (prs->atom == JS_ATOM_NULL || JS_AtomGetKind(ctx, prs->atom) != kind || foreach_property_is_index(ctx, prs->atom))
+            JSOwnWalk names = js_own_walk(p);
+            for (int i = 0; i < js_own_walk_end(&names); i++) {
+                if (js_own_walk_name(&names, i) == JS_ATOM_NULL || JS_AtomGetKind(ctx, js_own_walk_name(&names, i)) != kind || foreach_property_is_index(ctx, js_own_walk_name(&names, i)))
                     continue;
-                if (!only_enumerable || (prs->flags & JS_PROP_ENUMERABLE))
-                    foreach_property_atoms_add(ctx, list, prs->atom);
+                if (!only_enumerable || (js_own_walk_attributes(&names, i) & JS_PROP_ENUMERABLE))
+                    foreach_property_atoms_add(ctx, list, js_own_walk_name(&names, i));
             }
         }
         return true;
@@ -305,11 +304,11 @@ static bool foreach_property_walk_quickly(ForeachPropertyWalk *walk, JSValueCons
     LkRuntime *runtime = lk_runtime(ctx);
     JSObject *p = JS_VALUE_GET_OBJ(holder);
     bool is_own = p == JS_VALUE_GET_OBJ(walk->object);
-    uint32_t count = p->shape->prop_count, length = 0;
+    JSOwnWalk names = js_own_walk(p);
+    uint32_t count = js_own_walk_end(&names), length = 0;
     ForeachPropertyFound *found = foreach_property_grow(NULL, count + 1, sizeof(*found));
-    JSShapeProperty *prs = get_shape_prop(p->shape);
-    for (uint32_t i = 0; i < count; i++, prs++) {
-        JSAtom atom = prs->atom;
+    for (uint32_t i = 0; i < count; i++) {
+        JSAtom atom = js_own_walk_name(&names, i);
         if (atom == JS_ATOM_NULL)
             continue;
         if (JS_AtomGetKind(ctx, atom) == JS_ATOM_KIND_PRIVATE) {
@@ -318,12 +317,12 @@ static bool foreach_property_walk_quickly(ForeachPropertyWalk *walk, JSValueCons
         }
         if (atom == JS_ATOM_constructor || atom == JS_ATOM_Symbol_toStringTag || (!is_own && atom == walk->es_module))
             continue;
-        if (!foreach_property_visit(walk, atom) || (is_own && !(prs->flags & JS_PROP_ENUMERABLE)))
+        if (!foreach_property_visit(walk, atom) || (is_own && !(js_own_walk_attributes(&names, i) & JS_PROP_ENUMERABLE)))
             continue;
-        bool is_read_later = !is_own || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL;
+        bool is_read_later = !is_own || (js_own_walk_attributes(&names, i) & JS_PROP_TMASK) != JS_PROP_NORMAL;
         found[length++] = (ForeachPropertyFound){
             .atom = JS_DupAtom(ctx, atom),
-            .value = is_read_later ? JS_UNDEFINED : js_dup(p->prop[i].u.value),
+            .value = is_read_later ? JS_UNDEFINED : js_dup(js_own_walk_value(&names, i)),
             .is_read_later = is_read_later,
         };
     }
@@ -588,10 +587,9 @@ bool JSC__JSValue__forEachPropertyOrderedCallingGetters(LkValue value, JSContext
     JSValueConst object = lk_decode(value);
     bool has_only_visible_values = JS_IsObject(object) && foreach_property_is_quick(ctx, object);
     if (has_only_visible_values) {
-        JSShape *sh = JS_VALUE_GET_OBJ(object)->shape;
-        JSShapeProperty *prs = get_shape_prop(sh);
-        for (uint32_t i = 0; i < sh->prop_count; i++)
-            if (prs[i].atom != JS_ATOM_NULL && !(prs[i].flags & JS_PROP_ENUMERABLE))
+        JSOwnWalk names = js_own_walk(JS_VALUE_GET_OBJ(object));
+        for (int i = 0; i < js_own_walk_end(&names); i++)
+            if (js_own_walk_name(&names, i) != JS_ATOM_NULL && !(js_own_walk_attributes(&names, i) & JS_PROP_ENUMERABLE))
                 has_only_visible_values = false;
     }
     foreach_property_run_sorted(ctx, value, context, each, true, false);

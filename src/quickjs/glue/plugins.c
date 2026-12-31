@@ -264,8 +264,7 @@ static JSValue plugins_virtual_module(JSContext *ctx, const PluginsState *state,
     JSAtom atom = JS_ValueToAtom(ctx, name);
     if (atom == JS_ATOM_NULL)
         return JS_EXCEPTION;
-    JSProperty *property;
-    JSValue function = find_own_property(&property, state->virtual_modules, atom) ? js_dup(property->u.value) : JS_UNDEFINED;
+    JSValue function = js_dup(js_own_data(state->virtual_modules, atom));
     JS_FreeAtom(ctx, atom);
     return function;
 }
@@ -559,10 +558,9 @@ static JSValue plugins_wait_of(JSContext *ctx, JSValueConst waiting)
     JSAtom name = JS_NewAtom(ctx, PLUGINS_WAIT);
     if (name == JS_ATOM_NULL)
         abort();
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(waiting), name);
+    JSValue list = js_dup(js_own_data(JS_VALUE_GET_OBJ(waiting), name));
     JS_FreeAtom(ctx, name);
-    return shape ? js_dup(property->u.value) : JS_UNDEFINED;
+    return list;
 }
 
 static JSValue plugins_settled(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data);
@@ -661,11 +659,11 @@ static JSValue plugins_settled(JSContext *ctx, JSValueConst this_value, int argc
     } else {
         const JSValue *parts = js_elements_as_values(JS_VALUE_GET_OBJ(data[1]));
         const JSObject *left = JS_VALUE_GET_OBJ(parts[PLUGINS_WAIT_LEFT]);
-        PluginsQuestion question = { parts[PLUGINS_WAIT_PATH], js_elements_length(left), vc(left->u.array.u.values), data[0] };
+        PluginsQuestion question = { parts[PLUGINS_WAIT_PATH], js_elements_length(left), vc((JSValue *)js_elements_as_values(left)), data[0] };
         answer = plugins_ask(ctx, js_dup(argv[0]), question, true);
     }
     if (JS_IsException(answer)) {
-        if (JS_IsUncatchableError(ctx->rt->current_exception))
+        if (JS_IsUncatchableError(js_exception_get(ctx->rt)))
             return JS_EXCEPTION;
         JSValue error = JS_GetException(ctx);
         fulfill_or_reject_promise(ctx, data[0], error, true);

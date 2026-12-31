@@ -193,7 +193,7 @@ static uint8_t *v8_view_bytes(V8Local this, size_t *length)
         return NULL;
     size_t offset;
     v8_view_range(this, &offset, length);
-    uint8_t *data = v8_array_view(this)->u.typed_array->buffer->u.array_buffer->data;
+    uint8_t *data = js_fields(js_fields(v8_array_view(this), typed_array)->buffer, array_buffer)->data;
     return data ? data + offset : NULL;
 }
 
@@ -220,7 +220,7 @@ V8_EXPORT size_t _ZN2v810TypedArray6LengthEv(V8Local this)
 {
     size_t offset, length;
     v8_view_range(this, &offset, &length);
-    return length >> typed_array_size_log2(v8_array_view(this)->class_id);
+    return length >> typed_array_size_log2(js_class_of(v8_array_view(this)));
 }
 
 #define V8_TYPED_ARRAY(name, type)                                                                                           \
