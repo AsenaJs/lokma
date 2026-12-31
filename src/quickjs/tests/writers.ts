@@ -5,7 +5,7 @@
  * writes a value of an object or changes its layout has to tell. `js_write_value()`, `js_shape_prepare_update()` and `add_property()` do
  * that by themselves. Who forgets it makes answers wrong, and nothing else shows it.
  *
- * The fields in question stand behind `JS_TOLD` in `engine/quickjs.c`. Here the compiler gets `const` for that word, and so it names every
+ * The fields in question stand behind `JS_TOLD` in `engine/core/head.c`. Here the compiler gets `const` for that word, and so it names every
  * place that writes one, or that gives its address away, also in the operations of the JIT. Who reaches into the values of an object by
  * bytes is found by the text.
  * Each function that is found has a row, with how many places it has and why that is right:
@@ -24,7 +24,8 @@
  */
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, normalize } from "node:path";
+import { pieces } from "../tools/engine-join.ts";
 
 const quickjs = join(import.meta.dir, "..");
 const [headers] = process.argv.slice(2).filter(word => !word.startsWith("--"));
@@ -76,9 +77,10 @@ function around(file: string, line: number) {
 }
 
 type Place = { file: string; line: number };
+const ofEngine = pieces().map(({ file }) => `engine/${file}`);
 const found = new Map<string, Place[]>();
 function find(what: string, file: string, line: number) {
-  const key = `${what}\t${file}\t${around(file, line).name}`;
+  const key = `${what}\t${ofEngine.includes(file) ? "engine/quickjs.c" : file}\t${around(file, line).name}`;
   const places = found.get(key) ?? [];
   if (!places.length) found.set(key, places);
   if (!places.some(place => place.line === line)) places.push({ file, line });
@@ -86,7 +88,7 @@ function find(what: string, file: string, line: number) {
 
 const layout = /data member '(?:shape|proto|flags|atom)'|'(?:struct )?(?:JSShape|JSObject) \*const|'const (?:JSAtom|unsigned int)/;
 for (const [, path, line, message] of compiler.stderr.matchAll(/^(\S+?):(\d+):\d+: (?:fatal )?error: (.*)$/gm)) {
-  const file = (path.startsWith("./") ? path.slice(2) : path).replace("engine/../", "");
+  const file = normalize(path).replaceAll("\\", "/");
   if (/data member 'value'|'const (?:struct )?JSValue/.test(message)) {
     find("value", file, Number(line));
   } else if (layout.test(message)) find("layout", file, Number(line));
@@ -98,6 +100,7 @@ const bytes = /\((?:const )?\w+ \*(?:const \*)?\)\(?[^;]*->prop\b|\bmem(?:cpy|mo
 const distance = /\(char \*\)\w+ - \(char \*\)\w+->prop\b/g;
 const sources = [
   "engine/quickjs.c",
+  ...ofEngine,
   "core.c",
   ...["glue", "jit"].flatMap(folder => readdirSync(join(quickjs, folder)).map(name => `${folder}/${name}`)),
 ].filter(file => /\.[ch]$/.test(file) && !file.includes("stencils_"));

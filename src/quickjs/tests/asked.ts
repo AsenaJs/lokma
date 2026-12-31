@@ -32,6 +32,7 @@
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { pieces } from "../tools/engine-join.ts";
 
 const quickjs = join(import.meta.dir, "..");
 const src = join(quickjs, "..");
@@ -80,7 +81,7 @@ const cFiles = [
   join(quickjs, "core.c"),
   join(quickjs, "lokma.c"),
 ].map(path => ({ path: withSlashes(relative(src, path)), text: code(readFileSync(path, "utf8")) }));
-const engine = ["quickjs.c"].map(name => ({
+const engine = ["quickjs.c", ...pieces().map(({ file }) => file)].map(name => ({
   path: `quickjs/engine/${name}`,
   text: code(readFileSync(join(quickjs, "engine", name), "utf8")),
 }));

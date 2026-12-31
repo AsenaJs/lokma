@@ -31,19 +31,58 @@ static bool takes_the_same_arguments(const char *from, const char *to)
     return true;
 }
 
-static char *engine_source(void)
+static char *text_of_engine(const char *name)
 {
     char path[4096];
-    snprintf(path, sizeof(path), "%.*s../engine/quickjs.c", (int)(strrchr(__FILE__, '/') + 1 - __FILE__), __FILE__);
+    snprintf(path, sizeof(path), "%.*s../engine/%s", (int)(strrchr(__FILE__, '/') + 1 - __FILE__), __FILE__, name);
     FILE *file = fopen(path, "rb");
     if (!file)
         return NULL;
-    fseek(file, 0, SEEK_END);
-    long size = ftell(file);
+    long size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
     rewind(file);
-    char *source = malloc(size + 1);
-    source[fread(source, 1, size, file)] = '\0';
+    char *source = size < 0 ? NULL : malloc((size_t)size + 1);
+    if (source && fread(source, 1, size, file) != (size_t)size) {
+        free(source);
+        source = NULL;
+    }
+    if (source)
+        source[size] = '\0';
     fclose(file);
+    return source;
+}
+
+/// `quickjs.c` with the pieces that it includes behind it.
+static char *engine_source(void)
+{
+    char *source = text_of_engine("quickjs.c");
+    if (!source)
+        return NULL;
+    char name[128];
+    int count = 0;
+    size_t length = strlen(source), offset = 0;
+
+    while (sscanf(source + offset, "#include \"%127[^\"]\"", name) == 1) {
+        const char *end = strchr(source + offset, '\n');
+        if (!end) {
+            free(source);
+            return NULL;
+        }
+        offset = end - source + 1;
+        char *piece = text_of_engine(name);
+        size_t bytes = piece ? strlen(piece) : 0;
+        char *next = piece && bytes < SIZE_MAX - length ? realloc(source, length + bytes + 1) : NULL;
+        if (!next) {
+            free(source);
+            free(piece);
+            return NULL;
+        }
+        source = next;
+        memcpy(source + length, piece, bytes + 1);
+        length += bytes;
+        free(piece);
+        count++;
+    }
+    CHECK(count > 50);
     return source;
 }
 

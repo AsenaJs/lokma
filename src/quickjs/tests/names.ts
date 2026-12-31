@@ -19,10 +19,13 @@
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pieces } from "../tools/engine-join.ts";
 
 const quickjs = join(import.meta.dir, "..");
+const ofEngine = pieces().map(({ file }) => `engine/${file}`);
 const files = [
   "engine/quickjs.c",
+  ...ofEngine,
   "core.c",
   ...["jit", "jit2", "plans", "wasm", "glue"].filter(folder => existsSync(join(quickjs, folder))).flatMap(folder =>
     readdirSync(join(quickjs, folder))
@@ -48,7 +51,8 @@ for (const file of files) {
     const helper = /^HELPER\((\w+)\)/.exec(line);
     if (helper) name = helper[1]!;
     const places = line.match(/\batom_array\s*\[|->atom_array\b|\.atom_array\b/g)?.length ?? 0;
-    if (places) found.set(`${file}\t${name}`, (found.get(`${file}\t${name}`) ?? 0) + places);
+    const key = `${ofEngine.includes(file) ? "engine/quickjs.c" : file}\t${name}`;
+    if (places) found.set(key, (found.get(key) ?? 0) + places);
   }
 }
 
