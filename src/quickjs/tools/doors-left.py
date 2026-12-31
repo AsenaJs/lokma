@@ -149,10 +149,11 @@ def main():
                     left.append((place_of(cursor), cursor.location.line, start.column, function, f"{owner}.{path_of(cursor, owner)}", usage(stack + [cursor], c)))
         elif cursor.kind == K.MEMBER_REF and stack and stack[-1].kind == K.UNEXPOSED_EXPR:
             parent = stack[-1]
-            if parent.type.get_canonical().kind != c.TypeKind.VOID and cursor.referenced is not None and cursor.referenced.kind == K.FIELD_DECL:
+            if cursor.referenced is not None and cursor.referenced.kind == K.FIELD_DECL:
                 owner, field = record(cursor.referenced), cursor.referenced.spelling
                 if field and opaque_field(owner, field):
-                    left.append((place_of(cursor), cursor.location.line, cursor.extent.start.column, function, f"{owner}.{field}", "offsetof"))
+                    access = "write" if parent.type.get_canonical().kind == c.TypeKind.VOID else "offsetof"
+                    left.append((place_of(cursor), cursor.location.line, cursor.extent.start.column, function, f"{owner}.{field}", access))
         elif cursor.kind == K.CXX_UNARY_EXPR:
             for child in cursor.get_children():
                 if child.kind == K.TYPE_REF:

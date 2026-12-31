@@ -208,6 +208,12 @@ static void the_library_is_untouched_or_not(void)
 static void ready_objects(void)
 {
     JSAtom names[] = { JS_ATOM_value, JS_ATOM_done };
+    uint32_t kinds[] = { JS_PROP_GETSET, JS_PROP_VARREF, JS_PROP_AUTOINIT };
+    for (size_t i = 0; i < countof(kinds); i++) {
+        uint32_t invalid[] = { JS_PROP_C_W_E, JS_PROP_ENUMERABLE | kinds[i] };
+        CHECK(!js_structure_from_names(ctx, NULL, JS_CLASS_OBJECT, names, invalid, 2));
+        CHECK(threw("TypeError"));
+    }
     uint32_t attributes[] = { JS_PROP_C_W_E, JS_PROP_ENUMERABLE };
     Structure *structure = js_structure_from_names(ctx, object("base"), JS_CLASS_OBJECT, names, attributes, 2);
     CHECK(structure);

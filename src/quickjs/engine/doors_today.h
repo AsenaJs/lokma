@@ -286,6 +286,12 @@ JS_DOOR_FAR Structure *js_structure_from_names(JSContext *ctx, JSObject *prototy
         JS_ThrowRangeError(ctx, "too many properties");
         return NULL;
     }
+    for (uint32_t i = 0; i < count; i++) {
+        if ((attributes[i] & JS_PROP_TMASK) != JS_PROP_NORMAL) {
+            JS_ThrowTypeError(ctx, "expected a data property");
+            return NULL;
+        }
+    }
     JSShapeProperty local[8];
     JSShapeProperty *properties = count <= countof(local) ? local : js_malloc(ctx, count * sizeof(*properties));
     if (!properties)
