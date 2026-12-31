@@ -62,6 +62,9 @@ static void a_getter_of_the_parent_gets_the_object(void)
     SAYS(IN_METHOD("super.none(note('argument', me))"), "get,argument", "'TypeError'");
     SAYS(IN_METHOD("(super.f)(1)"), "get,call", "1");
     SAYS(IN_METHOD("super.f(super.f())"), "get,get,call,call", "1");
+    CHECK(holds("(() => { let calls = 0; const proxy = new Proxy({}, { get(target, name, receiver) { calls++; return () => receiver } });"
+                "  const o = { __proto__: Object.create(Object.create(proxy)), m() { return super.f() } };"
+                "  for (let i = 0; i < " ROUNDS "; i++) if (o.m() !== o) return false; return calls === " ROUNDS " })()"));
     SAYS("() => { me = { __proto__: new Proxy(above, { get(target, name, receiver) { note('proxy', receiver); return Reflect.get(target, name, receiver) } }), m() { return super.f(1) } }; return me.m() }", "proxy,get,call", "1");
     SAYS("() => { me = { __proto__: { get f() { note('get', this); throw new RangeError() } }, m() { return (super.f)(note('argument', me)) } }; return me.m() }", "get", "'RangeError'");
     CHECK(holds("(() => { const base = { f() { return this.x } }; const o = { __proto__: Object.create(base), x: 1, m() { return super.f() } };"

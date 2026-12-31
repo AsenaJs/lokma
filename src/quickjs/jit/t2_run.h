@@ -890,14 +890,16 @@ static const JSValue *t2_find(JSObject *p, JSAtom atom, JSObject **holder, uint3
         JSProperty *pr;
         JSShapeProperty *prs = find_own_property(&pr, p, atom);
         if (prs) {
-            if (prs->flags & JS_PROP_TMASK)
-                return NULL;
             *holder = p == start ? NULL : p;
             *offset = (char *)pr - (char *)p->prop;
+            if (prs->flags & JS_PROP_TMASK)
+                return NULL;
             return &pr->u.value;
         }
-        if (!t2_passes_names(p))
+        if (!t2_passes_names(p)) {
+            *holder = p == start ? NULL : p;
             return NULL;
+        }
         p = p->shape->proto;
         if (!p) {
             *is_absent = true;
@@ -950,53 +952,34 @@ static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name)
     return JS_GetPropertyInternal(ctx, object, name, object, false);
 }
 
-/// The getter that a read finds, NULL if there is something else. It is read from its place each time: a script can replace it, and
-/// the shape stays the same.
-static JSProperty *t2_find_getter(JSContext *ctx, JSObject *p, JSAtom atom, void *key, bool learns)
-{
-    JSRuntime *rt = ctx->rt;
-    const T2Known *known = t2_look(rt, p->shape, key);
-    JSObject *start = p;
-
-    if (known)
-        return (JSProperty *)t2_found_at(known->holder, known->offset, p);
-    if (!learns)
-        return NULL;
-    for (;;) {
-        JSProperty *pr;
-        JSShapeProperty *prs = find_own_property(&pr, p, atom);
-        if (prs) {
-            if ((prs->flags & JS_PROP_TMASK) != JS_PROP_GETSET)
-                return NULL;
-            t2_learn(rt, start->shape, key, p == start ? NULL : p, (char *)pr - (char *)p->prop, atom);
-            return pr;
-        }
-        if (!t2_passes_names(p) || !(p = p->shape->proto))
-            return NULL;
-    }
-}
-
 static inline JSValue t2_get_with_receiver(JSContext *ctx, JSValueConst object, JSValueConst receiver, JSAtom atom, void *name, T2IC *ic)
 {
     T2Way way;
     JSObject *p = JS_VALUE_GET_OBJ(object);
     void *key = t2_key(name, T2_GETTER);
-    bool wants = ic && t2_wants_way(ic);
-    JSProperty *getter = t2_find_getter(ctx, p, atom, key, false);
-    if (!getter) {
+    const T2Known *known = t2_look(ctx->rt, p->shape, key);
+    if (known) {
+        way.holder = known->holder;
+        way.offset = known->offset;
+    } else {
+        bool wants = ic && t2_wants_way(ic);
         const JSValue *found = t2_find_shared(ctx, p, atom, name, &way, !wants);
         if (found) {
             if (wants)
                 t2_place_way(ctx->rt, ic, p->shape, way.holder, NULL, way.offset);
             return js_dup(*found);
         }
-        getter = t2_find_getter(ctx, p, atom, key, true);
+        JSObject *holder = way.holder ? way.holder : p;
+        if (!t2_passes_names(holder))
+            return JS_GetPropertyInternal(ctx, JS_MKPTR(JS_TAG_OBJECT, holder), atom, receiver, false);
+        JSShapeProperty *prs = &get_shape_prop(holder->shape)[way.offset / sizeof(JSProperty)];
+        if ((prs->flags & JS_PROP_TMASK) != JS_PROP_GETSET)
+            return JS_GetPropertyInternal(ctx, object, atom, receiver, false);
+        t2_learn(ctx->rt, p->shape, key, way.holder, way.offset, atom);
     }
-    if (getter) {
-        JSObject *function = getter->u.getset.getter;
-        return function ? JS_CallFree(ctx, js_dup(JS_MKPTR(JS_TAG_OBJECT, function)), receiver, 0, NULL) : JS_UNDEFINED;
-    }
-    return JS_GetPropertyInternal(ctx, object, atom, receiver, false);
+    JSProperty *getter = (JSProperty *)t2_found(&way, p);
+    JSObject *function = getter->u.getset.getter;
+    return function ? JS_CallFree(ctx, js_dup(JS_MKPTR(JS_TAG_OBJECT, function)), receiver, 0, NULL) : JS_UNDEFINED;
 }
 
 static no_inline JSValue t2_get_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, T2IC *ic)

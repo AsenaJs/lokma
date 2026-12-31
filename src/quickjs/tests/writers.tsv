@@ -106,6 +106,6 @@ value	jit/t2_run.h	t2_add_known	1	because: leads from a shape that `t2_keep_writ
 value	jit/t2_run.h	t2_define_in_literal	1	new
 value	jit/t2_run.h	t2_enter_answer	1	length
 value	jit/t2_run.h	t2_far_literal	1	new
-value	jit/t2_run.h	t2_find_getter	1	reads
+value	jit/t2_run.h	t2_get_with_receiver	1	reads
 value	jit/t2_run.h	t2_set_element_slow	1	length
 value	jit/t2_run.h	t2_write_named	2	tells
