@@ -13,6 +13,7 @@ Structure *StructureCache_emptyObjectStructureForPrototype(JSGlobalObject *ctx, 
 Structure *StructureCache_emptyStructureForPrototypeFromBaseStructure(JSGlobalObject *ctx, JSObject *prototype, Structure *base, bool shouldCacheStructure);
 /// A watchpoint of its own, kept by the FunctionRareData, that clears its profile when it fires.
 Watchpoint *FunctionRareData_createAllocationProfileClearingWatchpoint(FunctionRareData *rareData);
+bool JSArrayBufferView_inBounds(const JSArrayBufferView *a, uint64_t index);
 /// JSString::length(), of a rope too.
 uint32_t JSString_length(const JSString *s);
 /// ExitProfile::add(), written in Profiles.c; its place is code_block.h, beside UnlinkedCodeBlock_hasExitSite. False if the site was known. Both take the lock of the UnlinkedCodeBlock.

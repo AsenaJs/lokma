@@ -160,7 +160,7 @@ static bool makeRoomForRecords(UnlinkedMetadataTable *m)
 MetadataTable *UnlinkedMetadataTable_link(UnlinkedMetadataTable *m)
 {
     assert(m->isFinalized);
-    if (!m->hasMetadata || !m->hasRecords && !makeRoomForRecords(m))
+    if (!m->hasMetadata || (!m->hasRecords && !makeRoomForRecords(m)))
         return NULL;
     MetadataTable *first = tableInBuffer(m, m->rawBuffer);
     size_t profiles = valueProfileSize(m), end = endOffset(first);

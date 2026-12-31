@@ -194,12 +194,13 @@ static void computeUpdatedPredictionWithStructure(ArrayProfile *p, CodeBlock *co
     if (Structure_indexingMode(lastSeenStructure) & CopyOnWrite && !Structure_isStructureExtensible(lastSeenStructure))
         flags |= ArrayProfileFlag_MayBeFrozenCopyOnWrite;
     JSGlobalObject *ctx = code->globalObject;
-    if (!JSGlobalObject_isOriginalArrayStructure(ctx, lastSeenStructure) && !isOriginalTypedArrayStructure(ctx, lastSeenStructure, false)) {
+    bool resizable = isTypedArrayTypeIncludingDataView(Structure_jsType(lastSeenStructure)) && isResizableOrGrowableSharedTypedArrayIncludingDataView(lastSeenStructure->classInfo);
+    if (!JSGlobalObject_isOriginalArrayStructure(ctx, lastSeenStructure) && !isOriginalTypedArrayStructure(ctx, lastSeenStructure, resizable)) {
         flags |= ArrayProfileFlag_UsesNonOriginalArrayStructures;
         if (lastSeenStructure == JSGlobalObject_regExpMatchesArrayStructure(ctx) || lastSeenStructure == JSGlobalObject_regExpMatchesArrayWithIndicesStructure(ctx))
             flags |= ArrayProfileFlag_MayBeRegExpMatchesArray;
     }
-    if (isTypedArrayTypeIncludingDataView(Structure_jsType(lastSeenStructure)) && isResizableOrGrowableSharedTypedArrayIncludingDataView(lastSeenStructure->classInfo))
+    if (resizable)
         flags |= ArrayProfileFlag_MayBeResizableOrGrowableSharedTypedArray;
     if (flags)
         ArrayProfile_setFlag(p, flags);
@@ -231,7 +232,10 @@ static uint32_t arrayLengthOf(const JSObject *o) { return hasIndexedProperties(i
 void ArrayProfile_observeIndexedRead(ArrayProfile *p, JSCell *cell, uint32_t index)
 {
     ArrayProfile_observeStructureID(p, cell->structureID);
-    if (cell->type >= FirstObjectType) {
+    if (cell->type >= FirstTypedArrayType && cell->type <= LastTypedArrayTypeExcludingDataView) {
+        if (!JSArrayBufferView_inBounds((const JSArrayBufferView *)cell, index))
+            ArrayProfile_setFlag(p, ArrayProfileFlag_OutOfBounds);
+    } else if (cell->type >= FirstObjectType) {
         const JSObject *o = (const JSObject *)cell;
         bool hasAnyArrayStorage = (indexingTypeOf(o) & IndexingShapeMask) >= ArrayStorageShape;
         if ((hasAnyArrayStorage && index >= vectorLengthOf(o)) || index >= arrayLengthOf(o))
@@ -387,9 +391,9 @@ static InlineWatchpointSet *ensurePolyProtoWatchpoint(FunctionExecutable *execut
 }
 static void setPrototypeAndStructure(VM *vm, FunctionRareData *rareData, Structure *structure, JSObject *prototype)
 {
-    setStructure(vm, &rareData->objectAllocationProfile.structure, &rareData->cell, structure);
     __atomic_store_n(&rareData->objectAllocationProfile.prototype, prototype, __ATOMIC_RELEASE);
     Heap_writeBarrier(vm, &rareData->cell, JSValue_fromCell(prototype));
+    setStructure(vm, &rareData->objectAllocationProfile.structure, &rareData->cell, structure);
 }
 void FunctionRareData_initializeObjectAllocationProfile(VM *vm, JSGlobalObject *ctx, FunctionRareData *rareData, JSObject *prototype, uint32_t inferredInlineCapacity, JSFunction *constructor)
 {
