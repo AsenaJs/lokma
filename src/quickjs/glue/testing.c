@@ -86,6 +86,20 @@ static LkValue testing_raw_address(JSContext *ctx, LkCallFrame *frame)
     return lk_is_heap(value) ? lk_own(ctx, JS_NewBigUint64(ctx, value)) : LK_UNDEFINED;
 }
 
+typedef struct TestingSearch {
+    uintptr_t address;
+    bool is_live;
+} TestingSearch;
+
+static bool testing_find(void *opaque, const void *cell, JSCellSort sort)
+{
+    TestingSearch *search = opaque;
+    if ((uintptr_t)cell != search->address)
+        return true;
+    search->is_live = sort == JSCellSort_object && js_cell_is_held(cell);
+    return false;
+}
+
 /// Whether an object with those bits is alive. Reads only the list of the objects, never the address itself. The engine has no
 /// list of strings, symbols and BigInts: false for those. It frees an object at once, so a new one can have the same address.
 static LkValue testing_is_live(JSContext *ctx, LkCallFrame *frame)
@@ -93,13 +107,9 @@ static LkValue testing_is_live(JSContext *ctx, LkCallFrame *frame)
     int64_t bits;
     if (JS_ToBigInt64(ctx, &bits, lk_decode(testing_argument(frame, 0))) < 0)
         return LK_EMPTY;
-    struct list_head *el;
-    list_for_each(el, &ctx->rt->gc_obj_list) {
-        JSGCObjectHeader *header = list_entry(el, JSGCObjectHeader, link);
-        if ((uintptr_t)header == (uintptr_t)bits)
-            return lk_bool(JS_GC_TYPE(header) == JS_GC_OBJ_TYPE_JS_OBJECT && JS_REF_COUNT(header) > 0);
-    }
-    return LK_FALSE;
+    TestingSearch search = { (uintptr_t)bits, false };
+    js_visit_cells(ctx->rt, testing_find, &search);
+    return lk_bool(search.is_live);
 }
 
 static LkValue testing_collect(JSContext *ctx, LkCallFrame *frame)

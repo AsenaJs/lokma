@@ -33,7 +33,7 @@ static int node_sqlite_limit_of(JSContext *ctx, JSAtom atom)
         return -1;
     char text[24];
     const char *name = JS_AtomGetStr(ctx, text, sizeof(text), atom);
-    if (strlen(name) != ctx->rt->atom_array[atom]->len)
+    if (strlen(name) != js_text_length(js_name_text(ctx, atom)))
         return -1;
     for (size_t id = 0; id < countof(node_sqlite_limits); id++)
         if (strcmp(name, node_sqlite_limits[id]) == 0)

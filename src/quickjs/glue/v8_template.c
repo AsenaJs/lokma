@@ -382,9 +382,10 @@ static JSValue v8_accessor_call(JSContext *caller, JSValueConst callee, JSValueC
     v8_word_set(isolate, &words[V8_ACCESS_VALUE], JS_DupValue(ctx, stored));
     words[V8_ACCESS_CALLBACK_MAP] = v8_tag(&v8_object_map);
     v8_word_set(isolate, &words[V8_ACCESS_CALLBACK_DATA], JS_DupValue(ctx, accessor->data));
-    JSStackFrame stack_frame = { .prev_frame = ctx->rt->current_stack_frame, .cur_func = unsafe_unconst(callee) };
+    JSNativeFrame stack_frame;
+    js_native_frame_begin(ctx, &stack_frame, callee, false);
     V8Frame frame = { .previous = isolate->frame, .ctx = ctx, .returned = &words[V8_ACCESS_RETURNED] };
-    ctx->rt->current_stack_frame = &stack_frame;
+    js_native_frame_enter(ctx, &stack_frame);
     isolate->frame = &frame;
     if (accessor->is_setter)
         accessor->setter(&words[V8_ACCESS_KEY], &words[V8_ACCESS_VALUE], words);
@@ -394,12 +395,12 @@ static JSValue v8_accessor_call(JSContext *caller, JSValueConst callee, JSValueC
     if (!JS_HasException(ctx))
         result = accessor->is_setter ? JS_UNDEFINED : lk_dup(v8_value(words[V8_ACCESS_RETURNED]));
     isolate->frame = frame.previous;
-    ctx->rt->current_stack_frame = stack_frame.prev_frame;
+    js_native_frame_leave(ctx, &stack_frame);
     v8_close(isolate, mark);
     lk_pool_drain(runtime, pool);
     lk_settle(runtime, pool);
     runtime->depth--;
-    if (unlikely(runtime->after_call != NULL) && !lk_after_call_run(ctx, &stack_frame)) {
+    if (unlikely(runtime->after_call != NULL) && !lk_after_call_run(ctx, js_native_frame(&stack_frame))) {
         JS_FreeValue(ctx, result);
         return JS_EXCEPTION;
     }
@@ -682,9 +683,10 @@ static JSValue v8_function_call(JSContext *caller, JSValueConst callee, JSValueC
     v8_word_set(isolate, &words[V8_CALL_RECEIVER], receiver);
     for (int i = 0; i < argc; i++)
         v8_word_set(isolate, &words[V8_CALL_ARGUMENTS + i], JS_DupValue(ctx, argv[i]));
-    JSStackFrame stack_frame = { .prev_frame = ctx->rt->current_stack_frame, .cur_func = unsafe_unconst(callee), .is_constructor = constructing };
+    JSNativeFrame stack_frame;
+    js_native_frame_begin(ctx, &stack_frame, callee, constructing);
     V8Frame frame = { .previous = isolate->frame, .ctx = ctx, .returned = &words[V8_CALL_RETURNED] };
-    ctx->rt->current_stack_frame = &stack_frame;
+    js_native_frame_enter(ctx, &stack_frame);
     isolate->frame = &frame;
     if (unlikely(lk_sampler))
         lk_sampler(ctx, false);
@@ -697,12 +699,12 @@ static JSValue v8_function_call(JSContext *caller, JSValueConst callee, JSValueC
         result = JS_DupValue(ctx, constructing && !JS_IsObject(returned) ? v8_get(&words[V8_CALL_RECEIVER]) : returned);
     }
     isolate->frame = frame.previous;
-    ctx->rt->current_stack_frame = stack_frame.prev_frame;
+    js_native_frame_leave(ctx, &stack_frame);
     v8_close(isolate, mark);
     lk_pool_drain(runtime, pool);
     lk_settle(runtime, pool);
     runtime->depth--;
-    if (unlikely(runtime->after_call != NULL) && !lk_after_call_run(ctx, &stack_frame)) {
+    if (unlikely(runtime->after_call != NULL) && !lk_after_call_run(ctx, js_native_frame(&stack_frame))) {
         JS_FreeValue(ctx, result);
         return JS_EXCEPTION;
     }

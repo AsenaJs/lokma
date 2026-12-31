@@ -431,16 +431,15 @@ static int process_set(JSContext *ctx, JSValueConst object, JSAtom name, JSValue
     JSValueConst target = receiver;
     if (found) {
         next = js_dup(realm->properties);
-        JSProperty *property;
-        JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(next), name);
-        bool has_accessor = shape ? (shape->flags & JS_PROP_TMASK) == JS_PROP_GETSET : lk_lazy_is_accessor(ctx, next, name);
+        JSPlace place;
+        bool has_accessor = js_find_own(ctx, JS_VALUE_GET_OBJ(next), name, &place) ? (place.attributes & JS_PROP_TMASK) == JS_PROP_GETSET : lk_lazy_is_accessor(ctx, next, name);
         bool is_receiver = JS_IsObject(receiver) && JS_VALUE_GET_PTR(receiver) == JS_VALUE_GET_PTR(object);
         if (is_receiver && !has_accessor) {
             process_settle(realm, name);
             target = next;
         }
     } else {
-        JSObject *parent = JS_VALUE_GET_OBJ(object)->shape->proto;
+        JSObject *parent = js_proto_of(JS_VALUE_GET_OBJ(object));
         next = parent ? js_dup(JS_MKPTR(JS_TAG_OBJECT, parent)) : JS_NewObjectProto(ctx, JS_NULL);
         if (JS_IsException(next))
             return -1;
@@ -466,7 +465,7 @@ static LkValue process_report(JSContext *ctx)
 {
     if (!JS_HasException(ctx))
         return LK_UNDEFINED;
-    if (JS_IsUncatchableError(ctx->rt->current_exception))
+    if (JS_IsUncatchableError(js_exception_get(ctx->rt)))
         return LK_EMPTY;
     Bun__reportUnhandledError(ctx, lk_own(ctx, JS_GetException(ctx)));
     return JS_HasException(ctx) ? LK_EMPTY : LK_UNDEFINED;
@@ -1283,11 +1282,10 @@ static LkValue process_next_tick(JSContext *ctx)
     if (!JS_IsObject(function))
         return made;
     JSObject *object = JS_VALUE_GET_OBJ(function);
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, object, JS_ATOM_prototype);
-    if (!shape)
+    JSPlace place;
+    if (!js_find_own(ctx, object, JS_ATOM_prototype, &place))
         return made;
-    if (js_update_property_flags(ctx, object, &shape, shape->flags | JS_PROP_CONFIGURABLE)
+    if (js_change_attributes(ctx, object, place, place.attributes | JS_PROP_CONFIGURABLE)
         || JS_DeleteProperty(ctx, function, JS_ATOM_prototype, 0) < 0)
         return LK_EMPTY;
     return made;
@@ -1839,13 +1837,10 @@ LkValue createProcessObject(JSContext *ctx)
         realm->settling_names[i] = JS_NewAtom(ctx, settling[i]);
     list_add_tail(&realm->link, &process_runtime(ctx->rt)->realms);
     JSObject *object = JS_VALUE_GET_OBJ(realm->process);
-    if (js_shape_prepare_update(ctx, object, NULL)) {
+    if (js_make_exotic(ctx, object, &process_methods)) {
         process_realm_release(ctx->rt, realm);
         return LK_EMPTY;
     }
-    object->shape->answers_names = 1;
-    ctx->rt->class_array[js_class_of(object)].exotic = &process_methods;
-    object->is_exotic = true;
     Bun__Process__didCreate(ctx, lk_own(ctx, JS_GetPrototype(ctx, realm->process)));
     if (!JS_HasException(ctx) && process_install_warning_listener(ctx, process))
         return process;
@@ -2090,14 +2085,14 @@ LkValue jsFunctionMakeProcessInheritFrom(JSContext *ctx, LkCallFrame *frame)
     JSValue own = JS_IsException(process) ? process : JS_GetPrototype(ctx, process);
     if (JS_IsObject(own) && JS_IsObject(lk_decode(wanted)) && !JS_IsStrictEqual(ctx, own, ctx->class_proto[JS_CLASS_OBJECT])) {
         bool inherits_already = false;
-        for (JSObject *p = JS_VALUE_GET_OBJ(own)->shape->proto; p && !inherits_already; p = p->shape->proto)
+        for (JSObject *p = js_proto_of(JS_VALUE_GET_OBJ(own)); p && !inherits_already; p = js_proto_of(p))
             inherits_already = p == JS_VALUE_GET_PTR(lk_decode(wanted));
         if (!inherits_already)
             JS_SetPrototype(ctx, own, lk_decode(wanted));
     }
     JS_FreeValue(ctx, own);
     JS_FreeValue(ctx, process);
-    if (JS_HasException(ctx) && !JS_IsUncatchableError(ctx->rt->current_exception))
+    if (JS_HasException(ctx) && !JS_IsUncatchableError(js_exception_get(ctx->rt)))
         JS_FreeValue(ctx, JS_GetException(ctx));
     return JS_HasException(ctx) ? LK_EMPTY : LK_UNDEFINED;
 }

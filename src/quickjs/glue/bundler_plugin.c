@@ -695,7 +695,7 @@ static void bundler_plugin_dispatch(LkValue handle, uint8_t kind, uint64_t id, v
     if (!JS_HasException(ctx))
         return;
     LkValue error = LK_EMPTY;
-    if (is_ready && !JS_IsUncatchableError(ctx->rt->current_exception))
+    if (is_ready && !JS_IsUncatchableError(js_exception_get(ctx->rt)))
         error = JSGlobalObject__tryTakeException(ctx);
     if (!bundler_plugin_take_kind(plugin, kind, id))
         return;
@@ -770,13 +770,12 @@ void JSBundlerPlugin__releasePluginData(LkValue value, uint32_t build_id)
         return;
     JSContext *ctx = plugin->ctx;
     JSAtom name = JS_NewAtom(ctx, "pluginData");
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(lk_decode(value)), name);
+    JSValue data = js_own_data(JS_VALUE_GET_OBJ(lk_decode(value)), name);
     JS_FreeAtom(ctx, name);
-    if (!shape || (shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || JS_GetClassID(property->u.value) != JS_CLASS_MAP)
+    if (JS_GetClassID(data) != JS_CLASS_MAP)
         return;
     JSValue key = JS_NewUint32(ctx, build_id);
-    js_map_delete(ctx, property->u.value, 1, vc(&key), 0);
+    js_map_delete(ctx, data, 1, vc(&key), 0);
 }
 
 LkValue JSBundlerPlugin__appendDeferPromise(LkValue handle)

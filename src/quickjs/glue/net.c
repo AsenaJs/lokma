@@ -6,7 +6,7 @@ void Bun__AsyncContext__leave(JSContext *ctx, LkValue previous);
 /// The realm whose `Promise.prototype` is nearest on the chain of `promise`, `ctx` when none is.
 static JSContext *net_realm_of_promise(JSContext *ctx, JSObject *promise)
 {
-    for (JSObject *prototype = promise->shape->proto; prototype; prototype = prototype->shape->proto) {
+    for (JSObject *prototype = js_proto_of(promise); prototype; prototype = js_proto_of(prototype)) {
         struct list_head *el;
         list_for_each(el, &ctx->rt->context_list) {
             JSContext *realm = list_entry(el, JSContext, link);
@@ -44,7 +44,7 @@ LkValue jsObservePromise(JSContext *ctx, LkCallFrame *frame)
         return LK_FALSE;
     }
     JSObject *object = JS_VALUE_GET_OBJ(promise);
-    if (object->shape->proto != JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE])
+    if (js_proto_of(object) != JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE])
         && !net_is_then_of(ctx, net_realm_of_promise(ctx, object), arguments[1])) {
         JS_FreeValue(ctx, promise);
         return LK_FALSE;

@@ -320,8 +320,7 @@ static JSValue intl_options_locale_tag(JSContext *ctx, JSValueConst value)
     JSAtom name = intl_options_runtime(JS_GetRuntime(ctx))->locale_tag;
     if (name == JS_ATOM_NULL || !JS_IsObject(value))
         return JS_UNDEFINED;
-    JSProperty *property;
-    return find_own_property(&property, JS_VALUE_GET_OBJ(value), name) ? js_dup(property->u.value) : JS_UNDEFINED;
+    return js_dup(js_own_data(JS_VALUE_GET_OBJ(value), name));
 }
 
 /// `CanonicalizeLocaleList`. False with an exception.

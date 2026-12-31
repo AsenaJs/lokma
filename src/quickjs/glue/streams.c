@@ -47,15 +47,14 @@ static JSValue streams_defer(JSContext *ctx, JSValueConst this_value, int argc, 
 /// Whether `prototype` still has the `then` that the engine gave it. The engine makes it when it is first read.
 static bool streams_then_is_original(JSContext *ctx, JSObject *prototype)
 {
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, prototype, JS_ATOM_then);
-    if (!shape)
+    JSPlace place;
+    if (!js_find_own(ctx, prototype, JS_ATOM_then, &place))
         return false;
-    if (js_is_made_by_host(property, shape->flags))
+    if (js_place_is_unmade(place))
         return true;
-    if ((shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || !JS_IsObject(property->u.value))
+    if ((place.attributes & JS_PROP_TMASK) != JS_PROP_NORMAL || !JS_IsObject(js_place_get(prototype, place)))
         return false;
-    JSObject *then = JS_VALUE_GET_OBJ(property->u.value);
+    JSObject *then = JS_VALUE_GET_OBJ(js_place_get(prototype, place));
     return js_class_of(then) == JS_CLASS_C_FUNCTION && js_fields(then, cfunc).c_function.generic == js_promise_then;
 }
 
@@ -65,7 +64,7 @@ static JSValue streams_is_plain_promise(JSContext *ctx, JSValueConst this_value,
         return JS_FALSE;
     JSObject *promise = JS_VALUE_GET_OBJ(argv[0]);
     JSObject *prototype = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE]);
-    return js_bool(promise->shape->proto == prototype && promise->shape->prop_count == 0 && streams_then_is_original(ctx, prototype));
+    return js_bool(js_proto_of(promise) == prototype && js_own_name_places(promise) == 0 && streams_then_is_original(ctx, prototype));
 }
 
 /// In the last quarter of the stack a chain of streams goes on in a microtask. That leaves room for `pull()` or `cancel()`
@@ -142,7 +141,7 @@ static LkValue streams_inspect_value(JSContext *ctx, LkCallFrame *frame)
 
 static JSValue streams_construct(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
 {
-    JSValueConst new_target = ctx->rt->current_stack_frame->is_constructor ? this_value : JS_UNDEFINED;
+    JSValueConst new_target = js_frame_is_constructor(js_top_frame(ctx->rt)) ? this_value : JS_UNDEFINED;
     return JS_Call(ctx, data[0], new_target, argc, argv);
 }
 

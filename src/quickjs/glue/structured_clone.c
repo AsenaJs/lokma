@@ -57,10 +57,8 @@ static void structured_clone_set_mark(JSContext *ctx, LkValue object, Structured
         if (*key == JS_ATOM_NULL)
             abort();
     }
-    JSProperty *property = add_property(ctx, JS_VALUE_GET_OBJ(lk_decode(object)), *key, 0);
-    if (!property)
+    if (js_add_own(ctx, JS_VALUE_GET_OBJ(lk_decode(object)), *key, 0, JS_TRUE) < 0)
         abort();
-    property->u.value = JS_TRUE;
 }
 
 void JSC__JSObject__markAsUncloneable(LkValue object, JSContext *ctx)

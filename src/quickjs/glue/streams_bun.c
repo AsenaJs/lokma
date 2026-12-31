@@ -250,7 +250,7 @@ static JSObject *streams_bun_object(LkValue value)
 LkValue streamsRememberReadableBrand(JSContext *ctx, LkCallFrame *frame)
 {
     JSObject *sample = streams_bun_object(streams_bun_argument(frame, 0));
-    if (!sample || sample->shape->prop_count != 1)
+    if (!sample || js_own_name_places(sample) != 1)
         return JS_ThrowTypeError(ctx, "not a sample of a stream"), LK_EMPTY;
     StreamsBunRuntime *state = streams_bun_runtime(ctx->rt);
     if (state->names[0] == JS_ATOM_NULL) {
@@ -268,7 +268,8 @@ LkValue streamsRememberReadableBrand(JSContext *ctx, LkCallFrame *frame)
         }
     }
     StreamsBunRealm *realm = streams_bun_realm(ctx);
-    JSAtom brand = JS_DupAtom(ctx, get_shape_prop(sample->shape)->atom);
+    JSOwnWalk names = js_own_walk(sample);
+    JSAtom brand = JS_DupAtom(ctx, js_own_walk_name(&names, 0));
     if (realm->brand == JS_ATOM_NULL) {
         realm->next = state->realms;
         state->realms = realm;
@@ -279,12 +280,19 @@ LkValue streamsRememberReadableBrand(JSContext *ctx, LkCallFrame *frame)
     return LK_UNDEFINED;
 }
 
-/// The place of a data property that the object itself has.
-static const JSValue *streams_bun_place(JSObject *object, JSAtom name)
+static JSContext *streams_bun_any_context(void)
 {
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, object, name);
-    return shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL ? &property->u.value : NULL;
+    return list_entry(lk_thread_runtime->rt->context_list.next, JSContext, link);
+}
+
+/// The value of a data property that the object itself has.
+static bool streams_bun_look(JSObject *object, JSAtom name, JSValue *value)
+{
+    JSPlace place;
+    if (!js_find_own(streams_bun_any_context(), object, name, &place) || (place.attributes & JS_PROP_TMASK) != JS_PROP_NORMAL)
+        return false;
+    *value = js_place_get(object, place);
+    return true;
 }
 
 /// The internal part of a ReadableStream, NULL for any other value.
@@ -294,9 +302,9 @@ static JSObject *streams_bun_internal(LkValue value)
     if (!object)
         return NULL;
     for (StreamsBunRealm *realm = streams_bun_runtime(lk_thread_runtime->rt)->realms; realm; realm = realm->next) {
-        const JSValue *internal = streams_bun_place(object, realm->brand);
-        if (internal && JS_IsObject(*internal))
-            return JS_VALUE_GET_OBJ(*internal);
+        JSValue internal;
+        if (streams_bun_look(object, realm->brand, &internal) && JS_IsObject(internal))
+            return JS_VALUE_GET_OBJ(internal);
     }
     return NULL;
 }
@@ -305,10 +313,10 @@ static JSObject *streams_bun_internal(LkValue value)
 static JSValueConst streams_bun_field(JSObject *internal, StreamsBunName name)
 {
     JSAtom atom = streams_bun_runtime(lk_thread_runtime->rt)->names[name];
-    for (JSObject *object = internal; object; object = object->shape->proto) {
-        const JSValue *place = streams_bun_place(object, atom);
-        if (place)
-            return *place;
+    for (JSObject *object = internal; object; object = js_proto_of(object)) {
+        JSValue value;
+        if (streams_bun_look(object, atom, &value))
+            return value;
     }
     return JS_UNDEFINED;
 }
@@ -319,17 +327,14 @@ static void streams_bun_set_field(JSObject *internal, StreamsBunName name, JSVal
 {
     JSRuntime *rt = lk_thread_runtime->rt;
     JSAtom atom = streams_bun_runtime(rt)->names[name];
-    JSContext *ctx = list_entry(rt->context_list.next, JSContext, link);
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, internal, atom);
-    if (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL) {
-        js_write_value(ctx, internal, property, value);
+    JSContext *ctx = streams_bun_any_context();
+    JSPlace place;
+    if (js_find_own(ctx, internal, atom, &place) && (place.attributes & JS_PROP_TMASK) == JS_PROP_NORMAL) {
+        js_place_set(ctx, internal, place, value);
         return;
     }
-    property = add_property(ctx, internal, atom, JS_PROP_C_W_E);
-    if (!property)
+    if (js_add_own(ctx, internal, atom, JS_PROP_C_W_E, value) < 0)
         abort();
-    property->u.value = value;
 }
 
 static bool streams_bun_flag(JSObject *internal, StreamsBunName name)
@@ -920,11 +925,11 @@ static bool streams_bun_elements(JSContext *ctx, LkValue chunks, JSValue **eleme
 {
     JSObject *array = streams_bun_object(chunks);
     if (!array || js_class_of(array) != JS_CLASS_ARRAY || !js_has_fast_elements(array)
-        || JS_VALUE_GET_TAG(array->prop[0].u.value) != JS_TAG_INT || (uint32_t)JS_VALUE_GET_INT(array->prop[0].u.value) != js_elements_length(array)) {
+        || !js_array_length_is(array, js_elements_length(array))) {
         JS_ThrowTypeError(ctx, "Expected an array of chunks");
         return false;
     }
-    *elements = array->u.array.u.values;
+    *elements = (JSValue *)js_elements_as_values(array);
     *count = js_elements_length(array);
     return true;
 }

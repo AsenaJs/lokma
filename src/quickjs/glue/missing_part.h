@@ -13,11 +13,10 @@ static inline const char *lk_message_about_a_missing_part(JSContext *ctx, JSValu
         "removed the feature it needs",
         "it doesn't include the Bun command line",
     };
-    JSProperty *property;
-    JSShapeProperty *shape = JS_IsObject(error) ? find_own_property(&property, JS_VALUE_GET_OBJ(error), JS_ATOM_message) : NULL;
-    if (!shape || (shape->flags & JS_PROP_TMASK) || !JS_IsString(property->u.value))
+    JSValueConst text = JS_IsObject(error) ? js_own_data(JS_VALUE_GET_OBJ(error), JS_ATOM_message) : JS_UNDEFINED;
+    if (!JS_IsString(text))
         return NULL;
-    const char *message = JS_ToCString(ctx, property->u.value);
+    const char *message = JS_ToCString(ctx, text);
     if (!message) {
         JS_FreeValue(ctx, JS_GetException(ctx));
         return NULL;

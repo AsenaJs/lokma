@@ -559,10 +559,10 @@ void Bun__FakeTimers__putDirect(JSContext *ctx, LkValue owner, const BunString *
         flags = found.flags & JS_PROP_GETSET ? JS_PROP_WRITABLE | (found.flags & (JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE)) : found.flags & JS_PROP_C_W_E;
         js_free_desc(ctx, &found);
     }
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(lk_decode(owner)), atom);
-    if (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL)
-        js_write_value(ctx, JS_VALUE_GET_OBJ(lk_decode(owner)), property, lk_dup(value));
+    JSObject *object = JS_VALUE_GET_OBJ(lk_decode(owner));
+    JSPlace place;
+    if (js_find_own(ctx, object, atom, &place) && (place.attributes & JS_PROP_TMASK) == JS_PROP_NORMAL)
+        js_place_set(ctx, object, place, lk_dup(value));
     else if (JS_DefinePropertyValue(ctx, lk_decode(owner), atom, lk_dup(value), flags) < 0)
         JS_FreeValue(ctx, JS_GetException(ctx));
     JS_FreeAtom(ctx, atom);
@@ -590,9 +590,9 @@ LkValue Bun__FakeTimers__processObject(JSContext *ctx)
 
 LkValue Bun__FakeTimers__dateConstructor(JSContext *ctx)
 {
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_DATE]), JS_ATOM_constructor);
-    return shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL ? lk_own(ctx, js_dup(property->u.value)) : LK_EMPTY;
+    JSObject *prototype = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_DATE]);
+    JSPlace place;
+    return js_find_own(ctx, prototype, JS_ATOM_constructor, &place) && (place.attributes & JS_PROP_TMASK) == JS_PROP_NORMAL ? lk_own(ctx, js_dup(js_place_get(prototype, place))) : LK_EMPTY;
 }
 
 /// Not a function of the program, and not one of `mock()` or `spyOn()`.

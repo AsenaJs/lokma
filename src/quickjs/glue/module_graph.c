@@ -363,7 +363,7 @@ static bool module_graph_deliver(JSContext *ctx, JSValueConst graph, LkValue err
     JSValue previous = module_graph_make_current(realm, maker);
     JSValue arguments[] = { js_dup(lk_decode(lk_exception_value(error))), JS_NewString(realm, kind) };
     JSValue result = JS_Call(realm, on_error, JS_UNDEFINED, 2, vc(arguments));
-    if (JS_IsException(result) && !JS_IsUncatchableError(JS_GetRuntime(realm)->current_exception)) {
+    if (JS_IsException(result) && !JS_IsUncatchableError(js_exception_get(JS_GetRuntime(realm)))) {
         LkRuntime *runtime = lk_runtime(realm);
         size_t mark = lk_scope_open(runtime);
         LkValue thrown = lk_own(realm, JS_GetException(realm));
@@ -694,7 +694,7 @@ static JSValue module_graph_import(JSContext *ctx, JSValueConst this_value, int 
     if (!graph)
         return JS_EXCEPTION;
     JSValue promise = module_graph_load(ctx, this_value, graph, argc > 0 ? argv[0] : JS_UNDEFINED);
-    if (!JS_IsException(promise) || JS_IsUncatchableError(JS_GetRuntime(ctx)->current_exception))
+    if (!JS_IsException(promise) || JS_IsUncatchableError(js_exception_get(JS_GetRuntime(ctx))))
         return promise;
     JSValue reason = JS_GetException(ctx);
     JSValue rejected = JS_NewSettledPromise(ctx, true, reason);

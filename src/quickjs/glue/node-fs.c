@@ -44,16 +44,10 @@ static JSAtom node_fs_atom(JSContext *ctx, const EncodedSlice *name)
 static int node_fs_put_direct(JSContext *ctx, JSValueConst object, JSAtom atom, JSValueConst value)
 {
     JSObject *p = JS_VALUE_GET_OBJ(object);
-    JSProperty *property;
-    JSShapeProperty *shape_property = find_own_property(&property, p, atom);
-    if (!shape_property) {
-        property = add_property(ctx, p, atom, JS_PROP_C_W_E);
-        if (!property)
-            return -1;
-        property->u.value = JS_DupValue(ctx, value);
-        return 0;
-    }
-    if (js_update_property_flags(ctx, p, &shape_property, shape_property->flags | JS_PROP_CONFIGURABLE))
+    JSPlace place;
+    if (!js_find_own(ctx, p, atom, &place))
+        return js_add_own(ctx, p, atom, JS_PROP_C_W_E, js_dup(value));
+    if (js_change_attributes(ctx, p, place, place.attributes | JS_PROP_CONFIGURABLE))
         return -1;
     return JS_DefinePropertyValue(ctx, object, atom, JS_DupValue(ctx, value), JS_PROP_C_W_E | JS_PROP_THROW);
 }
@@ -126,14 +120,13 @@ void JSC__JSObject__putClassPrototype(LkValue constructor, JSContext *ctx, LkVal
     if (JS_DefinePropertyValue(ctx, lk_decode(constructor), JS_ATOM_prototype, lk_dup(prototype), 0) < 0
         || JS_DefinePropertyValue(ctx, lk_decode(prototype), JS_ATOM_constructor, lk_dup(constructor), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
         abort();
-    JS_VALUE_GET_OBJ(lk_decode(prototype))->is_prototype = 1;
+    js_set_flag(JS_VALUE_GET_OBJ(lk_decode(prototype)), JSObjectFlag_prototype, true);
 }
 
 bool JSC__JSObject__mayBePrototype(LkValue object)
 {
     JSObject *p = JS_VALUE_GET_OBJ(lk_decode(object));
-    JSProperty *property;
-    return p->is_prototype || find_own_property(&property, p, JS_ATOM_constructor);
+    return js_has_flag(p, JSObjectFlag_prototype) || js_has_own(p, JS_ATOM_constructor);
 }
 
 bool JSC__JSObject__assignOwnValue(LkValue object, JSContext *ctx, const EncodedSlice *name, LkValue value)
@@ -171,10 +164,10 @@ LkValue Bun__Dirent__getKind(LkValue object, JSContext *ctx)
     JSAtom atom = node_fs_dirent_kind_atom(ctx);
     if (atom == JS_ATOM_NULL)
         return LK_EMPTY;
-    for (JSObject *p = JS_VALUE_GET_OBJ(lk_decode(object)); p && js_class_of(p) != JS_CLASS_PROXY; p = p->shape->proto) {
-        JSProperty *property;
-        if (find_own_property(&property, p, atom))
-            return lk_own(ctx, JS_DupValue(ctx, property->u.value));
+    for (JSObject *p = JS_VALUE_GET_OBJ(lk_decode(object)); p && js_class_of(p) != JS_CLASS_PROXY; p = js_proto_of(p)) {
+        JSPlace place;
+        if (js_find_own(ctx, p, atom, &place))
+            return lk_own(ctx, js_dup(js_place_get(p, place)));
     }
     return LK_UNDEFINED;
 }

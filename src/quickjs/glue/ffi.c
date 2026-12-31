@@ -381,10 +381,9 @@ static JSValue ffi_pointer_property(JSContext *ctx, JSValueConst object, bool ow
     JSAtom atom = JS_NewAtom(ctx, "ptr");
     if (atom == JS_ATOM_NULL)
         return JS_EXCEPTION;
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(object), atom);
+    JSValue pointer = js_dup(js_own_data(JS_VALUE_GET_OBJ(object), atom));
     JS_FreeAtom(ctx, atom);
-    return shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL ? JS_DupValue(ctx, property->u.value) : JS_UNDEFINED;
+    return pointer;
 }
 
 /// What a value is converted for: an argument, an argument of a function of `cc()`, which takes no JavaScript string,
@@ -793,8 +792,8 @@ bool Bun__FFI__closeFunctions(JSContext *ctx, LkValue functions)
         FfiFunction *function = ffi_function_of(ctx->rt, value);
         if (function) {
             function->is_closed = true;
-            for (const JSStackFrame *frame = ctx->rt->current_stack_frame; frame; frame = frame->prev_frame)
-                if (JS_IsObject(frame->cur_func) && JS_VALUE_GET_PTR(frame->cur_func) == JS_VALUE_GET_PTR(value))
+            for (const CallFrame *frame = js_top_frame(ctx->rt); frame; frame = js_caller_frame(frame))
+                if (JS_IsObject(js_frame_function(frame)) && JS_VALUE_GET_PTR(js_frame_function(frame)) == JS_VALUE_GET_PTR(value))
                     is_running = true;
         }
         JS_FreeValue(ctx, value);
@@ -990,10 +989,9 @@ void Bun__JSCFFICallbackClose(LkValue value)
     if (!callback || atomic_load(&callback->is_closed))
         return;
     JSAtom atom = JS_NewAtom(callback->realm, "ptr");
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(object), atom);
-    if (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL)
-        js_write_value(callback->realm, JS_VALUE_GET_OBJ(object), property, JS_NULL);
+    JSPlace place;
+    if (js_find_own(callback->realm, JS_VALUE_GET_OBJ(object), atom, &place) && (place.attributes & JS_PROP_TMASK) == JS_PROP_NORMAL)
+        js_place_set(callback->realm, JS_VALUE_GET_OBJ(object), place, JS_NULL);
     JS_FreeAtom(callback->realm, atom);
     ffi_callback_close(ffi_calls(rt), callback);
 }

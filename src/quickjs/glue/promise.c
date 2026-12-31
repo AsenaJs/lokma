@@ -275,7 +275,7 @@ static void promise_reject(JSContext *ctx, LkValue promise, LkValue reason)
 
 static bool promise_reject_with_pending(JSContext *ctx, LkValue promise)
 {
-    if (JS_IsUncatchableError(ctx->rt->current_exception))
+    if (JS_IsUncatchableError(js_exception_get(ctx->rt)))
         return false;
     promise_settle(ctx, promise, lk_own(ctx, JS_GetException(ctx)), true);
     return true;
@@ -369,7 +369,7 @@ static JSValue promise_handler_call(JSContext *ctx, JSValueConst callee, JSValue
     runtime->depth--;
     if (!JS_HasException(ctx))
         return JS_UNDEFINED;
-    if (JS_IsUncatchableError(runtime->rt->current_exception))
+    if (JS_IsUncatchableError(js_exception_get(runtime->rt)))
         return JS_EXCEPTION;
     JSValue previous = state->escaped;
     state->escaped = JS_GetException(ctx);
@@ -492,7 +492,7 @@ LkValue JSC__JSPromise__wrap(JSContext *ctx, void *opaque, PromiseProducer *prod
         if (promise != LK_EMPTY)
             return promise;
     }
-    if (JS_IsUncatchableError(ctx->rt->current_exception))
+    if (JS_IsUncatchableError(js_exception_get(ctx->rt)))
         return LK_EMPTY;
     return promise_rejected_with(ctx, lk_own(ctx, JS_GetException(ctx)));
 }
@@ -501,7 +501,7 @@ void JSC__AnyPromise__wrap(JSContext *ctx, LkValue promise, void *opaque, Promis
 {
     LkValue result = produce(opaque, ctx);
     if (JS_HasException(ctx)) {
-        if (!JS_IsUncatchableError(ctx->rt->current_exception))
+        if (!JS_IsUncatchableError(js_exception_get(ctx->rt)))
             promise_reject(ctx, promise, lk_own(ctx, JS_GetException(ctx)));
         return;
     }
@@ -684,7 +684,7 @@ LkValue lk_call_with_async_context(JSContext *ctx, LkValue function, LkValue thi
 
 bool lk_script_is_running(JSRuntime *rt)
 {
-    return rt->current_stack_frame || promise_state_here(rt)->running_jobs;
+    return js_top_frame(rt) || promise_state_here(rt)->running_jobs;
 }
 
 void lk_drop_async_context_at_event_loop(JSContext *ctx)
@@ -987,12 +987,18 @@ static bool promise_realm_is_retired(JSContext *ctx)
     return realm && realm->is_retired;
 }
 
+static JSContext *promise_realm_of_waiting(JSContext *ctx, const JSWaiting *waiting)
+{
+    JSValueConst function = js_waiting_function(waiting);
+    return JS_IsUndefined(function) ? ctx : JS_GetFunctionRealm(ctx, function);
+}
+
 /// The realm of a function that a job calls: for an `await` that of the async function that goes on.
 static JSContext *promise_realm_of_function(LkRuntime *runtime, JSContext *ctx, JSValueConst function)
 {
-    const JSAsyncFunctionData *suspended = js_async_handler(function);
+    const JSWaiting *suspended = js_waiting_of(function);
     if (suspended)
-        return suspended->is_active ? JS_GetFunctionRealm(ctx, suspended->func_state.frame.cur_func) : ctx;
+        return promise_realm_of_waiting(ctx, suspended);
     if (!JS_IsObject(function))
         return ctx;
     JSObject *object = JS_VALUE_GET_OBJ(function);
@@ -1001,8 +1007,8 @@ static JSContext *promise_realm_of_function(LkRuntime *runtime, JSContext *ctx, 
     if (js_class_of(object) == promise_state(runtime->rt)->handler_class)
         return ((PromiseHandler *)js_fields(object, opaque))->realm;
     if (js_class_of(object) == JS_CLASS_ASYNC_FUNCTION_RESOLVE || js_class_of(object) == JS_CLASS_ASYNC_FUNCTION_REJECT) {
-        const JSAsyncFunctionData *waiting = js_fields(object, async_function_data);
-        return waiting->is_active ? JS_GetFunctionRealm(ctx, waiting->func_state.frame.cur_func) : ctx;
+        const JSWaiting *waiting = js_fields(object, async_function_data);
+        return promise_realm_of_waiting(ctx, waiting);
     }
     return js_class_of(object) == JS_CLASS_PROXY ? ctx : JS_GetFunctionRealm(ctx, function);
 }
@@ -1096,7 +1102,7 @@ bool lk_run_jobs(JSRuntime *rt)
         promise_requeue_cleanups(rt, state);
     if (JS_IsJobPending(rt) && JSC__VM__executionForbidden(rt))
         lk_drop_jobs(rt);
-    bool is_done = JS_IsUninitialized(rt->current_exception);
+    bool is_done = !js_has_exception(rt);
     JSValueConst outer = rt->async_context_of_jobs;
     JSValue context = js_dup(rt->async_context);
     rt->async_context_of_jobs = context;
@@ -1169,7 +1175,7 @@ static inline bool promise_has_nothing(JSContext *ctx)
     JSRuntime *rt = ctx->rt;
     const LkRuntime *runtime = lk_runtime_of(rt);
     PromiseState *state = runtime->states[LK_UNIT_PROMISE].state;
-    if (!JS_IsUninitialized(rt->current_exception) || JS_IsJobPending(rt) || !JS_IsUndefined(rt->async_context))
+    if (js_has_exception(rt) || JS_IsJobPending(rt) || !JS_IsUndefined(rt->async_context))
         return false;
     if (!state || !state->ready || state->graphs || runtime->has_file_context || runtime->dead || !list_empty(&state->later_cleanups) ||
         js_has_self_held_to_ask(rt))
@@ -1212,9 +1218,9 @@ static __maybe_unused bool promise_drain_changes_nothing(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
     const LkRuntime *runtime = lk_runtime_of(rt);
-    size_t blocks = rt->malloc_state.malloc_count, handles = runtime->length, rejected = promise_state(rt)->rejected.length;
+    size_t blocks = js_memory_blocks(rt), handles = runtime->length, rejected = promise_state(rt)->rejected.length;
     uint8_t result = promise_drain(ctx);
-    return (result == PROMISE_DRAINED || !Bun__VmHandle__scriptAllowed(promise_state(rt)->vm_handle)) && rt->malloc_state.malloc_count == blocks &&
+    return (result == PROMISE_DRAINED || !Bun__VmHandle__scriptAllowed(promise_state(rt)->vm_handle)) && js_memory_blocks(rt) == blocks &&
         runtime->length == handles && promise_state(rt)->rejected.length == rejected && !JS_HasException(ctx) && !JS_IsJobPending(rt) &&
         JS_IsUndefined(rt->async_context) && !promise_has_ticks(ctx);
 }

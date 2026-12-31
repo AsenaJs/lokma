@@ -32,7 +32,7 @@ LkValue Lokma__Scope__closeWith(size_t mark, LkValue result)
         return result;
     }
     void *p = (void *)(uintptr_t)(result & ~LK_KIND_MASK);
-    JS_REF_COUNT_INC(p);
+    js_cell_hold(p);
     lk_scope_close(runtime, mark);
     assert(runtime->depth > 0 && "a value was made with no open scope");
     lk_pool_push(runtime, result);
@@ -43,7 +43,7 @@ void Lokma__JSValue__retain(LkValue value)
 {
     if (lk_is_heap(value)) {
         void *p = (void *)(uintptr_t)(value & ~LK_KIND_MASK);
-        JS_REF_COUNT_INC(p);
+        js_cell_hold(p);
     }
 }
 
@@ -60,7 +60,7 @@ LkValue Lokma__JSValue__own(LkValue value)
 {
     if (lk_is_heap(value)) {
         void *p = (void *)(uintptr_t)(value & ~LK_KIND_MASK);
-        JS_REF_COUNT_INC(p);
+        js_cell_hold(p);
         assert(lk_thread_runtime->depth > 0 && "a value was made with no open scope");
         lk_pool_push(lk_thread_runtime, value);
     }
@@ -88,9 +88,9 @@ bool Lokma__JSString__flatCharacters(LkValue value, EncodedSlice *characters)
     JSValue text = lk_decode(value);
     if (JS_VALUE_GET_TAG(text) == JS_TAG_STRING_ROPE) {
         JSStringRope *rope = JS_VALUE_GET_STRING_ROPE(text);
-        if (JS_VALUE_GET_TAG(rope->right) != JS_TAG_STRING || js_text_length(JS_VALUE_GET_STRING(rope->right)) != 0)
+        text = js_rope_whole(rope);
+        if (JS_IsUndefined(text))
             return false;
-        text = rope->left;
     }
     if (JS_VALUE_GET_TAG(text) != JS_TAG_STRING)
         return false;

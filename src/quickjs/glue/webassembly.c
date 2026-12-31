@@ -131,7 +131,7 @@ void Lokma__releaseWasmModule(JSWasmModule *module)
 /// Rejects with the pending exception. What no script may catch stays pending.
 static JSValue web_assembly_reject(JSContext *ctx, JSValueConst reject)
 {
-    if (JS_IsUncatchableError(ctx->rt->current_exception))
+    if (JS_IsUncatchableError(js_exception_get(ctx->rt)))
         return JS_EXCEPTION;
     JSValue reason = JS_GetException(ctx);
     JSValue answer = JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&reason));
@@ -416,7 +416,7 @@ static void web_assembly_task_run(JSContext *ctx, void *data)
     JSValue previous = JS_GetAsyncContext(rt);
     JS_SetAsyncContext(rt, js_dup(task->async_context));
     JSValue answer = task->job(task->ctx, task->argc, vc(task->argv));
-    if (JS_IsException(answer) && !JS_IsUncatchableError(rt->current_exception))
+    if (JS_IsException(answer) && !JS_IsUncatchableError(js_exception_get(rt)))
         JS_FreeValue(task->ctx, JS_GetException(task->ctx));
     JS_FreeValue(task->ctx, answer);
     JS_SetAsyncContext(rt, previous);

@@ -128,7 +128,7 @@ static JSObject *collections_object(LkValue v)
 
 static uint32_t collections_length(JSObject *array)
 {
-    JSValue length = array->prop[0].u.value;
+    JSValue length = js_array_length(array);
     if (JS_VALUE_GET_TAG(length) == JS_TAG_INT)
         return JS_VALUE_GET_INT(length);
     return (uint32_t)JS_VALUE_GET_FLOAT64(length);
@@ -142,30 +142,27 @@ static bool collections_atom_index(JSRuntime *rt, JSAtom atom, uint32_t *index)
         *index = __JS_AtomToUInt32(atom);
         return true;
     }
-    JSAtomStruct *text = rt->atom_array[atom];
+    JSAtomStruct *text = (JSAtomStruct *)js_name_text_in(rt, atom);
     return js_text_kind(text) == JS_ATOM_TYPE_STRING && is_num_string(index, text) && *index != UINT32_MAX;
 }
 
-static JSShapeProperty *collections_own_element(JSContext *ctx, JSObject *object, uint32_t index, JSProperty **property)
+static bool collections_own_element(JSContext *ctx, JSObject *object, uint32_t index, JSPlace *place)
 {
     if (index == UINT32_MAX)
-        return NULL;
+        return false;
     JSAtom atom = JS_NewAtomUInt32(ctx, index);
     if (atom != JS_ATOM_NULL) {
-        JSShapeProperty *entry = find_own_property(property, object, atom);
+        bool is_there = js_find_own(ctx, object, atom, place);
         JS_FreeAtom(ctx, atom);
-        return entry;
+        return is_there;
     }
     collections_give_up(ctx);
-    JSShapeProperty *properties = get_shape_prop(object->shape);
-    for (int i = 0; i < object->shape->prop_count; i++) {
-        uint32_t found;
-        if (collections_atom_index(JS_GetRuntime(ctx), properties[i].atom, &found) && found == index) {
-            *property = &object->prop[i];
-            return &properties[i];
-        }
-    }
-    return NULL;
+    uint32_t cursor = 0, found;
+    JSAtom name;
+    while (js_next_own(object, &cursor, &name, place))
+        if (collections_atom_index(JS_GetRuntime(ctx), name, &found) && found == index)
+            return true;
+    return false;
 }
 
 static uint32_t collections_next_present(JSRuntime *rt, JSObject *object, uint32_t index, uint32_t end)
@@ -174,18 +171,17 @@ static uint32_t collections_next_present(JSRuntime *rt, JSObject *object, uint32
         return end;
     if (js_has_fast_elements(object))
         return index < js_elements_length(object) ? index : end;
-    int count = object->shape->prop_count;
+    JSOwnWalk walk = js_own_walk(object);
+    int count = js_own_walk_end(&walk);
     for (int probes = count; probes && index < end && index <= JS_ATOM_MAX_INT; probes--, index++) {
-        JSProperty *property;
-        if (find_own_property(&property, object, __JS_AtomFromUInt32(index)))
+        if (js_has_own(object, __JS_AtomFromUInt32(index)))
             return index;
     }
     if (index == end)
         return end;
-    JSShapeProperty *properties = get_shape_prop(object->shape);
     for (int i = 0; i < count; i++) {
         uint32_t found;
-        if (collections_atom_index(rt, properties[i].atom, &found) && found >= index && found < end)
+        if (collections_atom_index(rt, js_own_walk_name(&walk, i), &found) && found >= index && found < end)
             end = found;
     }
     return end;
@@ -235,7 +231,7 @@ static JSValue collections_new_array(JSContext *ctx, size_t length)
         return JS_ThrowRangeError(ctx, "invalid array length");
     JSValue array = JS_NewArray(ctx);
     if (!JS_IsException(array))
-        JS_VALUE_GET_OBJ(array)->prop[0].u.value = js_uint32(length);
+        js_array_note_long_length(JS_VALUE_GET_OBJ(array), length);
     return array;
 }
 
@@ -401,7 +397,7 @@ uint32_t JSC__JSArray__length(LkValue array)
 uint32_t JSC__JSArray__vectorLength(LkValue array)
 {
     JSObject *p = collections_object(array);
-    return js_has_fast_elements(p) ? p->u.array.u1.size : 0;
+    return js_has_fast_elements(p) ? js_elements_capacity(p) : 0;
 }
 
 /// A clone holds the one NaN that the stock Bun writes.
@@ -436,7 +432,7 @@ static JSContext *collections_realm_of_array(JSRuntime *rt, JSObject *array)
     struct list_head *el;
     list_for_each(el, &rt->context_list) {
         JSContext *realm = list_entry(el, JSContext, link);
-        if (array->shape->proto == JS_VALUE_GET_OBJ(realm->class_proto[JS_CLASS_ARRAY]))
+        if (js_proto_of(array) == JS_VALUE_GET_OBJ(realm->class_proto[JS_CLASS_ARRAY]))
             return realm;
     }
     return NULL;
@@ -444,30 +440,28 @@ static JSContext *collections_realm_of_array(JSRuntime *rt, JSObject *array)
 
 static bool collections_iterator_is_unchanged(JSContext *realm)
 {
-    JSProperty *property;
-    JSObject *prototype = JS_VALUE_GET_OBJ(realm->class_proto[JS_CLASS_ARRAY]);
-    JSShapeProperty *entry = find_own_property(&property, prototype, JS_ATOM_Symbol_iterator);
-    if (!entry || (entry->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || !JS_IsObject(property->u.value)
-        || JS_VALUE_GET_OBJ(property->u.value) != JS_VALUE_GET_OBJ(realm->array_proto_values))
+    JSValue method = js_own_data(JS_VALUE_GET_OBJ(realm->class_proto[JS_CLASS_ARRAY]), JS_ATOM_Symbol_iterator);
+    if (!JS_IsObject(method) || JS_VALUE_GET_OBJ(method) != JS_VALUE_GET_OBJ(realm->array_proto_values))
         return false;
-    entry = find_own_property(&property, JS_VALUE_GET_OBJ(realm->class_proto[JS_CLASS_ARRAY_ITERATOR]), JS_ATOM_next);
-    if (!entry)
+    JSObject *prototype = JS_VALUE_GET_OBJ(realm->class_proto[JS_CLASS_ARRAY_ITERATOR]);
+    JSPlace place;
+    if (!js_find_own(realm, prototype, JS_ATOM_next, &place))
         return false;
-    if (js_is_made_by_host(property, entry->flags))
+    if (js_place_is_unmade(place))
         return true;
     JSCFunctionType next = { .iterator_next = js_array_iterator_next };
-    return (entry->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && JS_IsCFunction(realm, property->u.value, next.generic, 0);
+    return (place.attributes & JS_PROP_TMASK) == JS_PROP_NORMAL && JS_IsCFunction(realm, js_place_get(prototype, place), next.generic, 0);
 }
 
 static bool collections_holes_are_unobservable(JSRuntime *rt, JSObject *array)
 {
-    for (JSObject *p = array->shape->proto; p; p = p->shape->proto) {
+    for (JSObject *p = js_proto_of(array); p; p = js_proto_of(p)) {
         if ((js_class_of(p) != JS_CLASS_OBJECT && js_class_of(p) != JS_CLASS_ARRAY) || (js_has_fast_elements(p) && js_elements_length(p)))
             return false;
-        JSShapeProperty *properties = get_shape_prop(p->shape);
-        for (int i = 0; i < p->shape->prop_count; i++) {
+        JSOwnWalk walk = js_own_walk(p);
+        for (int i = 0; i < js_own_walk_end(&walk); i++) {
             uint32_t index;
-            if (collections_atom_index(rt, properties[i].atom, &index))
+            if (collections_atom_index(rt, js_own_walk_name(&walk, i), &index))
                 return false;
         }
     }
@@ -480,8 +474,7 @@ bool JSC__JSArray__isIteratedUnobservably(LkValue array)
     if (!js_has_fast_elements(p))
         return false;
     JSContext *realm = collections_realm_of_array(lk_thread_runtime->rt, p);
-    JSProperty *property;
-    if (!realm || find_own_property(&property, p, JS_ATOM_Symbol_iterator) || !collections_iterator_is_unchanged(realm))
+    if (!realm || js_has_own(p, JS_ATOM_Symbol_iterator) || !collections_iterator_is_unchanged(realm))
         return false;
     return js_elements_length(p) == collections_length(p) || collections_holes_are_unobservable(lk_thread_runtime->rt, p);
 }
@@ -550,25 +543,9 @@ static bool collections_store(JSRuntime *rt, LkValue array, uint32_t index, JSVa
     JSObject *p = collections_object(array);
     if (js_class_of(p) != JS_CLASS_ARRAY || !js_has_fast_elements(p) || index >= collections_length(p) || index > js_elements_length(p))
         return false;
-    if (index < js_elements_length(p)) {
-        JSValue previous = js_elements_as_values(p)[index];
-        p->u.array.u.values[index] = value;
-        JS_FreeValueRT(rt, previous);
-        return true;
-    }
-    if (!js_is_extensible(p) || index >= INT32_MAX)
+    if (index == js_elements_length(p) && (!js_is_extensible(p) || index >= INT32_MAX))
         return false;
-    if (index >= p->u.array.u1.size) {
-        uint32_t size = max_uint32(index + 1, p->u.array.u1.size + p->u.array.u1.size / 2);
-        JSValue *values = js_realloc_rt(rt, p->u.array.u.values, sizeof(JSValue) * (size_t)size);
-        if (!values)
-            return false;
-        p->u.array.u.values = values;
-        p->u.array.u1.size = size;
-    }
-    p->u.array.u.values[index] = value;
-    p->u.array.count = index + 1;
-    return true;
+    return js_element_store(rt, p, index, value);
 }
 
 bool JSC__JSArray__tryPutInContiguousVector(LkValue array, JSContext *ctx, uint32_t index, LkValue value)
@@ -594,7 +571,7 @@ void JSC__JSArray__lengthenWithHoles(LkValue array, JSContext *ctx, uint32_t len
 {
     JSObject *p = collections_object(array);
     if (length > collections_length(p))
-        set_value(ctx, &p->prop[0].u.value, js_uint32(length));
+        js_array_note_long_length(p, length);
 }
 
 bool JSC__JSArray__putDirectIndex(LkValue array, JSContext *ctx, uint32_t index, LkValue value)
@@ -615,8 +592,7 @@ static JSValue collections_new_vector(JSContext *ctx, uint32_t count, uint32_t l
         return JS_EXCEPTION;
     }
     for (uint32_t i = 0; i < count; i++)
-        p->u.array.u.values[i] = JS_UNDEFINED;
-    p->u.array.count = count;
+        js_elements_fill(p, i, JS_UNDEFINED);
     return array;
 }
 
@@ -632,7 +608,7 @@ LkValue JSC__JSArray__tryCopy(LkValue source, JSContext *ctx)
     for (uint32_t i = 0; i < count; i++) {
         JSValue value = js_elements_as_values(from)[i];
         bool is_signed_nan = JS_VALUE_GET_TAG(value) == JS_TAG_FLOAT64 && collections_is_signed_nan(JS_VALUE_GET_FLOAT64(value));
-        JS_VALUE_GET_OBJ(copy)->u.array.u.values[i] = is_signed_nan ? js_float64(NAN) : js_dup(value);
+        js_elements_birth(JS_VALUE_GET_OBJ(copy))[i] = is_signed_nan ? js_float64(NAN) : js_dup(value);
     }
     return lk_own(ctx, copy);
 }
@@ -648,7 +624,7 @@ LkValue JSC__JSArray__tryCreateOfInt32(JSContext *ctx, const CollectionsBytes *n
     for (size_t i = 0; i < length; i++) {
         int32_t number;
         memcpy(&number, numbers->bytes + i * sizeof(number), sizeof(number));
-        JS_VALUE_GET_OBJ(array)->u.array.u.values[i] = js_int32(number);
+        js_elements_birth(JS_VALUE_GET_OBJ(array))[i] = js_int32(number);
     }
     return lk_own(ctx, array);
 }
@@ -675,7 +651,7 @@ LkValue JSC__JSArray__tryCreateOfDoubles(JSContext *ctx, const CollectionsBytes 
     if (JS_IsException(array))
         return collections_give_up(ctx);
     for (size_t i = 0; i < count; i++)
-        JS_VALUE_GET_OBJ(array)->u.array.u.values[i] = __JS_NewFloat64(collections_load_double(numbers, i));
+        js_elements_birth(JS_VALUE_GET_OBJ(array))[i] = __JS_NewFloat64(collections_load_double(numbers, i));
     return lk_own(ctx, array);
 }
 
@@ -711,7 +687,7 @@ LkValue JSC__JSArray__tryCreateOfImmediates(JSContext *ctx, const CollectionsByt
     if (JS_IsException(array))
         return collections_give_up(ctx);
     for (size_t i = 0; i < count; i++)
-        JS_VALUE_GET_OBJ(array)->u.array.u.values[i] = collections_immediate(collections_load_bits(values, i));
+        js_elements_birth(JS_VALUE_GET_OBJ(array))[i] = collections_immediate(collections_load_bits(values, i));
     return lk_own(ctx, array);
 }
 
@@ -728,14 +704,13 @@ LkValue JSC__JSObject__directElement(LkValue object, uint32_t index)
         JSValue element;
         return js_get_fast_array_element(ctx, p, index, &element) ? lk_own(ctx, element) : LK_EMPTY;
     }
-    JSProperty *property;
-    JSShapeProperty *entry = collections_own_element(ctx, p, index, &property);
-    if (!entry)
+    JSPlace place;
+    if (!collections_own_element(ctx, p, index, &place))
         return LK_EMPTY;
-    switch (entry->flags & JS_PROP_TMASK) {
+    switch (place.attributes & JS_PROP_TMASK) {
     case JS_PROP_GETSET: {
-        JSObject *getter = property->u.getset.getter;
-        JSObject *setter = property->u.getset.setter;
+        JSObject *getter, *setter;
+        js_place_get_accessor(p, place, &getter, &setter);
         JSValue accessor = collections_accessor_create(ctx, getter ? JS_MKPTR(JS_TAG_OBJECT, getter) : JS_UNDEFINED,
             setter ? JS_MKPTR(JS_TAG_OBJECT, setter) : JS_UNDEFINED);
         if (JS_IsException(accessor))
@@ -743,9 +718,9 @@ LkValue JSC__JSObject__directElement(LkValue object, uint32_t index)
         return lk_own(ctx, accessor);
     }
     case JS_PROP_VARREF:
-        return collections_keep(*property->u.var_ref->pvalue);
+        return collections_keep(js_binding_get(js_place_binding(place)));
     default:
-        return collections_keep(property->u.value);
+        return collections_keep(js_place_get(p, place));
     }
 }
 
@@ -754,10 +729,10 @@ bool JSC__JSObject__hasElements(LkValue object)
     JSObject *p = collections_object(object);
     if (js_has_fast_elements(p))
         return js_elements_length(p);
-    JSShapeProperty *properties = get_shape_prop(p->shape);
-    for (int i = 0; i < p->shape->prop_count; i++) {
+    JSOwnWalk walk = js_own_walk(p);
+    for (int i = 0; i < js_own_walk_end(&walk); i++) {
         uint32_t index;
-        if (collections_atom_index(lk_thread_runtime->rt, properties[i].atom, &index))
+        if (collections_atom_index(lk_thread_runtime->rt, js_own_walk_name(&walk, i), &index))
             return true;
     }
     return false;
@@ -775,7 +750,7 @@ uint32_t JSC__JSObject__sparseElementCount(LkValue object)
     if (js_has_fast_elements(p))
         return 0;
     uint32_t names = js_class_of(p) == JS_CLASS_ARRAY;
-    return p->shape->prop_count - p->shape->deleted_prop_count - names;
+    return js_count_own(p) - names;
 }
 
 uint32_t JSC__JSObject__copySparseIndices(LkValue object, bool only_enumerable, uint32_t *indices)
@@ -784,11 +759,11 @@ uint32_t JSC__JSObject__copySparseIndices(LkValue object, bool only_enumerable, 
     if (js_has_fast_elements(p))
         return 0;
     uint32_t count = 0;
-    JSShapeProperty *properties = get_shape_prop(p->shape);
-    for (int i = 0; i < p->shape->prop_count; i++) {
+    JSOwnWalk walk = js_own_walk(p);
+    for (int i = 0; i < js_own_walk_end(&walk); i++) {
         uint32_t index;
-        if (collections_atom_index(lk_thread_runtime->rt, properties[i].atom, &index)
-            && (!only_enumerable || (properties[i].flags & JS_PROP_ENUMERABLE)))
+        if (collections_atom_index(lk_thread_runtime->rt, js_own_walk_name(&walk, i), &index)
+            && (!only_enumerable || (js_own_walk_attributes(&walk, i) & JS_PROP_ENUMERABLE)))
             indices[count++] = index;
     }
     return count;
@@ -836,7 +811,7 @@ JSContext *JSC__JSObject__realmMayBeNull(LkValue object)
     if (realm)
         return realm;
     JSRuntime *rt = lk_thread_runtime->rt;
-    for (; p; p = p->shape->proto) {
+    for (; p; p = js_proto_of(p)) {
         struct list_head *el;
         list_for_each(el, &rt->context_list) {
             realm = list_entry(el, JSContext, link);
@@ -858,23 +833,23 @@ LkValue JSC__JSCellButterfly__tryCreate(JSContext *ctx, uint32_t count)
 bool lk_is_cell_butterfly(LkValue value)
 {
     return lk_is_heap(value) && (value & LK_KIND_MASK) == LK_KIND_OBJECT
-        && collections_object(value)->class_id == collections_state(lk_thread_runtime->rt)->slots_class;
+        && js_class_of(collections_object(value)) == collections_state(lk_thread_runtime->rt)->slots_class;
 }
 
 uint32_t JSC__JSCellButterfly__length(LkValue slots)
 {
-    return ((CollectionsSlots *)collections_object(slots)->u.opaque)->length;
+    return ((CollectionsSlots *)js_fields(collections_object(slots), opaque))->length;
 }
 
 LkValue JSC__JSCellButterfly__get(LkValue slots, uint32_t index)
 {
-    CollectionsSlots *s = collections_object(slots)->u.opaque;
+    CollectionsSlots *s = js_fields(collections_object(slots), opaque);
     return index < s->length ? collections_keep(s->values[index]) : LK_EMPTY;
 }
 
 void JSC__JSCellButterfly__set(LkValue slots, JSContext *ctx, uint32_t index, LkValue value)
 {
-    CollectionsSlots *s = collections_object(slots)->u.opaque;
+    CollectionsSlots *s = js_fields(collections_object(slots), opaque);
     if (index >= s->length)
         abort();
     set_value(ctx, &s->values[index], lk_dup(value));
@@ -937,12 +912,12 @@ void JSC__JSMap__clear(LkValue map, JSContext *ctx)
 
 uint32_t JSC__JSMap__size(LkValue map)
 {
-    return collections_object(map)->u.map_state->record_count;
+    return js_fields(collections_object(map), map_state)->record_count;
 }
 
 uint32_t JSC__JSSet__size(LkValue set)
 {
-    return collections_object(set)->u.map_state->record_count;
+    return js_fields(collections_object(set), map_state)->record_count;
 }
 
 bool JSC__JSMap__addAll(LkValue map, JSContext *ctx, const CollectionsValues *entries)
@@ -969,7 +944,7 @@ static bool collections_can_stay(JSValueConst v)
 {
     switch (JS_VALUE_GET_TAG(v)) {
     case JS_TAG_STRING:
-        return JS_VALUE_GET_STRING(v)->kind != JS_STRING_KIND_SLICE;
+        return !js_text_is_part(JS_VALUE_GET_STRING(v));
     case JS_TAG_STRING_ROPE:
     case JS_TAG_OBJECT:
     case JS_TAG_SYMBOL:
@@ -983,7 +958,7 @@ static bool collections_can_stay(JSValueConst v)
 
 static LkValue collections_try_copy(JSContext *ctx, LkValue source, int magic)
 {
-    JSMapState *from = collections_object(source)->u.map_state;
+    JSMapState *from = js_fields(collections_object(source), map_state);
     struct list_head *el;
     list_for_each(el, &from->records) {
         JSMapRecord *record = list_entry(el, JSMapRecord, link);

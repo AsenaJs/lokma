@@ -245,8 +245,8 @@ static JSContext *v8_creation_realm(V8Isolate *isolate, JSValueConst object)
 {
     JSContext *current = v8_realm(isolate);
     const JSObject *root = JS_VALUE_GET_OBJ(object);
-    while (root->shape->proto)
-        root = root->shape->proto;
+    while (js_proto_of(root))
+        root = js_proto_of(root);
     struct list_head *el;
     list_for_each(el, &isolate->runtime->rt->context_list) {
         JSContext *ctx = list_entry(el, JSContext, link);
@@ -299,7 +299,7 @@ V8_EXPORT V8Local _ZN2v86Object5CloneEPNS_7IsolateE(V8Local this, V8Isolate *iso
     JSContext *ctx = v8_realm(isolate);
     V8_UNGATED(ctx);
     JSValue object = v8_get(this);
-    JSObject *prototype = JS_VALUE_GET_OBJ(object)->shape->proto;
+    JSObject *prototype = js_proto_of(JS_VALUE_GET_OBJ(object));
     JSValueConst above = prototype ? JS_MKPTR(JS_TAG_OBJECT, prototype) : JS_NULL;
     JSValue copy = JS_NewObjectProtoClass(ctx, above, JS_IsArray(object) ? JS_CLASS_ARRAY : JS_CLASS_OBJECT);
     if (!JS_IsException(copy) && !v8_copy_properties(ctx, copy, object)) {
@@ -345,11 +345,9 @@ V8_EXPORT bool _ZNK2v86Object13IsConstructorEv(V8Local this)
 /// The nearest `constructor` of an object that is a plain property. Runs no code of the program.
 static JSValueConst v8_constructor_of(JSValueConst object)
 {
-    for (JSObject *at = JS_VALUE_GET_OBJ(object); at; at = at->shape->proto) {
-        JSProperty *property;
-        JSShapeProperty *shape = find_own_property(&property, at, JS_ATOM_constructor);
-        if (shape)
-            return (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL ? property->u.value : JS_UNDEFINED;
+    for (JSObject *at = JS_VALUE_GET_OBJ(object); at; at = js_proto_of(at)) {
+        if (js_has_own(at, JS_ATOM_constructor))
+            return js_own_data(at, JS_ATOM_constructor);
     }
     return JS_UNDEFINED;
 }
