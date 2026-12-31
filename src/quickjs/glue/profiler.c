@@ -802,8 +802,8 @@ static void profiler_object_edges(ProfilerGraph *graph, const JSObject *object)
     } else if (js_class_of(object) == JS_CLASS_PROMISE) {
         profiler_named_value_edge(graph, "result", js_fields(object, promise).promise_result);
     } else if (js_class_of(object) == JS_CLASS_PROXY && object->u.proxy_data) {
-        profiler_named_value_edge(graph, "target", object->u.proxy_data->target);
-        profiler_named_value_edge(graph, "handler", object->u.proxy_data->handler);
+        profiler_named_value_edge(graph, "target", WriteBarrier_get(&object->u.proxy_data->target));
+        profiler_named_value_edge(graph, "handler", WriteBarrier_get(&object->u.proxy_data->handler));
     } else if (js_class_of(object) >= JS_CLASS_UINT8C_ARRAY && js_class_of(object) <= JS_CLASS_DATAVIEW && js_fields(object, typed_array)) {
         profiler_cell_edge(graph, PROFILER_EDGE_INTERNAL, "buffer", js_fields(object, typed_array)->buffer);
     }

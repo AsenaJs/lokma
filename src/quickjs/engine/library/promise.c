@@ -226,7 +226,7 @@ static no_inline JSContext *js_job_context_of_many(JSContext *ctx, JSValueConst 
                 JSProxyData *s = js_fields(p, opaque);
                 if (!s || s->is_revoked)
                     return ctx;
-                func = s->target;
+                func = WriteBarrier_get(&s->target);
             }
             break;
         case JS_CLASS_BOUND_FUNCTION:

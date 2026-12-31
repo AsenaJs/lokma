@@ -813,7 +813,7 @@ static JSContext *collections_realm_of_function(JSObject *object)
             JSProxyData *proxy = js_fields(object, opaque);
             if (!proxy)
                 return NULL;
-            target = proxy->target;
+            target = WriteBarrier_get(&proxy->target);
             break;
         }
         default:
