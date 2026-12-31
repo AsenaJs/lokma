@@ -16,7 +16,7 @@ FOR_EACH_SLOW_PATH_OF_NAMES(LOKMA_SLOW_PATH)
 
 /// What the bodies of names and of elements share.
 /// Is `value` a cell, and not the empty value?
-LLINT_INLINE bool LLInt_isCell(EncodedJSValue value, uint64_t mask) { return !(value & mask) && value; }
+LLINT_INLINE bool LLInt_isCell(EncodedJSValue value, uint64_t mask) { return !(value & mask) && value > ValueDeleted; }
 /// loadPropertyAtVariableOffset, storePropertyAtVariableOffset.
 LLINT_INLINE EncodedJSValue *LLInt_propertyAt(uint64_t object, PropertyOffset offset) { return (EncodedJSValue *)JSObject_locationForOffset((JSObject *)(uintptr_t)object, offset); }
 LLINT_INLINE StructureID LLInt_structureID(uint64_t cell) { return ((const JSCell *)(uintptr_t)cell)->structureID; }
