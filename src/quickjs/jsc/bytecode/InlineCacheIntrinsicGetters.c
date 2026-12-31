@@ -1,5 +1,7 @@
 /// Getters of the library that a cache does by itself instead of calling them: the size of a Map, the flags of a RegExp, the lengths of views, __proto__, Symbol.species.
 /// After canEmitIntrinsicGetter and emitIntrinsicGetter of bytecode/InlineCacheCompiler.cpp and IntrinsicGetterAccessCase::doesCalls of JavaScriptCore (two-clause BSD).
+#include "InlineCacheHandlers.h"
+#include "StructureInternals.h"
 #include "InlineCacheCompiler.h"
 #include "InlineCacheWanted.h"
 #include "JSOrderedHashTable.h"
