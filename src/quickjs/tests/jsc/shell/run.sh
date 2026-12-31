@@ -24,6 +24,10 @@ borders=${BORDERS:-$top/jsc/borders}
 nl='
 '
 caller=$(pwd)
+case $TMPDIR in
+  /*) ;;
+  *) TMPDIR=$caller/$TMPDIR ;;
+esac
 sources=
 if [ -f "$folder/$name.sources" ]; then
   cd "$top"
