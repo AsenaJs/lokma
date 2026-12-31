@@ -690,10 +690,11 @@ static void lockCancelAndFork(void)
         _exit(0);
     }
     check(!pthread_cancel(waiter));
+    void *result;
+    check(!pthread_join(waiter, &result) && result == PTHREAD_CANCELED);
     cancelDone = true;
     Condition_notifyAll(&cancelCond);
     Lock_unlock(&cancelLock);
-    check(!pthread_join(waiter, NULL));
     check(!pthread_join(other, NULL));
     Lock_lock(&cancelLock);
     check(Lock_isHeld(&cancelLock));

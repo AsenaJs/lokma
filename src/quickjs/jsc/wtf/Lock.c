@@ -143,6 +143,24 @@ static void take(Bucket *bucket, Parked *parked)
         bucket->tail = before;
 }
 
+typedef struct ConditionWait {
+    Bucket *bucket;
+    Parked *parked;
+    Condition *condition;
+} ConditionWait;
+
+static void cancelWait(void *data)
+{
+    ConditionWait *wait = data;
+    Parked *parked = wait->parked;
+    if (!parked->unparked)
+        take(wait->bucket, parked);
+    pthread_mutex_unlock(&wait->bucket->mutex);
+    pthread_cond_destroy(&parked->woken);
+    if (parked->unparked)
+        Condition_notifyOne(wait->condition);
+}
+
 typedef bool Validate(const void *data);
 typedef void BeforeSleep(void *data);
 
@@ -161,22 +179,29 @@ static bool park(const void *address, Validate *validate, const void *validateDa
     else
         bucket->head = &parked;
     bucket->tail = &parked;
+    int oldCancelState = PTHREAD_CANCEL_DISABLE;
     if (beforeSleep) {
         pthread_mutex_unlock(&bucket->mutex);
         beforeSleep(sleepData);
         pthread_mutex_lock(&bucket->mutex);
-    }
-    int oldCancelState;
-    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &oldCancelState);
-    while (!parked.unparked) {
-        if (sleepUntil(&parked, &bucket->mutex, deadline) == ETIMEDOUT && !parked.unparked && seconds() >= deadline) {
-            take(bucket, &parked);
-            break;
+        ConditionWait wait = { bucket, &parked, (Condition *)validateData };
+        pthread_cleanup_push(cancelWait, &wait);
+        while (!parked.unparked) {
+            if (sleepUntil(&parked, &bucket->mutex, deadline) == ETIMEDOUT && !parked.unparked && seconds() >= deadline) {
+                take(bucket, &parked);
+                break;
+            }
         }
+        pthread_cleanup_pop(0);
+    } else {
+        pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &oldCancelState);
+        while (!parked.unparked)
+            pthread_cond_wait(&parked.woken, &bucket->mutex);
     }
     pthread_mutex_unlock(&bucket->mutex);
     pthread_cond_destroy(&parked.woken);
-    pthread_setcancelstate(oldCancelState, NULL);
+    if (!beforeSleep)
+        pthread_setcancelstate(oldCancelState, NULL);
     if (token)
         *token = parked.token;
     return parked.unparked;
