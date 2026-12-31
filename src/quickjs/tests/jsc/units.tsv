@@ -14,6 +14,8 @@ wtf_graph	90	tests/jsc/wtf_graph.sh quick
 b3_core	60	tests/jsc/b3/b3.sh core
 b3_rules	60	TAG=-rules tests/jsc/b3/b3.sh rules
 testaircore	60	sh tests/jsc/shell/run.sh tests/jsc/testaircore.c
+testair	90	TEST_THREADS=2 sh tests/jsc/shell/run.sh tests/jsc/testair.c
+encodings_x64	90	case $(uname -m) in x86_64|amd64) TEST_THREADS=2 sh tests/jsc/shell/run.sh tests/jsc/encodings/x64.c ;; *) echo "skip x64 encodings on $(uname -m)" ;; esac
 testspeculation	60	sh tests/jsc/shell/run.sh tests/jsc/testspeculation.c
 testabstractvalue	60	sh tests/jsc/shell/run.sh tests/jsc/testabstractvalue.c
 testarraymode	60	sh tests/jsc/shell/run.sh tests/jsc/testarraymode.c

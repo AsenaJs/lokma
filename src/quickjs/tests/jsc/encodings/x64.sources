@@ -1,0 +1,17 @@
+jsc/assembler/AbstractMacroAssembler.c
+jsc/assembler/LinkBuffer.c
+jsc/assembler/MacroAssemblerEmit.c
+jsc/assembler/MacroAssemblerVector.c
+tests/jsc/air/backend_asm.c
+tests/jsc/air/backend_masm.c
+tests/jsc/air/backend_standins.c
+jsc/jit/AssemblyHelpers.c
+jsc/jit/ExecutableAllocator.c
+jsc/jit/RegisterSet.c
+jsc/runtime/Options.c
+jsc/b3/air/AirOpcodeGenerated.c
+jsc/wtf/Arena.c
+jsc/wtf/BitVector.c
+jsc/wtf/HashMap.c
+jsc/wtf/Lock.c
+jsc/wtf/Vector.c
