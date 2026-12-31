@@ -44,21 +44,38 @@ extern const CanonicalizationRange ucs2RangeInfo[], unicodeRangeInfo[];
 extern const uint32_t *const ucs2CharacterSetInfo[], *const unicodeCharacterSetInfo[];
 extern const uint16_t latin1CanonicalizationTable[256];
 bool Yarr_areUCS2CanonicallyEquivalent(uint16_t a, uint16_t b), Yarr_areUnicodeCanonicallyEquivalent(uint32_t a, uint32_t b);
+/// ucs2CanonicalRangeInfoFor(), unicodeCanonicalRangeInfoFor(): the range that `ch` lies in, never NULL.
+const CanonicalizationRange *Yarr_ucs2CanonicalRangeInfoFor(uint32_t ch), *Yarr_unicodeCanonicalRangeInfoFor(uint32_t ch);
+/// getCanonicalPair(): the other letter; not for a range that is Unique or a Set.
+uint32_t Yarr_getCanonicalPair(const CanonicalizationRange *info, uint32_t ch);
 
 
 /// CharacterClass: the four lists are sorted and lie apart. `table` has 65,536 bytes and belongs to a class that the engine brings with it; `tableInverted` is about it alone. `latin1Table` has 256
 /// bytes and is made when there are two entries or more that span 64 letters or more. `strings` only with the flag v. `characterWidths` 0: not known yet, which is not "neither".
 enum { CharacterClassWidths_Unknown = 0, CharacterClassWidths_HasBMPChars = 1, CharacterClassWidths_HasNonBMPChars = 2, CharacterClassWidths_HasBothBMPAndNonBMP = 3 };
 typedef struct CharacterRange { uint32_t begin, end; } CharacterRange;
+struct YarrText { uint32_t *letters; uint32_t length; };
+typedef Vector(uint32_t) CharacterVector;
+typedef Vector(CharacterRange) CharacterRangeVector;
+typedef Vector(struct YarrText) YarrTextVector;
 typedef struct CharacterClass {
-    Vector(uint32_t) matches8, matches32;
-    Vector(CharacterRange) ranges8, ranges32;
-    Vector(struct YarrText { uint32_t *letters; uint32_t length; }) strings;
+    CharacterVector matches8, matches32;
+    CharacterRangeVector ranges8, ranges32;
+    YarrTextVector strings;
     uint8_t *latin1Table;
     const char *table;
     uint8_t characterWidths;
     bool tableInverted, anyCharacter, inCanonicalForm;
 } CharacterClass;
+static inline bool CharacterClass_hasNonBMPCharacters(const CharacterClass *c) { return c->characterWidths & CharacterClassWidths_HasNonBMPChars; }
+static inline bool CharacterClass_hasOneCharacterSize(const CharacterClass *c) { return c->characterWidths == CharacterClassWidths_HasBMPChars || c->characterWidths == CharacterClassWidths_HasNonBMPChars; }
+static inline bool CharacterClass_hasSingleCharacters(const CharacterClass *c) { return c->matches8.size || c->ranges8.size || c->matches32.size || c->ranges32.size; }
+/// YarrPattern::anyCharacterClass() and its nine neighbours: one of each in a process, so that two may be compared by address.
+typedef enum SharedCharacterClass {
+    SharedCharacterClass_any, SharedCharacterClass_newline, SharedCharacterClass_digits, SharedCharacterClass_spaces, SharedCharacterClass_wordchar, SharedCharacterClass_wordUnicodeIgnoreCaseChar,
+    SharedCharacterClass_nondigits, SharedCharacterClass_nonspaces, SharedCharacterClass_nonwordchar, SharedCharacterClass_nonwordUnicodeIgnoreCaseChar, SharedCharacterClass_Count
+} SharedCharacterClass;
+const CharacterClass *Yarr_sharedCharacterClass(SharedCharacterClass which);
 /// CharacterClassBitTable: bits for the letters below `limit`, at most 0x20000. words[wordIndices[c >> 6]] has the bit c & 63; equal words are kept once.
 typedef struct CharacterClassBitTable { uint32_t limit, numberOfWords; const uint16_t *wordIndices; const uint64_t *words; } CharacterClassBitTable;
 /// `name` and `value` of \p{name=value}, or `value` NULL. NULL without an error for a name that does not exist: a syntax error of the parser. The names are those of the standard's tables, exactly
@@ -133,8 +150,13 @@ typedef enum YarrErrorCode {
 static inline bool Yarr_hasHardError(YarrErrorCode e) { return e != YarrError_NoError && e < YarrError_TooManyDisjunctions; }
 /// The text that stock Bun shows behind "Invalid regular expression: ".
 const char *Yarr_errorMessage(YarrErrorCode e);
-/// Parses and does the seven passes of YarrPattern::compile in their order.
-YarrErrorCode YarrPattern_new(JSGlobalObject *ctx, YarrPattern *out, Arena *arena, const void *pattern, uint32_t length, YarrCharSize size, uint8_t flags, YarrExecutionMode mode);
+/// Parses and does the seven passes of YarrPattern::compile in their order. `stackLimit`: as in MatchingContextHolder, never NULL; the passes that call themselves end there with an error.
+/// `ctx` NULL: on a compiler thread. Then nobody asks whether the host wants a stop, and the groups have no names (captureGroupNames and `name` are 0); that they have some is still told.
+/// Otherwise the pattern holds one reference to the atom of each name until YarrPattern_end().
+YarrErrorCode YarrPattern_new(JSGlobalObject *ctx, YarrPattern *out, Arena *arena, const void *pattern, uint32_t length, YarrCharSize size, uint8_t flags, YarrExecutionMode mode,
+    const void *stackLimit);
+/// Gives the atoms back, not the arena. Whoever took them over sets numberOfNames to 0 before.
+void YarrPattern_end(JSGlobalObject *ctx, YarrPattern *pattern);
 /// The parser alone, without a tree: at the birth of a literal.
 YarrErrorCode Yarr_checkSyntax(JSGlobalObject *ctx, const void *pattern, uint32_t length, YarrCharSize size, uint8_t flags);
 
@@ -166,33 +188,47 @@ typedef struct YarrInlineStats { uint32_t codeSize, stackSize; bool needsTemp2; 
 /// YarrBoyerMooreData: bitmaps of 128 bits and tables of 256 bytes, equal bitmaps once. The code has their addresses, so they live as long as it does: those of the four codes in YarrCodeBlock, those of
 /// an inlined match in the CommonData of the DFG or FTL code that contains it, NOT in the RegExp.
 typedef struct YarrBoyerMooreData { Vector(uint64_t *) maps; Vector(uint8_t *) latin1Tables; } YarrBoyerMooreData;
+typedef enum YarrSearchKind {
+    YarrSearch_Letters = 1 << 0, YarrSearch_Bitmap = 1 << 1, YarrSearch_VectorTable = 1 << 2, YarrSearch_VectorWords = 1 << 3, YarrSearch_SharedLead = 1 << 4, YarrSearch_DispatchTable = 1 << 5,
+    YarrSearch_DispatchClasses = 1 << 6, YarrSearch_LongStride = 1 << 7
+} YarrSearchKind;
 typedef enum YarrJITFailureReason { YarrJIT_NoFailure, YarrJIT_Lookbehind, YarrJIT_ParenthesisNestedTooDeep, YarrJIT_ExecutableMemoryAllocationFailure, YarrJIT_OffsetTooLarge } YarrJITFailureReason;
 /// YarrCodeBlock: up to four codes for one expression: 8 or 16 bits a letter, with or without groups. Each is made when it is first wanted.
 typedef struct YarrCodeBlock {
     ExecutableMemoryHandle *code[2], *matchOnly[2];
     YarrInlineStats matchOnlyStats[2];
+    /// YarrSearchKind bits of the code made last: how it looks for the beginning. For the proof and for whoever prints codes.
+    uint8_t searchKind;
     YarrBoyerMooreData boyerMooreData;
     /// Only the four codes use these, never an inlined match.
     Vector(CharacterClassBitTable *) characterClassBitTables;
     struct RegExp *regExp;
     uint8_t failureReason;
 } YarrCodeBlock;
+/// Gives back the four codes and the tables that they read. The block belongs to whoever made it and is empty afterwards. For the tables of an inlined match: a block with only `boyerMooreData` set.
+void YarrCodeBlock_clear(VM *vm, YarrCodeBlock *codeBlock);
+/// The tables of inlined matches. They lie on the heap of C and belong to no VM, because a compiler thread makes them. NULL is allowed.
+void YarrBoyerMooreData_free(YarrBoyerMooreData *data);
 /// `sample`: the text of the first match. 128 letters of its middle say which letters are rare, and the search in front of the match looks for those.
 void Yarr_jitCompile(VM *vm, YarrPattern *pattern, YarrCharSize size, const void *sample, uint32_t sampleLength, YarrCodeBlock *out, YarrExecutionMode mode);
 
 typedef struct YarrJITRegisters {
     GPRReg input, index, length, output, matchingContext, freelistRegister, returnRegister, returnRegister2, regT0, regT1, regT2, regT3, remainingMatchCount, unicodeInputAndTrail, unicodeAndSubpatternIdTemp,
         endOfStringAddress, firstCharacterAdditionalReadSize;
+    /// Of the search. An inlined match has none: 0 and InvalidReg are both no register for vectors.
+    FPRReg vectorTemp0, vectorTemp1, vectorTemp2, vectorTemp3, vectorTemp4, vectorInput0, vectorInput1, vectorInput2, vectorInput3, vectorScratch0, vectorScratch1, vectorScratch2, vectorScratch3;
 } YarrJITRegisters;
 /// YarrJITDefaultRegisters: those of the four codes. The first five are where the C convention brings the arguments, but on x64 the fifth comes in r8 and is moved to rbx if the pattern needs it. Of
 /// the callee's registers the code saves those that it uses.
 #if defined(__x86_64__) || defined(_M_X64)
 #define YARR_JIT_DEFAULT_REGISTERS ((YarrJITRegisters){ .input = X86_edi, .index = X86_esi, .length = X86_edx, .output = X86_ecx, .matchingContext = X86_ebx, .freelistRegister = InvalidReg, \
     .returnRegister = X86_eax, .returnRegister2 = X86_edx, .regT0 = X86_eax, .regT1 = X86_r9, .regT2 = X86_r10, .regT3 = X86_r8, .remainingMatchCount = X86_r12, .unicodeInputAndTrail = X86_r13, \
-    .unicodeAndSubpatternIdTemp = X86_r14, .endOfStringAddress = X86_r15, .firstCharacterAdditionalReadSize = InvalidReg })
+    .unicodeAndSubpatternIdTemp = X86_r14, .endOfStringAddress = X86_r15, .firstCharacterAdditionalReadSize = InvalidReg, \
+    .vectorTemp0 = firstFPRIndex + 0, .vectorTemp1 = firstFPRIndex + 1, .vectorTemp2 = firstFPRIndex + 2, .vectorTemp3 = firstFPRIndex + 3, .vectorTemp4 = firstFPRIndex + 4, .vectorInput0 = firstFPRIndex + 5, .vectorInput1 = firstFPRIndex + 6, .vectorInput2 = firstFPRIndex + 7, .vectorInput3 = firstFPRIndex + 8, .vectorScratch0 = firstFPRIndex + 9, .vectorScratch1 = firstFPRIndex + 10, .vectorScratch2 = firstFPRIndex + 11, .vectorScratch3 = firstFPRIndex + 12 })
 #else
 #define YARR_JIT_DEFAULT_REGISTERS ((YarrJITRegisters){ .input = 0, .index = 1, .length = 2, .output = 3, .matchingContext = 4, .freelistRegister = 13, .returnRegister = 0, .returnRegister2 = 1, \
-    .regT0 = 6, .regT1 = 7, .regT2 = 8, .regT3 = 14, .remainingMatchCount = 9, .unicodeInputAndTrail = 10, .unicodeAndSubpatternIdTemp = 5, .endOfStringAddress = 15, .firstCharacterAdditionalReadSize = 12 })
+    .regT0 = 6, .regT1 = 7, .regT2 = 8, .regT3 = 14, .remainingMatchCount = 9, .unicodeInputAndTrail = 10, .unicodeAndSubpatternIdTemp = 5, .endOfStringAddress = 15, .firstCharacterAdditionalReadSize = 12, \
+    .vectorTemp0 = firstFPRIndex + 0, .vectorTemp1 = firstFPRIndex + 1, .vectorTemp2 = firstFPRIndex + 2, .vectorTemp3 = firstFPRIndex + 3, .vectorTemp4 = firstFPRIndex + 4, .vectorInput0 = firstFPRIndex + 16, .vectorInput1 = firstFPRIndex + 17, .vectorInput2 = firstFPRIndex + 18, .vectorInput3 = firstFPRIndex + 19, .vectorScratch0 = firstFPRIndex + 20, .vectorScratch1 = firstFPRIndex + 21, .vectorScratch2 = firstFPRIndex + 22, .vectorScratch3 = firstFPRIndex + 23 })
 #endif
 /// For DFG and FTL (RegExpTestInline): parses the pattern anew with InlineTest and writes match-only code into the middle of theirs, with registers that they choose. At the end returnRegister has the
 /// start, JSRegExpNoMatch or JSRegExpJITCodeFailure, and the last one goes to the slow operation. Never vectors, calls or groups (YarrInlineStats.canInline). `stackLimit`: of the compiler thread.

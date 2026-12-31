@@ -19,6 +19,7 @@ static inline bool AirTmp_isReg(AirTmp t) { return t && t >= -AirTmp_registers &
 static inline Reg AirTmp_reg(AirTmp t) { return (Reg)(t > 0 ? t - 1 : firstFPRIndex - 1 - t); }
 /// A place in a table over both registers and names of one bank (AbsoluteTmpMapper).
 static inline uint32_t AirTmp_absoluteIndex(AirTmp t) { return (uint32_t)(t > 0 ? t : -t) - 1; }
+static inline AirTmp AirTmp_tmpForAbsoluteIndex(Bank bank, uint32_t index) { return bank == GP ? (AirTmp)(index + 1) : -(AirTmp)(index + 1); }
 
 /// Air::StackSlot. A spill slot belongs to Air alone: nobody has its address, and a write of 32 bits into one of 8 bytes fills the upper half with zeros.
 typedef enum AirStackSlotKind { StackSlotKind_Locked, StackSlotKind_Spill } AirStackSlotKind;
@@ -95,6 +96,10 @@ bool AirArg_isValidImmForm(int64_t value), AirArg_isValidBitImmForm(int64_t valu
 /// The width decides on arm64. Those without one take the width for right, as JavaScriptCore does if none is given: good for a check, not for choosing an instruction.
 bool AirArg_isValidAddrForm(int64_t offset, Width width), AirArg_isValidIndexForm(int logScale, int64_t offset, Width width), AirArg_isValidIncrementIndexForm(int64_t offset);
 bool AirArg_isValidForm(const AirArg *a), AirArg_isValidFormForWidth(const AirArg *a, Width width);
+
+/// Whether a condition has an opposite (carry and overflow have none), and the opposite.
+bool AirArg_isInvertible(const AirArg *a);
+AirArg AirArg_inverted(const AirArg *a);
 
 /// Air::Arg::Role. UseAddr is neither a use nor a def of the place, only its address is taken: the names inside of the address are uses (AirInst_forEachTmp). Early: at the boundary in front of the instruction. Late: at the one behind it. Cold: from the stack it is as good.
 typedef enum AirArgRole { AirArg_Use, AirArg_ColdUse, AirArg_LateUse, AirArg_LateColdUse, AirArg_Def, AirArg_ZDef, AirArg_UseDef, AirArg_UseZDef, AirArg_EarlyDef, AirArg_EarlyZDef, AirArg_Scratch, AirArg_UseAddr } AirArgRole;
@@ -181,9 +186,11 @@ struct AirSpecial { const AirSpecialType *type; AirCode *code; uint32_t index; }
 AirSpecial *AirCode_addSpecial(AirCode *c, AirSpecial *s);
 /// StackmapSpecial::RoleMode, for checks that write one of their operands: the exit needs the old value.
 typedef enum B3StackmapSpecialRoleMode { RoleMode_SameAsRep, RoleMode_ForceLateUseUnlessRecoverable, RoleMode_ForceLateUse } B3StackmapSpecialRoleMode;
+/// One of each for a code, made at the first question. For checks one for each CheckSpecial::Key: opcode and effects of the branch, number of its operands, role. The branch is the one that the Patch hides.
 AirSpecial *AirCode_patchpointSpecial(AirCode *c);
-AirSpecial *AirCode_checkSpecial(AirCode *c, uint16_t branchOpcode, uint32_t numArgs, B3StackmapSpecialRoleMode role);
-AirSpecial *AirCode_cCallSpecial(AirCode *c, bool isColdCall);
+AirSpecial *AirCode_checkSpecial(AirCode *c, AirOpcode branchOpcode, bool branchEffects, uint32_t numArgs, B3StackmapSpecialRoleMode role);
+AirSpecial *AirCode_checkSpecialForBranch(AirCode *c, const AirInst *branch);
+AirSpecial *AirCode_cCallSpecial(AirCode *c);
 /// Whether a finished operand fits what was wanted, and what the generator is told of it.
 bool B3StackmapSpecial_isArgValidForRep(const AirCode *c, const AirArg *arg, B3ValueRep rep);
 B3ValueRep B3StackmapSpecial_repForArg(const AirCode *c, const AirArg *arg);
@@ -216,6 +223,9 @@ struct AirCode {
     /// Numbers of slots that were taken out; the last one is given first.
     Vector(uint32_t) freeStackSlots;
     Vector(AirSpecial *) specials;
+    /// Of the core and of who lowers: AirCode_patchpointSpecial() and its neighbours.
+    AirSpecial *theCCallSpecial, *thePatchpointSpecial;
+    HashMap checkSpecials;
     uint32_t numGPTmps, numFPTmps;
     bool preserveB3Origins;
     /// Names that shall keep a register whatever happens: AirCode_isFastTmp().
@@ -237,6 +247,10 @@ struct AirCode {
     const char *lastPhaseName, *phaseName;
     /// The text of the code before the phase that runs, if it is validated behind it.
     const char *dumpBefore;
+    /// Level 0, from Air_prepareForGeneration() to Air_generateCode().
+    struct GenerateAndAllocateRegisters *generateAndAllocateRegisters;
+    /// Set by who wants the code printed: Air_generateCode() then walks over the blocks and writes down where each instruction lies.
+    struct AirDisassembler *disassembler;
 };
 /// Code::Code(proc): also sets proc->code. The registers stand in their order, by chance with Options.airRandomizeRegs.
 AirCode *AirCode_new(B3Procedure *proc);
@@ -278,16 +292,70 @@ struct AirGenerationContext {
     uint32_t indexInBlock;
 };
 
-/// UseCounts and TmpWidth.
-typedef struct AirUseCounts { double *warmUsesAndDefs[2]; BitVector isConstDef[2]; uint64_t (*constants[2])[2]; } AirUseCounts;
-void AirUseCounts_compute(AirCode *c, AirUseCounts *counts);
-typedef struct AirTmpWidth { struct { uint8_t use, def; } *of[2]; } AirTmpWidth;
-void AirTmpWidth_recompute(AirCode *c, AirTmpWidth *widths);
-/// Liveness of names and registers of one bank, or of both with one numbering.
-Liveness *AirLiveness_newForTmps(AirCode *c, Bank bank), *AirLiveness_newForUnifiedTmps(AirCode *c);
-/// Liveness after the allocation, one word for each block.
-typedef struct AirRegLiveness { RegisterSet *atHead, *atTail; } AirRegLiveness;
-void AirRegLiveness_compute(AirCode *c, AirRegLiveness *l);
+/// Tmp::absoluteIndexEnd, linearIndexEnd and LinearlyIndexed: one numbering for both banks, first the general one.
+static inline uint32_t AirTmp_absoluteIndexEnd(const AirCode *c, Bank bank) { return AirTmp_registers + (bank == GP ? c->numGPTmps : c->numFPTmps); }
+static inline uint32_t AirTmp_linearIndexEnd(const AirCode *c) { return AirTmp_absoluteIndexEnd(c, GP) + AirTmp_absoluteIndexEnd(c, FP); }
+static inline uint32_t AirTmp_linearIndex(const AirCode *c, AirTmp t) { return AirTmp_absoluteIndex(t) + (AirTmp_isGP(t) ? 0 : AirTmp_absoluteIndexEnd(c, GP)); }
+static inline AirTmp AirTmp_tmpForLinearIndex(const AirCode *c, uint32_t index)
+{
+    uint32_t end = AirTmp_absoluteIndexEnd(c, GP);
+    return index < end ? AirTmp_tmpForAbsoluteIndex(GP, index) : AirTmp_tmpForAbsoluteIndex(FP, index - end);
+}
+
+/// UseCounts, by bank and absolute index. A block that only rare edges reach counts Options.rareBlockPenalty times. `constants` and `fpConstantWidths` are good where isConstDef says so; one of the
+/// general bank stands in word 0. All results here and below lie in `arena`, which may be one of the phase.
+typedef struct AirUseCounts { float *warmUsesAndDefs[2]; BitVector isConstDef[2]; uint64_t (*constants[2])[2]; uint8_t *fpConstantWidths; } AirUseCounts;
+void AirUseCounts_compute(Arena *arena, AirCode *c, AirUseCounts *counts);
+/// TmpWidth: `use` is how much of a name is ever read, `def` how much of it can be other than zero.
+typedef struct AirWidths { uint8_t use, def; } AirWidths;
+typedef struct AirTmpWidth { Vector(AirWidths) of[2]; } AirTmpWidth;
+void AirTmpWidth_recompute(Arena *arena, AirCode *c, AirTmpWidth *widths);
+static inline AirWidths AirTmpWidth_widths(const AirTmpWidth *w, AirTmp tmp) { return w->of[AirTmp_isGP(tmp) ? GP : FP].data[AirTmp_absoluteIndex(tmp)]; }
+static inline Width AirTmpWidth_useWidth(const AirTmpWidth *w, AirTmp tmp) { return (Width)AirTmpWidth_widths(w, tmp).use; }
+static inline Width AirTmpWidth_defWidth(const AirTmpWidth *w, AirTmp tmp) { return (Width)AirTmpWidth_widths(w, tmp).def; }
+/// How many bits have to be kept: the upper ones are either never read or always zero.
+static inline Width AirTmpWidth_width(const AirTmpWidth *w, AirTmp tmp) { AirWidths both = AirTmpWidth_widths(w, tmp); return (Width)(both.use < both.def ? both.use : both.def); }
+static inline Width AirTmpWidth_requiredWidth(const AirTmpWidth *w, AirTmp tmp) { AirWidths both = AirTmpWidth_widths(w, tmp); return (Width)(both.use > both.def ? both.use : both.def); }
+/// Also for a name that came after the last recompute.
+void AirTmpWidth_setWidths(Arena *arena, AirTmpWidth *w, AirTmp tmp, Width use, Width def);
+/// analyzeCode(): both in one walk over the instructions. NULL for one that is not wanted.
+void Air_analyzeCode(Arena *arena, AirCode *c, AirTmpWidth *widths, AirUseCounts *counts);
+/// Liveness of names and registers of one bank by AirTmp_absoluteIndex, or of both by AirTmp_linearIndex. LivenessLocalCalc works on them; the code may not change while it does. Clobbers of a
+/// Patch are no defs here.
+Liveness *AirLiveness_newForTmps(Arena *arena, AirCode *c, Bank bank), *AirLiveness_newForUnifiedTmps(Arena *arena, AirCode *c);
+/// StackSlotActions: all mentions of slots, in one walk. `actions` of a block are sorted by boundary, so the group of the last boundary is the end of the list. `killCandidates`: instructions that do
+/// nothing but write spill slots late. `moveSites`: moves from one spill slot to another of the same size.
+typedef enum AirStackSlotActionKind { AirStackSlotAction_Use, AirStackSlotAction_EarlyDef, AirStackSlotAction_LateDef } AirStackSlotActionKind;
+typedef struct AirStackSlotAction { uint32_t boundary, slotIndex; uint8_t kind; bool isSpill; } AirStackSlotAction;
+typedef struct AirStackSlotMoveSite { uint32_t instIndex, src, dst; } AirStackSlotMoveSite;
+typedef struct AirStackSlotActions {
+    AirCode *code;
+    Vector(AirStackSlotAction) actions;
+    Vector(uint32_t) killCandidates;
+    Vector(AirStackSlotMoveSite) moveSites;
+    struct { uint32_t actionStart, actionEnd, killStart, killEnd, moveStart, moveEnd; } *blocks;
+    bool sawUselessMove;
+} AirStackSlotActions;
+AirStackSlotActions *AirStackSlotActions_new(Arena *arena, AirCode *c, bool coalesceSpillSlots);
+/// Whether it moves a whole spill slot into another one, and whether into itself.
+bool AirInst_isCoalescableStackMove(const AirInst *i, bool coalesceSpillSlots), AirInst_isUselessStackMove(const AirInst *i, bool coalesceSpillSlots);
+/// By the number of the slot. There is no LivenessLocalCalc: walk the actions with Liveness_makeWorkset().
+Liveness *AirLiveness_newForStackSlots(Arena *arena, AirStackSlotActions *actions);
+/// Liveness after the allocation, two words for each block. RegLiveness::LocalCalc: `live` begins at the tail; behind execute(i) it is what lives in front of instruction i.
+typedef struct AirRegActions { RegisterSet use, def; } AirRegActions;
+typedef struct AirRegLiveness { RegisterSet *atHead, *atTail; AirRegActions **actions; } AirRegLiveness;
+void AirRegLiveness_compute(Arena *arena, AirCode *c, AirRegLiveness *l);
+typedef struct AirRegLocalCalc { const AirRegActions *actions; RegisterSet live; } AirRegLocalCalc;
+static inline AirRegLocalCalc AirRegLocalCalc_begin(const AirRegLiveness *l, const AirBasicBlock *block) { return (AirRegLocalCalc){ l->actions[block->index], l->atTail[block->index] }; }
+static inline void AirRegLocalCalc_execute(AirRegLocalCalc *l, uint32_t instIndex)
+{
+    uint64_t defs = l->actions[instIndex + 1].def.bits;
+    l->live.bits = (l->live.bits & ~defs) | l->actions[instIndex].use.bits;
+    l->live.upper = (l->live.upper & ~defs) | l->actions[instIndex].use.upper;
+}
+static inline bool AirRegLocalCalc_isLive(const AirRegLocalCalc *l, Reg reg) { return l->live.bits & RegisterSet_bit(reg); }
+/// For who works on the allocator: each instruction with the registers that live in front of it. Test builds only.
+void Air_logRegisterPressure(AirCode *c, void (*print)(void *, const char *), void *data);
 
 /// Several moves at once, before the allocation as the instruction Shuffle, after it as a row of moves and swaps.
 typedef struct AirShufflePair { AirArg from, to; Width width; } AirShufflePair;

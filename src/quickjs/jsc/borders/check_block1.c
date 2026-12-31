@@ -115,3 +115,12 @@ SAME(DontKnow, 17);
 SAME(ExitKind_UnexpectedResizableArrayBufferView, 31);
 SAME(maxNumCheckpointTmps, 4);
 SAME(numberOfAccessTypes, 30);
+
+SAME(operationDateNow_exception, ExceptionPlace_InVM);
+SAME(operationSetupForwardArgumentsFrame_exception, ExceptionPlace_InSecond);
+SAME(operationOptimize_exception, ExceptionPlace_InVM);
+#if defined(__x86_64__) || defined(_M_X64)
+SAME(operationArithAbs_exception, ExceptionPlace_InFirst);
+#else
+SAME(operationArithAbs_exception, ExceptionPlace_InVM);
+#endif
