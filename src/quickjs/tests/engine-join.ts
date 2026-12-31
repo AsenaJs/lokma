@@ -38,7 +38,7 @@ try {
   assert.match(run("check").stderr.toString(), /included twice/);
   put("quickjs.c", driver + "#include <core/a.c>\n");
   assert.match(run("check").stderr.toString(), /included twice/);
-  put("quickjs.c", driver + '#include /* dup */ "core/a.c"\n');
+  put("quickjs.c", driver + `#include /* dup */ "core/a.c"\n`);
   assert.match(run("check").stderr.toString(), /included twice/);
   put("quickjs.c", driver.replace('#include "shared/b.c"\n', ""));
   put("cut.tsv", manifest.split("shared/b.c")[0]);
@@ -66,11 +66,11 @@ try {
   writeFileSync(change, '--- a/quickjs.c\n+++ b/quickjs.c\n@@ -1 +1 @@\n-int a;\n+#include "table.inc"\n--- /dev/null\n+++ b/table.inc\n@@ -0,0 +1 @@\n+int a;\n');
   assert.match(run("patch", change).stderr.toString(), /unsupported.*table\.inc/);
   assert.equal(get("core/a.c"), "int a;\nint x;\nint aa;\n");
-  const spaced = '  # include "quickjs.h"\n\t#\tinclude"local.h"\n#include "/absolute.h"\n#include /* JIT */ "../jit/t2.h"\n#undef malloc\n';
+  const spaced = `  # include "quickjs.h"\n\t#\tinclude"local.h"\n#include "/absolute.h"\n#include /* JIT */ "../jit/t2.h"\n#undef malloc\n`;
   writeFileSync(join(root, "spaced.c"), spaced);
   succeeds("split", "spaced.c");
   assert.equal(get("core/a.c"), '  # include "../quickjs.h"\n\t#\tinclude"../local.h"\n#include "/absolute.h"\n');
-  assert.equal(get("shared/b.c"), '#include /* JIT */ "../../jit/t2.h"\n');
+  assert.equal(get("shared/b.c"), `#include /* JIT */ "../../jit/t2.h"\n`);
   succeeds("join", "joined.c");
   assert.equal(readFileSync(join(root, "joined.c"), "utf8"), spaced);
   succeeds("check");
