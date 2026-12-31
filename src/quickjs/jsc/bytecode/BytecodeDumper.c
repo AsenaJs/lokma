@@ -467,20 +467,94 @@ static void validateTable(Validation *v, OpcodeID op, uint32_t index) {
         return;
     }
     const UnlinkedSimpleJumpTable *table = &code->unlinkedSwitchJumpTables[index];
+    if (table->isList && table->size % 2) {
+        fail(v, "incomplete case in jump table %u", index);
+        return;
+    }
     for (uint32_t k = table->isList; k < table->size; k += 1 + table->isList)
-        if (table->isList || table->branchOffsets[k])
+        if (table->branchOffsets[k])
             validateJump(v, table->branchOffsets[k], "a case");
     validateJump(v, table->defaultOffset, "default");
 }
 
 static bool isFunctionExpression(OpcodeID op) { return op == op_new_func_exp || op == op_new_generator_func_exp || op == op_new_async_func_exp || op == op_new_async_generator_func_exp; }
 
+static uint32_t metadataCount(const UnlinkedMetadataTable *m, OpcodeID op) {
+    if (!m || !m->rawBuffer)
+        return 0;
+    if (!m->isFinalized)
+        return ((const uint32_t *)(const void *)m->rawBuffer)[op];
+    const uint8_t *offsets = m->rawBuffer + sizeof(MetadataTableLinkingData);
+    if (m->hasRecords)
+        offsets += (size_t)m->numValueProfiles * sizeof(ValueProfile);
+    uint32_t start, end;
+    if (m->is32Bit) {
+        size_t bytes = (numberOfBytecodesWithMetadata + 1) * sizeof(uint16_t);
+        const uint32_t *wide = (const uint32_t *)(const void *)(offsets + ((bytes + 3) & ~(size_t)3));
+        start = wide[op];
+        end = wide[op + 1];
+    } else {
+        const uint16_t *narrow = (const uint16_t *)(const void *)offsets;
+        start = narrow[op];
+        end = narrow[op + 1];
+    }
+    return (end - start) / opcodeTraits[op].metadataSize;
+}
+
+static bool validRegisterRange(const UnlinkedCodeBlock *code, OpcodeID op, const int32_t *o) {
+    switch ((int)op) {
+    case op_call:
+    case op_tail_call:
+    case op_construct:
+    case op_super_construct:
+    case op_call_direct_eval:
+    case op_call_ignore_result: {
+        unsigned k = op == op_call_ignore_result ? 1 : 2;
+        int32_t argc = o[k], argv = o[k + 1];
+        return argc >= 0 && (uint32_t)argc <= code->numCalleeLocals && argv >= 0
+            && (int64_t)CallFrame_thisArgumentOffset - argv + argc <= INT32_MAX + 1LL;
+    }
+    case op_async_iterator_next:
+        return !o[4] || o[5] >= 0;
+    case op_call_varargs_with_spread:
+    case op_new_array:
+    case op_new_array_with_spread:
+    case op_strcat: {
+        unsigned k = op == op_call_varargs_with_spread ? 4 : 1;
+        int32_t base = o[k], count = o[k + 1];
+        return count >= 0 && (uint32_t)count <= code->numCalleeLocals && (int64_t)base - count + 1 >= INT32_MIN;
+    }
+    default:
+        return true;
+    }
+}
+
 static void validateInstruction(Validation *v, const JSInstruction *i) {
     const UnlinkedCodeBlock *code = v->code;
     OpcodeID op = (OpcodeID)i->opcodeID;
+    if (op < numberOfBytecodesWithMetadata)
+        validateIndex(v, (uint32_t)i->metadataID, metadataCount(code->metadata, op), "metadata record");
+    if (op == op_save_generator_locals || op == op_restore_generator_locals || op == op_new_array_with_spread || op == op_call_varargs_with_spread) {
+        unsigned k = op == op_new_array_with_spread ? 3 : op == op_call_varargs_with_spread ? 6 : 1;
+        uint32_t index = (uint32_t)i->operands[k];
+        if (index >= code->bitVectorCount) {
+            fail(v, "bit vector %u of %u", index, code->bitVectorCount);
+            return;
+        }
+    }
+    if (!validRegisterRange(code, op, i->operands)) {
+        fail(v, "invalid register range for %s", opcodeTraits[op].name);
+        return;
+    }
+    if (op == op_new_reg_exp)
+        validateRegister(v, i->operands[1]);
     for (uint32_t k = 0; k < i->operandCount; k++) {
         uint32_t number = (uint32_t)i->operands[k];
         switch (opcodeTraits[op].operands[k]) {
+        case 's':
+            if (op == op_call_varargs_with_spread ? k == 3 : k == 4)
+                validateRegister(v, i->operands[k]);
+            break;
         case 'w':
         case 'x':
             validateDef(v, i->operands[k]);

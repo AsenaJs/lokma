@@ -44,6 +44,8 @@ static bool fit(char letter, OperandEncoding encoding, int32_t value, uint32_t w
         uint32_t types = (uint32_t)value;
         if (width == 1) {
             uint32_t first = types & 0xff, second = types >> 8 & 0xff;
+            if (!first || !second)
+                return false;
             if (first == operandTypesUnknown)
                 first = 0;
             if (second == operandTypesUnknown)
