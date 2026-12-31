@@ -5,6 +5,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #ifdef __APPLE__
+#include <mach/machine/thread_status.h>
 #include <sys/ucontext.h>
 #else
 #include <ucontext.h>
