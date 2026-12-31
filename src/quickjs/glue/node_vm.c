@@ -597,9 +597,9 @@ static JSValue node_vm_call_get_trap(JSContext *ctx, JSValueConst proxy, JSValue
         JS_FreeValue(ctx, trap);
         return key;
     }
-    JSValue target = js_dup(data->target);
+    JSValue target = js_dup(WriteBarrier_get(&data->target));
     JSValueConst arguments[] = { target, key, receiver };
-    JSValue result = JS_CallFree(ctx, trap, data->handler, countof(arguments), arguments);
+    JSValue result = JS_CallFree(ctx, trap, WriteBarrier_get(&data->handler), countof(arguments), arguments);
     JS_FreeValue(ctx, key);
     JSPropertyDescriptor descriptor;
     int found = JS_IsException(result) ? 0 : JS_GetOwnProperty(ctx, &descriptor, target, name);
@@ -637,7 +637,7 @@ static int node_vm_find(JSContext *ctx, JSValueConst start, JSAtom name, JSValue
             if (!proxy) {
                 found = -1;
             } else if (JS_IsUndefined(trap)) {
-                JSValue target = js_dup(proxy->target);
+                JSValue target = js_dup(WriteBarrier_get(&proxy->target));
                 found = node_vm_find(ctx, target, name, receiver, value);
                 JS_FreeValue(ctx, target);
             } else {
@@ -1246,8 +1246,7 @@ static JSValue node_vm_code_for_eval(JSContext *ctx)
 static JSValue node_vm_run_eval(JSContext *ctx, JSValue program, JSValueConst this_value, int flags)
 {
     JSStackFrame *frame = (flags & JS_EVAL_TYPE_MASK) == JS_EVAL_TYPE_DIRECT ? ctx->rt->current_stack_frame : NULL;
-    JSVarRef **variables = frame ? JS_VALUE_GET_OBJ(frame->cur_func)->u.func.var_refs : NULL;
-    return JS_EvalFunctionInternal(ctx, program, this_value, variables, frame);
+    return JS_EvalFunctionInternal(ctx, program, this_value, frame);
 }
 
 /// The parser of a program that has not used `node:vm`: an `eval` or a `new Function` with a comment `//# sourceURL=` is
@@ -1326,7 +1325,7 @@ static bool node_vm_is_module(JSContext *ctx, JSValueConst value)
 {
     LkClass const *module_class = node_vm_runtime(ctx->rt)->module_class;
     while (JS_GetClassID(value) == JS_CLASS_PROXY)
-        value = ((JSProxyData *)JS_GetOpaque(value, JS_CLASS_PROXY))->target;
+        value = WriteBarrier_get(&((JSProxyData *)JS_GetOpaque(value, JS_CLASS_PROXY))->target);
     if (!JS_IsObject(value))
         return false;
     JSObject *object = JS_VALUE_GET_OBJ(value);
@@ -3011,10 +3010,10 @@ static JSModuleDef *node_vm_parse_module(JSContext *ctx, const char *input, size
             js_free_function_def(ctx, function);
         } else {
             definition->has_tla = function->has_await;
-            definition->func_obj = js_create_function(ctx, function);
-            is_compiled = !JS_IsException(definition->func_obj);
+            WriteBarrier_setOwned(ctx->rt, &definition->func_obj, definition, js_create_function(ctx, function));
+            is_compiled = !JS_IsException(WriteBarrier_get(&definition->func_obj));
             if (!is_compiled)
-                definition->func_obj = JS_UNDEFINED;
+                WriteBarrier_setOwned(ctx->rt, &definition->func_obj, definition, JS_UNDEFINED);
         }
     }
     JS_FreeCString(ctx, filename);
@@ -3050,7 +3049,7 @@ static bool node_vm_module_compile(JSContext *ctx, LkInstance *instance)
         memcpy(input + place->padding, bytes, length + 1);
         JSModuleDef *definition = node_vm_parse_module(realm, input, place->padding + length, name, place->line_offset + 1);
         if (definition) {
-            JSFunctionBytecode *function = JS_VALUE_GET_PTR(definition->func_obj);
+            JSFunctionBytecode *function = JS_VALUE_GET_PTR(WriteBarrier_get(&definition->func_obj));
             node_vm_adopt(realm, function, holder);
             owner = node_vm_own_definition(realm, definition);
         }
@@ -3069,9 +3068,9 @@ static bool node_vm_module_compile(JSContext *ctx, LkInstance *instance)
 
 static JSFunctionBytecode *node_vm_module_bytecode(const JSModuleDef *definition)
 {
-    if (JS_VALUE_GET_TAG(definition->func_obj) == JS_TAG_FUNCTION_BYTECODE)
-        return JS_VALUE_GET_PTR(definition->func_obj);
-    return JS_GetFunctionBytecode(definition->func_obj);
+    if (JS_VALUE_GET_TAG(WriteBarrier_get(&definition->func_obj)) == JS_TAG_FUNCTION_BYTECODE)
+        return JS_VALUE_GET_PTR(WriteBarrier_get(&definition->func_obj));
+    return JS_GetFunctionBytecode(WriteBarrier_get(&definition->func_obj));
 }
 
 /// The `import.meta` of a `vm.Module`, for the code of one. `initializeImportMeta` fills it in once, right before the body of the module
@@ -3158,7 +3157,7 @@ static void node_vm_reconcile(JSContext *ctx, LkInstance *instance)
         return;
     module->status = definition->eval_has_exception ? NODE_VM_ERRORED : NODE_VM_EVALUATED;
     if (definition->eval_has_exception)
-        node_vm_module_put(ctx, instance, NODE_VM_MODULE_ERROR, js_dup(definition->eval_exception));
+        node_vm_module_put(ctx, instance, NODE_VM_MODULE_ERROR, js_dup(WriteBarrier_get(&definition->eval_exception)));
 }
 
 static LkValue node_vm_throw_status(JSContext *ctx, const char *message)
@@ -3208,7 +3207,7 @@ static bool node_vm_keep_with_namespace(JSContext *ctx, LkInstance *instance)
 {
     NodeVmRuntime *state = node_vm_runtime(ctx->rt);
     JSModuleDef *definition = node_vm_definition(instance);
-    JSValueConst namespaces[] = { definition->module_ns, definition->deferred_ns };
+    JSValueConst namespaces[] = { WriteBarrier_get(&definition->module_ns), WriteBarrier_get(&definition->deferred_ns) };
     JSAtom mark = node_vm_mark(ctx, &state->import_mark, "vmCode");
     for (size_t i = 0; i < countof(namespaces); i++) {
         if (!JS_IsObject(namespaces[i]) || !JS_IsUndefined(node_vm_attached(namespaces[i], mark)))
@@ -3277,7 +3276,7 @@ static bool node_vm_link_graph(JSContext *ctx, LkInstance *root)
 /// Runs the steps of a synthetic module.
 static int node_vm_run_steps(JSContext *ctx, JSModuleDef *definition)
 {
-    LkInstance *instance = node_vm_module_of(ctx->rt, definition->private_value);
+    LkInstance *instance = node_vm_module_of(ctx->rt, WriteBarrier_get(&definition->private_value));
     JSRuntime *rt = ctx->rt;
     JSValue previous = JS_GetAsyncContext(rt);
     JS_SetAsyncContext(rt, js_dup(instance->slots[NODE_VM_MODULE_ASYNC_CONTEXT]));
@@ -3439,7 +3438,7 @@ static LkValue node_vm_module_evaluate(JSContext *ctx, LkInstance *instance, con
     if (node_vm_run_finish(ctx, &run))
         result = LK_EMPTY;
     if (result == LK_EMPTY) {
-        JSValueConst abandoned = node_vm_definition(instance)->promise;
+        JSValueConst abandoned = WriteBarrier_get(&node_vm_definition(instance)->promise);
         if (JS_IsPromise(abandoned))
             js_promise_set_handled(ctx, abandoned);
         return node_vm_module_fail(ctx, instance);
@@ -3574,7 +3573,7 @@ static JSValue node_vm_module_new_requests(JSContext *ctx, const JSModuleDef *de
         JSValue request = JS_NewObject(ctx);
         JSValue attributes = JS_NewObject(ctx);
         bool is_made = !JS_IsException(request) && !JS_IsException(attributes)
-            && (!JS_IsObject(entry->attributes) || JS_CopyDataProperties(ctx, attributes, entry->attributes, JS_UNDEFINED, true) >= 0)
+            && (!JS_IsObject(WriteBarrier_get(&entry->attributes)) || JS_CopyDataProperties(ctx, attributes, WriteBarrier_get(&entry->attributes), JS_UNDEFINED, true) >= 0)
             && node_vm_put(ctx, request, "specifier", JS_AtomToString(ctx, entry->module_name))
             && node_vm_put(ctx, request, "attributes", js_dup(attributes))
             && node_vm_put(ctx, request, "phase", JS_NewString(ctx, node_vm_phase_names[entry->phase]));
@@ -3761,7 +3760,7 @@ static LkValue node_vm_new_synthetic_module(JSContext *ctx, LkCallFrame *frame)
         is_made = export_name != JS_ATOM_NULL && (find_export_entry(realm, definition, export_name) || add_export_entry2(realm, NULL, definition, JS_ATOM_NULL, export_name, JS_EXPORT_TYPE_LOCAL));
         JS_FreeAtom(ctx, export_name);
     }
-    definition->private_value = lk_dup(wrapper);
+    WriteBarrier_setOwned(ctx->rt, &definition->private_value, definition, lk_dup(wrapper));
     JSValue owner = node_vm_own_definition(realm, definition);
     if (JS_IsException(owner))
         return LK_EMPTY;

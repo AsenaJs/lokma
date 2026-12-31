@@ -17,7 +17,7 @@ static void js_free_module_def(JSContext *ctx, JSModuleDef *m)
     for(i = 0; i < m->req_module_entries_count; i++) {
         JSReqModuleEntry *rme = &m->req_module_entries[i];
         JS_FreeAtom(ctx, rme->module_name);
-        JS_FreeValue(ctx, rme->attributes);
+        WriteBarrier_destroy(ctx->rt, &rme->attributes);
     }
     js_free(ctx, m->req_module_entries);
 
@@ -40,17 +40,17 @@ static void js_free_module_def(JSContext *ctx, JSModuleDef *m)
     js_free(ctx, m->async_parent_modules);
 
     js_free_module_body(ctx, m);
-    JS_FreeValue(ctx, m->module_ns);
-    JS_FreeValue(ctx, m->deferred_ns);
-    JS_FreeValue(ctx, m->func_obj);
-    JS_FreeValue(ctx, m->eval_exception);
-    JS_FreeValue(ctx, m->completion);
-    JS_FreeValue(ctx, m->meta_obj);
-    JS_FreeValue(ctx, m->promise);
-    JS_FreeValue(ctx, m->resolving_funcs[0]);
-    JS_FreeValue(ctx, m->resolving_funcs[1]);
-    JS_FreeValue(ctx, m->private_value);
-    JS_FreeValue(ctx, m->attributes);
+    WriteBarrier_destroy(ctx->rt, &m->module_ns);
+    WriteBarrier_destroy(ctx->rt, &m->deferred_ns);
+    WriteBarrier_destroy(ctx->rt, &m->func_obj);
+    WriteBarrier_destroy(ctx->rt, &m->eval_exception);
+    WriteBarrier_destroy(ctx->rt, &m->completion);
+    WriteBarrier_destroy(ctx->rt, &m->meta_obj);
+    WriteBarrier_destroy(ctx->rt, &m->promise);
+    WriteBarrier_destroy(ctx->rt, &m->resolving_funcs[0]);
+    WriteBarrier_destroy(ctx->rt, &m->resolving_funcs[1]);
+    WriteBarrier_destroy(ctx->rt, &m->private_value);
+    WriteBarrier_destroy(ctx->rt, &m->attributes);
     list_del(&m->link);
     // JS_TAG_MODULE values hold references to the definition and can
     // outlive it: the reactions attached to the evaluation promise of a
@@ -76,7 +76,7 @@ static int add_req_module_entry(JSContext *ctx, JSModuleDef *m,
     for(i = 0; i < m->req_module_entries_count; i++) {
         rme = &m->req_module_entries[i];
         if (rme->module_name == module_name && rme->phase == phase) {
-            eq = js_module_attributes_equal(ctx, rme->attributes, attributes);
+            eq = js_module_attributes_equal(ctx, WriteBarrier_get(&rme->attributes), attributes);
             if (eq < 0)
                 return -1;
             if (eq)
@@ -94,7 +94,8 @@ static int add_req_module_entry(JSContext *ctx, JSModuleDef *m,
     rme->module = NULL;
     rme->phase = phase;
     rme->is_eager = false;
-    rme->attributes = js_dup(attributes);
+    WriteBarrier_initialize(&rme->attributes, attributes);
+    Heap_writeBarrierOwner(ctx->rt, m);
     return i;
 }
 
@@ -279,13 +280,13 @@ void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
 
 int JS_SetModulePrivateValue(JSContext *ctx, JSModuleDef *m, JSValue val)
 {
-    set_value(ctx, &m->private_value, val);
+    WriteBarrier_setOwned(ctx->rt, &m->private_value, m, val);
     return 0;
 }
 
 JSValue JS_GetModulePrivateValue(JSContext *ctx, JSModuleDef *m)
 {
-    return js_dup(m->private_value);
+    return js_dup(WriteBarrier_get(&m->private_value));
 }
 
 /* default module filename normalizer */
@@ -426,7 +427,7 @@ static JSModuleDef *js_find_loaded_module(JSContext *ctx, JSAtom name,
     list_for_each(el, &ctx->loaded_modules) {
         m = list_entry(el, JSModuleDef, link);
         if (m->module_name == name) {
-            eq = js_module_attributes_equal(ctx, m->attributes, attributes);
+            eq = js_module_attributes_equal(ctx, WriteBarrier_get(&m->attributes), attributes);
             if (eq < 0)
                 return NULL; /* exception */
             if (eq)
@@ -512,8 +513,8 @@ static JSModuleDef *js_host_resolve_imported_module(JSContext *ctx,
     }
     // a text module and a JS module can have the same name, see
     // js_find_loaded_module()
-    if (m && JS_IsObject(attributes) && JS_IsUndefined(m->attributes))
-        m->attributes = js_dup(attributes);
+    if (m && JS_IsObject(attributes) && JS_IsUndefined(WriteBarrier_get(&m->attributes)))
+        WriteBarrier_set(ctx->rt, &m->attributes, m, attributes);
     js_free(ctx, cname);
     return m;
 }
@@ -611,7 +612,7 @@ static bool js_is_same_export(JSModuleDef *m1, JSExportEntry *me1,
     if (rme1 && rme2)
         return rme1->module == rme2->module && rme1->phase == rme2->phase;
     return me1 == me2 || (!rme1 && !rme2 && m1 == m2 && !m1->init_func &&
-                          me1->u.local.var_idx == me2->u.local.var_idx);
+                          me1->u.local.var_idx >= 0 && me1->u.local.var_idx == me2->u.local.var_idx);
 }
 
 static JSResolveResultEnum js_resolve_export1(JSContext *ctx,
@@ -725,7 +726,7 @@ static JSVarRef *js_get_local_export_var_ref1(JSContext *ctx, JSModuleDef *m,
     int i;
 
     if (!var_ref) {
-        JSObject *p = JS_VALUE_GET_OBJ(m->func_obj);
+        JSObject *p = JS_VALUE_GET_OBJ(WriteBarrier_get(&m->func_obj));
         var_ref = p->u.func.var_refs[me->u.local.var_idx];
     }
     if (var_ref)
@@ -1067,7 +1068,7 @@ static JSValue js_build_module_ns(JSContext *ctx, JSModuleDef *m)
         goto fail;
     js_free(ctx, s->exported_names);
 
-    p->extensible = false;
+    js_set_flag(p, JSObjectFlag_extensible, false);
     return obj;
  fail:
     js_free(ctx, s->exported_names);
@@ -1077,14 +1078,14 @@ static JSValue js_build_module_ns(JSContext *ctx, JSModuleDef *m)
 
 JSValue JS_GetModuleNamespace(JSContext *ctx, JSModuleDef *m)
 {
-    if (JS_IsUndefined(m->module_ns)) {
+    if (JS_IsUndefined(WriteBarrier_get(&m->module_ns))) {
         JSValue val;
         val = js_build_module_ns(ctx, m);
         if (JS_IsException(val))
             return JS_EXCEPTION;
-        m->module_ns = val;
+        WriteBarrier_setOwned(ctx->rt, &m->module_ns, m, val);
     }
-    return js_dup(m->module_ns);
+    return js_dup(WriteBarrier_get(&m->module_ns));
 }
 
 static __exception int js_evaluate_deferred_module(JSContext *ctx, JSModuleDef *m);
@@ -1213,21 +1214,21 @@ JSValue JS_GetModuleNamespaceOfPhase(JSContext *ctx, JSModuleDef *m, JSImportPha
         return js_throw_no_module_source(ctx, m->module_name);
     if (phase != JS_IMPORT_PHASE_DEFER)
         return JS_GetModuleNamespace(ctx, m);
-    if (JS_IsUndefined(m->deferred_ns)) {
+    if (JS_IsUndefined(WriteBarrier_get(&m->deferred_ns))) {
         obj = JS_NewObjectClass(ctx, JS_CLASS_DEFERRED_MODULE_NS);
         if (JS_IsException(obj))
             return obj;
-        JS_VALUE_GET_OBJ(obj)->u.opaque = JS_VALUE_GET_PTR(JS_NewModuleValue(ctx, m));
+        js_fields(JS_VALUE_GET_OBJ(obj), opaque) = JS_VALUE_GET_PTR(JS_NewModuleValue(ctx, m));
         if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_Symbol_toStringTag,
                                    JS_NewString(ctx, "Deferred Module"),
                                    JS_PROP_NO_EXOTIC) < 0) {
             JS_FreeValue(ctx, obj);
             return JS_EXCEPTION;
         }
-        JS_VALUE_GET_OBJ(obj)->extensible = false;
-        m->deferred_ns = obj;
+        js_set_flag(JS_VALUE_GET_OBJ(obj), JSObjectFlag_extensible, false);
+        WriteBarrier_setOwned(ctx->rt, &m->deferred_ns, m, obj);
     }
-    return js_dup(m->deferred_ns);
+    return js_dup(WriteBarrier_get(&m->deferred_ns));
 }
 
 #ifdef ENABLE_DUMPS // JS_DUMP_MODULE_RESOLVE
@@ -1264,7 +1265,7 @@ static int js_resolve_module(JSContext *ctx, JSModuleDef *m)
         JSReqModuleEntry *rme = &m->req_module_entries[i];
         m1 = js_host_resolve_imported_module_atom(ctx, m->module_name,
                                                   rme->module_name,
-                                                  rme->attributes);
+                                                  WriteBarrier_get(&rme->attributes));
         if (!m1)
             goto fail;
         rme->module = m1;
@@ -1350,7 +1351,7 @@ static int js_create_module_bytecode_function(JSContext *ctx, JSModuleDef *m)
     JSValue func_obj, bfunc;
     JSObject *p;
 
-    bfunc = m->func_obj;
+    bfunc = WriteBarrier_get(&m->func_obj);
     func_obj = JS_NewObjectProtoClass(ctx, ctx->function_proto,
                                       JS_CLASS_BYTECODE_FUNCTION);
 
@@ -1385,8 +1386,7 @@ static int js_create_module_bytecode_function(JSContext *ctx, JSModuleDef *m)
             }
         }
     }
-    m->func_obj = func_obj;
-    JS_FreeValue(ctx, bfunc);
+    WriteBarrier_setOwned(ctx->rt, &m->func_obj, m, func_obj);
     return 0;
  fail:
     JS_FreeValue(ctx, func_obj);
@@ -1425,7 +1425,7 @@ static int js_create_module_function(JSContext *ctx, JSModuleDef *m)
                     me->u.local.var_ref = var_ref;
                 }
             }
-        } else if (JS_VALUE_GET_TAG(m->func_obj) == JS_TAG_FUNCTION_BYTECODE) {
+        } else if (JS_VALUE_GET_TAG(WriteBarrier_get(&m->func_obj)) == JS_TAG_FUNCTION_BYTECODE) {
             if (js_create_module_bytecode_function(ctx, m))
                 goto done;
         }
@@ -1557,7 +1557,7 @@ static int js_inner_module_linking(JSContext *ctx, JSModuleDef *m,
     is_c_module = (m->init_func != NULL);
 
     if (!is_c_module) {
-        p = JS_VALUE_GET_OBJ(m->func_obj);
+        p = JS_VALUE_GET_OBJ(WriteBarrier_get(&m->func_obj));
         var_refs = p->u.func.var_refs;
 
         int stops = 0;
@@ -1649,7 +1649,7 @@ static int js_inner_module_linking(JSContext *ctx, JSModuleDef *m,
            initialized before in case imports are exported) */
         for(i = 0; i < m->export_entries_count; i++) {
             JSExportEntry *me = &m->export_entries[i];
-            if (me->export_type == JS_EXPORT_TYPE_LOCAL) {
+            if (me->export_type == JS_EXPORT_TYPE_LOCAL && me->u.local.var_idx >= 0) {
                 var_ref = var_refs[me->u.local.var_idx];
                 JS_REF_COUNT_INC(var_ref);
                 js_replace_var_ref(ctx, &me->u.local.var_ref, var_ref);
@@ -1657,7 +1657,7 @@ static int js_inner_module_linking(JSContext *ctx, JSModuleDef *m,
         }
 
         /* initialize the global variables */
-        ret_val = JS_Call(ctx, m->func_obj, JS_TRUE, 0, NULL);
+        ret_val = JS_Call(ctx, WriteBarrier_get(&m->func_obj), JS_TRUE, 0, NULL);
         if (JS_IsException(ret_val))
             goto fail;
         JS_FreeValue(ctx, ret_val);
@@ -1761,12 +1761,12 @@ JSValue JS_GetImportMeta(JSContext *ctx, JSModuleDef *m)
 {
     JSValue obj;
     /* allocate meta_obj only if requested to save memory */
-    obj = m->meta_obj;
+    obj = WriteBarrier_get(&m->meta_obj);
     if (JS_IsUndefined(obj)) {
         obj = JS_NewObjectProto(ctx, JS_NULL);
         if (JS_IsException(obj))
             return JS_EXCEPTION;
-        m->meta_obj = obj;
+        WriteBarrier_setOwned(ctx->rt, &m->meta_obj, m, obj);
     }
     return js_dup(obj);
 }
@@ -2106,7 +2106,7 @@ done:
     return promise;
  exception:
     JS_FreeValue(ctx, attributes_obj);
-    if (JS_IsUncatchableError(ctx->rt->current_exception)) {
+    if (JS_IsUncatchableError(js_exception_get(ctx->rt))) {
         JS_FreeValue(ctx, promise);
         promise = JS_EXCEPTION;
         goto done;
@@ -2163,11 +2163,11 @@ int JS_FinishDynamicImport(JSContext *ctx, JSValue token, JSValue promise,
 static void js_set_module_evaluated(JSContext *ctx, JSModuleDef *m)
 {
     m->status = JS_MODULE_STATUS_EVALUATED;
-    if (!JS_IsUndefined(m->promise)) {
+    if (!JS_IsUndefined(WriteBarrier_get(&m->promise))) {
         JSValue ret_val;
         assert(m->cycle_root == m);
         JSValueConst value = JS_UNDEFINED;
-        ret_val = JS_Call(ctx, m->resolving_funcs[0], JS_UNDEFINED, 1, &value);
+        ret_val = JS_Call(ctx, WriteBarrier_get(&m->resolving_funcs[0]), JS_UNDEFINED, 1, &value);
         JS_FreeValue(ctx, ret_val);
     }
 }
@@ -2370,14 +2370,14 @@ static JSValue js_async_module_execution_rejected(JSContext *ctx, JSValueConst t
     assert(module->async_evaluation);
 
     module->eval_has_exception = true;
-    module->eval_exception = js_dup(error);
+    WriteBarrier_set(ctx->rt, &module->eval_exception, module, error);
     module->status = JS_MODULE_STATUS_EVALUATED;
     module->async_evaluation = false;
 
-    if (!JS_IsUndefined(module->promise)) {
+    if (!JS_IsUndefined(WriteBarrier_get(&module->promise))) {
         JSValue ret_val;
         assert(module->cycle_root == module);
-        ret_val = JS_Call(ctx, module->resolving_funcs[1], JS_UNDEFINED,
+        ret_val = JS_Call(ctx, WriteBarrier_get(&module->resolving_funcs[1]), JS_UNDEFINED,
                           1, &error);
         is_told = !JS_IsException(ret_val);
         JS_FreeValue(ctx, ret_val);
@@ -2398,8 +2398,7 @@ static void js_set_module_completion(JSContext *ctx, JSModuleDef *m,
                                      JSValueConst result)
 {
     if (JS_IsObject(result)) {
-        JS_FreeValue(ctx, m->completion);
-        m->completion = JS_GetProperty(ctx, result, JS_ATOM_value);
+        WriteBarrier_setOwned(ctx->rt, &m->completion, m, JS_GetProperty(ctx, result, JS_ATOM_value));
     }
 }
 
@@ -2506,7 +2505,7 @@ static __exception int js_make_import_meta(JSContext *ctx, JSModuleDef *m)
 
     if (!rt->import_meta || !m->has_import_meta)
         return 0;
-    meta = rt->import_meta(ctx, m->func_obj, true, rt->import_meta_opaque);
+    meta = rt->import_meta(ctx, WriteBarrier_get(&m->func_obj), true, rt->import_meta_opaque);
     if (JS_IsException(meta))
         return -1;
     JS_FreeValue(ctx, meta);
@@ -2533,7 +2532,7 @@ static int js_wait_for_async_module(JSContext *ctx, JSModuleDef *m, JSValue prom
 
 static int js_execute_async_module(JSContext *ctx, JSModuleDef *m)
 {
-    JSValue promise = js_async_function_call1(ctx, m->func_obj, JS_UNDEFINED, 0, NULL,
+    JSValue promise = js_async_function_call1(ctx, WriteBarrier_get(&m->func_obj), JS_UNDEFINED, 0, NULL,
                                               &m->body);
     if (JS_IsException(promise))
         return -1;
@@ -2543,7 +2542,7 @@ static int js_execute_async_module(JSContext *ctx, JSModuleDef *m)
 /// A module with a top-level `await` under `require`: done at once when no `await` suspended it.
 static int js_execute_required_module(JSContext *ctx, JSModuleDef *m, JSValue *pvalue)
 {
-    JSValue promise = js_async_function_call1(ctx, m->func_obj, JS_UNDEFINED, 0, NULL,
+    JSValue promise = js_async_function_call1(ctx, WriteBarrier_get(&m->func_obj), JS_UNDEFINED, 0, NULL,
                                               &m->body);
     if (JS_IsException(promise)) {
         *pvalue = JS_GetException(ctx);
@@ -2585,7 +2584,7 @@ static int js_execute_sync_module(JSContext *ctx, JSModuleDef *m,
         JSValue promise;
         JSPromiseStateEnum state;
 
-        promise = js_async_function_call(ctx, m->func_obj, JS_UNDEFINED, 0, NULL, 0);
+        promise = js_async_function_call(ctx, WriteBarrier_get(&m->func_obj), JS_UNDEFINED, 0, NULL, 0);
         if (JS_IsException(promise))
             goto fail;
         state = JS_PromiseState(ctx, promise);
@@ -2649,7 +2648,7 @@ static int js_inner_module_evaluation(JSContext *ctx, JSModuleDef *m,
     if (m->status == JS_MODULE_STATUS_EVALUATING_ASYNC ||
         m->status == JS_MODULE_STATUS_EVALUATED) {
         if (m->eval_has_exception) {
-            *pvalue = js_dup(m->eval_exception);
+            *pvalue = js_dup(WriteBarrier_get(&m->eval_exception));
             return -1;
         } else {
             *pvalue = JS_UNDEFINED;
@@ -2691,7 +2690,7 @@ static int js_inner_module_evaluation(JSContext *ctx, JSModuleDef *m,
             assert(m1->status == JS_MODULE_STATUS_EVALUATING_ASYNC ||
                    m1->status == JS_MODULE_STATUS_EVALUATED);
             if (m1->eval_has_exception) {
-                *pvalue = js_dup(m1->eval_exception);
+                *pvalue = js_dup(WriteBarrier_get(&m1->eval_exception));
                 goto fail;
             }
         }
@@ -2763,8 +2762,8 @@ static int js_inner_module_evaluation(JSContext *ctx, JSModuleDef *m,
    modules. Return a promise or an exception. */
 static JSValue js_evaluate_module1(JSContext *ctx, JSModuleDef *m, bool is_handled)
 {
-    JSModuleDef *m1, *stack_top;
-    JSValue ret_val, result;
+    JSModuleDef *m1, *stack_top = NULL;
+    JSValue ret_val, result, promise, resolving_funcs[2];
 
     assert(m->status == JS_MODULE_STATUS_LINKED ||
            m->status == JS_MODULE_STATUS_EVALUATING_ASYNC ||
@@ -2774,37 +2773,37 @@ static JSValue js_evaluate_module1(JSContext *ctx, JSModuleDef *m, bool is_handl
         m = m->cycle_root;
     }
     /* a promise may be created only on the cycle_root of a cycle */
-    if (!JS_IsUndefined(m->promise))
-        return js_dup(m->promise);
-    m->promise = JS_NewPromiseCapability(ctx, m->resolving_funcs);
-    if (JS_IsException(m->promise)) {
-        m->promise = JS_UNDEFINED;
+    if (!JS_IsUndefined(WriteBarrier_get(&m->promise)))
+        return js_dup(WriteBarrier_get(&m->promise));
+    promise = JS_NewPromiseCapability(ctx, resolving_funcs);
+    if (JS_IsException(promise))
         return JS_EXCEPTION;
-    }
+    WriteBarrier_setOwned(ctx->rt, &m->promise, m, promise);
+    WriteBarrier_setOwned(ctx->rt, &m->resolving_funcs[0], m, resolving_funcs[0]);
+    WriteBarrier_setOwned(ctx->rt, &m->resolving_funcs[1], m, resolving_funcs[1]);
     if (is_handled)
-        js_promise_set_handled(ctx, m->promise);
+        js_promise_set_handled(ctx, WriteBarrier_get(&m->promise));
 
-    stack_top = NULL;
     if (js_inner_module_evaluation(ctx, m, 0, &stack_top, &result) < 0) {
         while (stack_top != NULL) {
             m1 = stack_top;
             assert(m1->status == JS_MODULE_STATUS_EVALUATING);
             m1->status = JS_MODULE_STATUS_EVALUATED;
             m1->eval_has_exception = true;
-            m1->eval_exception = js_dup(result);
+            WriteBarrier_set(ctx->rt, &m1->eval_exception, m1, result);
             m1->cycle_root = m; /* spec bug: should be present */
             stack_top = m1->stack_prev;
         }
         JS_FreeValue(ctx, result);
         assert(m->status == JS_MODULE_STATUS_EVALUATED);
         assert(m->eval_has_exception);
-        ret_val = JS_Call(ctx, m->resolving_funcs[1], JS_UNDEFINED,
-                          1, vc(&m->eval_exception));
+        ret_val = JS_Call(ctx, WriteBarrier_get(&m->resolving_funcs[1]), JS_UNDEFINED,
+                          1, vc(WriteBarrier_values(&m->eval_exception)));
         if (JS_IsException(ret_val))
             return JS_EXCEPTION;
         JS_FreeValue(ctx, ret_val);
-        if (JS_IsUncatchableError(m->eval_exception))
-            return JS_Throw(ctx, js_dup(m->eval_exception));
+        if (JS_IsUncatchableError(WriteBarrier_get(&m->eval_exception)))
+            return JS_Throw(ctx, js_dup(WriteBarrier_get(&m->eval_exception)));
     } else {
         assert(m->status == JS_MODULE_STATUS_EVALUATING_ASYNC ||
                m->status == JS_MODULE_STATUS_EVALUATED);
@@ -2812,7 +2811,7 @@ static JSValue js_evaluate_module1(JSContext *ctx, JSModuleDef *m, bool is_handl
         if (!m->async_evaluation) {
             assert(m->status == JS_MODULE_STATUS_EVALUATED);
             JSValueConst value = JS_UNDEFINED;
-            ret_val = JS_Call(ctx, m->resolving_funcs[0], JS_UNDEFINED,
+            ret_val = JS_Call(ctx, WriteBarrier_get(&m->resolving_funcs[0]), JS_UNDEFINED,
                               1, &value);
             if (JS_IsException(ret_val))
                 return JS_EXCEPTION;
@@ -2820,7 +2819,7 @@ static JSValue js_evaluate_module1(JSContext *ctx, JSModuleDef *m, bool is_handl
         }
         assert(stack_top == NULL);
     }
-    return js_dup(m->promise);
+    return js_dup(WriteBarrier_get(&m->promise));
 }
 
 static JSValue js_evaluate_module(JSContext *ctx, JSModuleDef *m)
@@ -2840,7 +2839,7 @@ static __exception int js_evaluate_deferred_module(JSContext *ctx, JSModuleDef *
         JSModuleDef *root = m->cycle_root ? m->cycle_root : m;
         if (!root->eval_has_exception)
             return 0;
-        JS_Throw(ctx, js_dup(root->eval_exception));
+        JS_Throw(ctx, js_dup(WriteBarrier_get(&root->eval_exception)));
         return -1;
     }
     ret = js_is_ready_for_sync_execution(ctx, m, &seen);
@@ -2907,7 +2906,7 @@ JSValue JS_EvaluateModuleOfPhase(JSContext *ctx, JSModuleDef *m, JSImportPhase p
     evaluated = JS_UNDEFINED;
     if (JS_IsException(left))
         goto fail;
-    JS_VALUE_GET_OBJ(left)->u.object_data = js_int32(list.count);
+    js_fields(JS_VALUE_GET_OBJ(left), object_data) = js_int32(list.count);
     data[0] = functions[0];
     data[1] = left;
     evaluated = JS_NewCFunctionData(ctx, js_deferred_dependency_evaluated, 1, 0, 2, data);
@@ -2936,3 +2935,4 @@ JSValue JS_EvaluateModuleOfPhase(JSContext *ctx, JSModuleDef *m, JSImportPhase p
     goto done;
 }
 
+#include "../bindings_today.h"

@@ -260,7 +260,7 @@ static int completion_of(const char *text)
     JS_FreeValue(ctx, JS_EvalFunction(ctx, module));
     jobs();
     int number = -3;
-    if (!JS_IsUndefined(definition->completion) && JS_ToInt32(ctx, &number, definition->completion))
+    if (!JS_IsUndefined(WriteBarrier_get(&definition->completion)) && JS_ToInt32(ctx, &number, WriteBarrier_get(&definition->completion)))
         number = -4;
     return number;
 }

@@ -1848,7 +1848,7 @@ bool lk_compiled_uses_plain(JSContext *ctx, const uint8_t *bytes, size_t length,
     UsesPlainReader reader = { .ctx = ctx };
     for (int i = 0; is_module && i < definition->req_module_entries_count; i++)
         uses_plain_add_module(&reader, definition->req_module_entries[i].module_name, (UsesPlainPlace){ 0 });
-    uses_plain_read(&reader, JS_VALUE_GET_PTR(is_module ? definition->func_obj : read), definition);
+    uses_plain_read(&reader, JS_VALUE_GET_PTR(is_module ? WriteBarrier_get(&definition->func_obj) : read), definition);
     uses_plain_report(&reader, use, opaque);
     uses_plain_free(&reader);
     if (is_module)

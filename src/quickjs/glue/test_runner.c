@@ -389,7 +389,7 @@ static JSContext *test_runner_realm_of(JSRuntime *rt, JSObject *object)
     for (int steps = 0; object && steps <= TEST_RUNNER_LONGEST_CHAIN; steps++) {
         if (js_class_of(object) == JS_CLASS_PROXY) {
             const JSProxyData *proxy = object->u.proxy_data;
-            object = proxy->is_revoked ? NULL : test_runner_object(proxy->target);
+            object = proxy->is_revoked ? NULL : test_runner_object(WriteBarrier_get(&proxy->target));
             continue;
         }
         if (js_class_of(object) == JS_CLASS_BOUND_FUNCTION) {
@@ -981,7 +981,7 @@ static int test_runner_is_node(JSContext *ctx, JSObject *object, JSValue *is_equ
     while (target && js_class_of(target) == JS_CLASS_PROXY) {
         if (target->u.proxy_data->is_revoked)
             return false;
-        target = test_runner_object(target->u.proxy_data->target);
+        target = test_runner_object(WriteBarrier_get(&target->u.proxy_data->target));
     }
     JSValue found;
     int has = target ? test_runner_peek(ctx, target, atoms->is_equal_node, &found) : TEST_RUNNER_ABSENT;

@@ -1174,8 +1174,8 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
                 s->memory_used_count += 1;
                 s->memory_used_size += m->import_entries_count * sizeof(*m->import_entries);
             }
-            compute_value_size(m->module_ns, hp);
-            compute_value_size(m->func_obj, hp);
+            compute_value_size(WriteBarrier_get(&m->module_ns), hp);
+            compute_value_size(WriteBarrier_get(&m->func_obj), hp);
         }
     }
 

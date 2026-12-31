@@ -638,14 +638,14 @@ V8_EXPORT V8Local _ZN2v85Proxy3NewENS_5LocalINS_7ContextEEENS1_INS_6ObjectEEES5_
 V8_EXPORT V8Local _ZN2v85Proxy9GetTargetEv(V8Local this)
 {
     const JSProxyData *proxy = JS_GetOpaque(v8_get(this), JS_CLASS_PROXY);
-    return v8_local(v8_current(), proxy->is_revoked ? JS_NULL : js_dup(proxy->target));
+    return v8_local(v8_current(), proxy->is_revoked ? JS_NULL : js_dup(WriteBarrier_get(&proxy->target)));
 }
 
 /// `v8::Proxy::GetHandler()`: null when the proxy is revoked.
 V8_EXPORT V8Local _ZN2v85Proxy10GetHandlerEv(V8Local this)
 {
     const JSProxyData *proxy = JS_GetOpaque(v8_get(this), JS_CLASS_PROXY);
-    return v8_local(v8_current(), proxy->is_revoked ? JS_NULL : js_dup(proxy->handler));
+    return v8_local(v8_current(), proxy->is_revoked ? JS_NULL : js_dup(WriteBarrier_get(&proxy->handler)));
 }
 
 /// `v8::Promise::Resolver::New(v8::Local<v8::Context>)`: the resolver is the promise.

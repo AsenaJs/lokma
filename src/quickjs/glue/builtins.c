@@ -155,7 +155,7 @@ static JSObject *builtins_proxy_target(JSContext *ctx, JSValueConst proxy)
         JS_ThrowTypeErrorRevokedProxy(ctx);
         return NULL;
     }
-    return JS_VALUE_GET_OBJ(data->target);
+    return JS_VALUE_GET_OBJ(WriteBarrier_get(&data->target));
 }
 
 static int builtins_proxy_get_own_property(JSContext *ctx, JSPropertyDescriptor *descriptor, JSValueConst proxy, JSAtom atom)
@@ -636,7 +636,7 @@ static JSValue builtins_getProxyInternalField(JSContext *ctx, JSValueConst this_
     JSProxyData *proxy = JS_GetOpaque(argv[0], JS_CLASS_PROXY);
     if (!proxy || proxy->is_revoked)
         return JS_NULL;
-    return js_dup(JS_ToBool(ctx, argv[1]) ? proxy->handler : proxy->target);
+    return js_dup(JS_ToBool(ctx, argv[1]) ? WriteBarrier_get(&proxy->handler) : WriteBarrier_get(&proxy->target));
 }
 
 static JSValue builtins_isJSArray(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)

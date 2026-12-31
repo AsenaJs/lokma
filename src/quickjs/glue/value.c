@@ -688,7 +688,7 @@ LkValue Bun__JSValue__getProxyTarget(LkValue value)
     const JSProxyData *proxy = value_proxy(value);
     if (!proxy)
         return LK_EMPTY;
-    return lk_own_runtime(lk_thread_runtime, js_dup(proxy->target));
+    return lk_own_runtime(lk_thread_runtime, js_dup(WriteBarrier_get(&proxy->target)));
 }
 
 LkValue Bun__ProxyObject__getInternalField(LkValue value, uint32_t id)
@@ -698,7 +698,7 @@ LkValue Bun__ProxyObject__getInternalField(LkValue value, uint32_t id)
         return LK_EMPTY;
     if (id && proxy->is_revoked)
         return LK_NULL;
-    return lk_own_runtime(lk_thread_runtime, js_dup(id ? proxy->handler : proxy->target));
+    return lk_own_runtime(lk_thread_runtime, js_dup(id ? WriteBarrier_get(&proxy->handler) : WriteBarrier_get(&proxy->target)));
 }
 
 double Bun__JSValue__toNumber(LkValue value, JSContext *ctx)

@@ -10352,17 +10352,17 @@ static JSModuleDef *js_new_module_def(JSContext *ctx, JSAtom name)
     }
     JS_REF_COUNT(m) = 1;
     m->module_name = name;
-    m->module_ns = JS_UNDEFINED;
-    m->deferred_ns = JS_UNDEFINED;
-    m->func_obj = JS_UNDEFINED;
-    m->eval_exception = JS_UNDEFINED;
-    m->completion = JS_UNDEFINED;
-    m->meta_obj = JS_UNDEFINED;
-    m->promise = JS_UNDEFINED;
-    m->resolving_funcs[0] = JS_UNDEFINED;
-    m->resolving_funcs[1] = JS_UNDEFINED;
-    m->private_value = JS_UNDEFINED;
-    m->attributes = JS_UNDEFINED;
+    WriteBarrier_initialize(&m->module_ns, JS_UNDEFINED);
+    WriteBarrier_initialize(&m->deferred_ns, JS_UNDEFINED);
+    WriteBarrier_initialize(&m->func_obj, JS_UNDEFINED);
+    WriteBarrier_initialize(&m->eval_exception, JS_UNDEFINED);
+    WriteBarrier_initialize(&m->completion, JS_UNDEFINED);
+    WriteBarrier_initialize(&m->meta_obj, JS_UNDEFINED);
+    WriteBarrier_initialize(&m->promise, JS_UNDEFINED);
+    WriteBarrier_initialize(&m->resolving_funcs[0], JS_UNDEFINED);
+    WriteBarrier_initialize(&m->resolving_funcs[1], JS_UNDEFINED);
+    WriteBarrier_initialize(&m->private_value, JS_UNDEFINED);
+    WriteBarrier_initialize(&m->attributes, JS_UNDEFINED);
     list_add_tail(&m->link, &ctx->loaded_modules);
     return m;
 }
@@ -10374,7 +10374,7 @@ static void js_mark_module_def(JSRuntime *rt, JSModuleDef *m,
 
     for(i = 0; i < m->req_module_entries_count; i++) {
         JSReqModuleEntry *rme = &m->req_module_entries[i];
-        JS_MarkValue(rt, rme->attributes, mark_func);
+        WriteBarrier_mark(rt, &rme->attributes, mark_func);
     }
 
     for(i = 0; i < m->export_entries_count; i++) {
@@ -10385,18 +10385,18 @@ static void js_mark_module_def(JSRuntime *rt, JSModuleDef *m,
         }
     }
 
-    JS_MarkValue(rt, m->module_ns, mark_func);
-    JS_MarkValue(rt, m->deferred_ns, mark_func);
-    JS_MarkValue(rt, m->func_obj, mark_func);
-    JS_MarkValue(rt, m->eval_exception, mark_func);
-    JS_MarkValue(rt, m->completion, mark_func);
+    WriteBarrier_mark(rt, &m->module_ns, mark_func);
+    WriteBarrier_mark(rt, &m->deferred_ns, mark_func);
+    WriteBarrier_mark(rt, &m->func_obj, mark_func);
+    WriteBarrier_mark(rt, &m->eval_exception, mark_func);
+    WriteBarrier_mark(rt, &m->completion, mark_func);
     if (m->body)
         mark_func(rt, &m->body->header);
-    JS_MarkValue(rt, m->meta_obj, mark_func);
-    JS_MarkValue(rt, m->promise, mark_func);
-    JS_MarkValue(rt, m->resolving_funcs[0], mark_func);
-    JS_MarkValue(rt, m->resolving_funcs[1], mark_func);
-    JS_MarkValue(rt, m->private_value, mark_func);
-    JS_MarkValue(rt, m->attributes, mark_func);
+    WriteBarrier_mark(rt, &m->meta_obj, mark_func);
+    WriteBarrier_mark(rt, &m->promise, mark_func);
+    WriteBarrier_mark(rt, &m->resolving_funcs[0], mark_func);
+    WriteBarrier_mark(rt, &m->resolving_funcs[1], mark_func);
+    WriteBarrier_mark(rt, &m->private_value, mark_func);
+    WriteBarrier_mark(rt, &m->attributes, mark_func);
 }
 
