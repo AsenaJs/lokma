@@ -288,9 +288,7 @@ int JS_AddIntrinsicPromise(JSContext *ctx)
         return -1;
     js_set_flag(JS_VALUE_GET_OBJ(obj1), JSObjectFlag_prototype, true);
     js_set_flag(JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE]), JSObjectFlag_prototype, true);
-    ctx->std_promise_then = true;
-    ctx->std_promise_species = true;
-    ctx->std_promise_resolve = true;
+    js_promise_intrinsics_ready(ctx);
 
     /* AsyncFunction */
     ft.generic_magic = js_function_constructor;

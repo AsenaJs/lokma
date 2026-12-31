@@ -33,18 +33,20 @@ static inline JSValue *WriteBarrier_values(const WriteBarrier *slot)
     return (JSValue *)&slot->value;
 }
 
-static inline JSValue WriteBarrier_callJob(JSContext *ctx, JSJobFunc *func, int argc, const WriteBarrier *slots)
+enum { WriteBarrier_localJobArguments = 8 };
+
+static inline size_t WriteBarrier_jobBytes(int argc)
 {
-    JSValue local[8];
-    JSValue *args = argc <= 8 ? local : js_malloc(ctx, (size_t)argc * sizeof(*args));
-    if (!args)
-        return JS_EXCEPTION;
+    return (size_t)argc * (sizeof(WriteBarrier) + (argc > WriteBarrier_localJobArguments ? sizeof(JSValue) : 0));
+}
+
+static inline JSValue WriteBarrier_callJob(JSContext *ctx, JSJobFunc *func, int argc, WriteBarrier *slots)
+{
+    JSValue local[WriteBarrier_localJobArguments];
+    JSValue *args = argc <= WriteBarrier_localJobArguments ? local : (JSValue *)(void *)(slots + argc);
     for (int i = 0; i < argc; i++)
         args[i] = WriteBarrier_get(&slots[i]);
-    JSValue result = func(ctx, argc, (JSValueConst *)args);
-    if (args != local)
-        js_free(ctx, args);
-    return result;
+    return func(ctx, argc, (JSValueConst *)args);
 }
 
 static inline void WriteBarrier_initialize(WriteBarrier *slot, JSValueConst v)

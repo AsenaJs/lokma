@@ -247,10 +247,30 @@ static JSValue job_of_c(JSContext *ctx, int argc, JSValueConst *argv)
     return JS_NewInt32(ctx, argc);
 }
 
+static JSValue job_without_allocation(JSContext *ctx, int argc, JSValueConst *argv)
+{
+    if (argc != 4096 || JS_VALUE_GET_INT(argv[argc - 1]) != 4095)
+        wrong++;
+    return JS_UNDEFINED;
+}
+
 static void check_jobs(void)
 {
     JSContext *ctx, *of;
     JSRuntime *rt = open_runtime(&ctx);
+    JSValue large[4096];
+    for (int i = 0; i < 4096; i++)
+        large[i] = js_int32(i);
+    if (JS_EnqueueJob(ctx, job_without_allocation, 4096, (JSValueConst *)large))
+        wrong++;
+    JS_SetMemoryLimit(rt, 1);
+    int ran = JS_ExecutePendingJob(rt, &of);
+    JS_SetMemoryLimit(rt, 0);
+    if (ran != 1 || of != ctx) {
+        printf("WRONG large job: dispatch required an allocation\n");
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        wrong++;
+    }
     JSValue two[2] = { witness_new(ctx, JS_UNDEFINED, 0, NULL), witness_new(ctx, JS_UNDEFINED, 0, NULL) };
     JS_EnqueueJob(ctx, job_of_c, 2, (JSValueConst *)two);
     JS_FreeValue(ctx, two[0]);

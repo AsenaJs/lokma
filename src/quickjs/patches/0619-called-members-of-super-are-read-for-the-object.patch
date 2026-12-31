@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -25485,6 +25485,10 @@
+@@ -25487,6 +25487,10 @@
                  JSValue val;
                  JSAtom atom;
                  sf->cur_pc = pc;
@@ -11,7 +11,7 @@
                  atom = JS_ValueToAtom(ctx, sp[-1]);
                  if (unlikely(atom == JS_ATOM_NULL))
                      goto exception;
-@@ -25595,13 +25599,14 @@
+@@ -25597,13 +25601,14 @@
                  int ret;
                  JSAtom atom;
                  sf->cur_pc = pc;
@@ -29,7 +29,7 @@
                  ret = JS_SetPropertyInternal2(ctx,
                                                sp[-3], atom,
                                                sp[-1], sp[-4],
-@@ -33783,7 +33788,7 @@
+@@ -33785,7 +33790,7 @@
              emit_op(s, OP_get_array_el);
              break;
          case OP_get_super_value:
@@ -38,7 +38,7 @@
              emit_op(s, OP_dup3);
              emit_op(s, OP_get_super_value);
              break;
-@@ -34616,6 +34621,8 @@
+@@ -34618,6 +34623,8 @@
      JSImportPhase import_phase;
      bool is_meta;
      int new_line_num = 0, new_col_num = 0;
@@ -47,7 +47,7 @@
      bool accept_lparen = (parse_flags & PF_POSTFIX_CALL) != 0;
      const uint8_t *start_ptr = s->new_ptr ? s->new_ptr : s->token.ptr;
 
-@@ -34849,6 +34856,7 @@
+@@ -34851,6 +34858,7 @@
          }
          break;
      case TOK_SUPER:
@@ -55,7 +55,7 @@
          if (next_token(s))
              return -1;
          if (s->token.val == '(') {
-@@ -34865,6 +34873,8 @@
+@@ -34867,6 +34875,8 @@
              emit_op(s, OP_scope_get_var);
              emit_atom(s, JS_ATOM_this);
              emit_u16(s, 0);
@@ -64,7 +64,7 @@
              emit_op(s, OP_scope_get_var);
              emit_atom(s, JS_ATOM_home_object);
              emit_u16(s, 0);
-@@ -35071,7 +35081,15 @@
+@@ -35073,7 +35083,15 @@
                      }
                      break;
                  case OP_get_super_value:
@@ -81,7 +81,7 @@
                      /* on stack: this func_obj */
                      opcode = OP_get_array_el;
                      drop_count = 2;
-@@ -35283,6 +35301,8 @@
+@@ -35285,6 +35303,8 @@
                      JS_FreeValue(s->ctx, val);
                      if (ret)
                          return -1;
@@ -90,7 +90,7 @@
                      emit_op(s, OP_get_super_value);
                  } else {
                      if (has_optional_chain) {
-@@ -35311,6 +35331,8 @@
+@@ -35313,6 +35333,8 @@
              if (js_parse_expect(s, ']'))
                  return -1;
              if (prev_op == OP_get_super) {
@@ -99,7 +99,7 @@
                  emit_op(s, OP_get_super_value);
              } else {
                  emit_source_loc_at(s, line_num, col_num);
-@@ -44597,6 +44619,7 @@
+@@ -44599,6 +44621,7 @@
      case OP_get_array_el:
      case OP_get_array_el2:
      case OP_put_array_el:
@@ -107,7 +107,7 @@
      case OP_get_private_field:
      case OP_put_private_field:
      case OP_check_brand:
-@@ -44619,6 +44642,7 @@
+@@ -44621,6 +44644,7 @@
  static bool js_op_keeps_source_range(int op)
  {
      switch(op) {
@@ -118,35 +118,35 @@
 --- a/cut.tsv
 +++ b/cut.tsv
 @@ -19,41 +19,41 @@
- operators/operators.c	shared	19704
- arguments/arguments.c	core	21382
- interpreter/interpreter.c	core	23018
--calls/calls.c	core	26554
--calls/coroutines.c	core	26765
--parser/parser.c	shared	27840
--parser/modules.c	shared	38225
--parser/functions.c	shared	41163
--parser/code.c	shared	42394
--image/eval.c	shared	47338
--image/image.c	shared	47721
--library/lists.c	shared	50546
--library/object.c	shared	51010
--library/function.c	shared	52523
--library/error.c	shared	53019
--library/array.c	shared	53329
--library/iterator.c	shared	55553
--library/number.c	shared	57146
--library/string.c	shared	57509
--library/math.c	shared	59472
--library/regexp.c	shared	60144
--library/json.c	shared	62464
--library/reflect.c	shared	63528
--library/proxy.c	shared	63707
--library/symbol.c	shared	64803
--library/map.c	shared	64930
--library/generator.c	shared	66708
--library/promise.c	shared	67400
--library/async.c	shared	69053
+ operators/operators.c	shared	19706
+ arguments/arguments.c	core	21384
+ interpreter/interpreter.c	core	23020
+-calls/calls.c	core	26556
+-calls/coroutines.c	core	26767
+-parser/parser.c	shared	27842
+-parser/modules.c	shared	38227
+-parser/functions.c	shared	41165
+-parser/code.c	shared	42396
+-image/eval.c	shared	47340
+-image/image.c	shared	47723
+-library/lists.c	shared	50548
+-library/object.c	shared	51012
+-library/function.c	shared	52525
+-library/error.c	shared	53021
+-library/array.c	shared	53331
+-library/iterator.c	shared	55555
+-library/number.c	shared	57148
+-library/string.c	shared	57511
+-library/math.c	shared	59474
+-library/regexp.c	shared	60146
+-library/json.c	shared	62466
+-library/reflect.c	shared	63530
+-library/proxy.c	shared	63709
+-library/symbol.c	shared	64805
+-library/map.c	shared	64932
+-library/generator.c	shared	66710
+-library/promise.c	shared	67402
+-library/async.c	shared	69055
 -library/uri.c	shared	69412
 -library/date.c	shared	69703
 -library/bigint_object.c	shared	70955
@@ -159,32 +159,32 @@
 -library/domexception.c	shared	76633
 -library/base64.c	shared	76863
 -library/end.c	shared	77920
-+calls/calls.c	core	26559
-+calls/coroutines.c	core	26770
-+parser/parser.c	shared	27845
-+parser/modules.c	shared	38247
-+parser/functions.c	shared	41185
-+parser/code.c	shared	42416
-+image/eval.c	shared	47362
-+image/image.c	shared	47745
-+library/lists.c	shared	50570
-+library/object.c	shared	51034
-+library/function.c	shared	52547
-+library/error.c	shared	53043
-+library/array.c	shared	53353
-+library/iterator.c	shared	55577
-+library/number.c	shared	57170
-+library/string.c	shared	57533
-+library/math.c	shared	59496
-+library/regexp.c	shared	60168
-+library/json.c	shared	62488
-+library/reflect.c	shared	63552
-+library/proxy.c	shared	63731
-+library/symbol.c	shared	64827
-+library/map.c	shared	64954
-+library/generator.c	shared	66732
-+library/promise.c	shared	67424
-+library/async.c	shared	69077
++calls/calls.c	core	26561
++calls/coroutines.c	core	26772
++parser/parser.c	shared	27847
++parser/modules.c	shared	38249
++parser/functions.c	shared	41187
++parser/code.c	shared	42418
++image/eval.c	shared	47364
++image/image.c	shared	47747
++library/lists.c	shared	50572
++library/object.c	shared	51036
++library/function.c	shared	52549
++library/error.c	shared	53045
++library/array.c	shared	53355
++library/iterator.c	shared	55579
++library/number.c	shared	57172
++library/string.c	shared	57535
++library/math.c	shared	59498
++library/regexp.c	shared	60170
++library/json.c	shared	62490
++library/reflect.c	shared	63554
++library/proxy.c	shared	63733
++library/symbol.c	shared	64829
++library/map.c	shared	64956
++library/generator.c	shared	66734
++library/promise.c	shared	67426
++library/async.c	shared	69079
 +library/uri.c	shared	69436
 +library/date.c	shared	69727
 +library/bigint_object.c	shared	70979

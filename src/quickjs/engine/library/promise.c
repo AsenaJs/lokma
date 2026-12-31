@@ -61,13 +61,13 @@ static inline bool js_promise_inherits(JSContext *ctx, JSValueConst v, JSAtom na
 /// Whether `then()` of the promise `v` would neither run script nor make anything but a promise of `ctx`.
 static inline bool js_promise_follows_std(JSContext *ctx, JSValueConst v)
 {
-    return ctx->std_promise_species && js_promise_inherits(ctx, v, JS_ATOM_constructor);
+    return JS_IsObject(v) && js_is_untouched(ctx, JS_VALUE_GET_OBJ(v), Untouched_promiseSpecies);
 }
 
 /// Whether `then` of `v` is the function that promises of `ctx` have at the start. Runs no script.
 static inline bool js_promise_has_std_then(JSContext *ctx, JSValueConst v)
 {
-    return ctx->std_promise_then && js_promise_inherits(ctx, v, JS_ATOM_then);
+    return JS_IsObject(v) && js_is_untouched(ctx, JS_VALUE_GET_OBJ(v), Untouched_promiseThen);
 }
 
 /// Whether `then` is the function that Promise.prototype of `ctx` has at the start.
@@ -1017,8 +1017,8 @@ static JSValue js_promise_all_resolve_element(JSContext *ctx, JSValueConst this_
 static JSValue js_promise_follow_member(JSContext *ctx, JSValueConst ctor_of_all, JSValue promise, bool was_given, JSValueConst *handlers)
 {
     JSValueConst nowhere[2] = { JS_NULL, JS_NULL };
-    bool is_direct = !ctx->rt->promise_hook && ctx->std_promise_resolve &&
-        JS_VALUE_GET_OBJ(ctor_of_all) == JS_VALUE_GET_OBJ(ctx->promise_ctor) && js_promise_has_std_then(ctx, promise);
+    bool is_direct = !ctx->rt->promise_hook && js_is_untouched(ctx, JS_VALUE_GET_OBJ(ctor_of_all), Untouched_promiseResolve) &&
+        js_promise_has_std_then(ctx, promise);
     int ret;
 
     if (is_direct && !js_promise_follows_std(ctx, promise) &&
@@ -1290,7 +1290,7 @@ static __exception int perform_promise_then(JSContext *ctx,
         return 0;
     }
 
-    rd = js_malloc(ctx, sizeof(*rd) + 5 * sizeof(JSValue));
+    rd = js_malloc(ctx, sizeof(*rd) + WriteBarrier_jobBytes(5));
     if (!rd)
         return -1;
     rd->ctx = NULL;

@@ -468,7 +468,9 @@ static int js_try_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
 
     assert(!rt->in_free);
 
-    e = js_malloc_rt(rt, sizeof(*e) + argc * sizeof(JSValue));
+    if (unlikely(argc < 0))
+        return -1;
+    e = js_malloc_rt(rt, sizeof(*e) + WriteBarrier_jobBytes(argc));
     if (!e)
         return -1;
     e->job_func = job_func;
