@@ -132,18 +132,27 @@ def main():
     left = []
     hidden = 0
 
+    def opaque_field(owner, field):
+        return owner in OPAQUE or owner in ("JSContext", "JSRuntime") and field in REALM
+
     def walk(cursor, function, stack):
         nonlocal hidden
         if cursor.kind == K.MEMBER_REF_EXPR and cursor.referenced is not None and cursor.referenced.kind == K.FIELD_DECL and cursor.referenced.spelling:
             owner, field = record(cursor.referenced), cursor.referenced.spelling
             inner = stack[-1] if stack else None
             continues = inner is not None and inner.kind == K.MEMBER_REF_EXPR and inner.referenced is not None and inner.referenced.kind == K.FIELD_DECL and record(inner.referenced) == owner
-            if (owner in OPAQUE or owner in ("JSContext", "JSRuntime") and field in REALM) and not continues:
+            if opaque_field(owner, field) and not continues:
                 start = cursor.extent.start
                 if owner == "JSObject" and path_of(cursor, owner).startswith("u.") and through_fields(cursor):
                     hidden += 1
                 else:
                     left.append((place_of(cursor), cursor.location.line, start.column, function, f"{owner}.{path_of(cursor, owner)}", usage(stack + [cursor], c)))
+        elif cursor.kind == K.MEMBER_REF and stack and stack[-1].kind == K.UNEXPOSED_EXPR:
+            parent = stack[-1]
+            if parent.type.get_canonical().kind != c.TypeKind.VOID and cursor.referenced is not None and cursor.referenced.kind == K.FIELD_DECL:
+                owner, field = record(cursor.referenced), cursor.referenced.spelling
+                if field and opaque_field(owner, field):
+                    left.append((place_of(cursor), cursor.location.line, cursor.extent.start.column, function, f"{owner}.{field}", "offsetof"))
         elif cursor.kind == K.CXX_UNARY_EXPR:
             for child in cursor.get_children():
                 name = child.type.get_canonical().get_declaration()
