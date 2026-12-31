@@ -3872,7 +3872,7 @@
 +#endif
 --- /dev/null
 +++ b/doors_today.h
-@@ -0,0 +1,490 @@
+@@ -0,0 +1,501 @@
 +/// The bodies of the doors for quickjs-ng's own core. `core/convert.c` includes them, when all of the core but calls and coroutines is there.
 +#ifndef LOKMA_DOORS_TODAY_H
 +#define LOKMA_DOORS_TODAY_H
@@ -3943,6 +3943,11 @@
 +/// The name is new to the object: whoever calls has looked.
 +JS_DOOR int js_add_own(JSContext *ctx, JSObject *p, JSAtom name, uint32_t attributes, JSValue owned)
 +{
++    if (unlikely(name == JS_ATOM_NULL || (attributes & ~JS_PROP_C_W_E))) {
++        JS_FreeValue(ctx, owned);
++        JS_ThrowTypeError(ctx, "expected a data property");
++        return -1;
++    }
 +    JSProperty *property = add_property(ctx, p, name, attributes);
 +    if (unlikely(!property)) {
 +        JS_FreeValue(ctx, owned);
@@ -3953,7 +3958,13 @@
 +}
 +/// 1 if it is gone or was never there, 0 if it may not go, -1 after an exception.
 +JS_DOOR int js_remove_own(JSContext *ctx, JSObject *p, JSAtom name) { return delete_property(ctx, p, name); }
-+JS_DOOR int js_change_attributes(JSContext *ctx, JSObject *p, JSPlace place, uint32_t attributes) { return js_update_property_flags(ctx, p, &place.name, attributes); }
++JS_DOOR int js_change_attributes(JSContext *ctx, JSObject *p, JSPlace place, uint32_t attributes)
++{
++    uint32_t mask = JS_PROP_C_W_E;
++    if ((place.name->flags & JS_PROP_TMASK) == JS_PROP_GETSET)
++        mask &= ~JS_PROP_WRITABLE;
++    return js_update_property_flags(ctx, p, &place.name, (place.name->flags & ~mask) | (attributes & mask));
++}
 +JS_DOOR uint32_t js_count_own(const JSObject *p) { return p->shape->prop_count - p->shape->deleted_prop_count; }
 +/// Begins with a cursor of 0. The object must not change on the way.
 +JS_DOOR bool js_next_own(const JSObject *p, uint32_t *cursor, JSAtom *name, JSPlace *place)

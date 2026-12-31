@@ -48,6 +48,10 @@ static void properties_are_found_and_changed(void)
     CHECK(js_find_own(ctx, p, c, &place) && (place.attributes & JS_PROP_TMASK) == JS_PROP_GETSET);
     js_place_get_accessor(p, place, &getter, &setter);
     CHECK(getter == object("Object.getOwnPropertyDescriptor(row, 'c').get") && !setter);
+    CHECK(js_change_attributes(ctx, p, place, JS_PROP_CONFIGURABLE) == 0);
+    CHECK(js_find_own(ctx, p, c, &place) && place.attributes == (JS_PROP_CONFIGURABLE | JS_PROP_GETSET));
+    CHECK(holds("row.c === 3 && !Object.getOwnPropertyDescriptor(row, 'c').enumerable"));
+    CHECK(js_add_own(ctx, p, e, JS_PROP_GETSET, JS_NewString(ctx, "invalid")) == -1 && threw("TypeError"));
     CHECK(!js_find_own(ctx, p, e, &place) && !js_find_own(ctx, object("child"), JS_ATOM_toString, &place));
     CHECK(js_count_own(p) == 4 && js_remove_own(ctx, p, b) == 1 && js_count_own(p) == 3 && js_remove_own(ctx, p, b) == 1 && js_count_own(p) == 3);
     CHECK(js_add_own(ctx, p, e, JS_PROP_C_W_E, JS_NewString(ctx, "last")) == 0 && js_count_own(p) == 4);

@@ -135,6 +135,17 @@ def main():
     def opaque_field(owner, field):
         return owner in OPAQUE or owner in ("JSContext", "JSRuntime") and field in REALM
 
+    def opaque_value(t):
+        t = t.get_canonical()
+        while t.kind in (c.TypeKind.CONSTANTARRAY, c.TypeKind.VARIABLEARRAY, c.TypeKind.INCOMPLETEARRAY):
+            t = t.element_type.get_canonical()
+        if t.kind == c.TypeKind.RECORD:
+            declaration = t.get_declaration()
+            name = names.get(declaration.hash, declaration.spelling)
+            if name in OPAQUE - {"WriteBarrier", "JSWalk"}:
+                return name
+        return None
+
     def walk(cursor, function, stack):
         nonlocal hidden
         if cursor.kind == K.MEMBER_REF_EXPR and cursor.referenced is not None and cursor.referenced.kind == K.FIELD_DECL and cursor.referenced.spelling:
@@ -147,6 +158,16 @@ def main():
                     hidden += 1
                 else:
                     left.append((place_of(cursor), cursor.location.line, start.column, function, f"{owner}.{path_of(cursor, owner)}", usage(stack + [cursor], c)))
+        elif cursor.kind in (K.VAR_DECL, K.PARM_DECL, K.UNEXPOSED_EXPR, K.BINARY_OPERATOR):
+            owner = opaque_value(cursor.type)
+            if owner:
+                access = "storage"
+                if cursor.kind == K.UNEXPOSED_EXPR:
+                    access = "read"
+                elif cursor.kind == K.BINARY_OPERATOR:
+                    first = next(cursor.get_children(), None)
+                    access = usage(stack + [cursor, first], c) if first else "read"
+                left.append((place_of(cursor), cursor.location.line, cursor.extent.start.column, function, owner, access))
         elif cursor.kind == K.MEMBER_REF and stack and stack[-1].kind == K.UNEXPOSED_EXPR:
             parent = stack[-1]
             if cursor.referenced is not None and cursor.referenced.kind == K.FIELD_DECL:
