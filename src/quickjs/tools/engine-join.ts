@@ -20,8 +20,8 @@ export interface Piece {
 }
 
 export const engineFolder = resolve(import.meta.dirname, "../engine");
-const gap = String.raw`(?:[ \t]+|/\*[^*]*(?:\*+(?!/)[^*]*)*\*+/)*`;
-const included = new RegExp(`^${gap}#${gap}include${gap}(?:"([^"]+)"|<([^>]+)>)`);
+const gap = String.raw`(?:[ \t]|\\\r?\n|/\*(?:[^*]|\*(?!/))*\*/)*`;
+const included = new RegExp(`^${gap}#${gap}include${gap}(?:"([^"]+)"|<([^>]+)>)`, "gm");
 const toPiecePattern = new RegExp(`^(${gap}#${gap}include${gap}")(?!/)`, "gm");
 const toWholePattern = new RegExp(`^(${gap}#${gap}include${gap}")\\.\\./`, "gm");
 const lf = (text: string) => text.replaceAll("\r\n", "\n");
@@ -172,13 +172,11 @@ function check(patched?: string) {
   for (const [i, piece] of all.entries())
     if (actual[i] !== piece.firstLine) throw new Error(`cut.tsv: wrong first line for ${piece.file}, expected ${actual[i]}`);
   function checkIncludes(folder: string, source: string) {
-    for (const line of source.split("\n")) {
-      const match = included.exec(line);
-      if (!match) continue;
+    for (const match of source.matchAll(included)) {
       const file = match[1] ?? match[2];
       const roots = match[1] ? [folder, engineFolder] : [engineFolder];
       if (roots.some(root => named.has(relative(engineFolder, resolve(root, file)).replaceAll("\\", "/"))))
-        throw new Error(`a piece is included twice: ${line}`);
+        throw new Error(`a piece is included twice: ${match[0]}`);
     }
   }
   checkIncludes(engineFolder, tailOf(engineFolder, all));
