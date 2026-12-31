@@ -1,0 +1,50 @@
+a cell that the plan does not hold	the lowering's frame
+not lowered: (Get(ByVal|ArrayLength|Butterfly|IndexedPropertyStorage|Undetached|TypedArray|Vector)|PutByVal|CheckArray|Arrayify|Array|CheckInBounds|HasIndexed|DataView|EnumeratorGet)	the lowering of lists or the lowering of views
+not lowered: (Arith|Value|Bit|UInt|Double|Inc|Dec|To(Number|Numeric)|Purify|Int52)	the lowering of numbers
+not lowered: (Compare|Same|Is|TypeOf|LogicalNot|ToBoolean|InstanceOf|NumberIs)	the lowering of comparisons
+not lowered: (Get(ById|ByOffset|Prototype|Getter)|Put(ById|ByOffset|Structure)|Check|MultiGet|MultiPut|InBy|DeleteBy|TryGet|Filter|Has|Assert|PutGetter|NukeStructure)	the lowering of objects
+not lowered: (New|Create|Materialize|Spread|Allocate|ObjectCreate|CallObjectConstructor)	the lowering of the library
+not lowered: (String|MakeRope|Reg|ToString|ToPrimitive|Map|Set|Weak|Number|Date|GetMap|CallStringConstructor|StrCat|ToPropertyKey)	the lowering of texts
+not lowered: (Call|Construct|TailCall|Direct|GetClosure|PutClosure|GetGlobal|PutGlobal|GetScope|SkipScope|GetCallee|GetRest|LoadVarargs|Forward|Throw|ResolveScope|GetDynamic|PutDynamic|PushWith|GetArgument|GetEvalScope)	the lowering of calls
+not lowered	the lowering of control flow
+canCompile	the lowering's frame
+hasArguments|ArgumentsElimination|Sinking|LocalHeap|Promoted	the SSA phases
+IntegerRange	the SSA phases
+LICM|MovHint|PutStack|Availability|IntegerCheck|ValueRep	the SSA phases
+SSA|PreHeader|Unrolling|CriticalEdge|CloneHelper|ConstantHoisting	the SSA phases
+FTLLowerNumbers	the lowering of numbers
+FTLLowerCompare	the lowering of comparisons
+FTLLowerObjects	the lowering of objects
+FTLLowerArrays	the lowering of lists
+FTLLowerTyped	the lowering of views
+FTLLowerStrings	the lowering of texts
+FTLLowerCalls	the lowering of calls
+FTLLowerControl	the lowering of control flow
+FTLLowerSupport	the lowering's frame
+FTL(Lower|Output)	the lowering's frame
+FTL(OSRExit|Link|Compile|State|JITCode|ExitValue|Operations)	the exits of the FTL
+FTL(Lazy|Slow|Patchpoint|Exception|Thunks)	the entries of the FTL
+(B3|Air)	the gate of B3
+^instruction of the parser (call|construct|tail_call|super_construct)	the parser of calls
+instruction of the parser (get_by|put_by|in_by|del_by|resolve|get_from|put_to|enumerator|iterator|instanceof|has_|check_private|set_private)	the parser of properties
+^instruction of the parser	the DFG's parser
+parseIterationInstruction|DFGByteCodeParserAccess	the parser of properties
+DFGByteCodeParserCalls	the parser of calls
+DFGByteCodeParser	the DFG's parser
+DFGFixup	the fixup
+StrengthReduction	the strength reduction
+Validate|StoreBarrier|Liveness	the store barriers
+AbstractInterpreter|CFA	the abstract interpreter
+PredictionPropagation	the predictions
+node of the generator (Arith|Value|Compare|Int52|Double|Bit|UInt|To(Number|Numeric)|Inc|Dec)	the generator of arithmetic
+node of the generator (Branch|Switch|SameValue|Is|TypeOf|LogicalNot)	the generator of comparisons
+node of the generator (Get(ById|ByOffset|Closure|Global|Scope)|Put(ById|ByOffset|Closure|Global)|Check|InBy|DeleteBy|Filter|MultiGet)	the generator of structures
+node of the generator (GetByVal|PutByVal|Array|GetArray|GetIndexed|GetTyped|DataView|Enumerator)	the generator of elements
+node of the generator (New|Create|Materialize|Spread|Allocate)	the generator of births
+node of the generator (Call|Construct|TailCall|Direct)	the generator of calls
+node of the generator (String|MakeRope|RegExp|ToString|ToPrimitive|Map|Set|Get(Callee|Argument))	the generator of the library
+^node of the generator	the generator's core
+^phase	the gate of the DFG
+^operation	the operations of texts
+^function JSGlobalObject	the classes
+^function	the gate of the DFG

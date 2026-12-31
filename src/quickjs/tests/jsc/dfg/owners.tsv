@@ -1,0 +1,23 @@
+^instruction of the parser (call|construct|tail_call|super_construct)	the parser of calls
+instruction of the parser (get_by|put_by|in_by|del_by|resolve|get_from|put_to|enumerator|iterator|instanceof|has_|check_private|set_private)	the parser of properties
+^instruction of the parser	the DFG's parser
+parseIterationInstruction|DFGByteCodeParserAccess	the parser of properties
+DFGByteCodeParserCalls	the parser of calls
+DFGByteCodeParser	the DFG's parser
+DFGFixup	the fixup
+StrengthReduction	the strength reduction
+Validate|StoreBarrier|Liveness	the store barriers
+AbstractInterpreter|CFA	the abstract interpreter
+PredictionPropagation	the predictions
+node of the generator (Arith|Value|Compare|Int52|Double|Bit|UInt|To(Number|Numeric)|Inc|Dec)	the generator of arithmetic
+node of the generator (Branch|Switch|SameValue|Is|TypeOf|LogicalNot)	the generator of comparisons
+node of the generator (Get(ById|ByOffset|Closure|Global|Scope)|Put(ById|ByOffset|Closure|Global)|Check|InBy|DeleteBy|Filter|MultiGet)	the generator of structures
+node of the generator (GetByVal|PutByVal|Array|GetArray|GetIndexed|GetTyped|DataView|Enumerator)	the generator of elements
+node of the generator (New|Create|Materialize|Spread|Allocate)	the generator of births
+node of the generator (Call|Construct|TailCall|Direct)	the generator of calls
+node of the generator (String|MakeRope|RegExp|ToString|ToPrimitive|Map|Set|Get(Callee|Argument))	the generator of the library
+^node of the generator	the generator's core
+^phase	the gate of the DFG
+^operation	the operations of texts
+^function JSGlobalObject	the classes
+^function	the gate of the DFG

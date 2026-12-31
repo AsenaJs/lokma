@@ -1,0 +1,2 @@
+wrong answer of cc7a0b28bb	fork-the interpreter, for the gate of the FTL: a deleted name of the global object gives undefined instead of a ReferenceError
+wrong answer of 9baa13797f	fork-the interpreter, for the gate of the FTL: a deleted name of the global object gives undefined instead of a ReferenceError

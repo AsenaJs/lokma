@@ -1,0 +1,116 @@
+int	function f(a,b){return a+b} var r=[];for(var i=0;i<60;i++)r.push(f(i,1));r.push(f(2147483647,1),f(1.5,2),f("a",1),f(null,1),f({valueOf(){return 4}},1),f(3,4));r.join()
+int	function f(a,b){return a-b} var r=0;for(var i=0;i<60;i++)r+=f(i,1);[r,f(-2147483648,1),f("5",2),f(undefined,1),f(9,4)].join()
+int	function f(a,b){return a*b} var r=0;for(var i=0;i<60;i++)r+=f(i,3);[r,Object.is(f(-1,0),-0),Object.is(f(0,-5),-0),f(65536,65536),f(1e200,1e200),f(7,6)].join()
+int	function f(a,b){return a/b} var r=0;for(var i=1;i<60;i++)r+=f(i*6,3);[r,f(1,0),Object.is(f(0,-3),-0),f(7,2),f(-2147483648,-1),f(0,0)].join()
+int	function f(a,b){return a%b} var r=0;for(var i=1;i<60;i++)r+=f(i,7);[r,Object.is(f(-7,7),-0),f(5,0),f(-2147483648,-1),f(5.5,2),f(9,4)].join()
+int	function f(a){return -a} var r=0;for(var i=1;i<60;i++)r+=f(i);[r,Object.is(f(0),-0),f(-2147483648),f("3"),f(5n)].join()
+int	function f(a){a++;return a} var r=0;for(var i=1;i<60;i++)r+=f(i);[r,f(2147483647),f("3"),f(2n),f(null)].join()
+int	function f(a,b){return (a|0)+(b|0)|0} var r=0;for(var i=0;i<60;i++)r=f(r,i*1e8);[r,f(2147483647,1),f(-2147483648,-1),f(4294967296.5,1)].join()
+int	function f(a,b){return Math.imul(a,b)+(a>>>1)+(a<<3)+(a>>b)} var r=0;for(var i=0;i<60;i++)r+=f(i*7919,i);[r,f(-1,1),f(-1,33),f(1.9,0)].join()
+int	function f(a){return Math.abs(a)} var r=0;for(var i=-30;i<30;i++)r+=f(i);[r,f(-2147483648),Object.is(f(-0),0),f(-1.5),f("-3")].join()
+double	function f(a,b){return a*b+a/b-b} var r=0;for(var i=1;i<60;i++)r+=f(i+.5,i);[r.toFixed(6),f(NaN,1),f(Infinity,2),f(3,"2"),f(-0,1)].join()
+double	function f(a){return a>0?Math.sqrt(a):Math.floor(a)} var r=0;for(var i=-30;i<30;i++)r+=f(i/2);[r.toFixed(9),f(-0.5),Object.is(f(-0),-0),f("9")].join()
+double	function f(l){var s=0;for(var i=0;i<l.length;i++)s+=l[i];return s} var a=[];for(var i=0;i<60;i++)a.push(i/2);var r=[];for(var i=0;i<30;i++)r.push(f(a));a[3]="x";r.push(f(a));r[0]+r[29]+r[30]
+compare	function f(a,b){return [a<b,a<=b,a>b,a>=b,a==b,a===b,a!=b,a!==b].map(Number).join("")} var r=[];for(var i=0;i<40;i++)r.push(f(i,20));r.push(f("a","b"),f(NaN,NaN),f(null,undefined),f(1,"1"),f(0,-0),f(1n,1));r.join()
+compare	function f(a){if(a)return 1;return 0} var r="";for(var i=0;i<40;i++)r+=f(i&1);r+=f("")+""+f("a")+f(null)+f(NaN)+f({})+f(0n)+f(-0)+f(Symbol());r
+shape	function f(o){return o.x} var r=[];for(var i=0;i<40;i++)r.push(f({x:i}));r.push(f({y:1,x:2}),f({y:1}),f("s"),f([]),f(Object.create({x:9})),f({get x(){return 8}}),f(new Proxy({},{get(){return 7}})));r.join()
+shape	function f(o,v){o.x=v;return o.x} var r=[];for(var i=0;i<40;i++)r.push(f({x:0},i));var z=Object.freeze({x:5});r.push(f({},3),f(z,9),f({set x(v){this.y=v},get x(){return this.y+1}},4),f([],6));r.join()
+shape	function P(a){this.a=a;this.b=a+1} P.prototype.s=function(){return this.a+this.b};var r=0;for(var i=0;i<50;i++)r+=new P(i).s();P.prototype.s=function(){return 1000};var p=new P(1);r+=p.s();p.s=function(){return 5};r+=p.s();r
+shape	function f(o){return o.a+o.b} var l=[{a:1,b:2},{b:1,a:2},{c:0,a:3,b:4},{a:1.5,b:2},{a:"x",b:1},{d:1,e:2,a:3,b:4},{a:1,c:3,b:9},{a:0,b:0,z:1},{q:1,a:2,b:2},{w:1,q:1,a:2,b:3}];var r=[];for(var i=0;i<100;i++)r.push(f(l[i%10]));r.slice(80).join()
+shape	function f(o){var a=o.x;o.y=1;return a+o.x} var r=[];for(var i=0;i<40;i++)r.push(f({x:i}));var o={x:1};Object.defineProperty(o,"y",{set(v){this.x=50}});r.push(f(o));r.join()
+shape	function f(o){delete o.x;return "x" in o} var r=[];for(var i=0;i<40;i++)r.push(f({x:i,y:1}));r.push(f(Object.create({x:1})));try{"use strict";r.push(f(Object.freeze({x:1})))}catch(e){r.push(e.name)}r.map(Number).join("")
+shape	var o={};for(var i=0;i<200;i++)o["p"+i]=i;function f(k){return o[k]} var r=0;for(var i=0;i<200;i++)r+=f("p"+i);delete o.p5;[r,f("p5"),f("p6"),f("toString")===Object.prototype.toString].join()
+watch	var o={m(){return 1}};function f(){return o.m()} var r=[];for(var i=0;i<40;i++)r.push(f());o.m=function(){return 2};r.push(f());o={m(){return 3}};r.push(f());r.join("")
+watch	const k=5;var g=1;function f(){return g+k} var r=[];for(var i=0;i<40;i++)r.push(f());g=2;r.push(f());g="s";r.push(f());r.slice(38).join()
+watch	class A{v(){return 1}} class B extends A{} function f(b){return b.v()} var b=new B,r=[];for(var i=0;i<40;i++)r.push(f(b));B.prototype.v=function(){return 2};r.push(f(b));delete B.prototype.v;r.push(f(b));A.prototype.v=()=>3;r.push(f(b));Object.setPrototypeOf(B.prototype,{v(){return 4}});r.push(f(b));r.slice(39).join()
+watch	function f(l){return l[2]} var r=[];for(var i=0;i<40;i++)r.push(f([1,,,4]));Array.prototype[2]="p";r.push(f([1,,,4]));delete Array.prototype[2];r.push(f([1,,,4]));r.slice(38).map(String).join()
+watch	function f(l){var s=0;for(var x of l)s+=x;return s} var r=[];for(var i=0;i<40;i++)r.push(f([1,2,3]));var old=Array.prototype[Symbol.iterator];Array.prototype[Symbol.iterator]=function*(){yield 100};r.push(f([1,2,3]));Array.prototype[Symbol.iterator]=old;r.push(f([1,2,3]));r.slice(38).join()
+watch	function f(a){return a instanceof C} function C(){} var c=new C,r=[];for(var i=0;i<40;i++)r.push(f(c));C.prototype={};r.push(f(c),f(new C));Object.defineProperty(C,Symbol.hasInstance,{value(){return 1}});r.push(f(4));r.slice(39).join()
+watch	function f(){return Math.max(1,2)} var r=[];for(var i=0;i<40;i++)r.push(f());Math.max=function(){return arguments.length*10};r.push(f());r.slice(38).join()
+watch	function mk(n){return function(){return n++}} var a=mk(0),r=0;for(var i=0;i<40;i++)r+=a();var b=mk(100);r+=b()+b()+a();r
+array	function f(l,i){return l[i]} var a=[1,2,3],r=[];for(var i=0;i<40;i++)r.push(f(a,i%3));r.push(f(a,3),f(a,-1),f(a,1.5),f(a,"1"),f("abc",1),f(new Uint8Array([9,8]),1),f({1:5},1),f(a,"length"));r.map(String).slice(38).join()
+array	function f(l,i,v){l[i]=v;return l} var r=[];for(var i=0;i<40;i++)f(r,i,i);f(r,2,1.5);f(r,3,"s");f(r,50,1);f(r,"4",{toString(){return "o"}});[r.length,r.join()].join(" ")
+array	function f(l){l.push(1);l.push(2.5);var a=l.pop();l.unshift("x");return a+l.shift()+l.length} var r=[];for(var i=0;i<40;i++)r.push(f([i]));r.push(f([]),f([1.5]),f(["a"]));r.slice(38).join()
+array	function f(n){var a=new Array(n);for(var i=0;i<n;i++)a[i]=i*i;return a} var r=0;for(var i=0;i<40;i++)r+=f(i).length;[r,f(5).join(),f(0).length,f(300)[299]].join(" ")
+array	function f(t,i,v){t[i]=v;return t[i]} var u=new Uint8ClampedArray(3),r=[];for(var i=0;i<40;i++)r.push(f(u,i%3,i*9));r.push(f(u,0,-5),f(u,0,1.5),f(u,9,1),f(new Uint32Array(1),0,-1),f(new Float32Array(1),0,.1));r.slice(38).map(String).join()
+array	var a=[3,1,2];function f(c){return a.map(x=>x*c).filter(x=>x>c).reduce((p,x)=>p+x,0)} var r=0;for(var i=0;i<40;i++)r+=f(i);[r,[5,3,9].sort((a,b)=>a-b).join(),a.indexOf(2),a.includes(9)].join()
+text	function f(a,b){return a+b+"!"} var r="";for(var i=0;i<40;i++)r=f(r,i%10);[r.length,r.slice(-6),f(1,2),f("",null)].join()
+text	function f(s,i){return s.charCodeAt(i)+s[i]+s.length} var r=[];for(var i=0;i<40;i++)r.push(f("hello",i%5));r.push(f("hello",9),f("\u1234x",0),f("",0));r.slice(38).join()
+text	function f(s){switch(s){case "a":return 1;case "bc":return 2;case "bd":return 3;default:return 0}} var r="";for(var i=0;i<40;i++)r+=f(["a","bc","bd","x"][i%4]);r+f("b"+"c")+f(1)+f(null)
+switch	function f(n){switch(n){case 1:return "a";case 2:return "b";case 5:return "e";case -3:return "m";default:return "-"}} var r="";for(var i=-5;i<40;i++)r+=f(i%7);r+f(2.0)+f(2.5)+f("1")+f(null)
+call	function g(a,b,c){return arguments.length+(a|0)+(b|0)+(c|0)} function f(n){return n&1?g(n):n&2?g(n,1):g(n,1,2,3)} var r=0;for(var i=0;i<60;i++)r+=f(i);r
+call	function g(x){return x+1} function h(x){return x+2} function f(c,x){return c(x)} var r=[];for(var i=0;i<40;i++)r.push(f(g,i));r.push(f(h,1),f(String,5),f(x=>x*3,3),f(g.bind(null,7),1));try{f(4,4)}catch(e){r.push(e.name)}r.slice(38).join()
+call	function f(...a){return Math.max(...a)+g.apply(null,a)} function g(a,b){return b===undefined?a:b} var r=0;for(var i=0;i<40;i++)r+=f(i,i+1);[r,f(5),f(1,2,3)].join()
+call	function f(n){return n<2?n:f(n-1)+f(n-2)} [f(15),f(1.5),f("3")].join()
+call	function f(n){"use strict";return n===0?0:f(n-1)} [f(100),f(20)].join()
+call	class A{constructor(x){this.x=x} get y(){return this.x*2} static s(){return 4}} class B extends A{constructor(x){super(x);this.z=super.y}} var r=0;for(var i=0;i<40;i++)r+=new B(i).z+A.s();r
+closure	function f(n){var s=0;var g=()=>{s+=n;return s};g();g();return g} var r=0;for(var i=0;i<40;i++)r+=f(i)();r
+closure	function f(a){arguments[0]=a+1;return a} function g(a){"use strict";arguments[0]=a+1;return a} var r=0;for(var i=0;i<40;i++)r+=f(i)*100+g(i);[r,f("x"),g("x")].join()
+throw	function f(a){try{if(a%3==0)throw a;return 1}catch(e){return e*10}finally{r++}} var r=0,s=0;for(var i=0;i<60;i++)s+=f(i);[r,s].join()
+throw	function g(o){return o.a.b} function f(o){try{return g(o)}catch(e){return e.name}} var r=[];for(var i=0;i<40;i++)r.push(f({a:{b:i}}));r.push(f({}),f(null),f({a:{b:9}}));r.slice(38).join()
+throw	function f(a,b){var x=1;try{x=2;x=a+b;x=3}catch(e){return x}return x} var r=0;for(var i=0;i<40;i++)r+=f(i,1);[r,f({valueOf(){throw 1}},1),f(1n,1),f(Symbol(),1)].join()
+throw	function d(n){return d(n+1)+1} var r;try{d(0)}catch(e){r=e.name}function f(a){return a+1} for(var i=0;i<40;i++)f(i);r+f(1)
+loop	function f(n){var s=0;for(var i=0;i<n;i++){s+=i;if(i%5==0)continue;if(s>1e6)break;s^=i}return s} [f(10),f(500),f(3000),f(1.5),f("20")].join()
+loop	var s=0;for(var i=0;i<4000;i++){s=(s+i*3)&65535;if(i==3500)s="x"+s}s
+loop	function f(){var s=0,o={v:1};for(var i=0;i<3000;i++){s+=o.v;if(i==2000)o={w:0,v:.5};if(i==2500)o={get v(){return 2}}}return s} f()
+loop	function f(a){var x=a,y=0;while(x>0){for(var j=0;j<4;j++)y+=x&j;x--}return y} var r=0;for(var i=0;i<60;i++)r+=f(i);r
+gen	function* g(n){var s=0;for(var i=0;i<n;i++)s+=(yield i+s)||0;return s} var r=[];for(var k=0;k<12;k++){var i=g(5),v,t=0;i.next();while(!(v=i.next(k)).done)t+=v.value;r.push(t+v.value)}r.join()
+gen	var out;async function f(n){var s=0;for(var i=0;i<n;i++)s+=await i;return s} (async()=>{var r=[];for(var k=0;k<12;k++)r.push(await f(k));out=r.join()})();0
+pattern	function f({a,b=2,...r},[c,,d=4]=[]){return a+b+c+d+Object.keys(r).length} var r=0;for(var i=0;i<40;i++)r+=f({a:i,x:1},[i]);[r,f({a:1,b:null},[1,2,3])].join()
+object	function f(i){return {a:i,b:{c:i+1},["k"+i%3]:2}} var r=[];for(var i=0;i<40;i++)r.push(f(i));JSON.stringify(r.slice(37))
+object	function f(o){var s="";for(var k in o)s+=k+o[k];return s} class A{constructor(){this.p=1}} A.prototype.q=2;var r="";for(var i=0;i<40;i++)r=f(new A);r+f([7,8])+f("xy")+f(null)+f({b:1,1:2})
+object	function f(){return new.target===undefined?0:typeof this} var r="";for(var i=0;i<30;i++)r+=i&1?f():new f;[r.length,f()].join()
+map	var m=new Map;function f(k,v){m.set(k,v);return m.get(k)} var r=0;for(var i=0;i<60;i++)r+=f(i%7,i);f(NaN,"n");f(-0,"z");[r,m.get(NaN),m.get(0),m.size,m.has("0"),new Set([1,1.0,"1"]).size].join()
+bigint	function f(a,b){return a*b+(a<<2n)-b} var r=0n;for(var i=0n;i<40n;i++)r+=f(i,3n);[r,f(2n**64n,2n),f(-1n,0n)].join()
+collect	function f(n){var l=[];for(var i=0;i<n;i++)l.push({v:i,n:l[i-1]});return l} var s=0;for(var k=0;k<30;k++){var l=f(30),p=l[29];while(p){s+=p.v;p=p.n}}s
+collect	function f(i){var s="a"+i;s=s+s;s+="z";return {s,g:()=>s.length}} var r=[];for(var i=0;i<60;i++)r.push(f(i));r.reduce((p,x)=>p+x.g()+x.s.charCodeAt(1),0)
+branch	function f(a,b){var r="";if(a<b)r+="1";else r+="0";if(a<=b)r+="1";else r+="0";if(a>b)r+="1";else r+="0";if(a>=b)r+="1";else r+="0";if(!(a<b))r+="1";else r+="0";if(!(a<=b))r+="1";else r+="0";if(!(a>b))r+="1";else r+="0";if(!(a>=b))r+="1";else r+="0";return r} var r=[];for(var i=0;i<40;i++)r.push(f(i/2,10));r.push(f(NaN,1.5),f(1.5,NaN),f(NaN,NaN),f(1,NaN),f(NaN,1),f(1.5,1.5),f(-0,0),f(Infinity,1.5));r.slice(18).join()
+branch	function f(a){var n=0;while(a<5.5){a+=1.5;n++}do{a-=.5;n++}while(a>=2.5);for(;!(a>=4);a++)n+=10;return n+a} var r=[];for(var i=0;i<30;i++)r.push(f(i/4));r.push(f(-Infinity<0?-9.5:0));r.join()
+branch	function f(a){var r=0;if(a<1)r|=1;if(1<a)r|=2;if(a<=1)r|=4;if(1<=a)r|=8;if(!(a>1))r|=16;if(!(1>a))r|=32;if(!(a>=1))r|=64;if(!(1>=a))r|=128;return r} var r=[];for(var i=-3;i<30;i++)r.push(f(i));r.push(f(NaN),f(1.5),f(.5),f(-0),f("1"),f("x"),f(undefined),f(null));r.slice(0,6).join()+r.slice(33).join()
+branch	function f(a,b){var r=0;if(a==b)r|=1;if(a!=b)r|=2;if(a===b)r|=4;if(a!==b)r|=8;return r} var r=[];for(var i=0;i<30;i++)r.push(f(i&3,1));r.push(f(NaN,NaN),f(1.5,1.5),f(NaN,1),f(0,-0),f("a","a"),f("a","b"),f(null,undefined),f(1,"1"),f(1n,1),f({}, {}));r.slice(26).join()
+strict	function f(o){return delete o.x} function g(o){"use strict";return delete o.x} function h(f,o){try{return f(o)}catch(e){return e.name}} var r=[];for(var i=0;i<30;i++)r.push(h(f,{x:1}),h(g,{x:1}));var z=Object.freeze({x:1});r.push(h(f,z),h(g,z),h(f,[]),h(g,null),h(f,z));r.slice(58).join()
+strict	function f(o,k){return delete o[k]} function g(o,k){"use strict";return delete o[k]} function h(f,o,k){try{return f(o,k)}catch(e){return e.name}} var r=[];for(var i=0;i<30;i++)r.push(h(f,{x:1},"x"),h(g,[1],0));r.push(h(f,[],"length"),h(g,[],"length"),h(g,Object.freeze([1]),0),h(f,Object.freeze([1]),0));r.slice(58).join()
+strict	function f(o,v){o.x=v;return o.x} function g(o,v){"use strict";o.x=v;return o.x} function h(f,o,v){try{return f(o,v)}catch(e){return e.name}} var r=[];for(var i=0;i<30;i++)r.push(h(f,{x:0},i),h(g,{x:0},i));var z=Object.freeze({x:5}),n=Object.preventExtensions({}),q={get x(){return 6}};r.push(h(f,z,1),h(g,z,1),h(f,n,1),h(g,n,1),h(f,q,1),h(g,q,1),h(f,4,1),h(g,4,1));r.slice(58).map(String).join()
+strict	function f(l,i,v){l[i]=v;return l[i]} function g(l,i,v){"use strict";l[i]=v;return l[i]} function h(f,...a){try{return f(...a)}catch(e){return e.name}} var r=[];for(var i=0;i<30;i++)r.push(h(f,[0],0,i),h(g,[0],0,i));var z=Object.freeze([5]);r.push(h(f,z,0,1),h(g,z,0,1),h(f,z,1,1),h(g,z,1,1),h(g,"abc",1,1),h(f,"abc",1,1));r.slice(58).map(String).join()
+strict	function f(){return this===undefined} function g(){"use strict";return this===undefined} function s(){"use strict";try{_nowhere=1}catch(e){return e.name}} function t(){_later=1;return typeof _later} var r=[];for(var i=0;i<30;i++)r.push(f(),g(),s(),t());r.slice(116).join()
+barrier	function f(o,v){o.x=v} var o={x:null},s=0;for(var i=0;i<40;i++){f(o,{v:i,l:[i]});var t=[{},{},{},{},{},{},{},{}];s+=o.x.v+o.x.l[0]}s
+barrier	function f(o,k,v){o[k]=v} var o=[null,null],p={},s=0;for(var i=0;i<40;i++){f(o,i&1,{v:i});f(p,"k"+(i&1),{v:i});var t=[{},{},{},{},{},{},{},{}];s+=o[i&1].v+p["k"+(i&1)].v}s
+barrier	function mk(){var x=null;return {s(v){x=v},g(){return x}}} var c=mk(),s=0;for(var i=0;i<40;i++){c.s({v:[i]});var t=[{},{},{},{},{},{},{},{}];s+=c.g().v[0]}s
+barrier	var g=null;function f(v){g=v} class A{#p;set(v){this.#p=v;return this}get(){return this.#p}} var a=new A,s=0;for(var i=0;i<40;i++){f({v:[i]});a.set({w:[i]});var t=[{},{},{},{},{},{},{},{}];s+=g.v[0]+a.get().w[0]}s
+barrier	function f(o,i){o["n"+i]={v:i}} var o={},s=0;for(var i=0;i<40;i++){f(o,i);var t=[{},{},{},{}]}for(var k in o)s+=o[k].v;s
+barrier	function* g(){var a;for(;;)a=yield a} var it=g(),s=0;it.next();for(var i=0;i<40;i++){var r=it.next({v:[i]});r=null;var t=[{},{},{},{},{},{},{},{}];r=it.next({v:[i+1]});s+=r.value.v[0]}s
+recover	function f(a,b){return (a^0)+(b^0)} var r=0;for(var i=0;i<60;i++)r+=f(i,1);[r,f(2147483647,1),f(-2147483648,-5),f(1,2147483647),f(4,5)].join()
+recover	function f(a){return (a^0)+5} var r=0;for(var i=0;i<60;i++)r+=f(i);[r,f(2147483645),f(2147483647),f(4)].join()
+recover	function f(a){var x=a^0;return x+x} var r=0;for(var i=0;i<60;i++)r+=f(i);[r,f(2147483647),f(-2147483648),f(4)].join()
+recover	function f(a,b){return (a^0)-(b^0)} function g(a){return (a^0)-7} var r=0;for(var i=0;i<60;i++)r+=f(i,1)+g(i);[r,f(-2147483648,1),f(2147483647,-3),g(-2147483645),f(1,2)].join()
+recover	function f(a,b){return (a^0)*(b^0)} function g(a){return -(a^0)} var r=0;for(var i=1;i<60;i++)r+=f(i,3)+g(i);[r,f(65536,65537),Object.is(f(-3,0),-0),g(-2147483648),Object.is(g(0),-0)].join()
+recover	function f(a,b){return [(a>>>0)+b,(a>>>0)*2,a>>>0]} var r=0;for(var i=0;i<60;i++)r+=f(i,1)[0];[r,f(-1,1),f(-2147483648,2),f(3,4)].join()
+alias	function f(o,p,v){var a=o.x;p.x=v;return a*1000+o.x} var r=0;for(var i=0;i<60;i++)r+=f({x:i},{x:1},5);var o={x:7},q={x:8};[r,f(o,o,9),f(o,q,3),f(q,q,1.5)].join()
+alias	function f(l,m,i,v){var a=l[i];m[i]=v;return a*1000+l[i]} var r=0;for(var i=0;i<60;i++)r+=f([i,1],[2,3],i&1,5);var o=[7,8];[r,f(o,o,0,9),f(o,[1],0,3),f(o,o,1,1.5)].join()
+alias	function f(l,m){var a=l.length;m.push(1);return a*1000+l.length} var r=0;for(var i=0;i<60;i++)r+=f([1,2],[3]);var o=[7,8];[r,f(o,o),f(o,[1])].join()
+alias	var g=1;function h(){g++} function f(){var a=g;h();return a*1000+g} var r=0;for(var i=0;i<60;i++)r=f();[r,g].join()
+alias	function mk(){var x=1;return [()=>{x++},c=>{var a=x;c();return a*1000+x}]} var k=mk(),n=mk(),r=0;for(var i=0;i<60;i++)r=k[1](n[0]);[r,k[1](k[0]),n[1](k[0])].join()
+alias	function f(o,p){var a=o.x;p.y=1;p.z=2;delete p.y;return a+o.x+(p.z|0)} var r=0;for(var i=0;i<60;i++)r+=f({x:i},{});var o={x:5};[r,f(o,o),f({get x(){return this.z|0}},{})].join()
+int	function f(a){return a>>>0} var r=0;for(var i=0;i<60;i++)r+=f(i);var a=f(-1),b=f(-2147483648),c=f(1.5),d=f("7");r+" "+a+" "+b+" "+c+" "+d
+alias	function mk(){var x=1,y=1;return function(o){var a=x;x=a+1;var b=x;y=b;return a*1000+x*10+y}} var f=mk(),r=0;for(var i=0;i<60;i++)r=f();r
+hole	function f(l,i){var v=l[i];return v===undefined?"u":v} var a=[1,,3],b=[1.5,,2.5],c=["a",,"b"],r="";for(var i=0;i<30;i++)r+=f(a,i%3)+f(b,i%3)+f(c,i%3);Array.prototype[1]="P";r+=f(a,1)+f(b,1)+f(c,1);delete Array.prototype[1];r.slice(-60)
+index	let r=[];for(let i=0;i<60;i++){const o={0:i,length:1,"7":2};o[1]=i;r.push(o[0],Object.keys(o).length,Array.from(o).length)}r.slice(-6).join()
+index	function f(i){return {5:i,x:1,1:i+1}} let s="";for(let i=0;i<60;i++){const o=f(i);s=JSON.stringify(o)+(1 in o)+o[5]}s
+index	function f(o,i){o["3"]=i;o.k=i;return o["3"]+o["4294967295"]} let s="";for(let i=0;i<60;i++)s=f({},i)+f([],i)+f({"4294967295":2},i);s
+born	function f(b,c){return [][c]=b}for(let i=0;i<120;i++)f()
+not extensible: loop	var r="",i;function f(o,i){"use strict";o[i%2]=2;return "k"}for(i=0;i<40;i++)try{r+=f(Object.freeze({a:1}),i)}catch(e){r+="E"}r
+not extensible: zero	var r="",i;function f(o,i){"use strict";o[i]=2;return "k"}for(i=0;i<40;i++)try{r+=f(Object.freeze({a:1}),0)}catch(e){r+="E"}r
+not extensible: sloppy	var r="",i,q;function f(o,i){o[i]=2;return o[i]}for(i=0;i<40;i++)r+=f(Object.freeze({a:1}),0);r
+not extensible: empty	var r="",i;function f(o,i){"use strict";o[i]=2;return "k"}for(i=0;i<40;i++)try{r+=f(Object.freeze({}),0)}catch(e){r+="E"}r
+not extensible: list	var r="",i;function f(o,i){"use strict";o[i]=2;return "k"}for(i=0;i<40;i++)try{r+=f(Object.freeze([]),0)}catch(e){r+="E"}r
+not extensible: prevent	var r="",i;function f(o,i){o[i]=2;return o[i]}for(i=0;i<40;i++)r+=f(Object.preventExtensions({a:1}),0);r
+not extensible: keep	var r="",i,q=Object.freeze({a:1});function f(o,i){"use strict";o[i]=2;return "k"}for(i=0;i<40;i++)try{r+=f(q,i%3)}catch(e){r+="E"}r+q[0]
+not extensible: holes	var r="",i;function f(o,i){o[i]=2;return o[i]+","+o.length}for(i=0;i<40;i++)r+=f(Object.preventExtensions([1,2]),i%4)+";";r
+not extensible: frozenlist	var r="",i;function f(o,i){"use strict";o[i]=2;return "k"}for(i=0;i<40;i++)try{r+=f(Object.freeze([1,2.5]),i%3)}catch(e){r+="E"}r
+not extensible: sealed	var r="",i;function f(o,i){o[i]=2.5;return o[i]}for(i=0;i<40;i++)r+=f(Object.seal([1,,3]),i%4)+";";r
+not extensible: push	var r="",i;function f(o,i){return o.push(i)}for(i=0;i<40;i++)try{r+=f(Object.preventExtensions([1]),i)}catch(e){r+="E"}r
+not extensible: later	var r="",i;function f(o,i){o[i]=2;return o[i]}for(i=0;i<60;i++)r+=f(i<40?{a:1}:Object.preventExtensions({a:1}),0);r
+not extensible: host	var r="",i;function f(o,i){o[i]=2.5;return o[i]}for(i=0;i<40;i++)r+=f(Object.freeze(()=>1),0)+f(Object.preventExtensions(new Map),1);r
+eval and a catch: thrown by eval	function f(i){let g=i;try{eval("@")}catch(e){return e.name+g}return g}var r="";for(var i=0;i<60;i++)r+=f(i);r.slice(-60)
+eval and a catch: a local of eval	function f(i){var x=1;try{eval("var x=i+1;if(i%7==3)throw x")}catch(e){x+=e*100}return x}var r="";for(var i=0;i<60;i++)r+=f(i)+",";r.slice(-90)
+eval and a catch: scopes behind it	function f(i){let a=[];try{let q=i;a.push(()=>q);eval("q+=5;throw q")}catch(e){let z=e;a.push(()=>z+1)}return a.map(g=>g()).join("")}var r="";for(var i=0;i<60;i++)r+=f(i)+",";r.slice(-60)

@@ -1,0 +1,357 @@
+first	1+1
+first	function f(a){return a*2} f(21)
+first	1.5+2
+first	7*6-2
+first	2**10
+first	-7%3
+first	5>>1
+first	-1>>>28
+first	(5&3)|(8^1)
+first	~5
+first	1<2
+first	2<=1
+first	"a"<"b"
+first	1==="1"
+first	null==undefined
+first	typeof 1
+first	typeof f
+first	!0
+first	"a"+"b"+1
+first	var a=1; let b=2; a+b
+first	const c=3; c*c
+first	let x=1; { let x=2; } x
+first	true?"yes":"no"
+first	0||"other"
+first	null??7
+first	1,2,3
+first	function g(a,b){return a-b} g(10,4)
+first	function g(a,b){return b} g(1)
+first	function g(){return arguments.length} g(1,2,3)
+first	function k(n){return n<2?n:k(n-1)+k(n-2)} k(12)
+first	function o(){let n=0; return function(){n=n+1; return n}} var c=o(); c(); c(); c()
+first	(a=>a+1)(4)
+first	var s=0; for(var i=0;i<10;i++) s+=i; s
+first	var s=0,i=0; while(i<1000){s=s+i;i=i+1} s
+first	var s=""; for(let i=0;i<5;i++) s+=i; s
+first	function h(a,...r){return r.length} h(1,2,3)
+first	function d(a=5){return a} d()
+first	try { throw 4 } catch(e) { e+1 }
+first	var o={a:1,b:{c:2}}; o.a+o.b.c
+first	var o={}; o.x=5; o.x++; o.x
+first	var l=[1,2,3]; l[0]+l[2]
+first	[1,2,3].length
+first	"hello".length
+first	"hello"[1]
+first	var o={f(){return this.v},v:9}; o.f()
+first	switch(3){case 1:"one";break;case 3:"three";break}
+first	function t(){try{return 1}finally{2}} t()
+first	void 0
+first	0.1+0.2
+first	1/3
+first	10/4
+first	1e21+1
+first	-0
+first	NaN
+numbers	(5).toString(2)+(255).toString(16)+(0.5).toString(2)
+numbers	(1234.5678).toFixed(2)+" "+(1e21).toFixed(2)+" "+(0.000001234).toExponential(2)+" "+(123.456).toPrecision(4)
+numbers	[Number.MAX_SAFE_INTEGER,Number.EPSILON>0,Number.isInteger(5.0),Number.isSafeInteger(2**53)].join()
+numbers	[parseInt("12px"),parseInt("ff",16),parseFloat("3.14abc"),Number(""),Number("0x1f"),Number("1_0")].join()
+numbers	[Math.max(1,3,2),Math.min(),Math.hypot(3,4),Math.sign(-3),Math.trunc(-4.7),Math.round(2.5),Math.round(-2.5)].join()
+numbers	[Math.clz32(1),Math.imul(0xffffffff,5),Math.fround(5.5),Math.cbrt(27),Math.log2(8),Math.atan2(1,1)].join()
+numbers	var r=0;for(var i=0;i<100;i++){var x=Math.random();if(x>=0&&x<1)r++}r
+numbers	[0.1+0.7,1e300*1e10,-1/0,5e-324,123456789012345680000].join()
+numbers	[1<<31,1>>>0,-1>>>0,~~3.7,5.5|0,2**31|0,-(2**31)>>31].join()
+numbers	[7%-3,-7%3,5.5%2,-0%1,1%0].map(x=>Object.is(x,-0)?"-0":x).join()
+numbers	new Number(5)+1+typeof new Number(5)+Object(3).constructor.name
+strings	"abcabc".indexOf("c")+"abcabc".lastIndexOf("c")+"x".repeat(3)
+strings	"a-b-c".split("-").join("+")+"abc".split("").length
+strings	"Hello".toUpperCase()+"HeLLo".toLowerCase()+"  x ".trim()+"|"+" y ".trimStart()+"|"+" z ".trimEnd()+"|"
+strings	"hello world".slice(-5)+"hello".substring(3,1)+"hello".substr(1,2)+"hello".at(-1)
+strings	"abc".charCodeAt(1)+"abc".charAt(2)+"\u{1F600}".codePointAt(0)+String.fromCharCode(65,66)+String.fromCodePoint(128512)
+strings	"5".padStart(3,"0")+"5".padEnd(3,"ab")+"abc".includes("b")+"abc".startsWith("ab")+"abc".endsWith("bc")
+strings	"aXbX".replace("X","$&$&")+"aXbX".replaceAll("X",m=>m+"!")
+strings	[..."a\u{1F600}b"].length+"\u{1F600}".length
+strings	var s="";for(var c of "xyz")s=c+s;s
+strings	"ä".normalize("NFD").length+"a".localeCompare("b")+"é".toUpperCase()
+strings	`a${1+1}b${"c"}`+((s,...v)=>s.raw.join("|")+v)`x${1}\n${2}`
+strings	"abc"<"abd"&&"a"<"aa"&&"10"<"9"&&10>"9"
+strings	var s="";for(var i=0;i<2000;i++)s+=String.fromCharCode(97+i%26);s.length+s[1999]+s.slice(500,505)
+strings	Object("abc")[1]+new String("abc").length+Object.keys("ab").join()+typeof new String("")
+strings	"\ud800".isWellFormed()+"\ud800a".toWellFormed().length+"abc".concat(1,null)
+strings	"a,b,,c".split(",",3).length+"test".search(/s/)+"x".at(5)
+names	var o={a:1,"b c":2,3:4,[1+1]:5};Object.keys(o).join()+o["b c"]+o[3]+o[2]
+names	var o={a:1};o.b=2;delete o.a;"a" in o?"yes":Object.keys(o).join()
+names	var o={get x(){return this._x*2},set x(v){this._x=v}};o.x=5;o.x
+names	var o={a:1,b:{c:[1,{d:2}]}};o.b.c[1].d+(o.z?.y??"none")+(o.b?.c?.length)
+names	var {a,b:{c=5,...d},...e}={a:1,b:{x:2,y:3},f:4,g:5};[a,c,d.x,d.y,e.f,e.g].join()
+names	var [a,,b=3,...c]=[1,2,undefined,4,5];[a,b,c.length].join()
+names	var a=1,b=2;[a,b]=[b,a];a+","+b
+names	var o={};for(var i=0;i<100;i++)o["k"+i]=i;Object.keys(o).length+o.k57
+names	var o={};for(var i=0;i<200;i++)o["k"+i]=i;for(var i=0;i<150;i++)delete o["k"+i];Object.keys(o).length+o.k199+(o.k3===undefined)
+names	var o={__proto__:{x:1},y:2};o.x+o.y+(o.hasOwnProperty("x")?"own":"proto")
+names	var x=10;{let x=20;var y=x}x+y
+names	var o={x:1};o.x+=5;o.x**=2;o.x??=9;o.y??=7;o.x||=1;o.y&&=8;o.x+","+o.y
+names	typeof undefinedName+typeof null+typeof Symbol()+typeof 1n+typeof {}+typeof function(){}
+names	var o={a:1,b:2};with(o){a=b+5}o.a
+names	globalThis.zz=5;zz+this.zz
+names	var o={"0":"a","1":"b",length:2};Array.prototype.join.call(o,"-")
+Object	Object.assign({a:1},{b:2},null,{a:3}).a+Object.entries({x:1,y:2}).join("|")+Object.values({x:1,y:2}).join()
+Object	var o=Object.freeze({a:1});o.a=2;delete o.a;o.b=1;o.a+(Object.isFrozen(o)?"f":"")+Object.isSealed(o)
+Object	var o={};Object.defineProperty(o,"x",{value:1,enumerable:false});Object.keys(o).length+o.x+JSON.stringify(Object.getOwnPropertyDescriptor(o,"x"))
+Object	Object.getOwnPropertyNames(class{static m(){}}).join()+Object.getOwnPropertyNames(function(){}).length
+Object	Object.fromEntries([["a",1],["b",2]]).b+Object.is(NaN,NaN)+Object.is(0,-0)
+Object	var p={x:1},o=Object.create(p,{y:{value:2,enumerable:true}});var s="";for(var k in o)s+=k;s+(Object.getPrototypeOf(o)===p)
+Object	var o={};Object.setPrototypeOf(o,Array.prototype);o instanceof Array
+Object	({}).toString()+Object.prototype.toString.call([])+Object.prototype.toString.call(null)+Object.prototype.toString.call(function(){})
+Object	Object.groupBy([1,2,3,4],x=>x%2?"odd":"even").even.join()+Object.hasOwn({a:1},"a")
+Object	var o={b:1,a:2,1:3,0:4};Object.keys(o).join()+Reflect.ownKeys({[Symbol.iterator]:1,z:1}).length
+Object	var o=Object.preventExtensions({a:1});o.b=1;Object.keys(o).join()+Object.isExtensible(o)
+Object	var o=Object.defineProperties({},{a:{get(){return 5},configurable:true},b:{value:2,writable:true}});o.a+o.b+o.propertyIsEnumerable("a")
+Object	({valueOf(){return 42}})+1+`${{toString(){return "s"}}}`+({[Symbol.toPrimitive](h){return h}})+""
+functions	(function(){return this===globalThis})()+""+(function(){"use strict";return this})()
+functions	function f(){return [].slice.call(arguments,1).join()}f(1,2,3)
+functions	function f(a){arguments[0]=9;return a}f(1)
+functions	function f(a,b=a+1,...c){return a+b+c.length}f(1)+f(1,2,3,4)+f.length
+functions	Math.max.apply(null,[1,5,3])+((...a)=>a.length)(...[1,2],3,...[4])
+functions	var f=function g(n){return n?n*g(n-1):1};f(10)+f.name
+functions	function f(){return new.target===undefined}f()+""+new (function(){this.x=new.target!==undefined})().x
+functions	var b=function(a,b){return this.x+a+b}.bind({x:1},2);b(3)+b.name+b.length
+functions	var add=a=>b=>c=>a+b+c;add(1)(2)(3)
+functions	(function(){try{return "a"}finally{globalThis.q="b"}})()+q
+functions	var fs=[];for(let i=0;i<3;i++)fs.push(()=>i);fs.map(f=>f()).join()
+functions	var fs=[];for(var i=0;i<3;i++)fs.push(()=>i);fs.map(f=>f()).join()
+functions	new Function("a","b","return a*b")(6,7)
+functions	(function(a,b){}).toString()+(x=>x*2).toString()
+functions	function fib(n){return n<2?n:fib(n-1)+fib(n-2)}fib(20)
+functions	function f(){return typeof g;function g(){}}f()+f.call.length+(f instanceof Function)
+functions	function f(n){"use strict";return n?f(n-1):"deep"}f(1000)
+functions	var s=0;[1,2,3].forEach(function(x){s+=x*this.m},{m:2});s
+functions	(()=>{var o={a(){return super.toString===Object.prototype.toString}};return o.a()})()
+functions	function f({a,b=2}={},[c]=[3]){return a+b+c}f({a:1})
+functions	var f=(a,b)=>{};f.length+f.name+(()=>{}).name+(function(){}).hasOwnProperty("prototype")+("prototype" in f)
+statements	var s="";outer:for(var i=0;i<3;i++){for(var j=0;j<3;j++){if(j==1)continue outer;if(i==2)break outer;s+=i+""+j+" "}}s
+statements	var i=0;do{i++}while(i<5);i
+statements	var s="";for(var k in {a:1,b:2,c:3})s+=k;s
+statements	var s=0;for(var v of [1,2,3,4])if(v%2)continue;else s+=v;s
+statements	switch("x"){case "a":1;default:var r="d";case "b":r+="b"}r
+statements	var r="";for(var x of [1,2,"b",3])switch(x){case 1:r+="one";break;case "b":r+="B";break;default:r+="?"}r
+statements	var a=[];for(var i=0,j=10;i<j;i++,j--)a.push(i*j);a.join()
+statements	var r=[];try{try{throw new Error("x")}finally{r.push("f")}}catch(e){r.push(e.message)}r.join()
+statements	function f(){for(var x of [1,2,3]){try{if(x==2)return x;continue}finally{f.n=(f.n||0)+1}}}f()+","+f.n
+statements	l:{var a=1;break l;a=2}a
+statements	if(0)var hoisted=1;typeof hoisted+(hoisted===undefined)
+statements	var s="";for(let [k,v] of Object.entries({a:1,b:2}))s+=k+v;s
+statements	var s="";for(const {x,y=9} of [{x:1},{x:2,y:3}])s+=x+""+y;s
+statements	try{undefinedFunction()}catch{"caught"}
+statements	var n=0;while(true){if(++n>10)break}n
+statements	var x=5;x>3?x<10?"mid":"big":"small"
+classes	class A{constructor(x){this.x=x}get d(){return this.x*2}static s(){return "s"}m(){return this.x}}var a=new A(4);a.d+a.m()+A.s()+typeof A
+classes	class A{m(){return "A"}}class B extends A{m(){return super.m()+"B"}}new B().m()+(new B() instanceof A)
+classes	class A{constructor(){this.n=new.target.name}}class B extends A{}new B().n
+classes	class A{#x=5;get(){return this.#x}set(v){this.#x=v}has(o){return #x in o}}var a=new A;a.set(7);a.get()+""+a.has(a)+a.has({})
+classes	class A{#p(){return 3}static #q=4;m(){return this.#p()+A.#q}}new A().m()
+classes	class A{x=1;y=this.x+1;static z=3;["w"+1]=4}var a=new A;a.x+a.y+A.z+a.w1
+classes	class A{static{this.v=5}}A.v
+classes	class A extends Array{sum(){return this.reduce((a,b)=>a+b,0)}}var a=new A(1,2,3);a.sum()+a.length+(a.map(x=>x) instanceof A)
+classes	class E extends Error{constructor(m){super(m);this.name="E"}}try{throw new E("boom")}catch(e){e+""+(e instanceof E)+(e instanceof Error)}
+classes	try{class A{constructor(){}}A()}catch(e){e.name}
+classes	try{class A extends Object{constructor(){this.x=1}}new A}catch(e){e.name}
+classes	var C=class Named{who(){return Named.name}};new C().who()+C.name
+classes	class A{static get [Symbol.species](){return Array}get [Symbol.toStringTag](){return "Tag"}}String(new A)
+classes	class A{accessorLike=()=>this.v;v=8}var f=new A().accessorLike;f()
+classes	class A{*g(){yield 1;yield 2}async a(){}}[...new A().g()].join()
+Array	[3,1,2].sort().join()+[10,9,1].sort().join()+[10,9,1].sort((a,b)=>a-b).join()
+Array	[1,2,3,4].map(x=>x*2).filter(x=>x>2).reduce((a,b)=>a+b)
+Array	[1,2,3].indexOf(2)+[1,NaN].includes(NaN)+[1,2,3].lastIndexOf(9)+[1,2].concat([3],4,[[5]]).length
+Array	var a=[1,2,3,4,5];a.splice(1,2,"x","y","z").join()+"|"+a.join()
+Array	var a=[1,2,3];a.push(4,5);a.pop();a.shift();a.unshift(0);a.reverse().join()
+Array	[1,[2,[3,[4]]]].flat(Infinity).join()+[1,2].flatMap(x=>[x,x*2]).join()
+Array	[1,2,3].some(x=>x>2)+""+[1,2,3].every(x=>x>2)+[1,2,3].find(x=>x>1)+[1,2,3].findIndex(x=>x>5)+[1,2,3].findLast(x=>x<3)
+Array	Array.from({length:3},(_, i)=>i*i).join()+Array.of(7,8).length+Array.isArray([])+Array.from("abc").join()
+Array	var a=[];a[5]=1;a.length+a.join("-")+(3 in a)+Object.keys(a).join()
+Array	var a=[1,2,3];a.length=1;a.length=3;a.join()+a.length
+Array	new Array(3).length+new Array(3,4).join()+new Array(5).fill(0).join("")+[1,2,3,4,5].copyWithin(0,3).join()
+Array	[..."ab"].entries().next().value.join()+[...[7,8].keys()].join()+[...[7,8].entries()].join("|")
+Array	[3,1,2].toSorted().join()+[1,2,3].toReversed().join()+[1,2,3].with(1,9).join()+[1,2,3].toSpliced(0,1).join()
+Array	var a=[];for(var i=0;i<1000;i++)a.push(i);var s=0;for(var i=0;i<a.length;i++)s+=a[i];s
+Array	var a=[1.5,2,"x",{y:1}];a[3].y+a[0]+a.at(-2)+a.slice(1,-1).join()
+Array	[1,2,3].join`-`+[null,undefined,1].toString()+[[1,2],[3]].toString()+[].concat.length
+Array	var a=[];a[4294967294]=1;a.length
+Array	var a=[5,1,4];a.sort((x,y)=>y-x);delete a[1];a.length+a.toString()+a.reduceRight((x,y)=>x+y)
+Array	[1,2,3,4].slice(-2).join()+[1,2,3].fill(0,1).join()+[,1].length+[,1].hasOwnProperty(0)
+Array	try{new Array(-1)}catch(e){e.name+": "+e.message}
+Array	var a=[];for(var i=0;i<300;i++)a.unshift(i);for(var i=0;i<290;i++)a.shift();a.join()
+Array	[1,2,3,4,5,6].sort((a,b)=>(a%2)-(b%2)).join()
+Error	try{null.x}catch(e){e.name+": "+e.message}
+Error	try{undefined.foo()}catch(e){e.name+": "+e.message}
+Error	try{x.y}catch(e){e.name+": "+e.message}
+Error	try{let q=q+1}catch(e){e.name+": "+e.message}
+Error	try{const c=1;c=2}catch(e){e.name+": "+e.message}
+Error	try{({}).f()}catch(e){e.name}
+Error	try{[].reduce((a,b)=>a)}catch(e){e.name+": "+e.message}
+Error	var e=new Error("m",{cause:5});e.message+e.cause+e+e.name+Object.keys(e).length+(typeof e.stack)
+Error	new AggregateError([1,2],"all").errors.length+new RangeError("r").toString()+(new TypeError instanceof Error)
+Error	Object.prototype.toString.call(new Error)+Error("x").message+Error.prototype.name+Error.name
+Error	try{eval("1 +")}catch(e){e.name}
+Error	try{"abc".repeat(-1)}catch(e){e.name}
+Error	try{(function f(){f()})()}catch(e){e.name}
+Error	throw new Error("top")
+Error	throw 5
+Error	null.x
+Error	try{throw {a:1}}catch({a}){a}
+Error	var e=new Error("x");e.foo=1;e.message="y";e+Object.keys(e).join()+Object.getOwnPropertyNames(new Error("z")).includes("message")
+Error	try{decodeURIComponent("%")}catch(e){e.name+": "+e.message}
+Symbol	var s=Symbol("d");s.toString()+s.description+({[s]:1})[s]+(Symbol.for("a")===Symbol.for("a"))+Symbol.keyFor(Symbol.for("k"))
+Symbol	var o={[Symbol.toPrimitive]:h=>h=="number"?1:"str"};+o+`${o}`
+Symbol	var o={[Symbol.iterator]:function*(){yield 1;yield 2}};[...o].join()
+Symbol	class Even{static [Symbol.hasInstance](n){return n%2==0}}(2 instanceof Even)+""+(3 instanceof Even)
+Symbol	Object.getOwnPropertySymbols({[Symbol("x")]:1,y:2}).length+typeof Symbol.asyncIterator
+Symbol	try{Symbol()+""}catch(e){e.name}
+BigInt	(2n**100n).toString()+(-7n/2n)+(-7n%2n)+(5n*-3n)
+BigInt	[1n<2,2n==2,2n===2,1n+2n,BigInt(10)**20n,BigInt("0xff"),-(-5n)].join()
+BigInt	(123456789012345678901234567890n*987654321n).toString(16)+BigInt.asUintN(8,257n)+BigInt.asIntN(8,255n)
+BigInt	(1n<<70n)+""+(5n&3n)+(5n|3n)+(5n^3n)+(~5n)+((1n<<70n)>>68n)
+BigInt	try{1n+1}catch(e){e.name}
+BigInt	var f=1n;for(var i=1n;i<=30n;i++)f*=i;f
+BigInt	Number(2n**64n)+parseInt("9n")+typeof Object(1n)+BigInt(Number.MAX_SAFE_INTEGER)
+RegExp	/a(b)?c/.exec("xabcx").index+"abc".match(/b/)[0]+/x/.test("y")
+RegExp	"2024-01-15".replace(/(\d+)-(\d+)-(\d+)/,"$3/$2/$1")
+RegExp	"aBcD".replace(/[A-Z]/g,m=>m.toLowerCase()+"_")+"a1b2".match(/\d/g).join()
+RegExp	var m=/(?<y>\d{4})-(?<m>\d\d)/.exec("on 2024-05");m.groups.y+m.groups.m+m.length
+RegExp	[..."a1b22".matchAll(/[a-z](\d+)/g)].map(m=>m[1]).join()
+RegExp	var r=/a/g;r.test("aa");r.lastIndex+r.source+r.flags+r.global+String(/a\/b/i)
+RegExp	"a, b;c".split(/[,;]\s*/).join("|")+"abc".split(/(b)/).join("|")
+RegExp	/^(?:\w+\.)*\w+$/.test("a.b.c")+""+/(?<=\$)\d+/.exec("cost $42")[0]+/(?!a)b/.test("b")
+RegExp	new RegExp("a+","gi").exec("xAAa")[0]+/\u{1F600}/u.test("\u{1F600}")+/[^]/s.test("\n")
+RegExp	/(a)|(b)/.exec("b").map(x=>x===undefined?"u":x).join()+/x*/y.exec("ax")[0].length
+RegExp	var r=/(\d)/dg.exec("a1");r.indices[1].join()+RegExp.prototype.toString.call(/x/v)
+RegExp	try{new RegExp("(")}catch(e){e.name}
+JSON	JSON.stringify({a:[1,"x",null,true,undefined],b:undefined,c:{d:1.5}})
+JSON	JSON.stringify({a:1,b:[2,3]},null,2)+JSON.stringify([],null,1)
+JSON	JSON.parse('{"a":[1,2,{"b":"c\\n"}],"d":null,"e":-1.5e3}').a[2].b.length+JSON.parse("[1,2]").length
+JSON	JSON.stringify({a:1,b:2,c:3},["a","c"])+JSON.stringify({a:1,b:"x"},(k,v)=>typeof v=="number"?v+1:v)
+JSON	JSON.parse('{"a":1,"b":[1,2]}',(k,v)=>typeof v=="number"?v*2:v).b.join()
+JSON	JSON.stringify({toJSON(){return "tj"}})+JSON.stringify("\u2028\"\\\n")+JSON.stringify(NaN)+JSON.stringify(new Date(0))
+JSON	try{JSON.parse("{bad")}catch(e){e.name}
+JSON	var o={};o.o=o;try{JSON.stringify(o)}catch(e){e.name}
+JSON	var a=[];for(var i=0;i<100;i++)a.push({id:i,name:"n"+i});JSON.parse(JSON.stringify(a))[99].name+JSON.stringify(a).length
+Map and Set	var m=new Map([["a",1],["b",2]]);m.set("c",3).delete("a");m.size+m.get("b")+[...m.keys()].join()+m.has("a")
+Map and Set	var m=new Map;m.set(NaN,1);m.set(0,2);m.get(NaN)+m.get(-0)+[...m.entries()].join("|")
+Map and Set	var s=new Set([1,2,2,3]);s.add(4);s.size+[...s].join()+s.has(2)
+Map and Set	var s="";new Map([[1,2],[3,4]]).forEach((v,k)=>s+=k+":"+v+" ");s
+Map and Set	var m=new Map;for(var i=0;i<1000;i++)m.set("k"+i,i);for(var i=0;i<900;i++)m.delete("k"+i);m.size+m.get("k950")+[...m.values()][0]
+Map and Set	new Set([1,2,3]).union(new Set([3,4])).size+[...new Set([1,2,3]).intersection(new Set([2,3,9]))].join()+new Set([1]).isSubsetOf(new Set([1,2]))
+Map and Set	Map.groupBy([1,2,3],x=>x%2).get(1).join()+Object.prototype.toString.call(new Map)
+Map and Set	var m=new Map([[1,1],[2,2],[3,3]]),r=[];for(var [k] of m){r.push(k);if(k==1){m.delete(2);m.set(4,4)}}r.join()
+Map and Set	var o={},w=new WeakMap([[o,5]]);w.get(o)+""+w.has({})+w.delete(o)+w.has(o)
+Map and Set	var o={},w=new WeakSet([o]);w.has(o)+""+w.has({})+typeof new WeakRef(o).deref()
+Map and Set	try{new WeakMap().set(1,1)}catch(e){e.name}
+Map and Set	class M extends Map{get(k){return super.get(k)??"def"}}new M([[1,2]]).get(5)
+Date	new Date(0).toISOString()+new Date(2024,0,31).getMonth()+new Date("2024-02-30").getTime()
+Date	new Date(Date.UTC(2024,1,29,12,30,45,123)).toJSON()+new Date("2024-02-29T00:00:00Z").getTime()
+Date	var d=new Date(Date.UTC(2020,11,31));d.setUTCDate(32);d.toISOString()+d.getUTCDay()
+Date	new Date(NaN)+""+isNaN(new Date("x"))+typeof Date.now()+(new Date(5)-new Date(3))
+Date	Date.parse("Thu, 01 Jan 1970 00:00:10 GMT")+new Date(2020,5).getTimezoneOffset()*0+Object.prototype.toString.call(new Date)
+Date	try{new Date(NaN).toISOString()}catch(e){e.name}
+typed arrays	var a=new Uint8Array([1,2,300]);a[2]+a.length+a.join()+new Uint8ClampedArray([300,-5])[0]
+typed arrays	var b=new ArrayBuffer(8),v=new DataView(b);v.setInt16(0,258);new Uint8Array(b)[0]+v.getUint16(0,true)+b.byteLength
+typed arrays	var f=new Float64Array(4);f[1]=1.5;f.fill(2,2);f.join()+f.byteLength+new Float32Array([1.1])[0]
+typed arrays	var a=new Int32Array([5,3,9]);a.sort().join()+a.map(x=>x*2).join()+a.subarray(1).length+a.indexOf(9)
+typed arrays	var a=Uint16Array.from([1,2,3],x=>x*2);a.set([9],1);[...a].join()+a.slice(1).join()+Uint16Array.of(4)[0]
+typed arrays	new BigInt64Array([5n])[0]+""+new BigUint64Array([-1n])[0]
+typed arrays	new Uint8Array(new ArrayBuffer(8),2,3).byteOffset+Object.keys(new Uint8Array(2)).join()+ArrayBuffer.isView(new Uint8Array)
+typed arrays	var b=new ArrayBuffer(4,{maxByteLength:16}),a=new Uint8Array(b);b.resize(8);a.length+""+b.resizable
+typed arrays	try{new Uint32Array(new ArrayBuffer(3))}catch(e){e.name}
+typed arrays	var a=new Uint8Array(10);for(var i=0;i<20;i++)a[i]=i;a.reduce((x,y)=>x+y)+(a[15]===undefined)
+typed arrays	new Int8Array([1,2,3]).toReversed().join()+new Uint8Array([3,1]).toSorted().join()+new ArrayBuffer(8).slice(2).byteLength
+iterators	function* g(){var x=yield 1;yield x*2;return 5}var i=g();i.next().value+i.next(10).value+i.next().value+""+i.next().done
+iterators	function* g(){try{yield 1;yield 2}finally{globalThis.c="closed"}}for(var x of g())break;x+c
+iterators	function* a(){yield* [1,2];var r=yield* b();yield r}function* b(){yield 3;return 4}[...a()].join()
+iterators	var i={n:0,next(){return {value:this.n++,done:this.n>3}},[Symbol.iterator](){return this}};[...i].join()
+iterators	function* n(){var i=0;while(true)yield i++}n().filter(x=>x%2).map(x=>x*x).take(3).toArray().join()
+iterators	var i=(function*(){try{yield 1}catch(e){yield "c"+e}})();i.next();i.throw(7).value+i.return(3).value
+iterators	Iterator.from({next(){return {done:true}}}).toArray().length+[1,2,3].values().drop(1).toArray().join()
+iterators	var [a,...b]=function*(){yield 1;yield 2;yield 3}();a+b.join()
+iterators	var r=[];var it={[Symbol.iterator](){return {next(){return {value:1,done:false}},return(){r.push("ret");return {}}}}};for(var x of it){break}var [y]=it;r.join()
+iterators	function* f(){yield arguments.length;yield this===globalThis}[...f(1,2)].join()
+iterators	var g=(function*(){for(var i=0;i<500;i++)yield i})();var s=0;for(var x of g)s+=x;s
+promises	var out="";Promise.resolve(1).then(v=>{out+=v;return 2}).then(v=>out+=v);out+="s"
+promises	var out="";Promise.reject(1).catch(e=>out+="c"+e).finally(()=>out+="f").then(()=>out+="t")
+promises	var out;Promise.all([1,Promise.resolve(2),{then(r){r(3)}}]).then(v=>out=v.join())
+promises	var out;Promise.allSettled([1,Promise.reject(2)]).then(v=>out=JSON.stringify(v))
+promises	var out;Promise.race([new Promise(()=>{}),Promise.resolve("r")]).then(v=>out=v)
+promises	var out;Promise.any([Promise.reject(1),Promise.resolve(2)]).then(v=>out=v);
+promises	var out;Promise.any([Promise.reject(1)]).catch(e=>out=e.name+e.errors.join())
+promises	var out;var {promise,resolve}=Promise.withResolvers();promise.then(v=>out=v);resolve(9);0
+promises	var out="";(async()=>{out+=1;await null;out+=3})();out+=2
+promises	var out;(async function(){try{await Promise.reject(new Error("e"))}catch(e){return e.message}})().then(v=>out=v);0
+promises	var out="";async function f(){for(var i=0;i<3;i++)out+=await i;return "d"}f().then(v=>out+=v);0
+promises	var out="";async function* g(){yield 1;yield 2}(async()=>{for await(var x of g())out+=x})();0
+promises	var out="";(async()=>{for await(var x of [Promise.resolve(1),2])out+=x})();0
+promises	var out="";Promise.resolve().then(()=>out+="a").then(()=>out+="c");Promise.resolve().then(()=>out+="b");0
+promises	var out="";(async()=>{var a=await Promise.all([1,2,3].map(async x=>x*2));out=a.join()})();0
+promises	var out;class P extends Promise{}out=(P.resolve(1).then(()=>{}) instanceof P)+Object.prototype.toString.call(new P(()=>{}))
+promises	var out;Promise.try((a)=>a+1,5).then(v=>out=v);0
+Proxy and Reflect	var p=new Proxy({},{get:(t,k)=>"got "+String(k)});p.foo+p[1]
+Proxy and Reflect	var l=[];var p=new Proxy({a:1},{has(t,k){l.push(k);return true},deleteProperty(t,k){l.push("d"+k);return true},set(t,k,v){l.push(k+v);return true}});"x" in p;delete p.a;p.z=1;l.join()
+Proxy and Reflect	var p=new Proxy(function(){},{apply:(t,th,a)=>a.length,construct:(t,a)=>({n:a.length})});p(1,2)+new p(1,2,3).n
+Proxy and Reflect	Object.keys(new Proxy({a:1,b:2},{ownKeys:()=>["b","a"]})).join()+Array.isArray(new Proxy([],{}))
+Proxy and Reflect	var {proxy,revoke}=Proxy.revocable({},{});revoke();try{proxy.x}catch(e){e.name}
+Proxy and Reflect	Reflect.get({get x(){return this.y}},"x",{y:3})+Reflect.has({a:1},"a")+Reflect.ownKeys([1]).join()
+Proxy and Reflect	Reflect.apply(Math.max,null,[1,2])+Reflect.construct(Date,[0]).getTime()+Reflect.set({},"a",1)+Reflect.defineProperty({},"a",{value:1})
+Proxy and Reflect	Reflect.getPrototypeOf([])===Array.prototype&&Reflect.construct(function(){this.t=new.target},[],Array).t===Array
+Proxy and Reflect	JSON.stringify(new Proxy({a:[1]},{}))+[...new Proxy([1,2],{})].join()
+eval and scopes	var x=1;function f(){var x=2;return eval("x")+(0,eval)("x")}f()
+eval and scopes	eval("var ev=5");ev+eval("let q=6;q")+typeof q
+eval and scopes	function f(){eval("var z=3");return z}f()
+eval and scopes	(function(){"use strict";eval("var s=1");return typeof s})()
+eval and scopes	let a=1;{function a2(){return a}a2()+typeof a2}
+eval and scopes	var o={a:1};with(o){var r=a;eval("a=7")}r+o.a
+eval and scopes	function f(x){return function(){return function(){return x++}}}var g=f(5)();g();g()
+eval and scopes	var r=[];for(let i=0;i<2;i++){let j=i*2;r.push(()=>i+j)}r.map(f=>f()).join()
+global functions	encodeURIComponent("a b&ü")+decodeURIComponent("%C3%BC")+encodeURI("a b/?")+escape("ü ")+unescape("%FC")
+global functions	isNaN("x")+""+isFinite("5")+Number.isNaN("x")+parseInt("0b1")
+global functions	typeof globalThis+typeof globalThis.parseInt+(this===globalThis)
+global functions	Object.getOwnPropertyNames(globalThis).includes("Array")+""+delete globalThis.parseInt+typeof parseInt
+global functions	Atomics.add(new Int32Array(new SharedArrayBuffer(4)),0,5)+Object.prototype.toString.call(Atomics)+new SharedArrayBuffer(8).byteLength
+larger	function p(n){var s=[],r=[];for(var i=2;i<n;i++){if(!s[i]){r.push(i);for(var j=i*i;j<n;j+=i)s[j]=true}}return r}p(200).length+","+p(200).at(-1)
+larger	var w="the quick brown the lazy dog the end".split(" "),c={};for(var x of w)c[x]=(c[x]||0)+1;Object.entries(c).sort((a,b)=>b[1]-a[1]||(a[0]<b[0]?-1:1)).slice(0,2).join()
+larger	function q(a){if(a.length<2)return a;var [p,...r]=a;return [...q(r.filter(x=>x<p)),p,...q(r.filter(x=>x>=p))]}q([5,3,8,1,9,2,7]).join()
+larger	class N{constructor(v){this.v=v;this.l=this.r=null}add(v){var s=v<this.v?"l":"r";this[s]?this[s].add(v):this[s]=new N(v)}*[Symbol.iterator](){if(this.l)yield* this.l;yield this.v;if(this.r)yield* this.r}}var t=new N(5);[3,8,1,4,9].forEach(v=>t.add(v));[...t].join()
+larger	function m(a,b){return a.map(r=>b[0].map((_,j)=>r.reduce((s,x,k)=>s+x*b[k][j],0)))}JSON.stringify(m([[1,2],[3,4]],[[5,6],[7,8]]))
+larger	var memo={};function f(n){return n in memo?memo[n]:memo[n]=n<2?n:f(n-1)+f(n-2)}f(80)
+larger	function h(s){var h=0;for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0;return h}h("hello world ".repeat(20))
+larger	function perm(a){return a.length<2?[a]:a.flatMap((x,i)=>perm([...a.slice(0,i),...a.slice(i+1)]).map(r=>[x,...r]))}perm([1,2,3,4]).length+perm([1,2,3])[5].join()
+larger	var ev={h:{},on(e,f){(this.h[e]??=[]).push(f);return this},emit(e,...a){return (this.h[e]||[]).map(f=>f(...a))}};ev.on("x",a=>a+1).on("x",a=>a*2).emit("x",5).join()
+larger	var tok=[];"1+2*(3-4)".replace(/\d+|[-+*()]/g,t=>tok.push(t));var i=0;function e(){var v=t();while(tok[i]=="+"||tok[i]=="-")v=tok[i++]=="+"?v+t():v-t();return v}function t(){var v=u();while(tok[i]=="*"){i++;v*=u()}return v}function u(){if(tok[i]=="("){i++;var v=e();i++;return v}return +tok[i++]}e()
+class	var b=(()=>{}).bind();var r="";try{class C extends b{}}catch(e){r+=e.name}try{Reflect.construct(function(){},[],b)}catch(e){r+=e.name}r
+function	var r;new Promise((a,b)=>{r=[a.length,b.length,JSON.stringify(a.name),Object.getOwnPropertyNames(a).join()]});r.join("|")
+function	var s=Symbol("t"),d=Object.getOwnPropertyDescriptor;var o={get a(){},set a(v){},get [s](){},["x"+1](){}};[d(o,"a").get.name,d(o,"a").set.name,d(o,s).get.name,o.x1.name].join()
+class	class A{static #f=function(){};static g(){return this.#f.name}get b(){}}A.g()+Object.getOwnPropertyDescriptor(A.prototype,"b").get.name
+function	function f(){arguments.callee=1;arguments.length=7;return arguments}f().callee+f().callee+f(1,2).length+f(5)[0]
+class	class A{static{this.v=A.name}static w=A.v+"!";static u(){return A.w}}A.v+A.w+A.u()
+class	var r="";try{class A{static{A=1}}}catch(e){r+=e.name+e.message}var A2=class B{static{r+=typeof B}};r
+function	function t(s){return s}var a=[];for(var i=0;i<2;i++)a.push(t`x${i}`);(a[0]===a[1])+""+Object.isFrozen(a[0])+Object.isFrozen(a[0].raw)+a[0].length
+join	var o={};({b:o.n=4}).b
+join	eval(...['1+1'])
+join	var o={x:1};with(o){x=5;var y=x}o.x+y
+join	var o={x:1,[Symbol.unscopables]:{x:true}};var x=9;with(o){x}
+join	class A{f=()=>this;}var a=new A;a.f()===a
+join	(function(p=eval("1")){return p})()
+repair	const seen=[];const tag=s=>(seen.push(s),0);function f(){eval('tag`a`')}f();f();seen[0]===seen[1]
+repair	var d=new Date(86400000);var a=d.getUTCFullYear()+','+d.getFullYear();d.setTime(NaN);a+','+d.getUTCFullYear()+','+d.getFullYear()+','+d.getMonth()+','+d.getDay()
+repair	let {0:x,1:y,k:z}={0:4,1:5,k:6};class A{0=7;1(){return 8}static 2=9;get 3(){return 10}}let a=new A;let o={5:1,5:2,7(){return 3}};[x,y,z,a[0],a[1](),A[2],a[3],o[5],o[7](),Object.keys(o),Object.keys(a)].join()
+repair	let o=Object.create(null);o.a=1;let p=Object.create(null);p.b=2;let q=Object.setPrototypeOf({c:3},null);[Object.keys(o),Object.keys(p),Object.keys(q),Object.getPrototypeOf(o),'toString' in p].join()
+repair	function f(){return 'xax'.replace(/a/y,'b')+'|'+'axa'.replace(/a/y,'b')}const r=/a/y;function g(){return 'aaa'.replace(r,'')+r.lastIndex}let a='';for(let i=0;i<6;i++)a+=f()+g()+' ';a
+repair	var x=1;var o={f(){return this===o},g(){return typeof this}};var s='';with(o){s+=f()+','+g()+','+f?.()}s
+repair	with({parseInt,String,Array}){[parseInt('12'),String(3),Array.isArray(Array(2)),typeof (0,parseInt)('4')].join()}
+repair	let own={};let calls=0;Object.defineProperty(own,'x',{configurable:true,enumerable:true,set(v){calls++;Object.defineProperty(this,'x',{value:v,writable:true,enumerable:true,configurable:true})}});function store(o,v){o.x=v}for(let i=0;i<5;i++)store(own,i);own.x+','+calls
+repair	let r=[];for(let T of[Float16Array,Float32Array,Float64Array]){let a=new T([1.5,-0,NaN,65504,6e-8]);let put=(a,i,v)=>{a[i]=v},get=(a,i)=>a[i];for(let i=0;i<20;i++){put(a,i%5,i%3?i/3:1e6);r.push(get(a,i%5))}}r.join()
+repair	var l=[],s=new DisposableStack;s.use({[Symbol.dispose](){l.push('a')}});s.adopt(5,v=>l.push(v));s.defer(()=>l.push('d'));s.use(null);var t=s.move();try{s.defer(()=>1)}catch(e){l.push(e.name)}t.dispose();t.dispose();l.push(s.disposed,t.disposed,Object.prototype.toString.call(t));l.join()
+repair	var s=new DisposableStack;s.defer(()=>{throw 1});s.defer(()=>{});s.defer(()=>{throw 2});s.defer(()=>{throw 3});var r;try{s.dispose()}catch(e){r=[e.name,e.error,e.suppressed.name,e.suppressed.error,e.suppressed.suppressed]}r.join()+s.disposed
+repair	var out;(async()=>{let l=[],s=new AsyncDisposableStack;s.use({async[Symbol.asyncDispose](){l.push('a');await 0;l.push('A')}});s.use({[Symbol.dispose](){l.push('b')}});s.adopt(7,async v=>{l.push(v)});s.use(undefined);s.defer(()=>{l.push('d')});let p=s.disposeAsync();l.push('sync',s.disposed);await p;let q=new AsyncDisposableStack;q.defer(async()=>{throw 4});q.defer(()=>{throw 5});try{await q.disposeAsync()}catch(e){l.push(e.name,e.error,e.suppressed)}out=l.join()})()
+repair	class S extends DisposableStack{constructor(){super();this.k=1}}var n=0;for(let i=0;i<30;i++){let s=new S;for(let j=0;j<9;j++)s.adopt({j},o=>{n+=o.j});let t=s.move();if(!(t instanceof S)&&s.k&&i%3)t.dispose()}n
+repair	var r=[];for(const f of['use','adopt','defer','move','dispose'])try{DisposableStack.prototype[f].call({},()=>1,()=>1)}catch(e){r.push(e.name)}try{new DisposableStack().use({})}catch(e){r.push(e.name)}try{DisposableStack()}catch(e){r.push(e.name)}r.join()
+repair	'use strict';function isE(n){return this===undefined}function dyn(n){if(!(n.kind===168||n.kind===213))return 'no';const e=isE(n)?1:2;return e}[168,213,5].map(kind=>dyn({kind}))+''
+repair	'use strict';function o(n){return typeof this+n}function f(a,b,c){if(!(a||b||c))return 'none';let r=o(1);if(!(a&&b))r+=o(2);while(!(c||r.length>60))r+=o(3);return r+o(4)}[[1,0,0],[0,1,1],[1,1,0],[0,0,0]].map(x=>f(...x)).join()
+repair	function g(){return this===globalThis?'g':typeof this}function f(a,b){if(!(a===1||b===1))return;return g()+(a||b?g():g())+[g(),new Object(g())]}[f(1,0),f(0,1),f(1,1),f(0,0)].join()

@@ -1,0 +1,93 @@
+sum	function f(a,b){return (a+b)|0} let s=0;for(let k=0;k<200;k++)s+=f(k,3);s+=f(2147483647,5)+f(1.5,2)+f("7",1);for(let k=0;k<50;k++)s+=f(k,3);s
+sum	function f(a,b){return a+b} let s=0;for(let k=0;k<90;k++)s+=f(k,3);s+=f(2147483647,5);for(let k=0;k<90;k++)s+=f(k,3);s
+sum	function f(a,b){return a*b-a} let r=[];for(let k=-20;k<20;k++)r.push(f(k,k+1));r.push(Object.is(f(0,-3),-0),f(65536,65536),f(2147483647,2));r.join()
+sum	function f(a,b){return (a&b)^(a|7)^(b<<3)^(a>>1)^(b>>>2)} let s=0;for(let k=-50;k<50;k++)s=(s+f(k,k*31))|0;s
+sum	function f(a){return -a} let r=[];for(let k=5;k>-6;k--)r.push(Object.is(f(k),-0)?'-0':f(k));r.push(f(-2147483648));r.join()
+sum	function f(a,b){return Math.max(a,b)*2+Math.min(a,b)} let s=0;for(let k=0;k<60;k++)s+=f(k,30);s+=f(0.5,-0.25);s
+loop	function f(n){let s=0;for(let i=0;i<n;i++)s=(s+i*3)|0;return s} let r=0;for(let k=0;k<60;k++)r+=f(k);r+=f(5000);r
+loop	function f(n){let s=0;for(let i=0;i<n;i++){for(let j=i;j<n;j++){if((i^j)&1)continue;s+=j}}return s} let t=0;for(let k=0;k<40;k++)t+=f(k);t
+loop	function f(n){let i=0;while(true){if(i>n)return i;i+=2}} let s=0;for(let k=0;k<60;k++)s+=f(k);s
+loop	function f(n){let a=0,b=1;for(let i=0;i<n;i++){const t=a+b;a=b;b=t}return a} let r=[];for(let k=0;k<60;k++)r.push(f(k));r.push(f(90));r.join()
+loop	function f(n){a:for(let i=0;i<n;i++){for(let j=0;j<n;j++){if(j==5)continue a;if(i==20)break a}}return n} let s=0;for(let k=0;k<40;k++)s+=f(k);s
+fraction	function f(a,b){return a*b+a/b-b} let s=0;for(let k=1;k<90;k++)s+=f(k+0.5,k*0.25);s
+fraction	function f(n){let s=0.5;for(let i=0;i<n;i++)s=s*1.01+i;return s} let r=[];for(let k=0;k<40;k++)r.push(f(k));r.push(f(900));r.join()
+fraction	function f(a,b){if(a<b)return a;if(a==b)return 0;return b} let r=[];for(let k=0;k<30;k++)r.push(f(k*0.5,7));r.push(f(NaN,1),f(1,NaN));r.join()
+fraction	function f(a){return Math.sqrt(a)+Math.abs(-a)} let s=0;for(let k=0;k<60;k++)s+=f(k*1.5);s+=f(4);[s,f(-1)].join()
+field	function f(o){return o.x+o.y} let s=0;for(let i=0;i<90;i++)s+=f({x:i,y:2});s+=f({y:1,x:2})+f({x:'a',y:3});for(let i=0;i<30;i++)s+=f({x:i,y:2});s
+field	function f(o,v){o.x=v;return o.x} let s=0,o={x:1};for(let i=0;i<90;i++)s+=f(o,i);s+=f(o,'t');s+=f({y:1},5);[s,o.x].join()
+field	function f(o){let s=0;for(let i=0;i<10;i++){s+=o.a;o.a=s&15}return s} let s=0;for(let i=0;i<60;i++)s+=f({a:i});s
+field	function f(o){return o.p.q.r} let s=0;for(let i=0;i<60;i++)s+=f({p:{q:{r:i}}});let e='';try{f({p:null})}catch(x){e=x.constructor.name}[s,e].join()
+element	function f(a,i){return a[i]} let a=[3,1,4,1,5,9],s=0;for(let k=0;k<90;k++)s+=f(a,k%6);[s,f(a,6),f(a,-1),f([,2],0)].join()
+element	function f(a){let s=0;for(let i=0;i<a.length;i++)s+=a[i];return s} let s=0;for(let k=0;k<50;k++)s+=f([k,1,2]);[s,f([0.5,1.5]),f([1,'x',2]),f([])].join()
+element	function f(a,i,v){a[i]=v;return a[i]} let a=[1,2,3],s=0;for(let k=0;k<90;k++)s+=f(a,k%3,k);f(a,3,7);f(a,1,'z');f(a,9,1);[s,a.join(),a.length].join('|')
+element	function f(a,i,v){a[i]=v;return a[i]} let a=[1.5,2.5,3.5],s=0;for(let k=0;k<90;k++)s+=f(a,k%3,k*0.5);f(a,0,'z');[s,a.join()].join('|')
+element	function f(a,i){return a[i]} let a=new Uint8Array([1,2,255]),b=new Float64Array([0.5,NaN]),s=0;for(let k=0;k<60;k++)s+=f(a,k%3);for(let k=0;k<30;k++)s+=f(b,0);[s,f(b,1),f(a,3)].join()
+call	function g(a){if(a>1000)return 0;return a+1} function f(x){return g(x)+g(x+1)} let s=0;for(let k=0;k<90;k++)s+=f(k);s+=f(2000)+f(0.5);s
+call	function g(a,b){return a*b} function h(a,b){return a-b} function f(c,x){return c(x,3)+c(3,x)} let s=0;for(let k=0;k<90;k++)s+=f(k&1?g:h,k);s
+call	function g(a,b,c){return [a,b,c].join('-')} function f(x){return g(x)} let r='';for(let k=0;k<50;k++)r=f(k);r
+call	function f(n){return n<2?n:f(n-1)+f(n-2)} f(16)
+call	function f(x){return x()} let r=[];for(let k=0;k<40;k++)r.push(f(()=>k));for(const b of [1,null,{}]){try{f(b)}catch(e){r.push(e.constructor.name)}}r.join()
+merged	function g(a){return a&7} function f(n){let s=0;for(let i=0;i<n;i++)s+=g(i);return s} let s=0;for(let k=0;k<60;k++)s+=f(k);s+=f(3000);s
+merged	function g(o){return o.x*2} function f(o){return g(o)+1} let s=0;for(let k=0;k<90;k++)s+=f({x:k});s+=f({x:0.5});s+=f({y:1,x:'4'});s
+merged	class A{constructor(x){this.x=x} m(k){return this.x+k}} function f(a,k){return a.m(k)} let s=0,a=new A(4);for(let k=0;k<90;k++)s+=f(a,k);s+=f({x:1,m(k){return k*k}},9);s
+throw	function g(a){if(a==70)throw a;return a} function f(a){try{return g(a)}catch(e){return -e}} let s=0;for(let k=0;k<90;k++)s+=f(k);s
+throw	function f(o){return o.x.y} let r=[];for(let k=0;k<60;k++)r.push(f({x:{y:k&3}}));try{f({})}catch(e){r.push(e instanceof TypeError)}r.join('')
+text	function f(a,b){return a+b} let s='';for(let k=0;k<90;k++)s=f(s,'ab');[s.length,f('x',1),f(1,2)].join()
+text	function f(s,i){return s.charCodeAt(i)} let t=0;for(let k=0;k<90;k++)t+=f('hello',k%5);[t,f('a',3)].join()
+compare	function f(a,b){return a===b?1:a<b?2:3} let r='';for(let k=0;k<60;k++)r+=f(k%7,3);r+=f('a','b')+''+f(null,undefined)+f(NaN,NaN)+f('q','q');r
+compare	function f(a){return typeof a} let r=[];for(const v of [1,'x',null,undefined,{},f,true,Symbol(),1n,2,3,4])r.push(f(v));for(let k=0;k<40;k++)f(k);r.join()
+compare	function f(a){return !a} let r='';for(let k=0;k<60;k++)r+=+f(k%3);for(const v of ['',null,NaN,{},'a',0.5,0n])r+=+f(v);r
+live	function f(h,a,b,c,d){let p=a+1,q=b*2,r=c-3,s=d^5,t=a*0.5;h(p);p=p+h(q)|0;h(r);return p+q*10+r*100+s*1000+t} function F(h,n){let t=n+1,u=n*7,v=n^3;const x=f(h,n,t,u,v);return x+t*3+u*5+v*7} const H=[x=>x+1,x=>x*2,x=>x-1,x=>-x,x=>x];let s=0;for(let k=0;k<120;k++)s+=F(H[k%5],k);s
+live	function f(h,n){let a=1,b=2,c=3,d=4,e=5;for(let i=0;i<n;i++){a=(a+h(b))|0;b=(b^c)+1|0;c=(c+d)&1023;d=(d*3+i)&255;e=e+a%7}return [a,b,c,d,e].join()} const H=[x=>x+1,x=>x*2,x=>x-1,x=>-x,x=>x];let r=[];for(let k=0;k<40;k++)r.push(f(H[k%5],k));r.join('|')
+element	function f(a,i){return a[i]+a[i+1]} let a=[3,1,4,1,5,9,2,6],s=0;for(let k=0;k<90;k++)s+=f(a,k%7);a.length=3;[s,f(a,2),f(a,7),f([1,2,3,4],3)].join()
+field	function f(o){return o.y} let s=0;for(let i=0;i<60;i++)s+=f({x:1,y:i});[s,f({a:1,b:2,y:77}),f({y:5,x:6}),f({x:8})].join()
+loop	function f(n){let s=0;for(let i=0;i<n;i++)s+=i;return s} let r=[];for(let k=0;k<40;k++)r.push(f(k));r.push(f(3000));r.join()
+loop	function f(n){let s=0;for(let i=0;i<n;i++)s=(s+i*3)|0;return s} f(100000)
+loop	function f(n){let s=0.5;for(let i=0;i<n;i++)s=s*1.01+i;return s} [f(10),f(200),f(3000)].join()
+loop	function f(a){let s='';for(let i=0;i<a.length;i++)s+=a[i];return s} let r='';for(let k=0;k<50;k++)r=f([k,'x',1.5,null]);r
+loop	function f(n){let s=0;for(let i=0;i<n;i++){for(let j=i;j<n;j++){if((i^j)&1)continue;s+=j}}return s} let t=0;for(let k=0;k<30;k++)t+=f(k);t
+loop	var s=0;for(var i=0;i<5000;i++){s+=i&7}s
+field	function f(o){return o.x+o.y} let s=0;for(let i=0;i<60;i++)s+=f({x:i,y:2});s+=f({y:1,x:2})+f({x:'a',y:3});s
+field	function f(o,v){o.x=v;return o.x} let o={x:1},s=0;for(let i=0;i<60;i++)s+=f(o,i);s+f({x:1,y:2},7)+f({},'q')
+field	function P(x,y){this.x=x;this.y=y} function f(i){return new P(i,i+1)} let s=0;for(let i=0;i<60;i++)s+=f(i).y;s
+field	function f(o){return o.a.b.c} let s=0;for(let i=0;i<60;i++)s+=f({a:{b:{c:i}}});try{f({a:{}})}catch(e){s+=e.constructor.name}s
+field	function f(o){return o.length} let s=0;for(let i=0;i<60;i++)s+=f([1,2,i])+f('abc');s
+element	function f(a,i){return a[i]} let a=[1,2,3],s=0;for(let i=0;i<60;i++)s+=f(a,i%3);[s,f(a,5),f([1.5,2],0),f('ab',1),f({1:7},1)].join()
+element	function f(a,i,v){a[i]=v;return a} let a=[];for(let i=0;i<60;i++)f(a,i,i*2);f(a,100,1);f(a,3,'s');f(a,4,1.5);a.length+''+a[59]+a[3]+a[4]
+element	function f(a){let s=0;for(let i=0;i<a.length;i++)s+=a[i];return s} let s=0;for(let k=0;k<30;k++)s+=f([k,1,2]);[s,f([1.5,2.5]),f(['a','b']),f([1,,3])].join()
+element	function f(t,i){return t[i]} let t=new Uint8Array([1,2,3]),s=0;for(let i=0;i<60;i++)s+=f(t,i%3);[s,f(t,9),f(new Float64Array([1.5]),0)].join()
+call	function g(a){return a+1} function f(a){return g(a)*2} let s=0;for(let i=0;i<80;i++)s+=f(i);[s,f(1.5),f('x')].join()
+call	function f(n){return n<2?n:f(n-1)+f(n-2)} f(17)
+call	function f(g,x){return g(x)} let s=0;for(let i=0;i<60;i++)s+=f(i&1?x=>x+1:x=>x*2,i);s
+call	function f(...a){return a.length+a[0]} function g(a){return f(a,1,2)} let s=0;for(let i=0;i<60;i++)s+=g(i);s
+call	function f(a,b,c){return a+(b===undefined?10:b)+(c||0)} let s=0;for(let i=0;i<60;i++)s+=f(i)+f(i,1)+f(i,1,2);s
+call	function f(a){return Math.max(a,3)+Math.abs(-a)+Math.floor(a/2)} let s=0;for(let i=0;i<60;i++)s+=f(i);s
+call	'use strict';function g(n,a){return n?g(n-1,a+n):a} let s=0;for(let i=0;i<60;i++)s+=g(i,0);s
+catch	function f(x){try{if(x>50)throw x;return x}catch(e){return -e}} let s=0;for(let i=0;i<80;i++)s+=f(i);s
+catch	function g(o){return o.x.y} function f(o){try{return g(o)}catch(e){return 5}} let s=0;for(let i=0;i<80;i++)s+=f(i%9?{x:{y:i}}:{});s
+catch	function f(x){let r=0;try{r=x();r+=1}catch(e){r+=e}finally{r*=2}return r} let s=0;for(let i=0;i<80;i++)s+=f(i%7?()=>i:()=>{throw i});s
+compare	function f(a,b){return (a<b?1:0)+(a===b?2:0)+(a!=b?4:0)+(a>=b?8:0)} let s='';for(let i=0;i<60;i++)s+=f(i,30);s+=f('a','b')+f(1.5,1.5)+f(null,undefined)+f(NaN,NaN)+f({},{});s
+compare	function f(x){if(x)return 1;return 0} let s='';for(let i=0;i<60;i++)s+=f(i%3);s+=f('')+f('a')+f(null)+f(NaN)+f({})+f(0.5)+f(-0);s
+compare	function f(x){switch(x){case 1:return 'a';case 2:return 'b';case 3:return 'c';default:return 'd'}} let s='';for(let i=0;i<60;i++)s+=f(i%6);s+=f('1')+f(2.5);s
+compare	function f(x){switch(x){case 'one':return 1;case 'two':return 2;default:return 3}} let s='';for(let i=0;i<60;i++)s+=f(['one','two','six'][i%3]);s+=f(1);s
+compare	function f(x){return typeof x==='number'?x+1:typeof x} let s='';for(let i=0;i<60;i++)s+=f(i);s+=f('a')+f(null)+f(undefined)+f(()=>1);s
+arith	function f(a,b){return [a-b,a*b,a/b,a%b,a&b,a|b,a^b,a<<b,a>>b,a>>>b,-a,~a].join()} let r;for(let i=0;i<60;i++)r=f(i*7919,(i%7)+1);r+f(-5,3)+f(1.5,0.25)+f(0,-1)+f(2147483647,2147483647)
+arith	function f(a){a++;let b=a--;return ++a+b} let s=0;for(let i=0;i<60;i++)s+=f(i);[s,f(2147483646),f(0.5),f('4')].join()
+arith	function f(a,b){return a*b} let r=0;for(let i=0;i<60;i++)r+=f(i,i);[r,f(65536,65536),Object.is(f(0,-5),-0),Object.is(f(-1,0),-0)].join()
+closure	function mk(){let c=0;return {i(){return ++c},g(){return c}}} let k=mk();for(let i=0;i<100;i++)k.i();k.g()
+closure	let g=1;function f(a){g=g+a;return g} for(let i=0;i<60;i++)f(i);g
+closure	function f(a){return ()=>a+1} let s=0;for(let i=0;i<60;i++)s+=f(i)();s
+birth	function f(a,b){return {a,b,c:[a,b]}} let s=0;for(let i=0;i<60;i++){let o=f(i,1);s+=o.c[0]+o.b}s
+birth	function f(n){let a=[];for(let i=0;i<n;i++)a.push(i*2);return a} let s=0;for(let i=0;i<60;i++)s+=f(i).length;s+f(5).join()
+text	function f(a){return `<${a}>`+a.length+a.charAt(0)+a.charCodeAt(1)} let r='';for(let i=0;i<60;i++)r=f('ab'+i);r
+text	function f(a,b){return a===b} let s=0;for(let i=0;i<60;i++)s+=f('a'+(i%3),'a1');s
+iterate	function f(a){let s=0;for(const x of a)s+=x;return s} let s=0;for(let i=0;i<60;i++)s+=f([i,1,2]);s+f(new Set([1,2]))
+iterate	function f(o){let s='';for(const k in o)s+=k+o[k];return s} let r;for(let i=0;i<60;i++)r=f({a:i,b:2});r
+iterate	function f(a){const [x,y=5,...z]=a;const {p,q=3}={p:x};return x+y+z.length+p+q} let s=0;for(let i=0;i<60;i++)s+=f([i,2,3,4]);s
+generator	function*g(n){for(let i=0;i<n;i++)yield i} let s=0;for(let k=0;k<20;k++)for(const x of g(k))s+=x;s
+closure	function mk(i){return function(){return i}} let a=[mk(1),mk(20),mk(300)],s=0;for(let i=0;i<90;i++)s+=a[i%3]();s
+closure	function mk(i){return function(k){i=i+k;return i}} let a=[mk(1),mk(20),mk(300)],s=0;for(let i=0;i<90;i++)s+=a[i%3](i);s
+watch	let K=5;function f(a){return K+a} let s=0;for(let i=0;i<60;i++)s+=f(i);K=1000;[s,f(1),K].join()
+watch	var o={v:3};Object.defineProperty(globalThis,'Q',{value:7,writable:true,configurable:true});function f(a){return Q+a} let s=0;for(let i=0;i<60;i++)s+=f(i);Q='q';[s,f(1)].join()
+watch	function C(){} C.prototype.m=function(){return 1};let c=new C;function f(){return c.m()} let s=0;for(let i=0;i<60;i++)s+=f();C.prototype.m=function(){return 100};[s,f()].join()
+this	function f(){return this} let a=[{},{a:1},'ab'],s='';for(let i=0;i<90;i++)s+=typeof f.call(a[i%3]);s
