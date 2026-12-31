@@ -79,7 +79,7 @@ bool JSObject_getOwnPropertySlotByIndexOrdinary(JSGlobalObject *ctx, JSObject *o
 PropertyRefusal JSObject_putByIndexOrdinary(JSGlobalObject *ctx, JSObject *o, uint32_t index, JSValue value);
 PropertyRefusal JSObject_defineOwnIndexedPropertyOrdinary(JSGlobalObject *ctx, JSObject *o, uint32_t index, const PropertyDescriptor *descriptor);
 /// Asked of ClassTable.c, which knows HostClass, and of the library for ProxyObject.
-const JSClassExoticMethods *ClassInfo_exoticMethods(const ClassInfo *info);
+const struct JSClassExoticMethods *ClassInfo_exoticMethods(const ClassInfo *info);
 /// A class of the host with define_own_property: an assignment ends there, not in a property beside it.
 bool JSObject_isDefinedByHost(const JSObject *o);
 #endif
