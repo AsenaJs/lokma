@@ -141,3 +141,22 @@
     message(() => Array.prototype.unshift.call(large, 1), "unshift cannot produce an array of length larger than (2 ** 53) - 1");
     message(() => Array.prototype.splice.call(large, 0, 0, 1), "Splice cannot produce an array of length larger than (2 ** 53) - 1");
 })();
+
+(function () {
+    let calls = 0;
+    const previous = Object.getOwnPropertyDescriptor(Number.prototype, "length");
+    Object.defineProperty(Number.prototype, "length", {
+        configurable: true,
+        get() {
+            if (++calls > 1) throw new Error("Re-entered boxed receiver");
+            if (Array.prototype.toLocaleString.call(this) !== "") throw new Error("Unexpected recursive result");
+            return 0;
+        }
+    });
+    try {
+        if (Array.prototype.toLocaleString.call(3) !== "" || calls !== 1) throw new Error("Unexpected wrapper");
+    } finally {
+        if (previous) Object.defineProperty(Number.prototype, "length", previous);
+        else delete Number.prototype.length;
+    }
+})();

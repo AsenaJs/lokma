@@ -35,13 +35,19 @@ static JSValue js_array_join(JSContext *ctx, JSValueConst receiver, int argc, JS
 {
     if (!locale)
         return js_call_array_method(ctx, ArrayPrototype_join, receiver, argc, argv);
-    if (!JSValue_isCell(receiver) || JSValue_asCell(receiver)->type < FirstObjectType)
-        return js_array_join_elements(ctx, receiver, argc, argv, locale);
+    bool borrowed = JSValue_isCell(receiver) && JSValue_asCell(receiver)->type >= FirstObjectType;
+    JSValue object = borrowed ? receiver : JS_ToObject(ctx, receiver);
+    if (object == ValueException)
+        return object;
     StringRecursionChecker checker;
-    if (!StringRecursionChecker_begin(&checker, (JSObject *)JSValue_asCell(receiver)))
-        return JS_NewString(ctx, "");
-    JSValue result = js_array_join_elements(ctx, receiver, argc, argv, locale);
-    StringRecursionChecker_end(&checker);
+    JSValue result;
+    if (StringRecursionChecker_begin(&checker, (JSObject *)JSValue_asCell(object))) {
+        result = js_array_join_elements(ctx, object, argc, argv, locale);
+        StringRecursionChecker_end(&checker);
+    } else
+        result = JS_NewString(ctx, "");
+    if (!borrowed)
+        JS_FreeValue(ctx, object);
     return result;
 }
 

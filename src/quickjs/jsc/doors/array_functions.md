@@ -4,7 +4,7 @@ The driver in Lokma #590 generates a translation unit. Its selection table keeps
 
 Fourteen registrations call the corresponding ArrayPrototype functions in #557 through the interface in #680. These functions receive the object after ToObject and the original arguments. When the method returns the converted receiver, the existing protection transfers to the caller. A distinct cell gets its own protection before the receiver is released. Comparator validation precedes receiver conversion. The three method-specific diagnostics for null and undefined follow the message tests.
 
-The fifteenth registration, toLocaleString, shares the recursion checker with join. The checker borrows an object receiver. The shared locale formatter handles primitive conversion and returns an owned value. An unsuccessful recursion check returns an empty string without ending another call's check.
+The fifteenth registration, toLocaleString, shares the recursion checker with join. The checker borrows an object receiver. For a primitive the adapter holds its wrapper until formatting ends, since an inherited length getter can re-enter with that wrapper. The shared locale formatter returns an owned value. An unsuccessful recursion check returns an empty string without ending another call's check.
 
 ## Inputs
 

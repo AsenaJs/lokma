@@ -98,11 +98,7 @@ static JSValue js_array_join_elements(JSContext *, JSValueConst, int, JSValueCon
 static JSValue js_array_join_elements(JSContext *ctx, JSValueConst object, int argc, JSValueConst *argv, int locale)
 {
     assert(locale && argc == 2 && argv == arguments);
-    if (object != receiver) {
-        assert(!active && JSValue_isInt32(object));
-        return object;
-    }
-    assert(active && !references);
+    assert(active && object == receiver && references == conversions);
     if (answer == ValueException)
         return answer;
     return js_array_join(ctx, object, argc, argv, locale);
@@ -143,7 +139,11 @@ int main(void)
     JS_FreeValue(NULL, answer);
     answer = receiver;
     conversions = 0;
-    assert(js_array_join(NULL, arguments[1], 2, arguments, 1) == arguments[1]);
+    assert(js_array_join(NULL, arguments[1], 2, arguments, 1) == JSValue_fromInt32(0));
+    assert(conversions == 1 && !references && !active);
+    assert(js_array_join(NULL, ValueNull, 2, arguments, 1) == ValueException);
+    assert(!active && !references);
+    conversions = 0;
     assert(js_array_join(NULL, receiver, 2, arguments, 1) == JSValue_fromInt32(0));
     assert(!conversions);
     assert(!active && !references);
