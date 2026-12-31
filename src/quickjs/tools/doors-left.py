@@ -75,6 +75,9 @@ def main():
         import clang.cindex as c
     except ImportError as error:
         parser.error(f"cannot load the Python clang bindings: {error}")
+    operators = getattr(c, "BinaryOperator", None)
+    if not hasattr(c.Cursor, "binary_operator") or not all(hasattr(operators, op) for op in ("Add", "Sub", "AddAssign", "SubAssign")):
+        parser.error("clang bindings with binary operator support are required")
     K = c.CursorKind
     shared = {f"engine/{row.split(chr(9))[0]}" for row in open(f"{home}/engine/cut.tsv").read().split("\n")[1:] if "\tshared\t" in row}
     os.chdir(home)
@@ -158,8 +161,7 @@ def main():
                     if words and (words[0] in ("++", "--") or words[-1] in ("++", "--")):
                         return owner
         if cursor.kind in (K.BINARY_OPERATOR, K.COMPOUND_ASSIGNMENT_OPERATOR):
-            op = c.BinaryOperator
-            if cursor.binary_operator in (op.Add, op.Sub, op.AddAssign, op.SubAssign):
+            if cursor.binary_operator in (operators.Add, operators.Sub, operators.AddAssign, operators.SubAssign):
                 for child in cursor.get_children():
                     t = child.type.get_canonical()
                     if t.kind == c.TypeKind.POINTER:

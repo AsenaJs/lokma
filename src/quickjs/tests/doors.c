@@ -41,8 +41,10 @@ static void properties_are_found_and_changed(void)
     CHECK(js_find_own(ctx, p, a, &place) && JS_VALUE_GET_INT(js_place_get(p, place)) == 1 && place.attributes == 7);
     js_place_set(ctx, p, place, JS_NewString(ctx, "other"));
     CHECK(holds("row.a === 'other'"));
+    CHECK(js_find_own(ctx, p, a, &place));
     js_place_set(ctx, p, place, js_int32(10));
     CHECK(holds("row.a === 10"));
+    CHECK(js_find_own(ctx, p, a, &place));
     CHECK(js_change_attributes(ctx, p, place, JS_PROP_CONFIGURABLE) == 0);
     CHECK(holds("var is = Object.getOwnPropertyDescriptor(row, 'a'); is.value === 10 && !is.writable && !is.enumerable && is.configurable"));
     CHECK(js_find_own(ctx, p, c, &place) && (place.attributes & JS_PROP_TMASK) == JS_PROP_GETSET);
@@ -88,10 +90,11 @@ static void elements_are_read_and_written(void)
     CHECK(js_elements_set_length(ctx, p, 2) && holds("list.length === 2 && list.join() === '1,zwei' && list.push(5) === 3") && !js_elements_set_length(ctx, p, 4));
     CHECK(js_elements_set_length(ctx, p, 0) && holds("list.length === 0 && list[0] === undefined"));
     JSPlace length;
-    CHECK(js_find_own(ctx, p, JS_ATOM_length, &length));
     CHECK(holds("list.push(1, 2, 3) === 3"));
+    CHECK(js_find_own(ctx, p, JS_ATOM_length, &length));
     js_place_set(ctx, p, length, js_int32(1));
     CHECK(js_elements_length(p) == 1 && holds("list.length === 1 && !(1 in list)"));
+    CHECK(js_find_own(ctx, p, JS_ATOM_length, &length));
     js_place_set(ctx, p, length, js_int32(-1));
     CHECK(threw("RangeError") && holds("list.length === 1"));
     JSAtom index = JS_NewAtomUInt32(ctx, 2);
