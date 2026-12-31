@@ -477,7 +477,8 @@ bool HeapCell_isPendingDestruction(const void *cell)
         return p->hasValidCell && !PreciseAllocation_isLive(p);
     }
     MarkedBlockHandle *h = MarkedBlock_blockFor(cell)->handle;
-    return !h->isFreeListed && BlockDirectory_is(h->directory, Block_unswept, h->index) && !MarkedBlockHandle_isLive(h, cell);
+    return !h->isFreeListed && BlockDirectory_is(h->directory, Block_unswept, h->index) && !MarkedBlockHandle_isLive(h, cell)
+        && (h->destruction == DoesNotNeedDestruction || !HeapCell_isZapped(cell));
 }
 size_t HeapCell_cellSize(const void *cell)
 {
