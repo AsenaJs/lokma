@@ -197,18 +197,18 @@ static void young_garbage_goes_without_a_full_collection(void)
 {
     js("watch(cycle()); undefined");
     CHECK(holds("!gone()"));
-    js_collect_young(rt);
+    collect_young();
     CHECK(holds("gone()"));
 
     js("globalThis.held = watch(cycle()); undefined");
     for (int i = 0; i < 4; i++)
-        js_collect_young(rt);
+        collect_young();
     size_t mark = lk_scope_open(runtime);
     CHECK(JS_GC_AGE(JS_VALUE_GET_PTR(lk_decode(js("held")))) == JS_GC_OLD);
     lk_scope_close(runtime, mark);
     CHECK(holds("!gone() && held.answer.request === held && held.done() === held.answer"));
     js("delete globalThis.held");
-    js_collect_young(rt);
+    collect_young();
     CHECK(holds("!gone()"));
     collect();
     CHECK(holds("gone()"));
@@ -235,11 +235,11 @@ static void old_objects_go_with_the_young_that_held_them(void)
         lk_scope_close(runtime, mark);
         jobs();
         for (int j = 0; j < 4; j++)
-            js_collect_young(rt);
+            collect_young();
         CHECK(holds("!gone()"));
         js("cycle(before); before = null; undefined");
         CHECK(holds("!gone()"));
-        js_collect_young(rt);
+        collect_young();
         CHECK(holds("gone()"));
     }
     js("delete globalThis.before");
@@ -372,10 +372,10 @@ static void a_quarter_of_garbage_pays(void)
         js("globalThis.kept = []; undefined");
         collect();
         for (int j = 0; j < 3; j++)
-            js_collect_young(rt);
+            collect_young();
         snprintf(code, sizeof code, "for (let i = 0; i < 1000; i++) { const one = {}; if (i < %d) one.one = one; else kept.push(one); } undefined", cases[i].rings);
         js(code);
-        CHECK(js_collect_young(rt) == cases[i].pays);
+        CHECK(collect_young() == cases[i].pays);
     }
     js("delete globalThis.kept");
     JS_SetGCThreshold(rt, threshold);

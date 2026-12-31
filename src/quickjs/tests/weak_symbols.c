@@ -174,11 +174,11 @@ static void a_small_collection_finds_it_too(void)
     js("globalThis.m = new WeakMap(); globalThis.kept = Symbol('kept'); m.set(kept, { kept, x: 7 }); undefined");
     collect();
     js("{ const s = Symbol('s'); m.set(s, { s, kept }); globalThis.w = new WeakRef(s); } undefined");
-    js_collect_young(rt);
+    collect_young();
     CHECK(holds("w.deref() === undefined && m.get(kept).x === 7"));
     js("{ const s = Symbol('s'); m.set(s, { s, kept }); m.set(kept, { s, x: 8 }); globalThis.w = new WeakRef(s); } undefined");
     for (int i = 0; i < 4; i++)
-        js_collect_young(rt);
+        collect_young();
     CHECK(holds("typeof w.deref() === 'symbol' && m.get(kept).x === 8 && m.get(w.deref()).kept === kept"));
     js("delete globalThis.kept; undefined");
     collect();

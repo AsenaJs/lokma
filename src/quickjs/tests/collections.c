@@ -431,6 +431,7 @@ static void collects_buffer_spans(void)
     refuse_pin = true;
     CHECK(Bun__JSArray__collectBufferSpans(ctx, rejected, true, &spans, append_span) == 2);
     refuse_pin = false;
+    let_the_unheld_die();
     CHECK(holds("weakView.deref() === undefined"));
     lk_scope_close(runtime, mark);
 }
@@ -656,6 +657,7 @@ static void what_was_looked_at_stays_alive(void)
     CHECK(holds("weaks[1].deref() === undefined"));
     js("key = value = undefined");
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     CHECK(holds("weaks[0].deref() === undefined"));
 }
 

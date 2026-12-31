@@ -46,6 +46,7 @@ static void a_value_that_was_read_outlives_the_handle(void)
     mark = lk_scope_open(runtime);
     Bun__StrongRef__set(strong, ctx, js("({ name: 'second' })"));
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     give("read", read);
     CHECK(holds("read.name === 'first'"));
     js("read = undefined");
@@ -60,6 +61,7 @@ static void lets_go_of_its_value(void)
     CHECK(holds("weak.deref() !== undefined"));
     Bun__StrongRef__delete(strong);
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     CHECK(holds("weak.deref() === undefined"));
 }
 
@@ -70,14 +72,17 @@ static void protects(void)
     Bun__JSValue__protect(value);
     Bun__JSValue__protect(value);
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     CHECK(holds("weak.deref() !== undefined"));
     mark = lk_scope_open(runtime);
     Bun__JSValue__unprotect(value);
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     CHECK(holds("weak.deref() !== undefined"));
     mark = lk_scope_open(runtime);
     Bun__JSValue__unprotect(value);
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     CHECK(holds("weak.deref() === undefined"));
     Bun__JSValue__protect(LK_TRUE);
     Bun__JSValue__unprotect(LK_TRUE);
@@ -121,17 +126,20 @@ static void protects_many_values_in_any_order(void)
             Bun__JSValue__protect(values[i]);
         lk_scope_close(runtime, mark);
     }
+    let_the_unheld_die();
     CHECK(holds("refs.every(ref => ref.deref() !== undefined)"));
     size_t mark = lk_scope_open(runtime);
     for (int i = 0; i < COUNT; i++)
         Bun__JSValue__unprotect(values[i * 7 % COUNT]);
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     CHECK(holds("refs.every((ref, i) => (ref.deref() !== undefined) === (i % 3 === 0))"));
     mark = lk_scope_open(runtime);
     for (int i = COUNT; i-- > 0;)
         if (i % 3 == 0)
             Bun__JSValue__unprotect(values[i]);
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     CHECK(holds("refs.every(ref => ref.deref() === undefined)"));
     js("delete globalThis.refs");
 }
@@ -142,6 +150,7 @@ static void an_empty_handle_holds_nothing(void)
     LkValue *strong = Bun__StrongRef__new(ctx, js("(() => { const made = {}; weak = new WeakRef(made); return made })()"));
     Bun__StrongRef__clear(strong);
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     CHECK(holds("weak.deref() === undefined"));
     CHECK(*strong == LK_EMPTY);
     Bun__StrongRef__set(strong, ctx, js("'again'"));
@@ -225,6 +234,7 @@ static void a_weak_handle_does_not_keep_its_object(void)
     collect();
     CHECK(reads_back(cell, "read.name === 'weak'"));
     js("delete globalThis.kept");
+    let_the_unheld_die();
     CHECK(is_gone(cell));
     CHECK(Bun__WeakRef__get(ref) == LK_EMPTY);
     JSC__WeakImpl__deallocate(cell);
@@ -245,6 +255,7 @@ static void a_value_read_from_a_weak_handle_stays_until_the_scope_closes(void)
     CHECK(holds("read.name === 'read'"));
     js("delete globalThis.read");
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     CHECK(holds("weak.deref() === undefined"));
     CHECK(is_gone(cell));
     JSC__WeakImpl__deallocate(cell);
@@ -275,6 +286,7 @@ static void weak_handles_share_an_object_with_each_other_and_with_javascript(voi
     js("map.delete(kept)");
     CHECK(reads_back(first, "read === kept"));
     js("delete globalThis.kept");
+    let_the_unheld_die();
     CHECK(is_gone(first));
     CHECK(is_gone(third));
     CHECK(holds("weak.deref() === undefined"));
@@ -289,6 +301,7 @@ static void a_symbol_of_its_own_can_be_held_weakly(void)
     lk_scope_close(runtime, mark);
     CHECK(reads_back(cell, "read === kept"));
     js("delete globalThis.kept");
+    let_the_unheld_die();
     CHECK(is_gone(cell));
     JSC__WeakImpl__deallocate(cell);
 }
@@ -369,6 +382,7 @@ static void a_finalizer_runs_from_the_queue(void)
     run_queued_finalizers();
     CHECK(finalized == 0);
     js("delete globalThis.kept");
+    let_the_unheld_die();
     CHECK(Bun__WeakRef__get(ref) == LK_EMPTY);
     CHECK(finalized == 0);
     run_queued_finalizers();
@@ -411,6 +425,7 @@ static void a_finalizer_is_called_off(void)
     Bun__WeakRef__delete(deleted_alive);
     Bun__WeakRef__clear(cleared_alive);
     js("delete globalThis.kept");
+    let_the_unheld_die();
     Bun__WeakRef__delete(deleted_dead);
     Bun__WeakRef__clear(cleared_dead);
     run_queued_finalizers();
@@ -420,6 +435,18 @@ static void a_finalizer_is_called_off(void)
     Bun__WeakRef__delete(without_context);
     Bun__WeakRef__delete(of_another_kind);
 }
+
+#ifdef LOKMA_CORE
+/// Blocks of 40 records that belong to the block of cells of this one.
+static size_t weak_blocks_of(JSCell *cell)
+{
+    size_t count = 0;
+    const WeakSet *set = HeapCell_isPreciseAllocation(cell) ? &PreciseAllocation_fromCell(cell)->weakSet : &MarkedBlock_blockFor(cell)->handle->weakSet;
+    for (WeakBlock *block = set->head; block; block = block->next)
+        count++;
+    return count;
+}
+#endif
 
 /// The record of a weak handle is part of the handle: the engine is asked for no memory, and its list ends with the handle.
 static void a_weak_handle_costs_the_engine_nothing(void)
@@ -433,11 +460,26 @@ static void a_weak_handle_costs_the_engine_nothing(void)
         weaks[i] = JSC__WeakImpl__allocate(object);
     CHECK(rt->malloc_state.malloc_count == before);
     static const int order[] = { 1, 2, 0 };
+#ifdef LOKMA_CORE
+    for (int i = 0; i < 3; i++)
+        JSC__WeakImpl__deallocate(weaks[order[i]]);
+    size_t blocks = weak_blocks_of(JSValue_asCell(lk_decode(object)));
+    for (int round = 0; round < 1000; round++) {
+        for (int i = 0; i < 3; i++)
+            weaks[i] = JSC__WeakImpl__allocate(object);
+        for (int i = 0; i < 3; i++)
+            JSC__WeakImpl__deallocate(weaks[order[i]]);
+        if (round % 100 == 99)
+            collect();
+    }
+    CHECK(blocks >= 1 && weak_blocks_of(JSValue_asCell(lk_decode(object))) <= blocks + 100 * 3 / weakImplsPerBlock + 1);
+#else
     for (int i = 0; i < 3; i++) {
         CHECK(target->first_weak_ref);
         JSC__WeakImpl__deallocate(weaks[order[i]]);
     }
     CHECK(!target->first_weak_ref);
+#endif
     lk_scope_close(runtime, mark);
     js("delete globalThis.kept");
 }
@@ -479,9 +521,10 @@ static void weak_handles_end_while_their_object_dies(void)
         js("delete globalThis.kept");
         lk_scope_close(runtime, mark);
         if (way == 1)
-            js_collect_young(rt);
+            collect_young();
         if (way == 2)
             collect();
+        let_the_unheld_die();
         CHECK(ended == 1 && is_gone(last) && holds("weak.deref() === undefined"));
         JSC__WeakImpl__deallocate(last);
         js("delete globalThis.map; delete globalThis.weak");
@@ -529,6 +572,7 @@ static void a_reader_inside_the_engine_sees_the_death(void)
 {
     StrongWeak *weaks[2];
     make_probes(false, weaks);
+    let_the_unheld_die();
     CHECK(probes_that_saw_death == 2);
     CHECK(probes_that_saw_life == 0);
     Bun__WeakRef__delete(weaks[0]);
@@ -607,12 +651,15 @@ static void a_list_keeps_its_values(void)
     CHECK(Bun__MarkedList__size(list) == COUNT);
     Bun__MarkedList__truncate(list, 10);
     CHECK(Bun__MarkedList__size(list) == 10);
+    let_the_unheld_die();
     CHECK(holds("refs.every(ref => ref.deref() !== undefined)"));
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     CHECK(holds("refs.every((ref, i) => (ref.deref() !== undefined) === (i < 10))"));
     mark = lk_scope_open(runtime);
     Bun__MarkedList__destroy(list);
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     CHECK(holds("refs.every(ref => ref.deref() === undefined)"));
     js("delete globalThis.refs");
 }
@@ -695,8 +742,10 @@ static void an_argument_buffer_keeps_its_values_while_it_runs(void)
 {
     size_t mark = lk_scope_open(runtime);
     MarkedArgumentBuffer__run(&arguments_of_the_run, fills_arguments);
+    let_the_unheld_die();
     CHECK(holds("refs.every(ref => ref.deref() !== undefined)"));
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     CHECK(holds("refs.every(ref => ref.deref() === undefined)"));
     js("delete globalThis.refs");
     MarkedArgumentBuffer__run(NULL, reports_an_overflow);

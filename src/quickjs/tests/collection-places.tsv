@@ -1,0 +1,88 @@
+unit	line	class	asks	guards
+strong	49	a	alive	a value read from a handle belongs to the scope after the handle got another
+strong	63	a	dead	a deleted handle leaks its value
+strong	73	a	alive	two protections hold
+strong	77	a	alive	one of two protections is left
+strong	81	a	dead	protections leak
+strong	124	a	alive	2,000 protections hold
+strong	129	a	both	the count of each protection: every third has two
+strong	135	a	dead	a protection leaks in some order of removal
+strong	145	a	dead	clear() leaks
+strong	228	a	dead	a weak handle holds its object
+strong	248	a	dead	what was read from a weak handle outlives its scope
+strong	278	a	dead	weak handles hold their object together
+strong	292	a	dead	a weak handle holds a symbol
+strong	372	a	dead	a finalizer runs at once and not from the queue
+strong	414	a	dead	a handle deleted or cleared between the death and the queue still calls its finalizer; without a collection the object is not dead here and the unit is silent
+strong	485	a	dead	handles that end while their object dies: a use after free
+strong	532	b	dead	a finalizer sees a neighbour that died with it: no weak record is read as alive during the sweep
+strong	610	a	alive	what a list let go of lives until the scope ends
+strong	612	a	both	truncate() leaks, or lets go of too much
+strong	616	a	dead	a list leaks its values at its end
+strong	698	a	alive	an argument buffer hands its values to the scope
+strong	700	a	dead	an argument buffer leaks
+bindgen	275	a	dead	the native part of an object is destroyed, and its finalizer knows the cell
+bindgen	411	a	both	who reports memory stands in the list as long as it lives
+bindgen	413	a	both	the dead leave the list of who reports memory
+collections	434	a	dead	a list of spans that was refused leaks the view of a getter
+collections	659	a	dead	an iterator that was moved leaks the entry it left
+core	54	a	dead	a scope leaks its values
+core	561	a	dead	a registry of a realm that has ended still calls: without a collection there is nothing to call for
+engine	568	a	dead	a promise that is settled leaks through its reactions
+engine	583	a	dead	a promise leaks through a getter of `then` that collects
+heap_snapshot	98	x	dead	a snapshot lists what nobody holds any more
+promise	500	a	dead	a native object of a reaction leaks with its cell
+promise	519	a	dead	what nobody took is destroyed once
+promise	905	a	dead	a registry calls out of the drain of the jobs
+promise	1111	a	dead	a registry that registers in its own callback is called again, one round each
+promise	1158	a	dead	rings of an object and its own functions leak
+promise	1161	a	dead	the same behind a job
+promise	1464	a	dead	clean-ups that register anew: one round for each turn, none after they were discarded
+promise	1466	a	dead	clean-ups that register anew: one round for each turn, none after they were discarded
+promise	1469	a	dead	clean-ups that register anew: one round for each turn, none after they were discarded
+promise	1473	a	dead	clean-ups that register anew: one round for each turn, none after they were discarded
+promise	1475	a	dead	clean-ups that register anew: one round for each turn, none after they were discarded
+promise	1478	a	dead	clean-ups that register anew: one round for each turn, none after they were discarded
+promise	1481	a	dead	clean-ups that register anew: one round for each turn, none after they were discarded
+rust	25	a	dead	a scope opened by Rust leaks
+rust	55	a	dead	closing a scope runs no finalizer inside of it
+rust	74	a	alive	own() before release() keeps the value
+rust	77	a	dead	own() and release() leave a hold
+self_held	96	a	dead	an object that only its own functions hold leaks
+self_held	139	a	both	the count of living objects: held by one of their own functions, or by nobody
+self_held	144	a	both	the count of living objects: held by one of their own functions, or by nobody
+self_held	151	a	both	the count of living objects: held by one of their own functions, or by nobody
+self_held	167	a	both	the count of living objects: held by one of their own functions, or by nobody
+string	227	a	dead	the text of an addon is given back once, after its last holder
+vm	1388	x	dead	the collection that the host asks for frees a ring; the test looks at no stack
+vm	1402	x	dead	the collection that the host asks for frees a ring; the test looks at no stack
+vm	1406	x	dead	the collection that the host asks for frees a ring; the test looks at no stack
+vm	1409	x	dead	the collection that the host asks for frees a ring; the test looks at no stack
+vm	1420	x	dead	the collection that the host asks for frees a ring; the test looks at no stack
+vm	1426	x	dead	the collection that the host asks for frees a ring; the test looks at no stack
+vm	1433	x	dead	the collection that the host asks for frees a ring; the test looks at no stack
+vm	1446	x	dead	the collection that the host asks for frees a ring; the test looks at no stack
+vm	1459	x	dead	the collection that the host asks for frees a ring; the test looks at no stack
+vm	1473	x	dead	the collection that the host asks for frees a ring; the test looks at no stack
+vm	1477	x	dead	the collection that the host asks for frees a ring; the test looks at no stack
+vm	1485	x	dead	the collection that the host asks for frees a ring; the test looks at no stack
+vm	1524	x	dead	the collection that the host asks for frees a ring; the test looks at no stack
+vm	1677	a	dead	a reload leaks the realm before
+core	301	a	dead	the finalizer of a native object that died inside of a call waits, and runs once
+rust	59	s	dead	closeAndFinalize() leaks natives
+napi	499	b	order	each kind of finalizer of an addon waits in the queue; a collection for each death makes the order of the queue the order of the deaths
+napi	502	b	order	each kind of finalizer of an addon waits in the queue; a collection for each death makes the order of the queue the order of the deaths
+napi	505	b	order	each kind of finalizer of an addon waits in the queue; a collection for each death makes the order of the queue the order of the deaths
+napi	510	b	order	the last of the four kinds
+napi	526	b	order	one more that posts another
+napi	530	a	dead	an object that dies after the instance data: its finalizer does not run
+strong	482	y	young	a small collection frees young garbage and nothing else
+heap	200	y	young	a small collection frees young garbage and nothing else
+heap	205	y	young	a small collection frees young garbage and nothing else
+heap	211	y	young	a small collection frees young garbage and nothing else
+heap	238	y	young	a small collection frees young garbage and nothing else
+heap	242	y	young	a small collection frees young garbage and nothing else
+heap	375	y	young	a small collection frees young garbage and nothing else
+heap	378	y	young	a small collection frees young garbage and nothing else
+weak_symbols	177	y	young	a small collection frees young garbage and nothing else
+weak_symbols	181	y	young	a small collection frees young garbage and nothing else

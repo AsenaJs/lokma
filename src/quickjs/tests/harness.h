@@ -68,10 +68,105 @@ static bool threw(const char *name)
     return holds("thrown.name === expected");
 }
 
+#ifdef LOKMA_CORE
+enum { CANARIES = 32 };
+
+static __attribute__((noinline)) void make_canaries(WeakImpl **canaries)
+{
+    for (int i = 0; i < CANARIES; i++) {
+        JSValue made = JS_NewObject(ctx);
+        canaries[i] = Weak_new(ctx, JSValue_asCell(made), NULL, NULL);
+        JS_FreeValue(ctx, made);
+    }
+}
+
+static __attribute__((noinline)) void overwrite_the_stack_below(void)
+{
+    volatile char below[64 * 1024];
+    for (size_t i = 0; i < sizeof(below); i++)
+        below[i] = 0;
+}
+
+static const void *origin_of_the_stack;
+
+/// Around a collection that somebody else begins: see collect().
+static void the_stack_holds_nothing(void)
+{
+    overwrite_the_stack_below();
+    VM_finalizeSynchronousJSExecution(rt);
+    struct EntryFrame *outermost = VM_fields(rt)->topEntryFrame;
+    while (outermost && vmEntryRecord(outermost)->prevTopEntryFrame)
+        outermost = vmEntryRecord(outermost)->prevTopEntryFrame;
+    origin_of_the_stack = Heap_setStackOrigin(rt, outermost);
+}
+
+static void the_stack_holds_again(void)
+{
+    Heap_setStackOrigin(rt, origin_of_the_stack);
+}
+#else
+#define the_stack_holds_nothing() ((void)0)
+#define the_stack_holds_again() ((void)0)
+#endif
+
+/// Everything that nobody holds dies here. For a core with a collector: the job ends, so no WeakRef keeps its object, and a full collection sweeps before it comes back. Outside of a script it looks
+/// at no stack, so only what is held by a scope, a protection or another object lives, as if it were counted; within one it looks at the stack of the script and not at the test's own above it, and
+/// what C left below is overwritten first.
+/// Objects made for this alone show each time that it did its work.
 static void collect(void)
 {
+#ifdef LOKMA_CORE
+    WeakImpl *canaries[CANARIES];
+    int alive = 0;
+    bool is_outside = !VM_fields(rt)->topEntryFrame;
+    make_canaries(canaries);
+    the_stack_holds_nothing();
     JS_RunGC(rt);
+    the_stack_holds_again();
+    for (int i = 0; i < CANARIES; i++) {
+        alive += Weak_get(canaries[i]) != NULL;
+        Weak_clear(canaries[i]);
+    }
+    if (alive > (is_outside ? 0 : CANARIES / 8)) {
+        failures++;
+        printf("FAIL %d of %d objects that nobody holds outlive a collection\n", alive, CANARIES);
+    }
+#else
+    JS_RunGC(rt);
+#endif
 }
+
+/// What js_collect_young() is on a core that counts: the young that nobody holds die.
+#ifdef LOKMA_CORE
+static bool collect_young(void)
+{
+    the_stack_holds_nothing();
+    Heap_collectNow(rt, CollectionScope_Eden);
+    the_stack_holds_again();
+    return true;
+}
+#else
+#define collect_young() js_collect_young(rt)
+#endif
+
+/// In front of a question whether something has died. Where the last holder ends an object this does nothing, so there the question still asks for a death at once.
+#ifdef LOKMA_CORE
+/// LEAK=<line> in the environment: nothing dies at this place, as if everything had leaked. The question behind it has to notice.
+static void let_the_unheld_die_at(int line)
+{
+    const char *leak = getenv("LEAK");
+    if (leak && atoi(leak) == line)
+        printf("     nothing dies at line %d\n", line);
+    else
+        collect();
+}
+#define let_the_unheld_die() let_the_unheld_die_at(__LINE__)
+/// The same, and the native parts of what died are destroyed at once: for a question behind a scope that has done that already where objects are counted.
+#define let_the_unheld_die_and_settle() (let_the_unheld_die_at(__LINE__), lk_settle(runtime, runtime->length))
+#else
+#define let_the_unheld_die() ((void)0)
+#define let_the_unheld_die_and_settle() ((void)0)
+#endif
 
 static void jobs(void)
 {

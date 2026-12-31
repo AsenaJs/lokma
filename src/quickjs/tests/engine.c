@@ -565,6 +565,7 @@ static void a_settled_promise_is_not_held_by_its_functions(void)
         char source[300];
         snprintf(source, sizeof(source), "told = 0; (() => { let q = %s; registry.register(q, 0); Promise.prototype.then.call(q, () => {}, () => {}); %s })()", cases[i].way, cases[i].settle);
         CHECK(js(source) != LK_EMPTY);
+        let_the_unheld_die();
         jobs();
         CHECK(holds("told === 1"));
     }
@@ -580,6 +581,7 @@ static void a_settled_promise_is_not_held_by_its_functions(void)
 
     js("told = 0; globalThis.seen = []; (() => { const q = new Kept; registry.register(q, 0); let { resolve, reject } = q; const waits = Promise.prototype.then.call(q, x => seen.push(x), x => seen.push(x)); globalThis.box = { q, resolve, reject } })()");
     js("box.resolve({ get then() { box.resolve('again'); box.reject('again'); box = null; collectNow(); return undefined }, value: 5 }); collectNow()");
+    let_the_unheld_die();
     jobs();
     CHECK(holds("told === 1 && seen.length === 1 && seen[0].value === 5"));
 

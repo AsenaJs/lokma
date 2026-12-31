@@ -1385,7 +1385,9 @@ static void a_target_stays_until_the_turn_ends(void)
     JSC__VM__releaseWeakRefs(rt);
     js("weak.deref(); target = undefined; 0");
     CHECK(holds("weak.deref() !== undefined"));
+    the_stack_holds_nothing();
     JSC__VM__runGC(rt, true);
+    the_stack_holds_again();
     CHECK(holds("weak.deref() === undefined"));
     CHECK(holds("WeakRef.name === 'WeakRef' && WeakRef.length === 1 && WeakRef.prototype.deref.name === 'deref'"));
     js("new WeakRef(1)");
@@ -1399,14 +1401,20 @@ static void a_target_stays_until_the_turn_ends(void)
 static void memory_is_collected(void)
 {
     make_cycle();
+    the_stack_holds_nothing();
     size_t size = JSC__VM__runGC(rt, true);
+    the_stack_holds_again();
     CHECK(holds("weak.deref() === undefined"));
     CHECK(size > 0 && JSC__VM__heapSize(rt) >= size && JSC__VM__heapCapacity(rt) >= size);
     make_cycle();
+    the_stack_holds_nothing();
     JSC__VM__collectAsync(rt, true);
+    the_stack_holds_again();
     CHECK(holds("weak.deref() === undefined"));
     make_cycle();
+    the_stack_holds_nothing();
     JSC__VM__collectAsyncIdle(rt);
+    the_stack_holds_again();
     CHECK(holds("weak.deref() === undefined"));
     make_cycle();
     JSC__VM__shrinkFootprint(rt);
@@ -1417,20 +1425,26 @@ static void a_request_for_a_small_collection_gets_one(void)
 {
     JSC__VM__runGC(rt, true);
     make_cycle();
+    the_stack_holds_nothing();
     JSC__VM__collectAsync(rt, false);
+    the_stack_holds_again();
     CHECK(holds("weak.deref() === undefined"));
 #ifndef FORCE_GC_AT_MALLOC
     CHECK(vm_runtime(rt)->small_collections == 1);
     size_t threshold = JS_GetGCThreshold(rt);
     for (int i = 1; i < VM_SMALL_COLLECTIONS; i++)
+        the_stack_holds_nothing();
         JSC__VM__collectAsync(rt, false);
+        the_stack_holds_again();
     CHECK(vm_runtime(rt)->small_collections == VM_SMALL_COLLECTIONS && JS_GetGCThreshold(rt) == threshold);
     JSC__VM__reportExtraMemory(rt, 1000);
     size_t extra = vm_runtime(rt)->extra;
     threshold = JS_GetGCThreshold(rt);
     for (int i = 0; i < 3 * VM_SMALL_COLLECTIONS; i++) {
         make_cycle();
+        the_stack_holds_nothing();
         JSC__VM__collectAsync(rt, false);
+        the_stack_holds_again();
         CHECK(holds("weak.deref() === undefined"));
     }
     CHECK(vm_runtime(rt)->small_collections == VM_SMALL_COLLECTIONS && vm_runtime(rt)->extra == extra && extra >= 1000);
@@ -1443,7 +1457,9 @@ static void a_request_for_a_small_collection_gets_one(void)
 
 static JSValue ask_for_a_small_collection(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
 {
+    the_stack_holds_nothing();
     JSC__VM__collectAsync(rt, false);
+    the_stack_holds_again();
     return JS_NewInt32(ctx, vm_runtime(rt)->small_collections);
 }
 
@@ -1456,7 +1472,9 @@ static void a_script_that_asks_gets_the_full_one(void)
     JS_SetPropertyStr(ctx, global, "ask", JS_NewCFunction(ctx, ask_for_a_small_collection, "ask", 0));
     JS_FreeValue(ctx, global);
     for (int i = 0; i < 2 * VM_SMALL_COLLECTIONS; i++)
+        the_stack_holds_nothing();
         JSC__VM__collectAsync(rt, false);
+        the_stack_holds_again();
     CHECK(vm_runtime(rt)->small_collections == VM_SMALL_COLLECTIONS);
     CHECK(holds("ask() === 0 && ask() === 1 && delete globalThis.ask"));
     JSC__VM__runGC(rt, true);
@@ -1470,11 +1488,15 @@ static void the_first_request_of_the_timer_brings_a_full_one(void)
     JSC__VM__runGC(rt, true);
     rt->young_threshold = SIZE_MAX;
     make_cycle();
+    the_stack_holds_nothing();
     JSC__VM__collectAsync(rt, false);
+    the_stack_holds_again();
     CHECK(holds("weak.deref() === undefined"));
     CHECK(rt->young_threshold != SIZE_MAX && vm_runtime(rt)->small_collections == 0);
     make_cycle();
+    the_stack_holds_nothing();
     JSC__VM__collectAsync(rt, false);
+    the_stack_holds_again();
     CHECK(holds("weak.deref() === undefined") && vm_runtime(rt)->small_collections == 1);
 
     JSC__VM__runGC(rt, true);
@@ -1482,7 +1504,9 @@ static void the_first_request_of_the_timer_brings_a_full_one(void)
     JSC__Heap__setInitialAllocationBudget(rt, (size_t)64 << 20);
     make_cycle();
     size_t threshold = JS_GetGCThreshold(rt);
+    the_stack_holds_nothing();
     JSC__VM__collectAsync(rt, false);
+    the_stack_holds_again();
     CHECK(rt->young_threshold == SIZE_MAX && JS_GetGCThreshold(rt) == threshold);
     CHECK(holds("weak.deref() !== undefined"));
     JSC__VM__releaseWeakRefs(rt);
@@ -1521,7 +1545,9 @@ static void native_memory_counts(void)
     CHECK(vm_current_cycle(rt)->extra == 1024 && JSC__VM__heapSize(rt) == size + 1024 && JSC__VM__blockBytesAllocated(rt) == size + 1024);
     CHECK(JS_GetGCThreshold(rt) == threshold - 1024);
     make_cycle();
+    the_stack_holds_nothing();
     JSC__VM__reportExtraMemory(rt, 64u << 20);
+    the_stack_holds_again();
     CHECK(holds("weak.deref() === undefined"));
     CHECK(vm_current_cycle(rt)->extra == 0 && vm_runtime(rt)->patience == 1);
     JSC__VM__reportExtraMemory(rt, VM_CYCLE_MINIMUM + 1000);
@@ -1674,6 +1700,7 @@ static void reloading_forgets_modules(void)
     JSC__JSGlobalObject__reload(ctx);
     JSC__JSGlobalObject__reload(ctx);
     CHECK(noted("clear modules;let go;clear modules;let go;"));
+    let_the_unheld_die();
     CHECK(holds("weak.deref() === undefined"));
     clearing_fails = true;
     JSC__JSGlobalObject__reload(ctx);
