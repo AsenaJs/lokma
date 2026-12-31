@@ -1,7 +1,6 @@
 #include "wtf.h"
 #include <assert.h>
 #include <setjmp.h>
-#include <signal.h>
 #include <stdlib.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -136,16 +135,20 @@ static void segmented(void)
     free(pairs.segments);
 }
 
-static void fullAppend(bool segmented)
+enum Operation { trap, append, appendSegmented };
+
+static int childStatus(enum Operation operation)
 {
     pid_t child = fork();
     assert(child >= 0);
     if (!child) {
+        if (operation == trap)
+            __builtin_trap();
         checkingAppend = true;
         expected = "a vector of a compile is too large";
         Vector(uint8_t) v = { .size = UINT32_MAX, .capacity = UINT32_MAX };
         SegmentedVector(uint8_t, 2) s = { .size = UINT32_MAX };
-        if (segmented)
+        if (operation == appendSegmented)
             SegmentedVector_append(&arena, &s, 0);
         else
             Vector_append(&arena, &v, 0);
@@ -153,7 +156,7 @@ static void fullAppend(bool segmented)
     }
     int status;
     assert(waitpid(child, &status, 0) == child);
-    assert((WIFSIGNALED(status) && WTERMSIG(status) == SIGILL) || (WIFEXITED(status) && WEXITSTATUS(status) == 42));
+    return status;
 }
 
 int main(void)
@@ -161,6 +164,10 @@ int main(void)
     contiguous();
     limits();
     segmented();
-    fullAppend(false);
-    fullAppend(true);
+    int control = childStatus(trap);
+    assert(WIFSIGNALED(control));
+    for (enum Operation op = append; op <= appendSegmented; ++op) {
+        int status = childStatus(op);
+        assert((WIFSIGNALED(status) && WTERMSIG(status) == WTERMSIG(control)) || (WIFEXITED(status) && WEXITSTATUS(status) == 42));
+    }
 }
