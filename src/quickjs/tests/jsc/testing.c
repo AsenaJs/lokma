@@ -188,6 +188,26 @@ static void plantedHeld(void *a, void *b)
     }
 }
 
+static void plantedProbability(void *a, void *b)
+{
+    FuzzState *state = &fuzzStates[Fuzz_PlanReady];
+    bool was[1000];
+    int fired = 0, other = 0;
+    state->probability = 0.1;
+    state->seed = 11;
+    state->count = 0;
+    for (int i = 0; i < 1000; i++)
+        fired += was[i] = Fuzz_fires(Fuzz_PlanReady);
+    state->count = 0;
+    for (int i = 0; i < 1000; i++)
+        CHECK(Fuzz_fires(Fuzz_PlanReady) == was[i]);
+    state->count = 0;
+    state->seed = 12;
+    for (int i = 0; i < 1000; i++)
+        other += Fuzz_fires(Fuzz_PlanReady) != was[i];
+    CHECK(fired > 60 && fired < 140 && other > 60);
+}
+
 static void *leaked;
 static void addPlanted(void)
 {
@@ -209,6 +229,7 @@ static void addPlanted(void)
     PLANT(plantedAgentWrite);
     PLANT(plantedManyThreads);
     PLANT(plantedHeld);
+    PLANT(plantedProbability);
 }
 
 static void failuresAreSaid(void *a, void *b)
@@ -321,24 +342,7 @@ static void fuzzCountsAndFires(void *a, void *b)
     expect(CHILD(NULL, "--planted", "plantedHeld", "--fuzz=Exception:at=-1"), 1, "at needs a number", NULL, NULL);
     expect(CHILD(NULL, "--planted", "plantedHeld", "--fuzz=Exception:"), 1, "has no at=", NULL, NULL);
 
-    FuzzState *state = &fuzzStates[Fuzz_PlanReady];
-    bool was[1000];
-    int fired = 0, other = 0;
-    state->probability = 0.1;
-    state->seed = 11;
-    state->count = 0;
-    for (int i = 0; i < 1000; i++)
-        fired += was[i] = Fuzz_fires(Fuzz_PlanReady);
-    state->count = 0;
-    for (int i = 0; i < 1000; i++)
-        CHECK(Fuzz_fires(Fuzz_PlanReady) == was[i]);
-    state->count = 0;
-    state->seed = 12;
-    for (int i = 0; i < 1000; i++)
-        other += Fuzz_fires(Fuzz_PlanReady) != was[i];
-    CHECK(fired > 60 && fired < 140 && other > 60);
-    state->probability = 0;
-    state->count = 0;
+    expect(CHILD(NULL, "--planted", "plantedProbability"), 0, "1 tests, 0 failed", NULL, NULL);
 }
 
 static void evidenceIsCounted(void *a, void *b)
@@ -422,6 +426,7 @@ static void *readAgent(void *unused)
 
 static void agentsAnswer(void *a, void *b)
 {
+    FuzzerAgent_select(Agent_None, NULL);
     CHECK(predicted(boolInt) == boolInt);
     FuzzerAgent_select(Agent_DoublePrediction, NULL);
     CHECK(predicted(boolInt) == bytecodeDouble && predicted(0) == 0 && predicted(boolInt | aString) == (boolInt | aString));

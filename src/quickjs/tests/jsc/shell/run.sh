@@ -23,6 +23,7 @@ borders=${BORDERS:-$top/jsc/borders}
 [ -e "$borders/testing.h" ] || borders=$(cd "$(dirname "$0")/../../.." && pwd)/jsc/borders
 nl='
 '
+caller=$(pwd)
 sources=
 if [ -f "$folder/$name.sources" ]; then
   cd "$top"
@@ -136,7 +137,7 @@ for mode in $modes; do
     continue
   fi
   code=0
-  nice limited run "$out/$name-$mode" "$@" > "$out/said" 2>&1 || code=$?
+  (cd "$caller" && exec nice limited run "$out/$name-$mode" "$@") > "$out/said" 2>&1 || code=$?
   if [ "$code" = 0 ]; then
     if [ -n "$listing" ]; then
       cat "$out/said"

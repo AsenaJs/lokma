@@ -62,7 +62,11 @@ static JSContext *world(void)
 
 static void everyTestHasItsVM(void *a, void *b)
 {
+    static char marker;
     JSContext *ctx = world();
+    JSRuntime *runtime = JS_GetRuntime(ctx);
+    CHECK(!JS_GetRuntimeOpaque(runtime));
+    JS_SetRuntimeOpaque(runtime, &marker);
     CHECK(answer(ctx, "globalThis.x = (globalThis.x || 0) + 1; let t = 0; for (const n of [1, 2, 3].map(n => ({ n }))) t += n.n; t * 10 + x") == 61);
     JS_FreeContext(ctx);
 }
