@@ -316,7 +316,9 @@ static void strings_cross_in_both_encodings(void)
 {
     static const uint16_t wide[] = { 'a', 0x131, 'b' };
     static const uint16_t narrow[] = { 'a', 0xe9, 'b' };
-    give("text", lk_own(ctx, lk_new_utf16(ctx, wide, 3)));
+    JSValue text = lk_new_utf16(ctx, wide, 3);
+    CHECK(lk_cell(lk_peek(text)) == JS_VALUE_GET_PTR(text));
+    give("text", lk_own(ctx, text));
     CHECK(holds("text === 'a\\u0131b'"));
     LkStringView view;
     CHECK(lk_view(ctx, lk_decode(lk_own(ctx, lk_new_utf16(ctx, narrow, 3))), &view) && !view.is_16_bit && view.length == 3);
