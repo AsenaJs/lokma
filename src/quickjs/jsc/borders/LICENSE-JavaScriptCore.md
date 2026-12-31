@@ -7,6 +7,7 @@ The lists named in `README.md`, "Taken out of JSC by a script", come from these 
 | File in `Source/JavaScriptCore` | Copyright |
 |---|---|
 | `runtime/JSBigInt.cpp` | Copyright (C) 2017 Caio Lima <ticaiolima@gmail.com><br>Copyright (C) 2017-2024 Apple Inc. All rights reserved. |
+| `runtime/JSBigInt.h` | Copyright (C) 2017 Caio Lima <ticaiolima@gmail.com><br>Copyright (C) 2019-2022 Apple Inc. All rights reserved. |
 | `dfg/DFGSpeculativeJIT64.cpp` | Copyright (C) 2011-2024 Apple Inc. All rights reserved. |
 | `dfg/DFGSpeculativeJIT.cpp` | Copyright (C) 2011-2025 Apple Inc. All rights reserved. |
 | `runtime/AtomicsObject.h` | Copyright (C) 2016-2022 Apple Inc. All rights reserved. |
