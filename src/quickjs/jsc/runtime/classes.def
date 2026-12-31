@@ -1,0 +1,167 @@
+/// The classes of cells of the new core, one row each: CLASS(name, bytes, parent, className, type, flags, first, last, classID, visit, output, destroy, destruction).
+///
+/// Follows the `s_info`, `StructureFlags`, `createStructure` and `needsDestruction` of the class in JavaScriptCore's runtime/ and bytecode/, and the list of JSCast.h (BSD, two clauses).
+/// JSObject, JSFinalObject, JSArray, JSFunction, InternalFunction, JSGlobalObject, ErrorInstance, DateInstance, RegExpObject, JSString, GetterSetter, CustomGetterSetter and the wrappers of
+/// Number, String, Boolean and Symbol have LGPL files that were not opened. Their flags follow from what the class does by itself: DERIVED marks them.
+///
+///   bytes         the size of the struct without what lies behind it, 0 as long as no border has the struct
+///   flags         the whole number of 24 bits, with what the parent gives
+///   first, last   the types of the class and of all its heirs, 1 and 0 if types do not tell (then the parents are gone through)
+///   classID       the class of quickjs-ng, 0 for what no script holds
+///   visit, output, destroy   the class whose function it is: `X_visitChildren`, `X_visitOutputConstraints`, `X_destroy`; `None`, also for a class that has heirs and no cells of its own
+///   destruction   DestructionMode of jsc/borders/heap.h
+///
+/// Structure, PropertyTable, StructureRareData and StructureChain have their ClassInfo in Structure.c and PropertyTable.c. Not here, because quickjs-ng has not got them or their part brings them:
+/// debugger, module loader and WebAssembly of JavaScriptCore, JSCalleeType on its own, GlobalProxyType, the contexts of Promise.all.
+#ifndef CLASS
+#define CLASS(...)
+#endif
+#ifndef DERIVED
+#define DERIVED(flags) (flags)
+#endif
+#define TypedArrayFlags (OverridesGetOwnPropertySlot | OverridesGetOwnPropertyNames | OverridesPut | InterceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero)
+#define ArgumentsFlags TypedArrayFlags
+#define ScopeWithNamesFlags (OverridesGetOwnPropertySlot | OverridesGetOwnSpecialPropertyNames | OverridesPut)
+#define CalleeFlags (ImplementsHasInstance | ImplementsDefaultHasInstance)
+#define FunctionFlags (CalleeFlags | OverridesGetCallData | OverridesGetOwnPropertySlot | OverridesGetOwnSpecialPropertyNames | OverridesPut)
+#define WithFields(n) (sizeof(JSInternalFieldObject) + (n) * sizeof(JSValue))
+
+CLASS(JSString, sizeof(JSString), NULL, "string", StringType, DERIVED(StructureIsImmortal | OverridesPut | OverridesGetOwnPropertySlot | InterceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero), StringType, StringType, 0, JSString, None, JSString, MayNeedDestruction)
+CLASS(JSBigInt, sizeof(JSBigInt), NULL, "BigInt", HeapBigIntType, StructureIsImmortal | OverridesPut, HeapBigIntType, HeapBigIntType, 0, JSCell, None, None, DoesNotNeedDestruction)
+CLASS(Symbol, sizeof(Symbol), NULL, "symbol", SymbolType, StructureIsImmortal | OverridesPut, SymbolType, SymbolType, 0, Symbol, None, Symbol, NeedsDestruction)
+CLASS(GetterSetter, sizeof(GetterSetter), NULL, "GetterSetter", GetterSetterType, DERIVED(StructureIsImmortal), GetterSetterType, GetterSetterType, 0, GetterSetter, None, None, DoesNotNeedDestruction)
+CLASS(CustomGetterSetter, sizeof(CustomGetterSetter), NULL, "CustomGetterSetter", CustomGetterSetterType, DERIVED(StructureIsImmortal), CustomGetterSetterType, CustomGetterSetterType, 0, JSCell, None, None, DoesNotNeedDestruction)
+CLASS(JSCellButterfly, sizeof(JSCellButterfly), NULL, "Cell Butterfly", JSCellButterflyType, StructureIsImmortal, JSCellButterflyType, JSCellButterflyType, 0, JSCellButterfly, None, None, DoesNotNeedDestruction)
+CLASS(JSPropertyNameEnumerator, sizeof(JSPropertyNameEnumerator), NULL, "JSPropertyNameEnumerator", CellType, StructureIsImmortal, 1, 0, 0, JSPropertyNameEnumerator, None, None, DoesNotNeedDestruction)
+CLASS(FunctionRareData, sizeof(FunctionRareData), NULL, "FunctionRareData", CellType, StructureIsImmortal, 1, 0, 0, FunctionRareData, None, FunctionRareData, NeedsDestruction)
+CLASS(SymbolTable, sizeof(SymbolTable), NULL, "SymbolTable", CellType, StructureIsImmortal, 1, 0, 0, SymbolTable, None, SymbolTable, NeedsDestruction)
+CLASS(ScopedArgumentsTable, sizeof(ScopedArgumentsTable), NULL, "ScopedArgumentsTable", CellType, StructureIsImmortal, 1, 0, 0, JSCell, None, ScopedArgumentsTable, NeedsDestruction)
+CLASS(SparseArrayValueMap, 0, NULL, "SparseArrayValueMap", CellType, StructureIsImmortal, 1, 0, 0, SparseArrayValueMap, None, SparseArrayValueMap, NeedsDestruction)
+CLASS(Exception, 0, NULL, "Exception", CellType, StructureIsImmortal, 1, 0, 0, Exception, None, Exception, NeedsDestruction)
+CLASS(JSSentinel, sizeof(JSCell), NULL, "Sentinel", SentinelType, DERIVED(StructureIsImmortal), SentinelType, SentinelType, 0, JSCell, None, None, DoesNotNeedDestruction)
+CLASS(JSPromiseReaction, sizeof(JSPromiseReaction), NULL, "PromiseReaction", JSSlimPromiseReactionType, 0, JSSlimPromiseReactionType, JSFullPromiseReactionType, 0, JSPromiseReaction, None, None, DoesNotNeedDestruction)
+CLASS(JSSlimPromiseReaction, sizeof(JSSlimPromiseReaction), &JSPromiseReaction_info, "SlimPromiseReaction", JSSlimPromiseReactionType, 0, JSSlimPromiseReactionType, JSSlimPromiseReactionType, 0, JSSlimPromiseReaction, None, None, DoesNotNeedDestruction)
+CLASS(JSFullPromiseReaction, sizeof(JSFullPromiseReaction), &JSPromiseReaction_info, "FullPromiseReaction", JSFullPromiseReactionType, 0, JSFullPromiseReactionType, JSFullPromiseReactionType, 0, JSFullPromiseReaction, None, None, DoesNotNeedDestruction)
+
+CLASS(ExecutableBase, 0, NULL, "Executable", CellType, 0, 1, 0, 0, None, None, None, NeedsDestruction)
+CLASS(ScriptExecutable, 0, &ExecutableBase_info, "ScriptExecutable", CellType, 0, 1, 0, 0, None, None, None, NeedsDestruction)
+CLASS(NativeExecutable, sizeof(NativeExecutable), &ExecutableBase_info, "NativeExecutable", NativeExecutableType, StructureIsImmortal, NativeExecutableType, NativeExecutableType, 0, NativeExecutable, None, NativeExecutable, NeedsDestruction)
+CLASS(ProgramExecutable, sizeof(FunctionExecutable), &ScriptExecutable_info, "ProgramExecutable", ProgramExecutableType, StructureIsImmortal, ProgramExecutableType, ProgramExecutableType, 0, FunctionExecutable, FunctionExecutable, FunctionExecutable, NeedsDestruction)
+CLASS(ModuleProgramExecutable, sizeof(FunctionExecutable), &ScriptExecutable_info, "ModuleProgramExecutable", ModuleProgramExecutableType, StructureIsImmortal, ModuleProgramExecutableType, ModuleProgramExecutableType, 0, FunctionExecutable, FunctionExecutable, FunctionExecutable, NeedsDestruction)
+CLASS(EvalExecutable, sizeof(FunctionExecutable), &ScriptExecutable_info, "EvalExecutable", EvalExecutableType, StructureIsImmortal, EvalExecutableType, EvalExecutableType, 0, FunctionExecutable, FunctionExecutable, FunctionExecutable, NeedsDestruction)
+CLASS(FunctionExecutable, sizeof(FunctionExecutable), &ScriptExecutable_info, "FunctionExecutable", FunctionExecutableType, StructureIsImmortal, FunctionExecutableType, FunctionExecutableType, 0, FunctionExecutable, FunctionExecutable, FunctionExecutable, NeedsDestruction)
+CLASS(UnlinkedFunctionExecutable, sizeof(UnlinkedFunctionExecutable), NULL, "UnlinkedFunctionExecutable", UnlinkedFunctionExecutableType, StructureIsImmortal, UnlinkedFunctionExecutableType, UnlinkedFunctionExecutableType, 0, UnlinkedFunctionExecutable, None, UnlinkedFunctionExecutable, NeedsDestruction)
+CLASS(UnlinkedCodeBlock, sizeof(UnlinkedCodeBlock), NULL, "UnlinkedCodeBlock", CellType, 0, 1, 0, 0, None, None, None, NeedsDestruction)
+CLASS(UnlinkedProgramCodeBlock, sizeof(UnlinkedCodeBlock), &UnlinkedCodeBlock_info, "UnlinkedProgramCodeBlock", UnlinkedProgramCodeBlockType, StructureIsImmortal, UnlinkedProgramCodeBlockType, UnlinkedProgramCodeBlockType, 0, UnlinkedCodeBlock, None, UnlinkedCodeBlock, NeedsDestruction)
+CLASS(UnlinkedModuleProgramCodeBlock, sizeof(UnlinkedCodeBlock), &UnlinkedCodeBlock_info, "UnlinkedModuleProgramCodeBlock", UnlinkedModuleProgramCodeBlockType, StructureIsImmortal, UnlinkedModuleProgramCodeBlockType, UnlinkedModuleProgramCodeBlockType, 0, UnlinkedCodeBlock, None, UnlinkedCodeBlock, NeedsDestruction)
+CLASS(UnlinkedEvalCodeBlock, sizeof(UnlinkedCodeBlock), &UnlinkedCodeBlock_info, "UnlinkedEvalCodeBlock", UnlinkedEvalCodeBlockType, StructureIsImmortal, UnlinkedEvalCodeBlockType, UnlinkedEvalCodeBlockType, 0, UnlinkedCodeBlock, None, UnlinkedCodeBlock, NeedsDestruction)
+CLASS(UnlinkedFunctionCodeBlock, sizeof(UnlinkedCodeBlock), &UnlinkedCodeBlock_info, "UnlinkedFunctionCodeBlock", UnlinkedFunctionCodeBlockType, StructureIsImmortal, UnlinkedFunctionCodeBlockType, UnlinkedFunctionCodeBlockType, 0, UnlinkedCodeBlock, None, UnlinkedCodeBlock, NeedsDestruction)
+CLASS(CodeBlock, sizeof(CodeBlock), NULL, "CodeBlock", CodeBlockType, StructureIsImmortal, CodeBlockType, CodeBlockType, 0, CodeBlock, None, CodeBlock, NeedsDestruction)
+
+CLASS(JSObject, sizeof(JSObject), NULL, "Object", ObjectType, DERIVED(0), FirstObjectType, LastObjectType, 0, JSObject, None, None, DoesNotNeedDestruction)
+CLASS(JSFinalObject, sizeof(JSObject), &JSObject_info, "Object", FinalObjectType, DERIVED(0), FinalObjectType, FinalObjectType, JS_CLASS_OBJECT, JSFinalObject, None, None, DoesNotNeedDestruction)
+CLASS(JSArray, sizeof(JSObject), &JSObject_info, "Array", ArrayType, DERIVED(OverridesGetOwnPropertySlot | OverridesGetOwnSpecialPropertyNames | OverridesPut), ArrayType, DerivedArrayType, JS_CLASS_ARRAY, JSObject, None, None, DoesNotNeedDestruction)
+CLASS(ErrorInstance, sizeof(ErrorInstance), &JSObject_info, "Error", ErrorInstanceType, DERIVED(OverridesGetOwnPropertySlot | OverridesGetOwnSpecialPropertyNames | OverridesPut), 1, 0, JS_CLASS_ERROR, ErrorInstance, None, ErrorInstance, NeedsDestruction)
+CLASS(NumberObject, WithFields(JSWrapperObject_numberOfInternalFields), &JSObject_info, "Number", NumberObjectType, DERIVED(0), NumberObjectType, NumberObjectType, JS_CLASS_NUMBER, JSInternalFieldObject, None, None, DoesNotNeedDestruction)
+CLASS(StringObject, WithFields(JSWrapperObject_numberOfInternalFields), &JSObject_info, "String", StringObjectType, DERIVED(TypedArrayFlags), StringObjectType, DerivedStringObjectType, JS_CLASS_STRING, JSInternalFieldObject, None, None, DoesNotNeedDestruction)
+CLASS(BooleanObject, WithFields(JSWrapperObject_numberOfInternalFields), &JSObject_info, "Boolean", BooleanObjectType, DERIVED(0), 1, 0, JS_CLASS_BOOLEAN, JSInternalFieldObject, None, None, DoesNotNeedDestruction)
+CLASS(SymbolObject, WithFields(JSWrapperObject_numberOfInternalFields), &JSObject_info, "Symbol", ObjectType, DERIVED(0), 1, 0, JS_CLASS_SYMBOL, JSInternalFieldObject, None, None, DoesNotNeedDestruction)
+CLASS(BigIntObject, WithFields(JSWrapperObject_numberOfInternalFields), &JSObject_info, "BigInt", ObjectType, 0, 1, 0, JS_CLASS_BIG_INT, JSInternalFieldObject, None, None, DoesNotNeedDestruction)
+CLASS(DateInstance, sizeof(DateInstance), &JSObject_info, "Date", JSDateType, DERIVED(0), 1, 0, JS_CLASS_DATE, JSObject, None, None, DoesNotNeedDestruction)
+CLASS(RegExp, sizeof(RegExp), NULL, "RegExp", CellType, StructureIsImmortal, 1, 0, 0, RegExp, None, RegExp, NeedsDestruction)
+CLASS(RegExpObject, sizeof(RegExpObject), &JSObject_info, "RegExp", RegExpObjectType, DERIVED(OverridesGetOwnPropertySlot | OverridesGetOwnSpecialPropertyNames | OverridesPut), RegExpObjectType, RegExpObjectType, JS_CLASS_REGEXP, RegExpObject, None, None, DoesNotNeedDestruction)
+
+CLASS(DirectArguments, sizeof(DirectArguments), &JSObject_info, "Arguments", DirectArgumentsType, ArgumentsFlags, DirectArgumentsType, DirectArgumentsType, JS_CLASS_MAPPED_ARGUMENTS, DirectArguments, None, None, DoesNotNeedDestruction)
+CLASS(ScopedArguments, sizeof(ScopedArguments), &JSObject_info, "Arguments", ScopedArgumentsType, ArgumentsFlags, ScopedArgumentsType, ScopedArgumentsType, JS_CLASS_MAPPED_ARGUMENTS, ScopedArguments, None, None, DoesNotNeedDestruction)
+CLASS(ClonedArguments, sizeof(ClonedArguments), &JSObject_info, "Arguments", ClonedArgumentsType, OverridesGetOwnPropertySlot | OverridesGetOwnSpecialPropertyNames | OverridesPut, ClonedArgumentsType, ClonedArgumentsType, JS_CLASS_ARGUMENTS, ClonedArguments, None, None, DoesNotNeedDestruction)
+
+CLASS(JSCallee, sizeof(JSCallee), &JSObject_info, "Callee", JSCalleeType, CalleeFlags, 1, 0, 0, JSCallee, None, None, DoesNotNeedDestruction)
+CLASS(JSFunction, sizeof(JSFunction), &JSCallee_info, "Function", JSFunctionType, DERIVED(FunctionFlags), JSFunctionType, JSFunctionType, JS_CLASS_BYTECODE_FUNCTION, JSFunction, None, None, DoesNotNeedDestruction)
+CLASS(JSFunctionWithFields, 0, &JSFunction_info, "Function", JSFunctionType, FunctionFlags, 1, 0, 0, JSFunctionWithFields, None, None, DoesNotNeedDestruction)
+CLASS(JSBoundFunction, sizeof(JSBoundFunction), &JSFunction_info, "Function", JSFunctionType, FunctionFlags & ~ImplementsDefaultHasInstance, 1, 0, JS_CLASS_BOUND_FUNCTION, JSBoundFunction, None, None, DoesNotNeedDestruction)
+CLASS(InternalFunction, 0, &JSObject_info, "Function", InternalFunctionType, DERIVED(CalleeFlags | OverridesGetCallData), InternalFunctionType, NullSetterFunctionType, 0, InternalFunction, None, None, DoesNotNeedDestruction)
+CLASS(NullSetterFunction, 0, &InternalFunction_info, "Function", NullSetterFunctionType, DERIVED(CalleeFlags | OverridesGetCallData), NullSetterFunctionType, NullSetterFunctionType, 0, InternalFunction, None, None, DoesNotNeedDestruction)
+
+CLASS(JSArrayBuffer, sizeof(JSArrayBuffer), &JSObject_info, "ArrayBuffer", ArrayBufferType, 0, ArrayBufferType, ArrayBufferType, JS_CLASS_ARRAY_BUFFER, JSArrayBuffer, None, None, DoesNotNeedDestruction)
+CLASS(JSArrayBufferView, sizeof(JSArrayBufferView), &JSObject_info, "ArrayBufferView", Int8ArrayType, 0, FirstTypedArrayType, LastTypedArrayType, 0, JSArrayBufferView, None, None, DoesNotNeedDestruction)
+CLASS(JSInt8Array, sizeof(JSArrayBufferView), &JSArrayBufferView_info, "Int8Array", Int8ArrayType, TypedArrayFlags, Int8ArrayType, Int8ArrayType, JS_CLASS_INT8_ARRAY, JSArrayBufferView, None, None, DoesNotNeedDestruction)
+CLASS(JSUint8Array, sizeof(JSArrayBufferView), &JSArrayBufferView_info, "Uint8Array", Uint8ArrayType, TypedArrayFlags, Uint8ArrayType, Uint8ArrayType, JS_CLASS_UINT8_ARRAY, JSArrayBufferView, None, None, DoesNotNeedDestruction)
+CLASS(JSUint8ClampedArray, sizeof(JSArrayBufferView), &JSArrayBufferView_info, "Uint8ClampedArray", Uint8ClampedArrayType, TypedArrayFlags, Uint8ClampedArrayType, Uint8ClampedArrayType, JS_CLASS_UINT8C_ARRAY, JSArrayBufferView, None, None, DoesNotNeedDestruction)
+CLASS(JSInt16Array, sizeof(JSArrayBufferView), &JSArrayBufferView_info, "Int16Array", Int16ArrayType, TypedArrayFlags, Int16ArrayType, Int16ArrayType, JS_CLASS_INT16_ARRAY, JSArrayBufferView, None, None, DoesNotNeedDestruction)
+CLASS(JSUint16Array, sizeof(JSArrayBufferView), &JSArrayBufferView_info, "Uint16Array", Uint16ArrayType, TypedArrayFlags, Uint16ArrayType, Uint16ArrayType, JS_CLASS_UINT16_ARRAY, JSArrayBufferView, None, None, DoesNotNeedDestruction)
+CLASS(JSInt32Array, sizeof(JSArrayBufferView), &JSArrayBufferView_info, "Int32Array", Int32ArrayType, TypedArrayFlags, Int32ArrayType, Int32ArrayType, JS_CLASS_INT32_ARRAY, JSArrayBufferView, None, None, DoesNotNeedDestruction)
+CLASS(JSUint32Array, sizeof(JSArrayBufferView), &JSArrayBufferView_info, "Uint32Array", Uint32ArrayType, TypedArrayFlags, Uint32ArrayType, Uint32ArrayType, JS_CLASS_UINT32_ARRAY, JSArrayBufferView, None, None, DoesNotNeedDestruction)
+CLASS(JSFloat16Array, sizeof(JSArrayBufferView), &JSArrayBufferView_info, "Float16Array", Float16ArrayType, TypedArrayFlags, Float16ArrayType, Float16ArrayType, JS_CLASS_FLOAT16_ARRAY, JSArrayBufferView, None, None, DoesNotNeedDestruction)
+CLASS(JSFloat32Array, sizeof(JSArrayBufferView), &JSArrayBufferView_info, "Float32Array", Float32ArrayType, TypedArrayFlags, Float32ArrayType, Float32ArrayType, JS_CLASS_FLOAT32_ARRAY, JSArrayBufferView, None, None, DoesNotNeedDestruction)
+CLASS(JSFloat64Array, sizeof(JSArrayBufferView), &JSArrayBufferView_info, "Float64Array", Float64ArrayType, TypedArrayFlags, Float64ArrayType, Float64ArrayType, JS_CLASS_FLOAT64_ARRAY, JSArrayBufferView, None, None, DoesNotNeedDestruction)
+CLASS(JSBigInt64Array, sizeof(JSArrayBufferView), &JSArrayBufferView_info, "BigInt64Array", BigInt64ArrayType, TypedArrayFlags, BigInt64ArrayType, BigInt64ArrayType, JS_CLASS_BIG_INT64_ARRAY, JSArrayBufferView, None, None, DoesNotNeedDestruction)
+CLASS(JSBigUint64Array, sizeof(JSArrayBufferView), &JSArrayBufferView_info, "BigUint64Array", BigUint64ArrayType, TypedArrayFlags, BigUint64ArrayType, BigUint64ArrayType, JS_CLASS_BIG_UINT64_ARRAY, JSArrayBufferView, None, None, DoesNotNeedDestruction)
+CLASS(JSDataView, sizeof(JSDataView), &JSArrayBufferView_info, "DataView", DataViewType, 0, DataViewType, DataViewType, JS_CLASS_DATAVIEW, JSArrayBufferView, None, None, DoesNotNeedDestruction)
+
+CLASS(JSMap, sizeof(JSOrderedHashTable), &JSObject_info, "Map", JSMapType, 0, JSMapType, JSMapType, JS_CLASS_MAP, JSOrderedHashTable, None, None, DoesNotNeedDestruction)
+CLASS(JSSet, sizeof(JSOrderedHashTable), &JSObject_info, "Set", JSSetType, 0, JSSetType, JSSetType, JS_CLASS_SET, JSOrderedHashTable, None, None, DoesNotNeedDestruction)
+CLASS(JSWeakMap, sizeof(JSWeakMap), &JSObject_info, "WeakMap", JSWeakMapType, 0, JSWeakMapType, JSWeakMapType, JS_CLASS_WEAKMAP, WeakMapImpl, WeakMapImpl, WeakMapImpl, NeedsDestruction)
+CLASS(JSWeakSet, sizeof(JSWeakSet), &JSObject_info, "WeakSet", JSWeakSetType, 0, JSWeakSetType, JSWeakSetType, JS_CLASS_WEAKSET, WeakMapImpl, WeakMapImpl, WeakMapImpl, NeedsDestruction)
+CLASS(JSWeakObjectRef, sizeof(JSWeakObjectRef), &JSObject_info, "WeakRef", ObjectType, 0, 1, 0, JS_CLASS_WEAK_REF, JSWeakObjectRef, None, None, DoesNotNeedDestruction)
+CLASS(JSFinalizationRegistry, 0, &JSObject_info, "FinalizationRegistry", ObjectType, 0, 1, 0, JS_CLASS_FINALIZATION_REGISTRY, JSFinalizationRegistry, None, JSFinalizationRegistry, NeedsDestruction)
+
+CLASS(JSIterator, sizeof(JSObject), &JSObject_info, "Iterator", JSIteratorType, 0, JSIteratorType, JSIteratorType, JS_CLASS_ITERATOR, JSObject, None, None, DoesNotNeedDestruction)
+CLASS(JSArrayIterator, WithFields(JSArrayIterator_numberOfInternalFields), &JSObject_info, "Array Iterator", JSArrayIteratorType, 0, JSArrayIteratorType, JSArrayIteratorType, JS_CLASS_ARRAY_ITERATOR, JSInternalFieldObject, None, None, DoesNotNeedDestruction)
+CLASS(JSMapIterator, WithFields(JSMapIterator_numberOfInternalFields), &JSObject_info, "Map Iterator", JSMapIteratorType, 0, 1, 0, JS_CLASS_MAP_ITERATOR, JSInternalFieldObject, None, None, DoesNotNeedDestruction)
+CLASS(JSSetIterator, WithFields(JSSetIterator_numberOfInternalFields), &JSObject_info, "Set Iterator", JSSetIteratorType, 0, 1, 0, JS_CLASS_SET_ITERATOR, JSInternalFieldObject, None, None, DoesNotNeedDestruction)
+CLASS(JSStringIterator, WithFields(JSStringIterator_numberOfInternalFields), &JSObject_info, "String Iterator", JSStringIteratorType, 0, JSStringIteratorType, JSStringIteratorType, JS_CLASS_STRING_ITERATOR, JSInternalFieldObject, None, None, DoesNotNeedDestruction)
+CLASS(JSRegExpStringIterator, WithFields(JSRegExpStringIterator_numberOfInternalFields), &JSObject_info, "RegExp String Iterator", JSRegExpStringIteratorType, 0, 1, 0, JS_CLASS_REGEXP_STRING_ITERATOR, JSInternalFieldObject, None, None, DoesNotNeedDestruction)
+CLASS(JSIteratorHelper, sizeof(JSObject) + 3 * sizeof(JSValue), &JSObject_info, "Iterator Helper", JSIteratorHelperType, 0, 1, 0, JS_CLASS_ITERATOR_HELPER, JSIteratorHelper, None, None, DoesNotNeedDestruction)
+CLASS(JSWrapForValidIterator, WithFields(JSWrapForValidIterator_numberOfInternalFields), &JSObject_info, "Iterator Wrap", JSWrapForValidIteratorType, 0, 1, 0, JS_CLASS_ITERATOR_WRAP, JSInternalFieldObject, None, None, DoesNotNeedDestruction)
+CLASS(JSAsyncFromSyncIterator, sizeof(JSAsyncFromSyncIterator), &JSObject_info, "AsyncFromSyncIterator", JSAsyncFromSyncIteratorType, 0, 1, 0, JS_CLASS_ASYNC_FROM_SYNC_ITERATOR, JSAsyncFromSyncIterator, None, None, DoesNotNeedDestruction)
+CLASS(JSGenerator, WithFields(JSGenerator_numberOfInternalFields), &JSObject_info, "Generator", JSGeneratorType, 0, JSGeneratorType, JSGeneratorType, JS_CLASS_GENERATOR, JSInternalFieldObjectWithFrameSlots, None, None, DoesNotNeedDestruction)
+CLASS(JSAsyncFunctionGenerator, WithFields(JSAsyncFunctionGenerator_numberOfInternalFields), &JSObject_info, "AsyncFunctionGenerator", JSAsyncFunctionGeneratorType, 0, JSAsyncFunctionGeneratorType, JSAsyncFunctionGeneratorType, 0, JSInternalFieldObjectWithFrameSlots, None, None, DoesNotNeedDestruction)
+CLASS(JSAsyncGenerator, WithFields(JSAsyncGenerator_numberOfInternalFields), &JSObject_info, "AsyncGenerator", JSAsyncGeneratorType, 0, JSAsyncGeneratorType, JSAsyncGeneratorType, JS_CLASS_ASYNC_GENERATOR, JSInternalFieldObjectWithFrameSlots, None, None, DoesNotNeedDestruction)
+CLASS(JSDisposableStack, WithFields(JSDisposableStack_numberOfInternalFields), &JSObject_info, "DisposableStack", DisposableStackType, 0, 1, 0, JS_CLASS_DISPOSABLE_STACK, JSInternalFieldObject, None, None, DoesNotNeedDestruction)
+CLASS(JSAsyncDisposableStack, WithFields(JSAsyncDisposableStack_numberOfInternalFields), &JSObject_info, "AsyncDisposableStack", AsyncDisposableStackType, 0, 1, 0, JS_CLASS_ASYNC_DISPOSABLE_STACK, JSInternalFieldObject, None, None, DoesNotNeedDestruction)
+
+CLASS(JSPromise, sizeof(JSPromise), &JSObject_info, "Promise", JSPromiseType, 0, JSPromiseType, JSPromiseType, JS_CLASS_PROMISE, JSPromise, None, None, DoesNotNeedDestruction)
+CLASS(ProxyObject, sizeof(ProxyObject), &JSObject_info, "Object", ProxyObjectType, OverridesGetOwnPropertySlot | OverridesGetOwnPropertyNames | OverridesGetPrototype | OverridesGetCallData | OverridesPut | OverridesIsExtensible | InterceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero | ProhibitsPropertyCaching, ProxyObjectType, ProxyObjectType, JS_CLASS_PROXY, ProxyObject, None, None, DoesNotNeedDestruction)
+CLASS(JSRawJSONObject, sizeof(JSObject), &JSObject_info, "Object", ObjectType, 0, 1, 0, JS_CLASS_RAWJSON, JSObject, None, None, DoesNotNeedDestruction)
+
+CLASS(JSScope, sizeof(JSScope), &JSObject_info, "Scope", ObjectType, 0, FirstScopeType, LastScopeType, 0, JSScope, None, None, DoesNotNeedDestruction)
+CLASS(JSSymbolTableObject, sizeof(JSSymbolTableObject), &JSScope_info, "SymbolTableObject", ObjectType, OverridesGetOwnSpecialPropertyNames, GlobalObjectType, ModuleEnvironmentType, 0, JSSymbolTableObject, None, None, DoesNotNeedDestruction)
+CLASS(JSSegmentedVariableObject, 0, &JSSymbolTableObject_info, "SegmentedVariableObject", ObjectType, OverridesGetOwnSpecialPropertyNames, GlobalObjectType, GlobalLexicalEnvironmentType, 0, JSSegmentedVariableObject, None, JSSegmentedVariableObject, NeedsDestruction)
+CLASS(JSGlobalObject, 0, &JSSegmentedVariableObject_info, "Object", GlobalObjectType, DERIVED(ScopeWithNamesFlags), GlobalObjectType, GlobalObjectType, JS_CLASS_OBJECT, JSGlobalObject, None, JSGlobalObject, NeedsDestruction)
+CLASS(JSGlobalLexicalEnvironment, 0, &JSSegmentedVariableObject_info, "JSGlobalLexicalEnvironment", GlobalLexicalEnvironmentType, ScopeWithNamesFlags, GlobalLexicalEnvironmentType, GlobalLexicalEnvironmentType, 0, JSSegmentedVariableObject, None, JSSegmentedVariableObject, NeedsDestruction)
+CLASS(JSLexicalEnvironment, sizeof(JSLexicalEnvironment), &JSSymbolTableObject_info, "JSLexicalEnvironment", LexicalEnvironmentType, ScopeWithNamesFlags, LexicalEnvironmentType, ModuleEnvironmentType, 0, JSLexicalEnvironment, None, None, DoesNotNeedDestruction)
+CLASS(JSModuleEnvironment, sizeof(JSModuleEnvironment), &JSLexicalEnvironment_info, "JSModuleEnvironment", ModuleEnvironmentType, ScopeWithNamesFlags, ModuleEnvironmentType, ModuleEnvironmentType, 0, JSModuleEnvironment, None, None, DoesNotNeedDestruction)
+CLASS(StrictEvalActivation, sizeof(JSScope), &JSScope_info, "Object", StrictEvalActivationType, 0, 1, 0, 0, JSScope, None, None, DoesNotNeedDestruction)
+CLASS(JSWithScope, sizeof(JSWithScope), &JSScope_info, "WithScope", WithScopeType, 0, 1, 0, 0, JSWithScope, None, None, DoesNotNeedDestruction)
+
+CLASS(JSModuleNamespaceObject, sizeof(JSModuleNamespaceObject), &JSObject_info, "Object", ModuleNamespaceObjectType, TypedArrayFlags | GetOwnPropertySlotIsImpureForPropertyAbsence | IsImmutablePrototypeExoticObject, 1, 0, JS_CLASS_MODULE_NS, JSModuleNamespaceObject, None, JSModuleNamespaceObject, NeedsDestruction)
+CLASS(AbstractModuleRecord, sizeof(AbstractModuleRecord), &JSObject_info, "AbstractModuleRecord", ObjectType, 0, 1, 0, 0, AbstractModuleRecord, None, AbstractModuleRecord, NeedsDestruction)
+CLASS(JSModuleRecord, sizeof(JSModuleRecord), &AbstractModuleRecord_info, "ModuleRecord", ObjectType, 0, 1, 0, 0, JSModuleRecord, None, JSModuleRecord, NeedsDestruction)
+
+/// Classes of quickjs-ng that share one of JavaScriptCore: HEIR(classID, parent, className, visit, destroy, destruction). Type and flags are the parent's. JS_GetClassID tells them apart, so
+/// each has a ClassInfo of its own. Without a row, because the part that has their data makes them with ClassTable_newClass(): THROWN, FOR_IN_ITERATOR (here a cell and no object),
+/// ASYNC_FUNCTION_RESOLVE and _REJECT, DOM_EXCEPTION, CALL_SITE and those of WebAssembly.
+#ifndef HEIR
+#define HEIR(...)
+#endif
+HEIR(JS_CLASS_C_FUNCTION, JSFunction, "Function", JSFunction, None, DoesNotNeedDestruction)
+HEIR(JS_CLASS_GENERATOR_FUNCTION, JSFunction, "GeneratorFunction", JSFunction, None, DoesNotNeedDestruction)
+HEIR(JS_CLASS_ASYNC_FUNCTION, JSFunction, "AsyncFunction", JSFunction, None, DoesNotNeedDestruction)
+HEIR(JS_CLASS_ASYNC_GENERATOR_FUNCTION, JSFunction, "AsyncGeneratorFunction", JSFunction, None, DoesNotNeedDestruction)
+HEIR(JS_CLASS_C_FUNCTION_DATA, JSFunctionWithFields, "Function", JSNativeStdFunction, None, DoesNotNeedDestruction)
+HEIR(JS_CLASS_C_CLOSURE, JSFunctionWithFields, "Function", JSFunction, JSNativeClosure, NeedsDestruction)
+HEIR(JS_CLASS_PROMISE_RESOLVE_FUNCTION, JSFunctionWithFields, "PromiseResolveFunction", JSFunctionWithFields, None, DoesNotNeedDestruction)
+HEIR(JS_CLASS_PROMISE_REJECT_FUNCTION, JSFunctionWithFields, "PromiseRejectFunction", JSFunctionWithFields, None, DoesNotNeedDestruction)
+HEIR(JS_CLASS_DEFERRED_MODULE_NS, JSModuleNamespaceObject, "Object", JSModuleNamespaceObject, JSModuleNamespaceObject, NeedsDestruction)
+HEIR(JS_CLASS_SHARED_ARRAY_BUFFER, JSArrayBuffer, "SharedArrayBuffer", JSArrayBuffer, None, DoesNotNeedDestruction)
+HEIR(JS_CLASS_ITERATOR_CONCAT, JSIteratorHelper, "Iterator Concat", JSIteratorConcat, None, DoesNotNeedDestruction)
+
+#undef CLASS
+#undef HEIR
+#undef DERIVED
+#undef TypedArrayFlags
+#undef ArgumentsFlags
+#undef ScopeWithNamesFlags
+#undef CalleeFlags
+#undef FunctionFlags
+#undef WithFields
