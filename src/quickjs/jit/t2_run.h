@@ -2848,14 +2848,27 @@ HELPER(get_super_value)
 {
     JSAtom atom;
     JSValue v;
+    T2Way way;
+    const JSValue *found = NULL;
     AFTER(0);
-    atom = JS_ValueToAtom(ctx, sp[-1]);
-    if (atom == JS_ATOM_NULL)
+    if (JS_IsNull(sp[-2])) {
+        js_throw_not_an_object(ctx, sp[-2], JS_ATOM_NULL);
         return 1;
-    v = JS_GetPropertyInternal(ctx, sp[-2], atom, sp[-3], false);
-    JS_FreeAtom(ctx, atom);
-    if (FAILED(v))
-        return 1;
+    }
+    atom = t2_name_of_key(ctx, sp[-1]);
+    if (T2_TAG(sp[-2]) == JS_TAG_OBJECT && atom != JS_ATOM_NULL)
+        found = t2_find_shared(ctx, JS_VALUE_GET_OBJ(sp[-2]), atom, JS_VALUE_GET_PTR(sp[-1]), &way, true);
+    if (found) {
+        v = js_dup(*found);
+    } else {
+        atom = JS_ValueToAtom(ctx, sp[-1]);
+        if (atom == JS_ATOM_NULL)
+            return 1;
+        v = JS_GetPropertyInternal(ctx, sp[-2], atom, sp[-3], false);
+        JS_FreeAtom(ctx, atom);
+        if (FAILED(v))
+            return 1;
+    }
     JS_FreeValue(ctx, sp[-1]);
     JS_FreeValue(ctx, sp[-2]);
     set_value(ctx, &sp[-3], v);

@@ -1171,14 +1171,9 @@ static bool uses_plain_step(UsesPlainWalk *walk, int position)
         return true;
     case OP_get_super_value:
         key = uses_plain_pop(walk);
+        uses_plain_read_computed(walk, uses_plain_pop(walk), key, &value);
         uses_plain_let_go(reader, uses_plain_pop(walk));
-        uses_plain_let_go(reader, uses_plain_pop(walk));
-        if (key.kind == USES_PLAIN_TEXT && uses_plain_method_named(reader, reader->texts[key.index]) >= 0) {
-            uses_plain_push(walk, (UsesPlainValue){ USES_PLAIN_METHOD, uses_plain_method_named(reader, reader->texts[key.index]) });
-            return true;
-        }
-        uses_plain_let_go(reader, key);
-        uses_plain_push(walk, uses_plain_other());
+        uses_plain_push(walk, value);
         return true;
     case OP_in:
         object = uses_plain_pop(walk);
