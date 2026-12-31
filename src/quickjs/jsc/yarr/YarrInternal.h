@@ -49,7 +49,7 @@ void CharacterClassConstructor_putUnicodeIgnoreCaseClass(CharacterClassConstruct
 /// Sorts `strings`.
 void CharacterClassConstructor_atomClassStringDisjunction(CharacterClassConstructor *c, YarrTextVector *strings);
 void CharacterClassConstructor_invertMatches(CharacterClassConstructor *c);
-void CharacterClassConstructor_performSetOpWith(CharacterClassConstructor *c, const CharacterClassConstructor *rhs);
+void CharacterClassConstructor_performSetOpWith(CharacterClassConstructor *c, CharacterClassConstructor *rhs);
 CharacterClass *CharacterClassConstructor_charClass(CharacterClassConstructor *c);
 CharacterClass *Yarr_invertedCharacterClass(Arena *arena, const CharacterClass *characterClass, YarrCompileMode mode);
 

@@ -82,13 +82,13 @@ static void printCanonicalization(const char *prefix, const char *count, uint32_
     uint32_t numberOfSets = 0;
     for (uint32_t c = 0; c < allLetters; c++) {
         if (sets[c].size < 3) continue;
-        printf("static const uint32_t %sSet%u[] = {", prefix, numberOfSets);
+        printf("static const uint32_t YarrTables_%sSet%u[] = {", prefix, numberOfSets);
         for (int i = 0; i < sets[c].size; i++) printf(" 0x%x,", sets[c].members[i]);
         printf(" 0 };\n");
         sizes[c] = numberOfSets++;
     }
     printf("const uint32_t *const %sCharacterSetInfo[] = {", prefix);
-    for (uint32_t i = 0; i < numberOfSets; i++) printf("%s%sSet%u,", i % 10 ? " " : "\n    ", prefix, i);
+    for (uint32_t i = 0; i < numberOfSets; i++) printf("%sYarrTables_%sSet%u,", i % 10 ? " " : "\n    ", prefix, i);
     printf("\n};\n");
     for (uint32_t c = 0; c < limit; c++) {
         uint32_t key = (uint32_t)lre_canonicalize(c, isUnicode);
@@ -388,5 +388,5 @@ int main(void)
     Bytes_print(&runs, "yarrSequencePropertyRuns");
     printf("const uint32_t yarrNumberOfBinaryProperties = %u, yarrNumberOfGeneralCategories = %u, yarrNumberOfScripts = %u, yarrNumberOfSequenceProperties = %u;\n",
         properties, categories, scripts, sequences);
-    return 0;
+    return fflush(stdout) == EOF || ferror(stdout) ? EXIT_FAILURE : EXIT_SUCCESS;
 }

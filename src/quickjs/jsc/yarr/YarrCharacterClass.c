@@ -84,7 +84,15 @@ static int compareCharacters(const void *left, const void *right)
     uint32_t a = *(const uint32_t *)left, b = *(const uint32_t *)right;
     return a < b ? -1 : a > b;
 }
-static void sortStrings(YarrTextVector *strings) { if (strings->size > 1) qsort(strings->data, strings->size, sizeof *strings->data, compareUTF32Strings); }
+static void sortStrings(YarrTextVector *strings)
+{
+    if (strings->size < 2) return;
+    qsort(strings->data, strings->size, sizeof *strings->data, compareUTF32Strings);
+    uint32_t kept = 1;
+    for (uint32_t i = 1; i < strings->size; i++)
+        if (compareUTF32Strings(&strings->data[kept - 1], &strings->data[i])) strings->data[kept++] = strings->data[i];
+    strings->size = kept;
+}
 
 static void mergeRangesFrom(CharacterRangeVector *ranges, uint32_t index)
 {
@@ -210,23 +218,8 @@ static void addCanonicalizedRange(CharacterClassConstructor *c, uint32_t lo, uin
 
 static void unionStrings(CharacterClassConstructor *c, const YarrTextVector *rhs)
 {
-    YarrTextVector result = { 0 };
-    uint32_t l = 0, r = 0;
-    while (l < c->strings.size && r < rhs->size) {
-        int compared = compareUTF32Strings(&c->strings.data[l], &rhs->data[r]);
-        if (compared <= 0) {
-            Vector_append(c->arena, &result, c->strings.data[l]);
-            l++;
-            if (!compared) r++;
-        } else {
-            Vector_append(c->arena, &result, rhs->data[r]);
-            r++;
-        }
-    }
-    for (; l < c->strings.size; l++) Vector_append(c->arena, &result, c->strings.data[l]);
-    for (; r < rhs->size; r++) Vector_append(c->arena, &result, rhs->data[r]);
-    c->strings = result;
-    c->mayContainStrings = result.size;
+    Vector_for(rhs, i) Vector_append(c->arena, &c->strings, rhs->data[i]);
+    c->mayContainStrings = c->strings.size != 0;
 }
 
 static void intersectionStrings(CharacterClassConstructor *c, const YarrTextVector *rhs)
@@ -263,6 +256,7 @@ static void subtractionStrings(CharacterClassConstructor *c, const YarrTextVecto
 static void performSetOpWithStrings(CharacterClassConstructor *c, const YarrTextVector *strings)
 {
     if (c->compileMode != CompileMode_UnicodeSets) return;
+    if (!isUnionSetOp(c)) sortStrings(&c->strings);
     switch ((CharacterClassSetOp)c->setOp) {
     case SetOp_Default:
     case SetOp_Union: unionStrings(c, strings); break;
@@ -409,8 +403,9 @@ static void performSetOpWithMatches(CharacterClassConstructor *c, const Characte
     nonLatin1OpSorted(c, &sorted, ranges32);
 }
 
-void CharacterClassConstructor_performSetOpWith(CharacterClassConstructor *c, const CharacterClassConstructor *rhs)
+void CharacterClassConstructor_performSetOpWith(CharacterClassConstructor *c, CharacterClassConstructor *rhs)
 {
+    if (!isUnionSetOp(c)) sortStrings(&rhs->strings);
     performSetOpWithStrings(c, &rhs->strings);
     performSetOpWithMatches(c, &rhs->matches8, &rhs->ranges8, &rhs->matches32, &rhs->ranges32);
 }
@@ -749,9 +744,11 @@ const CharacterClass *Yarr_sharedCharacterClass(SharedCharacterClass which)
     const CharacterClass *result = &sharedCharacterClasses[which];
     if (result->table && !atomic_load_explicit(&tablesAreFilled, memory_order_acquire)) {
         Lock_lock(&tableLock);
-        fillTable(wordcharData, &sharedCharacterClasses[SharedCharacterClass_wordchar]);
-        fillTable(spacesData, &sharedCharacterClasses[SharedCharacterClass_spaces]);
-        atomic_store_explicit(&tablesAreFilled, true, memory_order_release);
+        if (!atomic_load_explicit(&tablesAreFilled, memory_order_relaxed)) {
+            fillTable(wordcharData, &sharedCharacterClasses[SharedCharacterClass_wordchar]);
+            fillTable(spacesData, &sharedCharacterClasses[SharedCharacterClass_spaces]);
+            atomic_store_explicit(&tablesAreFilled, true, memory_order_release);
+        }
         Lock_unlock(&tableLock);
     }
     return result;

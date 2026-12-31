@@ -133,9 +133,9 @@ static void addCaptureGroupForName(Constructor *c, uint32_t name, uint32_t subpa
 {
     c->pattern->hasNamedCaptureGroups = true;
     NamedGroup *group = namedGroupFor(c, name);
+    while (c->captureGroupNames.size < subpatternId) Vector_append(c->arena, &c->captureGroupNames, 0);
+    Vector_append(c->arena, &c->captureGroupNames, name);
     if (!group) {
-        while (c->captureGroupNames.size < subpatternId) Vector_append(c->arena, &c->captureGroupNames, 0);
-        Vector_append(c->arena, &c->captureGroupNames, name);
         if (c->groupOfName.size <= name) Vector_resize(c->arena, &c->groupOfName, name + 1);
         Vector_append(c->arena, &c->namedGroups, (NamedGroup){ .name = name });
         c->groupOfName.data[name] = c->namedGroups.size;
@@ -503,7 +503,9 @@ void YarrPatternConstructor_atomBackReference(YarrPatternConstructor *c, uint32_
         append(c, newTerm(c, Term_NumberedForwardReference));
         return;
     }
-    append(c, newTerm(c, Term_NumberedBackReference))->backReferenceSubpatternId = subpatternId;
+    PatternTerm *term = append(c, newTerm(c, Term_NumberedBackReference));
+    term->backReferenceSubpatternId = subpatternId;
+    term->matchDirection = c->context.matchDirection;
     c->pattern->containsBackreferences = true;
 }
 
@@ -536,7 +538,7 @@ static bool parenthesesMustMatch(const PatternTerm *term) { return term->quantit
 static PatternDisjunction *copyDisjunction(Constructor *c, const PatternDisjunction *disjunction, bool filterStartsWithBOL)
 {
     if (!isSafeToRecurse(c)) {
-        c->error = YarrError_PatternTooLarge;
+        c->error = YarrError_TooManyDisjunctions;
         return NULL;
     }
     PatternDisjunction *copy = NULL;
@@ -569,7 +571,7 @@ static bool copyTerm(Constructor *c, const PatternTerm *term, bool filterStartsW
 {
     *copy = *term;
     if (!isSafeToRecurse(c)) {
-        c->error = YarrError_PatternTooLarge;
+        c->error = YarrError_TooManyDisjunctions;
         return true;
     }
     if (!isParentheses(term)) return true;
@@ -633,7 +635,7 @@ void YarrPatternConstructor_disjunction(YarrPatternConstructor *c, bool forNextA
 static bool recomputeStartsWithBOL(Constructor *c, PatternDisjunction *disjunction)
 {
     if (!isSafeToRecurse(c)) {
-        c->error = YarrError_PatternTooLarge;
+        c->error = YarrError_TooManyDisjunctions;
         return false;
     }
     bool allAlternativesStartWithBOL = true;
@@ -730,13 +732,13 @@ static void checkForTerminalParentheses(Constructor *c)
 static bool containsCapturingTerms(Constructor *c, const PatternAlternative *alternative, uint32_t firstTermIndex, uint32_t endIndex)
 {
     if (!isSafeToRecurse(c)) {
-        c->error = YarrError_PatternTooLarge;
+        c->error = YarrError_TooManyDisjunctions;
         return true;
     }
     for (uint32_t i = firstTermIndex; i < endIndex; i++) {
         const PatternTerm *term = &alternative->terms.data[i];
         if (term->capture) return true;
-        if (term->type != Term_ParenthesesSubpattern) continue;
+        if (!isParentheses(term)) continue;
         const PatternDisjunction *nested = term->parentheses.disjunction;
         Vector_for(&nested->alternatives, j) if (containsCapturingTerms(c, nested->alternatives.data[j], 0, nested->alternatives.data[j]->terms.size)) return true;
     }

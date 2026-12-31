@@ -1,33 +1,33 @@
 /// Made by generateYarrTables.c from quickjs-ng's libunicode.c (MIT licence, Unicode data); do not edit.
 #include "YarrInternal.h"
 
-static const uint32_t ucs2Set0[] = { 0x1c4, 0x1c5, 0x1c6, 0 };
-static const uint32_t ucs2Set1[] = { 0x1c7, 0x1c8, 0x1c9, 0 };
-static const uint32_t ucs2Set2[] = { 0x1ca, 0x1cb, 0x1cc, 0 };
-static const uint32_t ucs2Set3[] = { 0x1f1, 0x1f2, 0x1f3, 0 };
-static const uint32_t ucs2Set4[] = { 0x392, 0x3b2, 0x3d0, 0 };
-static const uint32_t ucs2Set5[] = { 0x395, 0x3b5, 0x3f5, 0 };
-static const uint32_t ucs2Set6[] = { 0x398, 0x3b8, 0x3d1, 0 };
-static const uint32_t ucs2Set7[] = { 0x345, 0x399, 0x3b9, 0x1fbe, 0 };
-static const uint32_t ucs2Set8[] = { 0x39a, 0x3ba, 0x3f0, 0 };
-static const uint32_t ucs2Set9[] = { 0xb5, 0x39c, 0x3bc, 0 };
-static const uint32_t ucs2Set10[] = { 0x3a0, 0x3c0, 0x3d6, 0 };
-static const uint32_t ucs2Set11[] = { 0x3a1, 0x3c1, 0x3f1, 0 };
-static const uint32_t ucs2Set12[] = { 0x3a3, 0x3c2, 0x3c3, 0 };
-static const uint32_t ucs2Set13[] = { 0x3a6, 0x3c6, 0x3d5, 0 };
-static const uint32_t ucs2Set14[] = { 0x412, 0x432, 0x1c80, 0 };
-static const uint32_t ucs2Set15[] = { 0x414, 0x434, 0x1c81, 0 };
-static const uint32_t ucs2Set16[] = { 0x41e, 0x43e, 0x1c82, 0 };
-static const uint32_t ucs2Set17[] = { 0x421, 0x441, 0x1c83, 0 };
-static const uint32_t ucs2Set18[] = { 0x422, 0x442, 0x1c84, 0x1c85, 0 };
-static const uint32_t ucs2Set19[] = { 0x42a, 0x44a, 0x1c86, 0 };
-static const uint32_t ucs2Set20[] = { 0x462, 0x463, 0x1c87, 0 };
-static const uint32_t ucs2Set21[] = { 0x1e60, 0x1e61, 0x1e9b, 0 };
-static const uint32_t ucs2Set22[] = { 0x1c88, 0xa64a, 0xa64b, 0 };
+static const uint32_t YarrTables_ucs2Set0[] = { 0x1c4, 0x1c5, 0x1c6, 0 };
+static const uint32_t YarrTables_ucs2Set1[] = { 0x1c7, 0x1c8, 0x1c9, 0 };
+static const uint32_t YarrTables_ucs2Set2[] = { 0x1ca, 0x1cb, 0x1cc, 0 };
+static const uint32_t YarrTables_ucs2Set3[] = { 0x1f1, 0x1f2, 0x1f3, 0 };
+static const uint32_t YarrTables_ucs2Set4[] = { 0x392, 0x3b2, 0x3d0, 0 };
+static const uint32_t YarrTables_ucs2Set5[] = { 0x395, 0x3b5, 0x3f5, 0 };
+static const uint32_t YarrTables_ucs2Set6[] = { 0x398, 0x3b8, 0x3d1, 0 };
+static const uint32_t YarrTables_ucs2Set7[] = { 0x345, 0x399, 0x3b9, 0x1fbe, 0 };
+static const uint32_t YarrTables_ucs2Set8[] = { 0x39a, 0x3ba, 0x3f0, 0 };
+static const uint32_t YarrTables_ucs2Set9[] = { 0xb5, 0x39c, 0x3bc, 0 };
+static const uint32_t YarrTables_ucs2Set10[] = { 0x3a0, 0x3c0, 0x3d6, 0 };
+static const uint32_t YarrTables_ucs2Set11[] = { 0x3a1, 0x3c1, 0x3f1, 0 };
+static const uint32_t YarrTables_ucs2Set12[] = { 0x3a3, 0x3c2, 0x3c3, 0 };
+static const uint32_t YarrTables_ucs2Set13[] = { 0x3a6, 0x3c6, 0x3d5, 0 };
+static const uint32_t YarrTables_ucs2Set14[] = { 0x412, 0x432, 0x1c80, 0 };
+static const uint32_t YarrTables_ucs2Set15[] = { 0x414, 0x434, 0x1c81, 0 };
+static const uint32_t YarrTables_ucs2Set16[] = { 0x41e, 0x43e, 0x1c82, 0 };
+static const uint32_t YarrTables_ucs2Set17[] = { 0x421, 0x441, 0x1c83, 0 };
+static const uint32_t YarrTables_ucs2Set18[] = { 0x422, 0x442, 0x1c84, 0x1c85, 0 };
+static const uint32_t YarrTables_ucs2Set19[] = { 0x42a, 0x44a, 0x1c86, 0 };
+static const uint32_t YarrTables_ucs2Set20[] = { 0x462, 0x463, 0x1c87, 0 };
+static const uint32_t YarrTables_ucs2Set21[] = { 0x1e60, 0x1e61, 0x1e9b, 0 };
+static const uint32_t YarrTables_ucs2Set22[] = { 0x1c88, 0xa64a, 0xa64b, 0 };
 const uint32_t *const ucs2CharacterSetInfo[] = {
-    ucs2Set0, ucs2Set1, ucs2Set2, ucs2Set3, ucs2Set4, ucs2Set5, ucs2Set6, ucs2Set7, ucs2Set8, ucs2Set9,
-    ucs2Set10, ucs2Set11, ucs2Set12, ucs2Set13, ucs2Set14, ucs2Set15, ucs2Set16, ucs2Set17, ucs2Set18, ucs2Set19,
-    ucs2Set20, ucs2Set21, ucs2Set22,
+    YarrTables_ucs2Set0, YarrTables_ucs2Set1, YarrTables_ucs2Set2, YarrTables_ucs2Set3, YarrTables_ucs2Set4, YarrTables_ucs2Set5, YarrTables_ucs2Set6, YarrTables_ucs2Set7, YarrTables_ucs2Set8, YarrTables_ucs2Set9,
+    YarrTables_ucs2Set10, YarrTables_ucs2Set11, YarrTables_ucs2Set12, YarrTables_ucs2Set13, YarrTables_ucs2Set14, YarrTables_ucs2Set15, YarrTables_ucs2Set16, YarrTables_ucs2Set17, YarrTables_ucs2Set18, YarrTables_ucs2Set19,
+    YarrTables_ucs2Set20, YarrTables_ucs2Set21, YarrTables_ucs2Set22,
 };
 const CanonicalizationRange ucs2RangeInfo[] = {
     { 0x0000, 0x0040, 0x0000, CanonicalizeUnique },
@@ -492,37 +492,37 @@ const CanonicalizationRange ucs2RangeInfo[] = {
     { 0xff5b, 0xffff, 0x0000, CanonicalizeUnique },
 };
 const size_t ucs2CanonicalizationRanges = 460;
-static const uint32_t unicodeSet0[] = { 0x4b, 0x6b, 0x212a, 0 };
-static const uint32_t unicodeSet1[] = { 0x53, 0x73, 0x17f, 0 };
-static const uint32_t unicodeSet2[] = { 0xc5, 0xe5, 0x212b, 0 };
-static const uint32_t unicodeSet3[] = { 0x1c4, 0x1c5, 0x1c6, 0 };
-static const uint32_t unicodeSet4[] = { 0x1c7, 0x1c8, 0x1c9, 0 };
-static const uint32_t unicodeSet5[] = { 0x1ca, 0x1cb, 0x1cc, 0 };
-static const uint32_t unicodeSet6[] = { 0x1f1, 0x1f2, 0x1f3, 0 };
-static const uint32_t unicodeSet7[] = { 0x392, 0x3b2, 0x3d0, 0 };
-static const uint32_t unicodeSet8[] = { 0x395, 0x3b5, 0x3f5, 0 };
-static const uint32_t unicodeSet9[] = { 0x398, 0x3b8, 0x3d1, 0x3f4, 0 };
-static const uint32_t unicodeSet10[] = { 0x345, 0x399, 0x3b9, 0x1fbe, 0 };
-static const uint32_t unicodeSet11[] = { 0x39a, 0x3ba, 0x3f0, 0 };
-static const uint32_t unicodeSet12[] = { 0xb5, 0x39c, 0x3bc, 0 };
-static const uint32_t unicodeSet13[] = { 0x3a0, 0x3c0, 0x3d6, 0 };
-static const uint32_t unicodeSet14[] = { 0x3a1, 0x3c1, 0x3f1, 0 };
-static const uint32_t unicodeSet15[] = { 0x3a3, 0x3c2, 0x3c3, 0 };
-static const uint32_t unicodeSet16[] = { 0x3a6, 0x3c6, 0x3d5, 0 };
-static const uint32_t unicodeSet17[] = { 0x3a9, 0x3c9, 0x2126, 0 };
-static const uint32_t unicodeSet18[] = { 0x412, 0x432, 0x1c80, 0 };
-static const uint32_t unicodeSet19[] = { 0x414, 0x434, 0x1c81, 0 };
-static const uint32_t unicodeSet20[] = { 0x41e, 0x43e, 0x1c82, 0 };
-static const uint32_t unicodeSet21[] = { 0x421, 0x441, 0x1c83, 0 };
-static const uint32_t unicodeSet22[] = { 0x422, 0x442, 0x1c84, 0x1c85, 0 };
-static const uint32_t unicodeSet23[] = { 0x42a, 0x44a, 0x1c86, 0 };
-static const uint32_t unicodeSet24[] = { 0x462, 0x463, 0x1c87, 0 };
-static const uint32_t unicodeSet25[] = { 0x1e60, 0x1e61, 0x1e9b, 0 };
-static const uint32_t unicodeSet26[] = { 0x1c88, 0xa64a, 0xa64b, 0 };
+static const uint32_t YarrTables_unicodeSet0[] = { 0x4b, 0x6b, 0x212a, 0 };
+static const uint32_t YarrTables_unicodeSet1[] = { 0x53, 0x73, 0x17f, 0 };
+static const uint32_t YarrTables_unicodeSet2[] = { 0xc5, 0xe5, 0x212b, 0 };
+static const uint32_t YarrTables_unicodeSet3[] = { 0x1c4, 0x1c5, 0x1c6, 0 };
+static const uint32_t YarrTables_unicodeSet4[] = { 0x1c7, 0x1c8, 0x1c9, 0 };
+static const uint32_t YarrTables_unicodeSet5[] = { 0x1ca, 0x1cb, 0x1cc, 0 };
+static const uint32_t YarrTables_unicodeSet6[] = { 0x1f1, 0x1f2, 0x1f3, 0 };
+static const uint32_t YarrTables_unicodeSet7[] = { 0x392, 0x3b2, 0x3d0, 0 };
+static const uint32_t YarrTables_unicodeSet8[] = { 0x395, 0x3b5, 0x3f5, 0 };
+static const uint32_t YarrTables_unicodeSet9[] = { 0x398, 0x3b8, 0x3d1, 0x3f4, 0 };
+static const uint32_t YarrTables_unicodeSet10[] = { 0x345, 0x399, 0x3b9, 0x1fbe, 0 };
+static const uint32_t YarrTables_unicodeSet11[] = { 0x39a, 0x3ba, 0x3f0, 0 };
+static const uint32_t YarrTables_unicodeSet12[] = { 0xb5, 0x39c, 0x3bc, 0 };
+static const uint32_t YarrTables_unicodeSet13[] = { 0x3a0, 0x3c0, 0x3d6, 0 };
+static const uint32_t YarrTables_unicodeSet14[] = { 0x3a1, 0x3c1, 0x3f1, 0 };
+static const uint32_t YarrTables_unicodeSet15[] = { 0x3a3, 0x3c2, 0x3c3, 0 };
+static const uint32_t YarrTables_unicodeSet16[] = { 0x3a6, 0x3c6, 0x3d5, 0 };
+static const uint32_t YarrTables_unicodeSet17[] = { 0x3a9, 0x3c9, 0x2126, 0 };
+static const uint32_t YarrTables_unicodeSet18[] = { 0x412, 0x432, 0x1c80, 0 };
+static const uint32_t YarrTables_unicodeSet19[] = { 0x414, 0x434, 0x1c81, 0 };
+static const uint32_t YarrTables_unicodeSet20[] = { 0x41e, 0x43e, 0x1c82, 0 };
+static const uint32_t YarrTables_unicodeSet21[] = { 0x421, 0x441, 0x1c83, 0 };
+static const uint32_t YarrTables_unicodeSet22[] = { 0x422, 0x442, 0x1c84, 0x1c85, 0 };
+static const uint32_t YarrTables_unicodeSet23[] = { 0x42a, 0x44a, 0x1c86, 0 };
+static const uint32_t YarrTables_unicodeSet24[] = { 0x462, 0x463, 0x1c87, 0 };
+static const uint32_t YarrTables_unicodeSet25[] = { 0x1e60, 0x1e61, 0x1e9b, 0 };
+static const uint32_t YarrTables_unicodeSet26[] = { 0x1c88, 0xa64a, 0xa64b, 0 };
 const uint32_t *const unicodeCharacterSetInfo[] = {
-    unicodeSet0, unicodeSet1, unicodeSet2, unicodeSet3, unicodeSet4, unicodeSet5, unicodeSet6, unicodeSet7, unicodeSet8, unicodeSet9,
-    unicodeSet10, unicodeSet11, unicodeSet12, unicodeSet13, unicodeSet14, unicodeSet15, unicodeSet16, unicodeSet17, unicodeSet18, unicodeSet19,
-    unicodeSet20, unicodeSet21, unicodeSet22, unicodeSet23, unicodeSet24, unicodeSet25, unicodeSet26,
+    YarrTables_unicodeSet0, YarrTables_unicodeSet1, YarrTables_unicodeSet2, YarrTables_unicodeSet3, YarrTables_unicodeSet4, YarrTables_unicodeSet5, YarrTables_unicodeSet6, YarrTables_unicodeSet7, YarrTables_unicodeSet8, YarrTables_unicodeSet9,
+    YarrTables_unicodeSet10, YarrTables_unicodeSet11, YarrTables_unicodeSet12, YarrTables_unicodeSet13, YarrTables_unicodeSet14, YarrTables_unicodeSet15, YarrTables_unicodeSet16, YarrTables_unicodeSet17, YarrTables_unicodeSet18, YarrTables_unicodeSet19,
+    YarrTables_unicodeSet20, YarrTables_unicodeSet21, YarrTables_unicodeSet22, YarrTables_unicodeSet23, YarrTables_unicodeSet24, YarrTables_unicodeSet25, YarrTables_unicodeSet26,
 };
 const CanonicalizationRange unicodeRangeInfo[] = {
     { 0x0000, 0x0040, 0x0000, CanonicalizeUnique },

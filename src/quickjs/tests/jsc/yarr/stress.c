@@ -119,6 +119,39 @@ static void speed(void)
     }
 }
 
+static void regressions(void)
+{
+    static const struct { const char *text; uint8_t flags; YarrErrorCode expected; } cases[] = {
+        { "[\\q{ab|ab}--\\q{ab}]", YarrFlag_UnicodeSets, YarrError_NoError },
+        { ".*(?=(a.))a.*", 0, YarrError_NoError },
+        { "(?<x>a)|(?<x>b)", 0, YarrError_NoError },
+        { "(a)(?<=\\1)b", 0, YarrError_NoError },
+        { "[a\\d&&b]", YarrFlag_UnicodeSets, YarrError_NoError },
+        { "[a&&\\db]", YarrFlag_UnicodeSets, YarrError_NoError },
+        { "\\\xe9", YarrFlag_Unicode, YarrError_NoError },
+        { "\\k<\\x61>", 0, YarrError_InvalidUnicodeEscape },
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++) {
+        Arena arena;
+        YarrPattern pattern;
+        const char *text = cases[i].text;
+        YarrErrorCode error = compile(text, (uint32_t)strlen(text), cases[i].flags, 1024 * 1024, &pattern, &arena);
+        bool ok = error == cases[i].expected;
+        if (ok && !error) {
+            const PatternAlternative *a = pattern.body->alternatives.data[0];
+            const PatternTerm *terms = a->terms.data;
+            if (i == 0) ok = a->terms.size == 1 && terms[0].type == Term_CharacterClass && !CharacterClass_hasSingleCharacters(terms[0].characterClass) && !terms[0].characterClass->strings.size;
+            if (i == 1) ok = a->terms.size == 4 && terms[1].type == Term_ParentheticalAssertion;
+            if (i == 2) ok = pattern.numberOfNames == 1 && pattern.captureGroupNames[1] && pattern.captureGroupNames[1] == pattern.captureGroupNames[2];
+            if (i == 3) ok = a->terms.size == 3 && terms[1].type == Term_ParentheticalAssertion && terms[1].parentheses.disjunction->alternatives.data[0]->terms.data[0].matchDirection == Match_Backward;
+        }
+        checks++;
+        if (!ok) { failures++; printf("unexpected tree or error %d for %s\n", error, text); }
+        YarrPattern_end((JSGlobalObject *)text, &pattern);
+        Arena_end(&arena);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "speed")) { speed(); return 0; }
@@ -130,8 +163,8 @@ int main(int argc, char **argv)
         { "", "()", "", "", "", 32768, 0, YarrError_NoError },
         { "", "()", "", "", "\\32768", 32768, u, YarrError_NoError },
         { "", "(?:", "a", ")", "", 200000, 0, YarrError_TooManyDisjunctions },
-        { "^", "(?:", "a", ")", "", 200000, 0, YarrError_PatternTooLarge },
-        { "", "(?:^", "a", ")", "", 200000, 0, YarrError_PatternTooLarge },
+        { "^", "(?:", "a", ")", "", 200000, 0, YarrError_TooManyDisjunctions },
+        { "", "(?:^", "a", ")", "", 200000, 0, YarrError_TooManyDisjunctions },
         { "", "(?<=", "a", ")", "", 150000, 0, YarrError_TooManyDisjunctions },
         { "", "(?=", "a", ")", "", 200000, 0, YarrError_TooManyDisjunctions },
         { "", "(?i:", "a", ")", "", 200000, i, YarrError_TooManyDisjunctions },
@@ -167,6 +200,7 @@ int main(int argc, char **argv)
     };
     for (size_t k = 0; k < sizeof cases / sizeof *cases; k++) check(&cases[k]);
     if (atoms) { failures++; printf("%u atoms left\n", atoms); }
+    regressions();
     stops();
     broken(argc > 1 ? (uint32_t)atoi(argv[1]) : 200000);
     if (atoms) { failures++; printf("%u atoms left after broken\n", atoms); }
