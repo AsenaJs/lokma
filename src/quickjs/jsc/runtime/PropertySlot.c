@@ -1,4 +1,5 @@
 /// Static tables of built-in properties, worked out once for each runtime, and what a lookup says about its answer. From our own description and our own description; PropertySlot.h (LGPL) was not read.
+#include "quickjs.h"
 #include "PropertySlot.h"
 #include "StructureInternals.h"
 enum {
