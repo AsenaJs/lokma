@@ -4,7 +4,7 @@
 static void JS_PRINTF_FORMAT_ATTR(4, 5) wasm_throw(JSContext *ctx, int class_id, bool with_place, const char *format, ...)
 {
     JSRuntime *rt = ctx->rt;
-    const JSStackFrame *frame = rt->current_stack_frame;
+    const CallFrame *frame = js_top_frame(rt);
     char text[512];
     JSThrowSite site;
     DynBuf message;
@@ -41,7 +41,7 @@ static void JS_PRINTF_FORMAT_ATTR(4, 5) wasm_throw(JSContext *ctx, int class_id,
         JS_FreeValue(ctx, error);
         return;
     }
-    if ((!frame || !JS_GetFunctionBytecode(frame->cur_func)) && build_backtrace(ctx, error, JS_UNDEFINED, NULL, 0, 0, 0)) {
+    if ((!frame || !JS_GetFunctionBytecode(js_frame_function(frame))) && build_backtrace(ctx, error, JS_UNDEFINED, NULL, 0, 0, 0)) {
         JS_FreeValue(ctx, error);
         return;
     }
@@ -94,7 +94,7 @@ static void wasm_instance_finalizer(JSRuntime *rt, JSValueConst value)
 {
     JSObject *exports = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     if (exports)
-        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, exports));
+        js_edge_drop(rt, JS_MKPTR(JS_TAG_OBJECT, exports));
 }
 
 static void wasm_instance_mark(JSRuntime *rt, JSValueConst value, JS_MarkFunc *mark)
@@ -108,10 +108,9 @@ static void wasm_memory_finalizer(JSRuntime *rt, JSValueConst value)
 {
     WasmMemory *memory = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     if (memory) {
-        JSValue buffer = memory->buffer;
-        memory->buffer = JS_UNDEFINED;
         memory->object = NULL;
-        JS_FreeValueRT(rt, buffer);
+        WriteBarrier_destroy(rt, &memory->buffer);
+        WriteBarrier_initialize(&memory->buffer, JS_UNDEFINED);
         wasm_release_memory(rt, memory, memory->room > 0);
     }
 }
@@ -120,7 +119,7 @@ static void wasm_memory_mark(JSRuntime *rt, JSValueConst value, JS_MarkFunc *mar
 {
     WasmMemory *memory = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     if (memory)
-        JS_MarkValue(rt, memory->buffer, mark);
+        WriteBarrier_mark(rt, &memory->buffer, mark);
 }
 
 static void wasm_table_finalizer(JSRuntime *rt, JSValueConst value)
@@ -130,7 +129,7 @@ static void wasm_table_finalizer(JSRuntime *rt, JSValueConst value)
         return;
     for (uint32_t i = 0; i < table->count; i++) {
         if (table->type != WASM_FUNCREF)
-            JS_FreeValueRT(rt, table->u.values[i]);
+            WriteBarrier_destroy(rt, &table->u.values[i]);
         else if (table->u.funcs[i])
             wasm_drop_func(rt, table->u.funcs[i]);
     }
@@ -145,7 +144,7 @@ static void wasm_table_mark(JSRuntime *rt, JSValueConst value, JS_MarkFunc *mark
         return;
     for (uint32_t i = 0; i < table->count; i++) {
         if (table->type != WASM_FUNCREF)
-            JS_MarkValue(rt, table->u.values[i], mark);
+            WriteBarrier_mark(rt, &table->u.values[i], mark);
         else if (table->u.funcs[i])
             JS_MarkValue(rt, wasm_self(table->u.funcs[i]->in), mark);
     }
@@ -156,7 +155,7 @@ static void wasm_global_finalizer(JSRuntime *rt, JSValueConst value)
     WasmGlobal *global = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     if (global) {
         if (wasm_is_reference(global->type))
-            JS_FreeValueRT(rt, global->u.value);
+            WriteBarrier_destroy(rt, &global->u.value);
         js_free_rt(rt, global);
     }
 }
@@ -165,7 +164,7 @@ static void wasm_global_mark(JSRuntime *rt, JSValueConst value, JS_MarkFunc *mar
 {
     const WasmGlobal *global = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     if (global && wasm_is_reference(global->type))
-        JS_MarkValue(rt, global->u.value, mark);
+        WriteBarrier_mark(rt, &global->u.value, mark);
 }
 
 static void wasm_function_finalizer(JSRuntime *rt, JSValueConst value)
@@ -191,14 +190,14 @@ static void wasm_store_finalizer(JSRuntime *rt, JSValueConst value)
     if (!in)
         return;
     for (uint32_t i = 0; i < in->held_count; i++)
-        JS_FreeValueRT(rt, in->held[i]);
+        WriteBarrier_destroy(rt, &in->held[i]);
     for (uint32_t i = 0; i < in->module->imported_funcs; i++)
-        JS_FreeValueRT(rt, in->links[i].callee);
+        WriteBarrier_destroy(rt, &in->links[i].callee);
     for (uint32_t i = 0; i < in->module->refs; i++)
         if (in->funcs[i].stays && in->funcs[i].object)
-            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, in->funcs[i].object));
+            js_edge_drop(rt, JS_MKPTR(JS_TAG_OBJECT, in->funcs[i].object));
     wasm_free_module(rt, in->module);
-    JS_FreeContext(in->ctx);
+    js_realm_edge_drop(in->ctx);
     wasm_free_instance_block(rt, in);
 }
 
@@ -208,13 +207,13 @@ static void wasm_store_mark(JSRuntime *rt, JSValueConst value, JS_MarkFunc *mark
     if (!in)
         return;
     for (uint32_t i = 0; i < in->held_count; i++)
-        JS_MarkValue(rt, in->held[i], mark);
+        WriteBarrier_mark(rt, &in->held[i], mark);
     for (uint32_t i = 0; i < in->module->imported_funcs; i++)
-        JS_MarkValue(rt, in->links[i].callee, mark);
+        WriteBarrier_mark(rt, &in->links[i].callee, mark);
     for (uint32_t i = 0; i < in->module->refs; i++)
         if (in->funcs[i].stays && in->funcs[i].object)
             JS_MarkValue(rt, JS_MKPTR(JS_TAG_OBJECT, in->funcs[i].object), mark);
-    mark(rt, &in->ctx->header);
+    js_realm_edge_mark(rt, in->ctx, mark);
 }
 
 /// A call of an exported function by a script. It has no frame of its own.
@@ -240,17 +239,17 @@ static JSValue wasm_function_object(WasmFunc *func)
     if (JS_IsException(object))
         return object;
     snprintf(digits, sizeof(digits), "%u", func->index);
-    JS_VALUE_GET_OBJ(object)->u.opaque = NULL;
+    js_fields(JS_VALUE_GET_OBJ(object), opaque) = NULL;
     if (JS_DefinePropertyValue(ctx, object, JS_ATOM_length, js_int32(wasm_type_of(in, in->defs[func->index].type)->params), JS_PROP_CONFIGURABLE) < 0)
         goto fail;
     name = JS_NewString(ctx, digits);
     if (JS_IsException(name) || JS_DefinePropertyValue(ctx, object, JS_ATOM_name, name, JS_PROP_CONFIGURABLE) < 0)
         goto fail;
-    JS_VALUE_GET_OBJ(object)->u.opaque = func;
-    wasm_hold_func(func);
+    js_fields(JS_VALUE_GET_OBJ(object), opaque) = func;
+    wasm_hold_func(JS_VALUE_GET_OBJ(object), func);
     func->object = JS_VALUE_GET_OBJ(object);
     if (func->stays)
-        js_dup(object);
+        js_edge_hold(ctx->rt, in->self, object);
     return object;
 fail:
     JS_FreeValue(ctx, object);
@@ -422,7 +421,7 @@ static JSValue wasm_new_object(JSContext *ctx, JSValueConst new_target, int clas
 {
     JSValue object = js_create_from_ctor(ctx, new_target, class_id);
     if (!JS_IsException(object))
-        JS_VALUE_GET_OBJ(object)->u.opaque = NULL;
+        js_fields(JS_VALUE_GET_OBJ(object), opaque) = NULL;
     return object;
 }
 
@@ -434,7 +433,7 @@ static JSValue wasm_new_module_object(JSContext *ctx, JSValueConst new_target, W
         wasm_free_module(ctx->rt, module);
         return object;
     }
-    JS_VALUE_GET_OBJ(object)->u.opaque = module;
+    js_fields(JS_VALUE_GET_OBJ(object), opaque) = module;
     return object;
 }
 
@@ -448,9 +447,10 @@ static JSValue wasm_new_memory(JSContext *ctx, JSValueConst new_target, const Wa
     memory = js_mallocz(ctx, sizeof(*memory));
     if (!memory)
         goto fail;
-    *memory = (WasmMemory){ .data = wasm_nothing, .maximum = limits->maximum, .has_maximum = limits->has_maximum, .uses = 1, .buffer = JS_UNDEFINED };
+    *memory = (WasmMemory){ .data = wasm_nothing, .maximum = limits->maximum, .has_maximum = limits->has_maximum, .uses = 1 };
+    WriteBarrier_initialize(&memory->buffer, JS_UNDEFINED);
     memory->object = JS_VALUE_GET_OBJ(object);
-    memory->object->u.opaque = memory;
+    js_fields(memory->object, opaque) = memory;
     if (limits->initial > WASM_MOST_PAGES || wasm_grow_memory(ctx, memory, limits->initial) < 0) {
         JS_ThrowOutOfMemory(ctx);
         goto fail;
@@ -473,10 +473,11 @@ static JSValue wasm_new_table(JSContext *ctx, JSValueConst new_target, const Was
     table = js_mallocz(ctx, sizeof(*table));
     if (!table)
         goto fail;
+    table->object = JS_VALUE_GET_OBJ(object);
     table->type = type;
     table->has_maximum = limits->has_maximum;
     table->maximum = limits->maximum;
-    JS_VALUE_GET_OBJ(object)->u.opaque = table;
+    js_fields(JS_VALUE_GET_OBJ(object), opaque) = table;
     if (wasm_grow_table(ctx->rt, table, limits->initial, func, value) < 0) {
         JS_ThrowOutOfMemory(ctx);
         goto fail;
@@ -507,13 +508,14 @@ static JSValue wasm_new_global(JSContext *ctx, JSValueConst new_target, uint8_t 
     global->object = JS_VALUE_GET_OBJ(object);
     global->type = type;
     global->is_mutable = is_mutable;
+    js_fields(JS_VALUE_GET_OBJ(object), opaque) = global;
     if (wasm_is_reference(type)) {
-        global->u.value = value;
+        WriteBarrier_initialize(&global->u.value, JS_UNDEFINED);
+        WriteBarrier_setOwned(ctx->rt, &global->u.value, global->object, value);
     } else {
         global->u.number.bits = bits;
         JS_FreeValue(ctx, value);
     }
-    JS_VALUE_GET_OBJ(object)->u.opaque = global;
     return object;
 }
 
@@ -809,7 +811,7 @@ static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t bits[2], JSV
             const WasmGlobalDef *def = &WASM_LIST(module, globals, WasmGlobalDef)[index];
             const WasmGlobal *cell = def->cell ? (const WasmGlobal *)(uintptr_t)in->globals[index] : NULL;
             if (wasm_is_reference(def->type))
-                *value = js_dup(cell->u.value);
+                *value = js_dup(WriteBarrier_get(&cell->u.value));
             else
                 stack[height] = cell ? cell->u.number.bits : in->globals[index];
             if (def->type == WASM_V128)
@@ -903,7 +905,8 @@ static int wasm_link_import(WasmInstance *in, const WasmImport *import, JSValueC
             wasm_throw(ctx, JS_CLASS_WASM_LINK_ERROR, true, "imported function %.*s:%.*s signature doesn't match the provided WebAssembly function's signature", WASM_NAMES(import));
             return -1;
         }
-        in->links[import->index] = (WasmLink){ .func = func, .callee = js_dup(value) };
+        in->links[import->index].func = func;
+        WriteBarrier_set(ctx->rt, &in->links[import->index].callee, in->self, value);
         return 0;
     }
     case WASM_TABLE: {
@@ -920,7 +923,7 @@ static int wasm_link_import(WasmInstance *in, const WasmImport *import, JSValueC
             return -1;
         }
         in->tables[import->index] = table;
-        in->held[1 + import->index] = js_dup(value);
+        WriteBarrier_set(ctx->rt, &in->held[1 + import->index], in->self, value);
         return 0;
     }
     case WASM_MEMORY: {
@@ -932,7 +935,7 @@ static int wasm_link_import(WasmInstance *in, const WasmImport *import, JSValueC
         if (wasm_check_limits(ctx, "Memory", import, bytes, &module->memory, memory->size / WASM_PAGE, memory->has_maximum, memory->maximum))
             return -1;
         in->memory = memory;
-        in->held[0] = js_dup(value);
+        WriteBarrier_set(ctx->rt, &in->held[0], in->self, value);
         return 0;
     }
     default: {
@@ -984,7 +987,7 @@ static int wasm_link_import(WasmInstance *in, const WasmImport *import, JSValueC
             return -1;
         }
         in->globals[import->index] = (uintptr_t)global;
-        in->held[1 + module->tables.count + in->cells++] = object;
+        WriteBarrier_setOwned(ctx->rt, &in->held[1 + module->tables.count + in->cells++], in->self, object);
         return 0;
     }
     }
@@ -1062,14 +1065,14 @@ static int wasm_fill_instance(WasmInstance *in)
         value = wasm_new_table(ctx, JS_UNDEFINED, &def->limits, def->type, NULL, JS_NULL);
         if (JS_IsException(value))
             return -1;
-        in->held[1 + i] = value;
+        WriteBarrier_setOwned(ctx->rt, &in->held[1 + i], in->self, value);
         in->tables[i] = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     }
     if (module->has_memory && in->memory == &wasm_no_memory) {
         value = wasm_new_memory(ctx, JS_UNDEFINED, &module->memory);
         if (JS_IsException(value))
             return -1;
-        in->held[0] = value;
+        WriteBarrier_setOwned(ctx->rt, &in->held[0], in->self, value);
         in->memory = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     }
     for (uint32_t i = module->imported_globals; i < module->globals.count; i++) {
@@ -1083,7 +1086,7 @@ static int wasm_fill_instance(WasmInstance *in)
         value = wasm_new_global(ctx, JS_UNDEFINED, def->type, def->is_mutable, bits[0], value);
         if (JS_IsException(value))
             return -1;
-        in->held[1 + module->tables.count + in->cells++] = value;
+        WriteBarrier_setOwned(ctx->rt, &in->held[1 + module->tables.count + in->cells++], in->self, value);
         in->globals[i] = (uintptr_t)js_fields(JS_VALUE_GET_OBJ(value), opaque);
         if (def->type == WASM_V128)
             ((WasmGlobal *)(uintptr_t)in->globals[i])->u.number.high = bits[1];
@@ -1151,10 +1154,10 @@ static JSValue wasm_make_exports(WasmInstance *in)
             value = wasm_function_object(wasm_func_of(in, export->index));
             break;
         case WASM_TABLE:
-            value = js_dup(in->held[1 + export->index]);
+            value = js_dup(WriteBarrier_get(&in->held[1 + export->index]));
             break;
         case WASM_MEMORY:
-            value = js_dup(in->held[0]);
+            value = js_dup(WriteBarrier_get(&in->held[0]));
             break;
         case WASM_GLOBAL:
             value = js_dup(JS_MKPTR(JS_TAG_OBJECT, ((const WasmGlobal *)(uintptr_t)in->globals[export->index])->object));
@@ -1204,13 +1207,13 @@ static JSValue wasm_link(JSContext *ctx, WasmModule *module, JSValueConst import
     store = JS_NewObjectProtoClass(ctx, JS_NULL, JS_CLASS_WASM_STORE);
     if (JS_IsException(store))
         return store;
-    JS_VALUE_GET_OBJ(store)->u.opaque = NULL;
+    js_fields(JS_VALUE_GET_OBJ(store), opaque) = NULL;
     in = js_mallocz(ctx, dropped_at + module->elements.count + module->datas.count);
     if (!in) {
         JS_FreeValue(ctx, store);
         return JS_EXCEPTION;
     }
-    in->ctx = JS_DupContext(ctx);
+    in->ctx = js_realm_edge_hold(JS_VALUE_GET_OBJ(store), ctx);
     in->module = wasm_use_module(module);
     in->code = WASM_LIST(module, code, uint64_t);
     in->defs = WASM_LIST(module, funcs, WasmFuncDef);
@@ -1219,19 +1222,20 @@ static JSValue wasm_link(JSContext *ctx, WasmModule *module, JSValueConst import
     in->tables = (WasmTable **)((char *)in + tables_at);
     in->funcs = (WasmFunc *)((char *)in + funcs_at);
     in->links = (WasmLink *)((char *)in + links_at);
-    in->held = (JSValue *)((char *)in + held_at);
+    in->held = (WriteBarrier *)((char *)in + held_at);
     in->held_count = held;
     in->dropped = (uint8_t *)in + dropped_at;
     in->self = JS_VALUE_GET_OBJ(store);
     in->uses = 1;
     for (uint32_t i = 0; i < held; i++)
-        in->held[i] = JS_UNDEFINED;
+        WriteBarrier_initialize(&in->held[i], JS_UNDEFINED);
     for (uint32_t i = 0; i < module->imported_funcs; i++)
-        in->links[i].callee = JS_UNDEFINED;
+        WriteBarrier_initialize(&in->links[i].callee, JS_UNDEFINED);
     for (uint32_t i = 0; module->refs && i < module->funcs.count; i++)
         if (in->defs[i].ref != WASM_NONE)
             in->funcs[in->defs[i].ref] = (WasmFunc){ .in = in, .index = i, .stays = in->defs[i].stays };
-    JS_VALUE_GET_OBJ(store)->u.opaque = in;
+    js_fields(JS_VALUE_GET_OBJ(store), opaque) = in;
+    Heap_writeBarrierOwner(ctx->rt, in->self);
     if (wasm_link_imports(in, imports)) {
         JS_FreeValue(ctx, store);
         return JS_EXCEPTION;
@@ -1253,8 +1257,10 @@ static JSValue wasm_finish(JSContext *ctx, JSValueConst new_target, JSValueConst
     object = wasm_new_object(ctx, new_target, JS_CLASS_WASM_INSTANCE);
     if (JS_IsException(object))
         JS_FreeValue(ctx, exports);
-    else
-        JS_VALUE_GET_OBJ(object)->u.opaque = JS_VALUE_GET_OBJ(exports);
+    else {
+        js_fields(JS_VALUE_GET_OBJ(object), opaque) = JS_VALUE_GET_OBJ(exports);
+        js_edge_take(ctx->rt, JS_VALUE_GET_OBJ(object), exports);
+    }
     return object;
 }
 
@@ -1410,17 +1416,16 @@ static JSValue js_wasm_memory_buffer(JSContext *ctx, JSValueConst this_value)
 
     if (!memory)
         return JS_EXCEPTION;
-    if (JS_IsObject(memory->buffer) && !js_fields(JS_VALUE_GET_OBJ(memory->buffer), array_buffer)->detached)
-        return js_dup(memory->buffer);
+    old = WriteBarrier_get(&memory->buffer);
+    if (JS_IsObject(old) && !js_fields(JS_VALUE_GET_OBJ(old), array_buffer)->detached)
+        return js_dup(old);
     buffer = JS_NewArrayBuffer(ctx, memory->data, memory->size, 0, wasm_free_buffer, memory, false);
     if (JS_IsException(buffer))
         return buffer;
     js_fields(JS_VALUE_GET_OBJ(buffer), array_buffer)->wasm_memory = memory;
     memory->uses += 2;
     memory->owners += memory->room > 0;
-    old = memory->buffer;
-    memory->buffer = js_dup(buffer);
-    JS_FreeValue(ctx, old);
+    WriteBarrier_set(ctx->rt, &memory->buffer, memory->object, buffer);
     return buffer;
 }
 
@@ -1559,7 +1564,7 @@ static JSValue js_wasm_table_get(JSContext *ctx, JSValueConst this_value, int ar
     if (!table || wasm_table_place(ctx, table, argv[0], "get", &i))
         return JS_EXCEPTION;
     if (table->type != WASM_FUNCREF)
-        return js_dup(table->u.values[i]);
+        return js_dup(WriteBarrier_get(&table->u.values[i]));
     return table->u.funcs[i] ? wasm_function_object(table->u.funcs[i]) : JS_NULL;
 }
 
@@ -1629,7 +1634,7 @@ static JSValue js_wasm_global_value(JSContext *ctx, JSValueConst this_value)
         return JS_EXCEPTION;
     if (global->type == WASM_V128)
         return JS_ThrowTypeError(ctx, "Cannot get value of v128 global");
-    return wasm_is_reference(global->type) ? js_dup(global->u.value) : wasm_number(ctx, global->type, global->u.number.bits);
+    return wasm_is_reference(global->type) ? js_dup(WriteBarrier_get(&global->u.value)) : wasm_number(ctx, global->type, global->u.number.bits);
 }
 
 static JSValue js_wasm_global_value_of(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
@@ -1651,9 +1656,7 @@ static JSValue js_wasm_global_set_value(JSContext *ctx, JSValueConst this_value,
     if (wasm_global_from_js(ctx, global->type, value, &bits))
         return JS_EXCEPTION;
     if (wasm_is_reference(global->type)) {
-        JSValue old = global->u.value;
-        global->u.value = js_dup(value);
-        JS_FreeValue(ctx, old);
+        WriteBarrier_set(ctx->rt, &global->u.value, global->object, value);
     } else {
         global->u.number.bits = bits;
     }
@@ -1695,7 +1698,7 @@ static JSValue wasm_call_job(JSContext *ctx, int argc, JSValueConst *argv)
 /// What the stock `bun` rejects from its event loop: a `CompileError` of the bytes, unlike a wrong argument.
 static bool wasm_is_compile_error(JSContext *ctx, JSValueConst error)
 {
-    return JS_IsObject(error) && JS_VALUE_GET_OBJ(error)->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_WASM_COMPILE_ERROR]);
+    return JS_IsObject(error) && js_proto_of(JS_VALUE_GET_OBJ(error)) == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_WASM_COMPILE_ERROR]);
 }
 
 /// A promise for `value`, or one that is rejected with the pending exception. What no script may catch goes on as it is.
@@ -1706,7 +1709,7 @@ static JSValue wasm_promise(JSContext *ctx, JSValue value)
     JSValue promise;
 
     if (is_reject) {
-        if (JS_IsUncatchableError(ctx->rt->current_exception))
+        if (JS_IsUncatchableError(js_exception_get(ctx->rt)))
             return JS_EXCEPTION;
         value = JS_GetException(ctx);
     }
@@ -1760,7 +1763,7 @@ static JSValue wasm_instantiate_job(JSContext *ctx, int argc, JSValueConst *argv
     }
     is_reject = JS_IsException(result);
     if (is_reject) {
-        if (JS_IsUncatchableError(ctx->rt->current_exception))
+        if (JS_IsUncatchableError(js_exception_get(ctx->rt)))
             return JS_EXCEPTION;
         result = JS_GetException(ctx);
     }
@@ -1952,8 +1955,7 @@ static JSValue js_wasm_autoinit(JSContext *ctx, JSObject *p, JSAtom atom, void *
 static int js_load_wasm(JSContext *ctx)
 {
     JSAtom name;
-    JSProperty *property;
-    JSShapeProperty *shape;
+    JSPlace place;
     JSValue namespace;
 
     if (ctx->has_wasm)
@@ -1961,8 +1963,7 @@ static int js_load_wasm(JSContext *ctx)
     name = JS_NewAtom(ctx, "WebAssembly");
     if (name == JS_ATOM_NULL)
         return -1;
-    shape = find_own_property(&property, JS_VALUE_GET_OBJ(ctx->global_obj), name);
-    if (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(property) == JS_AUTOINIT_ID_WASM)
+    if (js_find_own(ctx, JS_VALUE_GET_OBJ(ctx->global_obj), name, &place) && js_place_is_of_wasm(place))
         namespace = JS_GetProperty(ctx, ctx->global_obj, name);
     else
         namespace = wasm_make_namespace(ctx);
@@ -2026,7 +2027,7 @@ JSWasmModule *JS_ShareWasmModule(JSContext *ctx, JSValueConst object)
     shared->uses = 1;
     if (module->uses == 1) {
         shared->uses = 2;
-        JS_VALUE_GET_OBJ(object)->u.opaque = shared;
+        js_fields(JS_VALUE_GET_OBJ(object), opaque) = shared;
         js_free(ctx, module);
     }
     return shared;
