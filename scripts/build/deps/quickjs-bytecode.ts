@@ -25,8 +25,9 @@ export function bytecodeSteps(cfg: Config): GenStep[] {
   if (keepsTexts) return [];
   const directory = resolve(cfg.cwd, "src", "quickjs");
   const engine = resolve(directory, "engine");
-  const engineFiles = readdirSync(engine)
+  const engineFiles = readdirSync(engine, { recursive: true, encoding: "utf8" })
     .filter(name => name.endsWith(".c") || name.endsWith(".h"))
+    .sort()
     .map(name => resolve(engine, name));
   const header = resolve(directory, "builtins.h");
   const source = resolve(directory, "builtins", "compile.c");

@@ -20,10 +20,14 @@ export interface Piece {
 }
 
 export const engineFolder = resolve(import.meta.dirname, "../engine");
-const included = /^\s*#\s*include\s*(?:"([^"]+)"|<([^>]+)>)/;
+const gap = String.raw`(?:[ \t]+|/\*[^*]*(?:\*+(?!/)[^*]*)*\*+/)*`;
+const included = new RegExp(`^${gap}#${gap}include${gap}(?:"([^"]+)"|<([^>]+)>)`);
+const toPiecePattern = new RegExp(`^(${gap}#${gap}include${gap}")(?!/)`, "gm");
+const toWholePattern = new RegExp(`^(${gap}#${gap}include${gap}")\\.\\./`, "gm");
+const lf = (text: string) => text.replaceAll("\r\n", "\n");
 
 export function pieces(engine = engineFolder): Piece[] {
-  const [header, ...rows] = readFileSync(join(engine, "cut.tsv"), "utf8").trimEnd().split("\n");
+  const [header, ...rows] = lf(readFileSync(join(engine, "cut.tsv"), "utf8")).trimEnd().split("\n");
   if (header !== "file\thalf\tfirst_line") throw new Error("cut.tsv: invalid header");
   const seen = new Set<string>();
   let previous = 0;
@@ -42,8 +46,8 @@ export function pieces(engine = engineFolder): Piece[] {
 }
 
 /// An include of a piece is seen from a folder below `engine/`, one of the whole file from `engine/` itself.
-const toPiece = (text: string) => text.replace(/^([ \t]*#[ \t]*include[ \t]*")(?!\/)/gm, "$1../");
-const toWhole = (text: string) => text.replace(/^([ \t]*#[ \t]*include[ \t]*")\.\.\//gm, "$1");
+const toPiece = (text: string) => text.replace(toPiecePattern, "$1../");
+const toWhole = (text: string) => text.replace(toWholePattern, "$1");
 
 function tailOf(engine: string, all: Piece[]) {
   const lines = readFileSync(join(engine, "quickjs.c"), "utf8").split("\n");
@@ -86,7 +90,7 @@ function writePieces(text: string, all: Piece[], borders: number[], engine: stri
   const main = `${all.map(piece => `#include "${piece.file}"\n`).join("")}\n${lines.slice(borders[all.length] - 1).join("\n")}`;
   const manifest = "file\thalf\tfirst_line\n" + all.map(({ file, half }, i) => `${file}\t${half}\t${borders[i]}\n`).join("");
   const table = join(engine, "cut.tsv");
-  if (!existsSync(table) || readFileSync(table, "utf8") !== manifest) writeFileSync(table, manifest);
+  if (!existsSync(table) || lf(readFileSync(table, "utf8")) !== manifest) writeFileSync(table, manifest);
   const path = join(engine, "quickjs.c");
   if (!existsSync(path) || readFileSync(path, "utf8") !== main) writeFileSync(path, main);
 }
@@ -119,7 +123,8 @@ function patch(files: string[]) {
   const all = pieces(), folder = mkdtempSync(join(tmpdir(), "engine-join-")), text = engineText();
   try {
     const plain = readdirSync(engineFolder, { withFileTypes: true }).filter(entry => entry.isFile() && /\.[ch]$/.test(entry.name) && entry.name !== "quickjs.c").map(entry => entry.name);
-    for (const name of [...plain, "cut.tsv"]) copyFileSync(join(engineFolder, name), join(folder, name));
+    for (const name of plain) copyFileSync(join(engineFolder, name), join(folder, name));
+    writeFileSync(join(folder, "cut.tsv"), lf(readFileSync(join(engineFolder, "cut.tsv"), "utf8")));
     writeFileSync(join(folder, "quickjs.c"), text);
     for (const file of files) {
       const run = Bun.spawnSync(["patch", "--no-backup-if-mismatch", "-s", "-p1", "-i", resolve(file)], { cwd: folder });
@@ -132,7 +137,7 @@ function patch(files: string[]) {
     const before = join(folder, "before.txt");
     writeFileSync(before, text);
     const borders = moveBorders(bordersOf(engineFolder, all), before, join(folder, "quickjs.c"));
-    if (readFileSync(join(folder, "cut.tsv"), "utf8") !== readFileSync(join(engineFolder, "cut.tsv"), "utf8")) {
+    if (lf(readFileSync(join(folder, "cut.tsv"), "utf8")) !== lf(readFileSync(join(engineFolder, "cut.tsv"), "utf8"))) {
       const updated = pieces(folder);
       if (updated.length !== all.length || updated.some(({ file, half, firstLine }, i) => file !== all[i].file || half !== all[i].half || firstLine !== borders[i]))
         throw new Error("cut.tsv in the patch does not match the patched source");
@@ -158,8 +163,10 @@ function check(patched?: string) {
   const all = pieces(), named = new Set(all.map(piece => piece.file)), text = engineText();
   for (const entry of readdirSync(engineFolder, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
-    for (const name of readdirSync(join(engineFolder, entry.name)))
-      if (name.endsWith(".c") && !named.has(`${entry.name}/${name}`)) throw new Error(`${entry.name}/${name} is not in cut.tsv`);
+    for (const name of readdirSync(join(engineFolder, entry.name), { recursive: true, encoding: "utf8" })) {
+      const file = `${entry.name}/${name.replaceAll("\\", "/")}`;
+      if (file.endsWith(".c") && !named.has(file)) throw new Error(`${file} is not in cut.tsv`);
+    }
   }
   const actual = bordersOf(engineFolder, all);
   for (const [i, piece] of all.entries())
@@ -180,8 +187,11 @@ function check(patched?: string) {
   try {
     if (patched) split(readFileSync(join(patched, "quickjs.c"), "utf8"), pieces(patched), folder);
     else split(text, all, folder);
-    for (const file of [...named, "quickjs.c", "cut.tsv"])
-      if (readFileSync(join(folder, file), "utf8") !== readFileSync(join(engineFolder, file), "utf8")) throw new Error(`${file} is another one after joining and cutting`);
+    for (const file of [...named, "quickjs.c", "cut.tsv"]) {
+      const current = readFileSync(join(engineFolder, file), "utf8");
+      if (readFileSync(join(folder, file), "utf8") !== (file === "cut.tsv" ? lf(current) : current))
+        throw new Error(`${file} is another one after joining and cutting`);
+    }
   } finally {
     rmSync(folder, { recursive: true });
   }
