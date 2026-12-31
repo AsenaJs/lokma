@@ -1,5 +1,5 @@
 /// The check of abstract_heaps.def, a program of its own: every row becomes a number, two rows over the same bytes need a line of parents, and the literals below come from reading
-/// JavaScriptCore's source, not from the rows. Run it for x64 and arm64: `clang -std=c23 -I. probe_abstract_heaps.c`. Part F1.1 takes it into the tests.
+/// JavaScriptCore's B3AbstractHeapRepository.h (two-clause BSD) and layouts, not from the rows. Run it for x64 and arm64: `clang -std=c23 -I. probe_abstract_heaps.c`. Part F1.1 takes it into the tests.
 #include "inline_cache.h"
 #include "executable.h"
 #include "ftl.h"
@@ -58,7 +58,7 @@ static void expect(const char *name, ptrdiff_t offset, size_t size)
 }
 static bool isButterflyException(const Row *a, const Row *b)
 {
-    return !strcmp(a->name, "Butterfly_arrayBuffer") && !strcmp(b->of, "Butterfly");
+    return !strcmp(a->name, "Butterfly_arrayBuffer") && (!strcmp(b->name, "Butterfly_publicLength") || !strcmp(b->name, "Butterfly_vectorLength"));
 }
 
 int main(void)
@@ -117,5 +117,5 @@ int main(void)
     expect("JSGlobalObject_regExpGlobalData_cachedResult_lastInput", 24, 8);
     expect("JSGlobalObject_regExpGlobalData_cachedResult_lastRegExp", 32, 8);
     printf("%d rows, %d pending, %d wrong\n", count, pending, bad);
-    return bad != 0;
+    return bad != 0 || pending != 0;
 }

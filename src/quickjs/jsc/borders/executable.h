@@ -49,9 +49,9 @@ typedef struct FunctionExecutableRareData {
     /// The text of the function, for Function.prototype.toString, made when somebody asks. FTL reads it (FunctionToString).
     JSString *asString;
     uint32_t cachedPolyProtoStructureID;
-    /// The list of texts of a tagged template, by the place in the text, for calls and for `new` apart. It belongs to the executable, so it stays the same when a CodeBlock is thrown away and
+    /// The list of texts of a tagged template, by source site, shared by calls and construction. It belongs to the executable, so it stays the same when a CodeBlock is thrown away and
     /// made anew, and is another one in another realm. The cells in it are held as long as the executable.
-    struct TemplateObjectMap *templateObjectMapForCall, *templateObjectMapForConstruct;
+    struct TemplateObjectMap *templateObjectMap;
 } FunctionExecutableRareData;
 FunctionExecutableRareData *FunctionExecutable_ensureRareData(FunctionExecutable *e);
 /// UnlinkedFunctionExecutable::link. NULL: no memory.
@@ -64,7 +64,7 @@ void UnlinkedFunctionExecutable_visitChildren(JSCell *cell, SlotVisitor *v), Unl
 void FunctionExecutable_reconcileWeakReferencesAtGCEnd(VM *vm, FunctionExecutable *e);
 /// Lets go of all code. The next call makes it anew.
 void ScriptExecutable_clearCode(FunctionExecutable *e);
-JSObject *ScriptExecutable_createTemplateObject(JSGlobalObject *ctx, FunctionExecutable *executable, JSCell *descriptor, uint32_t startOffset, uint32_t endOffset, CodeSpecializationKind kind);
+JSObject *ScriptExecutable_createTemplateObject(JSGlobalObject *ctx, FunctionExecutable *executable, JSCell *descriptor, uint32_t startOffset, uint32_t endOffset);
 /// NativeExecutable is in thunks.h.
 CodeBlock *FunctionExecutable_codeBlockFor(const FunctionExecutable *e, CodeSpecializationKind kind);
 const void *Executable_entrypointFor(const JSCell *executable, CodeSpecializationKind kind, bool mustCheckArity);

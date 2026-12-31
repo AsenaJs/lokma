@@ -1,4 +1,4 @@
-/// What each operation of operations.def does from the same table. The words are explained in operations.h (JITOperationEffects).
+/// What each operation of operations.def does from operations.tsv (JavaScriptCore BSD sources in README.md). The words are explained in operations.h (JITOperationEffects).
 ///
 ///     JIT_OPERATION_EFFECTS(name, frame, collects, script, exception, writes, evidence)
 JIT_OPERATION_EFFECTS(LookupExceptionHandler, traced, no, no, pending, vm, read)
@@ -538,8 +538,8 @@ JIT_OPERATION_EFFECTS(FulfillPromiseFirstResolving, traced, yes, yes, returned, 
 JIT_OPERATION_EFFECTS(PromiseResolve, traced, yes, yes, returned, heap, bound)
 JIT_OPERATION_EFFECTS(PromiseReject, traced, yes, yes, returned, heap, bound)
 JIT_OPERATION_EFFECTS(PromiseThen, traced, yes, yes, returned, heap, bound)
-JIT_OPERATION_EFFECTS(PerformPromiseThen, traced, yes, no, none, heap, read)
-JIT_OPERATION_EFFECTS(PerformPromiseThenOneHandler, traced, yes, no, none, heap, read)
+JIT_OPERATION_EFFECTS(PerformPromiseThen, traced, yes, no, vm, heap, read)
+JIT_OPERATION_EFFECTS(PerformPromiseThenOneHandler, traced, yes, no, vm, heap, read)
 JIT_OPERATION_EFFECTS(NewSymbol, traced, yes, yes, returned, heap, bound)
 JIT_OPERATION_EFFECTS(NewSymbolWithStringDescription, traced, yes, yes, returned, heap, bound)
 JIT_OPERATION_EFFECTS(NewSymbolWithDescription, traced, yes, yes, returned, heap, bound)

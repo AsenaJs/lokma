@@ -1,7 +1,7 @@
 /// Border 2.0 of lokma-jit: the rest of WTF that B3, Air, DFG and FTL stand on, on top of the Arena, Vector, BitVector and HashMap of wtf.h. From the behaviour of
-/// wtf/Dominators.h, NaturalLoops.h, BackwardsGraph.h, SingleRootGraph.h, SpanningTree.h, GraphOrdering.h, GraphNodeWorklist.h, Liveness.h, SparseBitVector.h, SSACalculator.h,
+/// wtf/Dominators.h (BSD), NaturalLoops.h, BackwardsGraph.h, SingleRootGraph.h, SpanningTree.h, GraphOrdering.h, GraphNodeWorklist.h, Liveness.h, SparseBitVector.h, SSACalculator.h,
 /// IndexSparseSet.h, RangeSet.h, IntervalSet.h, PriorityQueue.h, InterferenceGraph.h, LikelyDenseUnsignedIntegerSet.h, LEBDecoder.h. Same behaviour, written anew in C, no line is
-/// copied. Block 2 writes it; part G0 of port-2-ftl-b3.md.
+/// copied.
 ///
 /// A node of a graph is its number (BasicBlock::index). Nothing here knows of a VM or a value. What is only needed while something is computed goes back at once; what is given to
 /// the caller lies on the caller's Arena until that ends.

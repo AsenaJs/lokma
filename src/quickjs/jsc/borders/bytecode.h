@@ -1,5 +1,5 @@
 /// Border of block 1: the bytecode that every tier runs. From the behaviour of bytecode/BytecodeList.rb, Instruction.h, Fits.h, BytecodeIndex.h, VirtualRegister.h, CodeOrigin.h,
-/// InlineCallFrame.h, HandlerInfo.h, JumpTable.h (two-clause BSD) and BytecodeUseDef.h (two-clause BSD).
+/// InlineCallFrame.h, HandlerInfo.h, JumpTable.h (three-clause BSD) and BytecodeUseDef.h (two-clause BSD).
 ///
 /// The parser of quickjs-ng goes on writing stack code up to resolve_variables(). Behind it bytecompiler/BytecodeGenerator.c writes these instructions in place of
 /// resolve_labels(). They are the instructions of JavaScriptCore by name and operands, so the parser of DFG meets what it expects.
@@ -20,7 +20,15 @@ typedef uint32_t BytecodeIndex;
 struct UnlinkedCodeBlock;
 enum { numberOfCheckpointBits = 2 };
 #define invalidBytecodeIndex UINT32_C(0xffffffff)
-static inline BytecodeIndex BytecodeIndex_make(uint32_t offset, uint32_t checkpoint) { if (offset > (UINT32_MAX >> numberOfCheckpointBits) || checkpoint >= (1u << numberOfCheckpointBits)) __builtin_trap(); return offset << numberOfCheckpointBits | checkpoint; }
+static inline BytecodeIndex BytecodeIndex_make(uint32_t offset, uint32_t checkpoint)
+{
+    if (offset > (UINT32_MAX >> numberOfCheckpointBits) || checkpoint >= (1u << numberOfCheckpointBits))
+        __builtin_trap();
+    BytecodeIndex result = offset << numberOfCheckpointBits | checkpoint;
+    if (result == invalidBytecodeIndex)
+        __builtin_trap();
+    return result;
+}
 static inline uint32_t BytecodeIndex_offset(BytecodeIndex i) { return i >> numberOfCheckpointBits; }
 static inline uint32_t BytecodeIndex_checkpoint(BytecodeIndex i) { return i & ((1u << numberOfCheckpointBits) - 1); }
 

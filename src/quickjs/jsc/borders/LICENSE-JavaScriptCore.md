@@ -75,10 +75,39 @@ OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## Additional attributions in `runtime/JSBigInt.cpp`
+
+The file also carries the following references for parts of its implementation. The border tables contain no BigInt arithmetic implementation.
+
+```text
+Parts of the implementation below:
+
+Copyright 2017-2021 the V8 project authors. All rights reserved.
+Use of this source code is governed by a BSD-style license that can be
+found in the LICENSE file.
+
+
+Copyright (c) 2014 the Dart project authors.  Please see the AUTHORS file [1]
+for details. All rights reserved. Use of this source code is governed by a
+BSD-style license that can be found in the LICENSE file [2].
+
+[1] https://github.com/dart-lang/sdk/blob/master/AUTHORS
+[2] https://github.com/dart-lang/sdk/blob/master/LICENSE
+
+Copyright 2009 The Go Authors. All rights reserved.
+Use of this source code is governed by a BSD-style
+license that can be found in the LICENSE file [3].
+
+[3] https://golang.org/LICENSE
+```
+
 ## Text 2
 
 | File in `Source/JavaScriptCore` | Copyright |
 |---|---|
+| `bytecode/JumpTable.h` | Copyright (C) 2008-2021 Apple Inc. All rights reserved.<br>Copyright (C) 2008 Cameron Zwarich <cwzwarich@uwaterloo.ca> |
+| `bytecode/CodeBlock.h` | Copyright (C) 2008-2025 Apple Inc. All rights reserved.<br>Copyright (C) 2008 Cameron Zwarich <cwzwarich@uwaterloo.ca> |
+| `bytecode/ValueProfile.h` | Copyright (C) 2011-2023 Apple Inc. All rights reserved. |
 | `runtime/VM.cpp` | Copyright (C) 2008-2025 Apple Inc. All rights reserved. |
 | `bytecode/Opcode.h` | Copyright (C) 2008-2021 Apple Inc. All rights reserved.<br>Copyright (C) 2008 Cameron Zwarich <cwzwarich@uwaterloo.ca> |
 | `bytecode/SpeculatedType.h` | Copyright (C) 2011-2020 Apple Inc. All rights reserved. |

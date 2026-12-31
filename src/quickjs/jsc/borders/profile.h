@@ -1,4 +1,4 @@
-/// Border of block 1: what the interpreter and Baseline write down, and DFG reads. From the behaviour of bytecode/ValueProfile.h, LazyValueProfile.h, ArrayProfile.h, ArithProfile.h,
+/// Border of block 1: what the interpreter and Baseline write down, and DFG reads. From the behaviour of bytecode/ValueProfile.h (three-clause BSD), LazyValueProfile.h, ArrayProfile.h, ArithProfile.h,
 /// ArrayAllocationProfile.h, ObjectAllocationProfile.h, GetByIdMetadata.h, IterationModeMetadata.h, EnumeratorMetadata.h, ToThisStatus.h, MetadataTable.h, UnlinkedMetadataTable.h,
 /// BytecodeList.rb (two-clause BSD).
 ///

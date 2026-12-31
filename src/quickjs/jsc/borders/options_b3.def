@@ -1,4 +1,4 @@
-/// A working list for the plan (README.md, "Taken out of JSC by a script"), typed by hand after runtime/OptionsList.h.
+/// A working list for the plan (README.md, "Taken out of JSC by a script"), typed by hand after runtime/OptionsList.h (two-clause BSD).
 /// The options of B3, Air and FTL with JavaScriptCore's names and defaults (runtime/OptionsList.h), as rows X(type, name, default) for options.h.
 X(uint32_t, defaultB3OptLevel, 2)
 X(bool, useB3TailDup, true)

@@ -33,9 +33,9 @@ ArraySortIntrinsic	js_array_proto_funcs: sort	js_array_sort		yes
 ArrayValuesIntrinsic	js_array_proto_funcs: values	js_create_array_iterator		yes	ToThis ToObject NewInternalFieldObject PutInternalField
 ArrayKeysIntrinsic	js_array_proto_funcs: keys	js_create_array_iterator		yes	ToThis ToObject NewInternalFieldObject PutInternalField
 ArrayEntriesIntrinsic	js_array_proto_funcs: entries	js_create_array_iterator		yes	ToThis ToObject NewInternalFieldObject PutInternalField
-ArrayConstructorOfIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	NewArray
+ArrayConstructorOfIntrinsic	js_array_funcs: of	js_array_of		yes	NewArray
 ArrayIsArrayIntrinsic	js_array_funcs: isArray	js_array_isArray		yes	ArrayIsArray
-AsyncIteratorIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	ToThis
+AsyncIteratorIntrinsic	js_async_iterator_proto_funcs: Symbol.asyncIterator	js_iterator_proto_iterator		yes	ToThis
 BooleanConstructorIntrinsic	a class	js_boolean_constructor		yes	ToBoolean
 CharCodeAtIntrinsic	js_string_proto_funcs: charCodeAt	js_string_charCodeAt	charCodeAtThunkGenerator	yes	StringCharCodeAt
 CharAtIntrinsic	js_string_proto_funcs: charAt	js_string_charAt	charAtThunkGenerator	yes	StringCharAt
@@ -137,7 +137,7 @@ TypedArraySetIntrinsic	js_typed_array_base_proto_funcs: set	js_typed_array_set		
 IsTypedArrayViewIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	IsCellWithType
 ArrayBufferIsViewIntrinsic	js_array_buffer_funcs: isView	js_array_buffer_isView		yes	IsCellWithType
 BoundFunctionCallIntrinsic	a class	js_call_bound_function	boundFunctionCallGenerator	yes	
-IteratorIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	ToThis
+IteratorIntrinsic	js_iterator_proto_funcs: Symbol.iterator	js_iterator_proto_iterator		yes	ToThis
 JSMapGetIntrinsic	js_map_proto_funcs: get	js_map_get		yes	NormalizeMapKey MapHash MapGet LoadMapValue
 JSMapHasIntrinsic	js_map_proto_funcs: has	js_map_has		yes	NormalizeMapKey MapHash MapGet IsEmptyStorage LogicalNot
 JSMapSetIntrinsic	js_map_proto_funcs: set	js_map_set		yes	NormalizeMapKey MapHash MapSet
@@ -161,7 +161,7 @@ JSSetAddIntrinsic	js_set_proto_funcs: add	js_map_set		yes	NormalizeMapKey MapHas
 JSSetDeleteIntrinsic	js_set_proto_funcs: delete	js_map_delete		yes	NormalizeMapKey MapHash MapOrSetDelete
 JSSetValuesIntrinsic	js_set_proto_funcs: values	js_create_map_iterator		yes	MapStorage NewInternalFieldObject PutInternalField
 JSSetEntriesIntrinsic	js_set_proto_funcs: entries	js_create_map_iterator		yes	MapStorage NewInternalFieldObject PutInternalField
-JSStringIteratorIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	NewInternalFieldObject PutInternalField
+JSStringIteratorIntrinsic	js_string_proto_funcs: Symbol.iterator	js_create_array_iterator, JS_ITERATOR_KIND_VALUE | 4		yes	NewInternalFieldObject PutInternalField
 JSStringIteratorNextIntrinsic	js_string_iterator_proto_funcs: next	js_string_iterator_next		yes	CheckStructure GetInternalField StringIteratorNextWithUndefined ExtractFromTuple CompareStrictEq NewObject PutInternalField
 JSWeakMapGetIntrinsic	js_weak_map_proto_funcs: get	js_map_get		yes	MapHash WeakMapGet ExtractValueFromWeakMapGet
 JSWeakMapHasIntrinsic	js_weak_map_proto_funcs: has	js_map_has		yes	MapHash WeakMapGet IsEmpty LogicalNot

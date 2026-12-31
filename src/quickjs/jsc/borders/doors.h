@@ -1,4 +1,4 @@
-/// Border of repair R0: the doors of quickjs-ng. Every place in `engine/quickjs.c`, `core.c`, `glue/`, `plans/` and `wasm/` that reaches into a value, an object, a layout, a text or
+/// Border of repair R0: the doors of quickjs-ng (MIT). Every place in `engine/quickjs.c`, `core.c`, `glue/`, `plans/` and `wasm/` that reaches into a value, an object, a layout, a text or
 /// a frame goes through one of these. With R0 their bodies do what the places do today, so nothing changes. Each later repair changes bodies and not the places.
 ///
 /// So R0 can be done by many at once, file by file and function by function, and what comes after it touches few lines that others write too.

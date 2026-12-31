@@ -1,6 +1,6 @@
 #ifndef LOKMA_AIR_H
 #define LOKMA_AIR_H
-/// Border 2.2 of lokma-jit: Air, machine instructions with names in place of registers. JavaScriptCore: b3/air/Air*.h. Structure, names and rules are those, no line
+/// Border 2.2 of lokma-jit: Air, machine instructions with names in place of registers. JavaScriptCore: b3/air/Air*.h and AirOpcode.opcodes (BSD). Structure, names and rules are those, no line
 /// is copied.
 ///
 /// The opcodes with their operands, roles, widths and forms are the rows of opcodes.def (assembler.h), which stands for AirOpcode.opcodes. What opcode_generator.rb writes there as switches,

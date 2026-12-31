@@ -1,6 +1,6 @@
 #ifndef LOKMA_FTL_H
 #define LOKMA_FTL_H
-/// Border 2.3 of lokma-jit: FTL, from the graph of DFG in SSA to code of FTL, and the way back out of it. JavaScriptCore: ftl/FTL*.h. Structure, names and rules are
+/// Border 2.3 of lokma-jit: FTL, from the graph of DFG in SSA to code of FTL, and the way back out of it. JavaScriptCore: ftl/FTL*.h, including FTLOutput.h (two-clause BSD). Structure, names and rules are
 /// those, no line is copied.
 ///
 /// In comes a DFGGraph behind the last phase of DFGPlan (OSRAvailabilityAnalysis). Out comes an FTLJITCode that a finalizer links on the thread of the runtime.

@@ -1,5 +1,5 @@
 /// Border 4: CallFrame, calls, entry from C, operations, exceptions, traps, who runs. From the behaviour of interpreter/CallFrame.h (LGPL: write from this description),
-/// CallFrame.cpp, Register.h, EntryFrame.h, VMEntryRecord.h, ProtoCallFrame.h, StackVisitor, jit/JITExceptions.cpp, OperationResult.h, runtime/VMTraps, bytecode/VirtualRegister.h.
+/// CallFrame.cpp, Register.h, EntryFrame.h, VMEntryRecord.h, ProtoCallFrame.h, StackVisitor, jit/JITExceptions.cpp, OperationResult.h (BSD), runtime/VMTraps, bytecode/VirtualRegister.h.
 ///
 /// Interpreter, Baseline, DFG and FTL use this one frame on the machine stack, and native functions its head. It takes the place of JSStackFrame.
 #ifndef LOKMA_FRAME_H
@@ -138,7 +138,11 @@ VMFields *VM_fields(VM *vm);
 #define JSC_DECLARE_JIT_OPERATION(name, ...) JIT_OPERATION_ATTRIBUTES ExceptionOperationResult name(__VA_ARGS__)
 #define JSC_DECLARE_VOID_JIT_OPERATION(name, ...) JIT_OPERATION_ATTRIBUTES ExceptionOperationVoidResult name(__VA_ARGS__)
 /// Operations with a traced frame publish their caller before any work that can collect or unwind.
-#define JIT_OPERATION_PROLOGUE(vm) (VM_fields(vm)->topCallFrame = (CallFrame *)__builtin_frame_address(1))
+#define JIT_OPERATION_PROLOGUE(vm) \
+    _Pragma("GCC diagnostic push") \
+    _Pragma("GCC diagnostic ignored \"-Wframe-address\"") \
+    (VM_fields(vm)->topCallFrame = (CallFrame *)__builtin_frame_address(1)) \
+    _Pragma("GCC diagnostic pop")
 #define OPERATION_RETURN_VOID(vm) return (ExceptionOperationVoidResult){ VM_fields(vm)->exception }
 static inline ExceptionOperationResult operationReturn(VM *vm, uint64_t value) { return (ExceptionOperationResult){ value, VM_fields(vm)->exception }; }
 #define OPERATION_RETURN(vm, x) return operationReturn((vm), (uint64_t)(x))
@@ -160,7 +164,7 @@ typedef struct HandlerInfo { uint32_t start, end, target; uint8_t type; const vo
 /// termination finds no handler of a script. Without a handler the target is the end of the entry.
 JIT_OPERATION_ATTRIBUTES void genericUnwind(VM *vm, CallFrame *topFrame);
 
-/// NativeExecutable: thunk nativeCallGenerator makes the frame, stores topCallFrame and calls. This is the JSCFunction of quickjs-ng.
+/// NativeExecutable: thunk nativeCallGenerator makes the frame, stores topCallFrame and calls. The port passes a read-only argument array. A quickjs-ng callback with mutable argv needs an adapter.
 typedef JSValue NativeFunction(JSGlobalObject *ctx, JSValue thisValue, int argc, const JSValue *argv);
 
 /// StackVisitor: the only one who walks frames; js_walk_begin(), js_walk_next() and all that ask it stay. Merged functions come one by one, out of the InlineCallFrame of

@@ -1,5 +1,5 @@
 /// The independent check of the layouts and numbers that machine code relies on. Every number on the right was read in JavaScriptCore at 84806acd06f6 or worked out from the order of its fields,
-/// and none was taken from our headers. A number that changes here changes a contract. How to run it: port-4-ground.md, 4.12.
+/// and none was taken from our headers. A number that changes here changes a contract. See README.md for the checks and LICENSE-JavaScriptCore.md for the BSD notices.
 #include "frame.h"
 #include "assembler.h"
 #define IS(what, number) static_assert((what) == (number), #what)

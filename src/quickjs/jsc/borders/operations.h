@@ -4,8 +4,8 @@
 /// `operations.def` has a row for each: JIT_OPERATION(name, declared as throwing, kind of result, arguments). `operations.tsv` says beside it which function of quickjs-ng does the work, which part
 /// writes it, and what the function does. From the rows come the declarations below, the stand-ins of the unit shell, and the list of addresses that code may call.
 ///
-/// "Declared as throwing" is a calling convention (JSC_DECLARE_JIT_OPERATION against JSC_DECLARE_NOEXCEPT_JIT_OPERATION), not a promise about the body: 1 brings the exception back in a register,
-/// 0 gives the bare value. Of the 97 with a 0, 25 may allocate or start a collection when they return, 3 set an exception on purpose and 5 can leave one in VM.exception. What an operation does
+/// "Declared as throwing" is a calling convention (JSC_DECLARE_JIT_OPERATION against JSC_DECLARE_NOEXCEPT_JIT_OPERATION), not a promise about the body: 1 follows the result-specific convention below,
+/// 0 gives the bare value. Of the 97 with a 0, 25 may allocate or start a collection when they return, 3 set an exception on purpose and 7 can leave one in VM.exception. What an operation does
 /// stands in operation_effects.def.
 ///
 /// Rules for each body:

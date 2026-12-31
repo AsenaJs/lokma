@@ -1,5 +1,5 @@
 /// Border 5.2 of lokma-jit: pieces of machine code that one runtime or the whole process has once, and calls into native functions. From the behaviour of jit/ThunkGenerators, JITThunks,
-/// SpecializedThunkJIT.h, SlowPathCall.cpp, dfg/DFGThunks.cpp, ftl/FTLThunks.cpp, runtime/Intrinsic.h, NativeExecutable.h and VM.cpp of JavaScriptCore (two-clause BSD), no line is copied.
+/// SpecializedThunkJIT.h, SlowPathCall.cpp, dfg/DFGThunks.cpp, ftl/FTLThunks.cpp, runtime/Intrinsic.h, NativeExecutable.h (two-clause BSD) and runtime/VM.cpp (three-clause BSD) of JavaScriptCore, no line is copied.
 #ifndef LOKMA_THUNKS_H
 #define LOKMA_THUNKS_H
 #include "operations.h"
@@ -76,8 +76,8 @@ typedef enum ImplementationVisibility { ImplementationVisibility_Public, Impleme
 struct JITCode;
 /// NativeExecutable: what all function objects of one function in C share. It takes the place of `u.cfunc` in JSObject.
 ///
-/// quickjs-ng has 13 kinds of C function (JSCFunctionEnum), JavaScriptCore one. The thunk calls `function`, which has always the form of NativeFunction. For JS_CFUNC_generic that is the function
-/// of the table itself; for each other kind it is one of eight adapters in C, which read `target`, `magic` and `cproto` through the callee of the frame.
+/// quickjs-ng has 13 kinds of C function (JSCFunctionEnum), JavaScriptCore one. The thunk calls `function`, which has always the form of NativeFunction. Callbacks with a different signature, including JS_CFUNC_generic,
+/// use typed adapters in C, which read `target`, `magic` and `cproto` through the callee of the frame.
 typedef struct NativeExecutable {
     JSCell cell;
     /// ExecutableBase. A call that is not linked reads these four without a question whether the executable is native, so FunctionExecutable has them at the same places.

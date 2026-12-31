@@ -1,3 +1,4 @@
+/// Layout and opcode checks for the JavaScriptCore port. See README.md and LICENSE-JavaScriptCore.md for the BSD sources of the tables.
 #include "baseline.h"
 #include "executable.h"
 

@@ -1,4 +1,4 @@
-/// The operations with a body in C from operations.tsv.
+/// The operations with a body in C from operations.tsv (JavaScriptCore BSD sources in README.md).
 ///
 ///     JIT_OPERATION(name, declared as throwing, kind of result, arguments)
 /// The second says how the result comes back and nothing else. What an operation does: operation_effects.def.

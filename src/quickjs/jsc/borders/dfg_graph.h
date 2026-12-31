@@ -123,7 +123,7 @@ typedef struct DFGTransition { Structure *previous, *next; } DFGTransition;
 typedef struct DFGGetByOffsetMethod { enum { DFG_MethodInvalid, DFG_MethodConstant, DFG_MethodLoad, DFG_MethodLoadFromPrototype } kind; DFGFrozenValue *constantOrPrototype; PropertyOffset offset; } DFGGetByOffsetMethod;
 typedef struct DFGMultiGetByOffsetCase { StructureSet set; DFGGetByOffsetMethod method; } DFGMultiGetByOffsetCase;
 typedef struct DFGMultiGetByOffsetData { uint32_t identifierNumber; Vector(DFGMultiGetByOffsetCase) cases; } DFGMultiGetByOffsetData;
-typedef struct DFGMultiPutByOffsetCase { StructureSet oldStructures; Structure *newStructure; PropertyOffset offset; bool isTransition, reallocates; } DFGMultiPutByOffsetCase;
+typedef struct DFGMultiPutByOffsetCase { StructureSet oldStructures; Structure *newStructure; PropertyOffset offset; bool isTransition, reallocates, result; } DFGMultiPutByOffsetCase;
 typedef struct DFGMultiPutByOffsetData { uint32_t identifierNumber; Vector(DFGMultiPutByOffsetCase) cases; } DFGMultiPutByOffsetData;
 typedef struct DFGMultiDeleteByOffsetData { uint32_t identifierNumber; Vector(DFGMultiPutByOffsetCase) cases; } DFGMultiDeleteByOffsetData;
 typedef struct DFGMatchStructureData { Vector(struct { Structure *structure; bool result; }) variants; } DFGMatchStructureData;
@@ -376,7 +376,7 @@ static inline DFGEdge *DFGGraph_varArgChild(DFGGraph *g, const DFGNode *node, ui
 #define DFG_DO_TO_CHILDREN(g, node, edge) \
     for (uint32_t edge##_count, edge##_i = 0, edge##_once = 1; edge##_once; edge##_once = 0) \
         for (DFGEdge *edge = DFGGraph_children(g, node, &edge##_count); edge##_i < edge##_count; edge++, edge##_i++) \
-            if (!edge->word) { } else
+            if (!DFGEdge_node(*edge)) { } else
 DFGNode *DFGBasicBlock_terminal(const DFGBasicBlock *b, uint32_t *index);
 uint32_t DFGBasicBlock_numSuccessors(const DFGBasicBlock *b);
 DFGBasicBlock **DFGBasicBlock_successor(DFGBasicBlock *b, uint32_t number);

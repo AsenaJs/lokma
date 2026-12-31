@@ -148,7 +148,7 @@ static inline void WriteBarrier_setSlotOwned(VM *vm, JSValue *slot, const JSCell
 }
 
 /// WriteBarrier<Unknown>, WriteBarrier<T>: a field that holds a value or a cell, in every struct of the engine, the library and `glue/` that a visitChildren reaches: the entry of a map, the
-/// reaction of a promise, the state of an iterator, the target of a bound function. A type of its own, so that the compiler refuses a store, a copy or a js_dup() that forgets it. The struct
+/// reaction of a promise, the state of an iterator, the target of a bound function. Use barrier operations for all stores. The value
 /// may lie in malloc'd memory; `owner` is the cell whose visitChildren goes through it. A field that no cell visits is not a WriteBarrier: it stays a protected JSValue and stands in the table "Roots".
 ///
 ///                                 with counts, today's core                    on this heap
@@ -158,12 +158,12 @@ static inline void WriteBarrier_setSlotOwned(VM *vm, JSValue *slot, const JSCell
 ///     WriteBarrier_clear          stores ValueEmpty, lets the old one go       stores ValueEmpty
 ///     WriteBarrier_destroy        lets it go; for finalizers                   nothing: the cell behind it may be swept already
 ///     WriteBarrier_get            not counted                                  not protected
-typedef struct WriteBarrier { JSValue value; } WriteBarrier;
-static inline JSValue WriteBarrier_get(const WriteBarrier *slot) { return __atomic_load_n(&slot->value, __ATOMIC_RELAXED); }
-static inline void WriteBarrier_set(VM *vm, WriteBarrier *slot, const JSCell *owner, JSValue v) { WriteBarrier_setSlot(vm, &slot->value, owner, v); }
-static inline void WriteBarrier_setOwned(VM *vm, WriteBarrier *slot, const JSCell *owner, JSValue v) { WriteBarrier_setSlotOwned(vm, &slot->value, owner, v); }
-static inline void WriteBarrier_initialize(WriteBarrier *slot, JSValue v) { __atomic_store_n(&slot->value, v, __ATOMIC_RELAXED); }
-static inline void WriteBarrier_clear(VM *vm, WriteBarrier *slot) { (void)vm; __atomic_store_n(&slot->value, ValueEmpty, __ATOMIC_RELAXED); }
+typedef JSValue WriteBarrier;
+static inline JSValue WriteBarrier_get(const WriteBarrier *slot) { return __atomic_load_n(slot, __ATOMIC_RELAXED); }
+static inline void WriteBarrier_set(VM *vm, WriteBarrier *slot, const JSCell *owner, JSValue v) { WriteBarrier_setSlot(vm, slot, owner, v); }
+static inline void WriteBarrier_setOwned(VM *vm, WriteBarrier *slot, const JSCell *owner, JSValue v) { WriteBarrier_setSlotOwned(vm, slot, owner, v); }
+static inline void WriteBarrier_initialize(WriteBarrier *slot, JSValue v) { __atomic_store_n(slot, v, __ATOMIC_RELAXED); }
+static inline void WriteBarrier_clear(VM *vm, WriteBarrier *slot) { (void)vm; __atomic_store_n(slot, ValueEmpty, __ATOMIC_RELAXED); }
 static inline void WriteBarrier_destroy(VM *vm, WriteBarrier *slot) { (void)vm; (void)slot; }
 void SlotVisitor_appendBarrier(SlotVisitor *v, const WriteBarrier *slot);
 /// The rest of what the library does with its fields (engine/write_barrier.h, 4.G1.3, has the counted bodies and says when each is right).
@@ -180,7 +180,7 @@ void SlotVisitor_appendBarrier(SlotVisitor *v, const WriteBarrier *slot);
 ///
 /// While 1.N23.1 still has jsc/doors/write_barrier.h, which defines the same, these stand back; its patch takes that file away.
 #if !__has_include("doors/write_barrier.h")
-static inline JSValue *WriteBarrier_values(const WriteBarrier *slot) { return (JSValue *)(uintptr_t)&slot->value; }
+static inline JSValue *WriteBarrier_values(WriteBarrier *slot) { return slot; }
 static inline JSValue WriteBarrier_take(VM *vm, WriteBarrier *slot)
 {
     JSValue v = WriteBarrier_get(slot);

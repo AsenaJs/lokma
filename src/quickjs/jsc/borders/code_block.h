@@ -1,4 +1,4 @@
-/// Border of block 1: the life of code. From the behaviour of bytecode/CodeBlock.h (two-clause BSD), UnlinkedCodeBlock.h, ExecutionCounter.h, BytecodeLivenessAnalysis.h, FullBytecodeLiveness.h,
+/// Border of block 1: the life of code. From the behaviour of bytecode/CodeBlock.h (three-clause BSD), UnlinkedCodeBlock.h, ExecutionCounter.h, BytecodeLivenessAnalysis.h, FullBytecodeLiveness.h,
 /// DFGExitProfile.h, jit/JITCode.h, BaselineJITCode.h, JITCodeMap.h, PCToCodeOriginMap.h, JITStubRoutine.h, GCAwareJITStubRoutine.h, JITStubRoutineSet.h, heap/CodeBlockSet.h (two-clause BSD),
 /// runtime/ScriptExecutable.h, FunctionExecutable.h, UnlinkedFunctionExecutable.h (two-clause BSD).
 ///

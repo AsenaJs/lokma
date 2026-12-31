@@ -1,6 +1,6 @@
 #ifndef LOKMA_B3_H
 #define LOKMA_B3_H
-/// Border 2.1 of lokma-jit: B3, the form that FTL writes and that Air is made of. JavaScriptCore: b3/B3*.h. Structure, names and rules are those, no line is copied.
+/// Border 2.1 of lokma-jit: B3, the form that FTL writes and that Air is made of. JavaScriptCore: b3/B3*.h, including B3Opcode.h (two-clause BSD). Structure, names and rules are those, no line is copied.
 ///
 /// One Procedure belongs to one plan and one compiler thread. Nothing in B3 reads the heap of a runtime, takes a lock or counts a reference: a pointer of the heap is
 /// a constant of 64 bits here. All memory comes from the arena of the plan.

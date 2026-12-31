@@ -42,18 +42,18 @@ SetArgumentDefinitely	yes				SideState			no	yes
 SetArgumentMaybe	yes				SideState			no	yes		
 InvalidationPoint	yes		must		SideState	InvalidationPointLoc		no		compileInvalidationPoint	
 ValueBitNot	yes	JS	must	World	Heap	PureValue	yes	by its operands		compileValueBitNot	BitNotHeapBigInt,ValueBitNot
-ArithBitNot	yes	Int32		World	Heap	PureValue	yes	no		compileBitwiseNot	
+ArithBitNot	yes	Int32		World	Heap	PureValue	yes	by its operands		compileBitwiseNot	
 ValueBitAnd	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileValueBitwiseOp	BitAndHeapBigInt,BitOrHeapBigInt,BitXorHeapBigInt,ValueBitAnd,ValueBitOr,ValueBitXor
-ArithBitAnd	yes	Int32		World	Heap	PureValue	yes	no		compileBitwiseOp	
+ArithBitAnd	yes	Int32		World	Heap	PureValue	yes	by its operands		compileBitwiseOp	
 ValueBitOr	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileValueBitwiseOp	BitAndHeapBigInt,BitOrHeapBigInt,BitXorHeapBigInt,ValueBitAnd,ValueBitOr,ValueBitXor
-ArithBitOr	yes	Int32		World	Heap	PureValue	yes	no		compileBitwiseOp	
+ArithBitOr	yes	Int32		World	Heap	PureValue	yes	by its operands		compileBitwiseOp	
 ValueBitXor	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileValueBitwiseOp	BitAndHeapBigInt,BitOrHeapBigInt,BitXorHeapBigInt,ValueBitAnd,ValueBitOr,ValueBitXor
-ArithBitXor	yes	Int32		World	Heap	PureValue	yes	no		compileBitwiseOp	
-ArithBitLShift	yes	Int32		World	Heap	PureValue	yes	no		compileShiftOp	ValueBitRShift,ValueBitURShift
+ArithBitXor	yes	Int32		World	Heap	PureValue	yes	by its operands		compileBitwiseOp	
+ArithBitLShift	yes	Int32		World	Heap	PureValue	yes	by its operands		compileShiftOp	ValueBitRShift,ValueBitURShift
 ValueBitLShift	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileValueLShiftOp	BitLShiftHeapBigInt,ValueBitLShift
-ArithBitRShift	yes	Int32		World	Heap	PureValue	yes	no		compileShiftOp	ValueBitRShift,ValueBitURShift
+ArithBitRShift	yes	Int32		World	Heap	PureValue	yes	by its operands		compileShiftOp	ValueBitRShift,ValueBitURShift
 ValueBitRShift	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileValueBitRShift	BitRShiftHeapBigInt,ValueBitRShift,ValueBitURShift
-ArithBitURShift	yes	Int32		World	Heap	PureValue	yes	no		compileShiftOp	ValueBitRShift,ValueBitURShift
+ArithBitURShift	yes	Int32		World	Heap	PureValue	yes	by its operands		compileShiftOp	ValueBitRShift,ValueBitURShift
 ValueBitURShift	yes	Int32	must	World	Heap			by its operands		compileValueBitURShift	ValueBitRShift,ValueBitURShift
 ValueToInt32	yes	Int32				PureValue		no	yes	compileValueToInt32	ToInt32,ToInt32SensibleSlow
 UInt32ToNumber	yes	Number				PureValue		no		compileUInt32ToNumber	
@@ -65,27 +65,27 @@ ValueRep	yes	JS				PureValue		no	yes	compileValueRep
 PurifyNaN	yes	Double				PureValue		no	yes	compilePurifyNaN	
 FiatInt52	yes	JS				PureValue		no			
 ArithAdd	yes	Number	must			PureValue		no		compileArithAdd	
-ArithClz32	yes	Int32	must	World	Heap	PureValue	yes	no		compileArithClz32	ArithClz32
-ArithSub	yes	Number	must	World	Heap	PureValue	yes	no		compileArithSub	
-ArithNegate	yes	Number	must	World	Heap	PureValue	yes	no		compileArithNegate	
-ArithMul	yes	Number	must	World	Heap	PureValue	yes	no		compileArithMul	
+ArithClz32	yes	Int32	must	World	Heap	PureValue	yes	by its operands		compileArithClz32	ArithClz32
+ArithSub	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithSub	
+ArithNegate	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithNegate	
+ArithMul	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithMul	
 ArithIMul	yes	Int32				PureValue		no			
-ArithDiv	yes	Number	must	World	Heap	PureValue	yes	no		compileArithDiv	
-ArithMod	yes	Number	must	World	Heap	PureValue	yes	no		compileArithMod	
-ArithAbs	yes	Number	must	World	Heap	PureValue	yes	no		compileArithAbs	ArithAbs
-ArithSign	yes	Number	must	World	Heap	PureValue	yes	no		compileArithSign	ArithSign
+ArithDiv	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithDiv	
+ArithMod	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithMod	
+ArithAbs	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithAbs	ArithAbs
+ArithSign	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithSign	ArithSign
 ArithMin	yes	Number	varargs			PureValue		no		compileArithMinMax	ArithMaxMultipleDouble,ArithMinMultipleDouble
 ArithMax	yes	Number	varargs			PureValue		no		compileArithMinMax	ArithMaxMultipleDouble,ArithMinMultipleDouble
-ArithFRound	yes	Double	must	World	Heap	PureValue	yes	no		compileArithFRound	ArithFRound
-ArithF16Round	yes	Double	must	World	Heap	PureValue	yes	no		compileArithF16Round	ArithF16Round
+ArithFRound	yes	Double	must	World	Heap	PureValue	yes	by its operands		compileArithFRound	ArithFRound
+ArithF16Round	yes	Double	must	World	Heap	PureValue	yes	by its operands		compileArithF16Round	ArithF16Round
 ArithPow	yes	Double				PureValue		no		compileArithPow	MathPow
 ArithRandom	yes	Double	must	MathDotRandomState	MathDotRandomState			no		compileArithRandom	
-ArithRound	yes	Number	must	World	Heap	PureValue	yes	no		compileArithRounding	ArithCeil,ArithFloor,ArithRound,ArithTrunc
-ArithFloor	yes	Number	must	World	Heap	PureValue	yes	no		compileArithRounding	ArithCeil,ArithFloor,ArithRound,ArithTrunc
-ArithCeil	yes	Number	must	World	Heap	PureValue	yes	no		compileArithRounding	ArithCeil,ArithFloor,ArithRound,ArithTrunc
-ArithTrunc	yes	Number	must	World	Heap	PureValue	yes	no		compileArithRounding	ArithCeil,ArithFloor,ArithRound,ArithTrunc
-ArithSqrt	yes	Double	must	World	Heap	PureValue	yes	no		compileArithSqrt	ArithSqrt
-ArithUnary	yes	Double	must	World	Heap	PureValue	yes	no		compileArithUnary	
+ArithRound	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithRounding	ArithCeil,ArithFloor,ArithRound,ArithTrunc
+ArithFloor	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithRounding	ArithCeil,ArithFloor,ArithRound,ArithTrunc
+ArithCeil	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithRounding	ArithCeil,ArithFloor,ArithRound,ArithTrunc
+ArithTrunc	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithRounding	ArithCeil,ArithFloor,ArithRound,ArithTrunc
+ArithSqrt	yes	Double	must	World	Heap	PureValue	yes	by its operands		compileArithSqrt	ArithSqrt
+ArithUnary	yes	Double	must	World	Heap	PureValue	yes	by its operands		compileArithUnary	
 Inc	yes	JS	must	World	Heap	PureValue	yes	by its operands		compileIncOrDec	Dec,Inc
 Dec	yes	JS	must	World	Heap	PureValue	yes	by its operands		compileIncOrDec	Dec,Inc
 ValueNegate	yes	JS	must	World	Heap			by its operands		compileValueNegate	ArithNegate,ArithNegateOptimize
@@ -206,7 +206,7 @@ CheckTypeInfoFlags	yes		must	JSCell_typeInfoFlags		CheckTypeInfoFlagsLoc		no		co
 CheckJSCast	yes		must			PureValue		no		compileCheckJSCast	
 CheckNotJSCast	yes		must			PureValue		no		compileCheckJSCast	
 ParseInt	yes	JS	must	World	Heap	PureValue	yes	by its operands		compileParseInt	ParseIntDouble,ParseIntDoubleNoRadix,ParseIntGeneric,ParseIntGenericNoRadix,ParseIntInt32,ParseIntString,ParseIntStringNoRadix
-GetPrototypeOf	yes	JS	must	World JSCell_structureID,JSObject_butterfly,NamedProperties	Heap	PrototypeLoc	yes	no		compileGetPrototypeOf	GetPrototypeOf,GetPrototypeOfObject
+GetPrototypeOf	yes	JS	must	World JSCell_structureID,JSObject_butterfly,NamedProperties	Heap	PrototypeLoc	yes	by its operands		compileGetPrototypeOf	GetPrototypeOf,GetPrototypeOfObject
 ObjectAssign	yes		must	World	Heap			by its operands		compileObjectAssign	ObjectAssignObject,ObjectAssignUntyped
 ObjectCreate	yes	JS	must	HeapObjectCount	HeapObjectCount,JSCell_structureID,Watchpoint_fire,SideState		yes	by its operands		compileObjectCreate	ObjectCreate,ObjectCreateObject
 ObjectKeys	yes	JS	must	World	Heap			by its operands		compileOwnPropertyKeysVariant	NewArrayBuffer,OwnPropertyKeysVariant,OwnPropertyKeysVariantObject
@@ -219,7 +219,7 @@ AtomicsAdd	yes	JS	must,varargs	World TypedArrayProperties,MiscFields	Heap TypedA
 AtomicsAnd	yes	JS	must,varargs	World TypedArrayProperties,MiscFields	Heap TypedArrayProperties		yes	no			AtomicsAdd,AtomicsAnd,AtomicsCompareExchange,AtomicsExchange,AtomicsLoad,AtomicsOr,AtomicsStore,AtomicsSub,AtomicsXor
 AtomicsCompareExchange	yes	JS	must,varargs	World TypedArrayProperties,MiscFields	Heap TypedArrayProperties		yes	no			AtomicsAdd,AtomicsAnd,AtomicsCompareExchange,AtomicsExchange,AtomicsLoad,AtomicsOr,AtomicsStore,AtomicsSub,AtomicsXor
 AtomicsExchange	yes	JS	must,varargs	World TypedArrayProperties,MiscFields	Heap TypedArrayProperties		yes	no			AtomicsAdd,AtomicsAnd,AtomicsCompareExchange,AtomicsExchange,AtomicsLoad,AtomicsOr,AtomicsStore,AtomicsSub,AtomicsXor
-AtomicsIsLockFree	yes	Boolean	must,varargs	World	Heap	PureValue	yes	no			AtomicsIsLockFree
+AtomicsIsLockFree	yes	Boolean	must,varargs	World	Heap	PureValue	yes	by its operands			AtomicsIsLockFree
 AtomicsLoad	yes	JS	must,varargs	World TypedArrayProperties,MiscFields	Heap TypedArrayProperties		yes	no			AtomicsAdd,AtomicsAnd,AtomicsCompareExchange,AtomicsExchange,AtomicsLoad,AtomicsOr,AtomicsStore,AtomicsSub,AtomicsXor
 AtomicsOr	yes	JS	must,varargs	World TypedArrayProperties,MiscFields	Heap TypedArrayProperties		yes	no			AtomicsAdd,AtomicsAnd,AtomicsCompareExchange,AtomicsExchange,AtomicsLoad,AtomicsOr,AtomicsStore,AtomicsSub,AtomicsXor
 AtomicsStore	yes	JS	must,varargs	World TypedArrayProperties,MiscFields	Heap TypedArrayProperties		yes	no			AtomicsAdd,AtomicsAnd,AtomicsCompareExchange,AtomicsExchange,AtomicsLoad,AtomicsOr,AtomicsStore,AtomicsSub,AtomicsXor

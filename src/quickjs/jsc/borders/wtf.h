@@ -1,4 +1,4 @@
-/// Border 0 of lokma-jit: the few pieces of WTF that every part uses, in C. Names of types and fields in all borders are those of JavaScriptCore; a method
+/// Border 0 of lokma-jit: the common C interface for the port of WebKit WTF. Names of types and fields in all borders are those of JavaScriptCore; a method
 /// `Class::method` is the function `Class_method` with the object first, a member `m_name` is the field `name`. VM is the JSRuntime of quickjs-ng, JSGlobalObject its JSContext.
 ///
 /// Memory. As in JavaScriptCore (fastMalloc), a compiler that the system refuses memory ends the process, and no part of a compiler asks for NULL. Nothing jumps out of a plan: it

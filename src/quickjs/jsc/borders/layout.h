@@ -377,9 +377,6 @@ bool JSModuleRecord_instantiateDeclarations(JSGlobalObject *ctx, JSModuleRecord 
 bool JSModuleEnvironment_lookup(JSModuleEnvironment *e, JSAtom localName, uint32_t *scopeOffset);
 JSValue *JSLexicalEnvironment_variableAt(JSLexicalEnvironment *e, uint32_t scopeOffset);
 bool JSModuleNamespaceObject_resolve(JSModuleNamespaceObject *o, JSAtom name, JSModuleEnvironment **environment, uint32_t *scopeOffset);
-/// The template object of a tagged template is one for each place in the source and each executable: ScriptExecutable::ensureTemplateObjectMap, visited by the executable, so it survives the
-/// CodeBlock. JSTemplateObjectDescriptor is the constant that the bytecode has.
-JSObject *ScriptExecutable_templateObject(JSGlobalObject *ctx, JSCell *executable, JSCell *descriptor, int32_t endOffset);
 /// JSGlobalLexicalEnvironment and JSGlobalObject keep theirs in segments that never move, so code holds the address of a slot.
 JSValue *JSSegmentedVariableObject_variableAt(JSScope *scope, uint32_t scopeOffset);
 
