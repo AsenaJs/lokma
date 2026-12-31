@@ -12,7 +12,7 @@ static int JS_CopySubArray(JSContext *ctx,
     p = NULL;
     if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT) {
         p = JS_VALUE_GET_OBJ(obj);
-        if (p->class_id != JS_CLASS_ARRAY || !p->fast_array) {
+        if (js_class_of(p) != JS_CLASS_ARRAY || !js_has_fast_elements(p)) {
             p = NULL;
         }
     }
@@ -27,8 +27,8 @@ static int JS_CopySubArray(JSContext *ctx,
             from = from_pos + i;
             to = to_pos + i;
         }
-        if (p && p->fast_array &&
-            from >= 0 && from < (len = p->u.array.count)  &&
+        if (p && js_has_fast_elements(p) &&
+            from >= 0 && from < (len = js_elements_length(p))  &&
             to >= 0 && to < len) {
             int64_t l, j;
             /* Fast path for fast arrays. Since we don't look at the
@@ -39,15 +39,15 @@ static int JS_CopySubArray(JSContext *ctx,
                 l = min_int64(l, from + 1);
                 l = min_int64(l, to + 1);
                 for(j = 0; j < l; j++) {
-                    set_value(ctx, &p->u.array.u.values[to - j],
-                              js_dup(p->u.array.u.values[from - j]));
+                    js_element_set(ctx, p, to - j,
+                                   js_dup(js_element_get(p, from - j)));
                 }
             } else {
                 l = min_int64(l, len - from);
                 l = min_int64(l, len - to);
                 for(j = 0; j < l; j++) {
-                    set_value(ctx, &p->u.array.u.values[to + j],
-                              js_dup(p->u.array.u.values[from + j]));
+                    js_element_set(ctx, p, to + j,
+                                   js_dup(js_element_get(p, from + j)));
                 }
             }
             i += l;
@@ -284,15 +284,15 @@ static inline __attribute__((always_inline)) bool js_has_plain_species(JSContext
     if (unlikely(!ctx->std_array_iterator || JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT))
         return false;
     JSObject *p = JS_VALUE_GET_OBJ(obj);
-    if (unlikely(p->class_id != JS_CLASS_ARRAY ||
+    if (unlikely(js_class_of(p) != JS_CLASS_ARRAY ||
                  p->shape->proto != JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]) ||
                  (p->shape != ctx->array_shape && find_own_property1(p, JS_ATOM_constructor))))
         return false;
     JSProperty *pr;
     JSShapeProperty *prs = find_own_property(&pr, JS_VALUE_GET_OBJ(ctx->array_ctor), JS_ATOM_Symbol_species);
     return likely(prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET &&
-                  pr->u.getset.getter && pr->u.getset.getter->class_id == JS_CLASS_C_FUNCTION &&
-                  pr->u.getset.getter->u.cfunc.cproto == JS_CFUNC_getter &&
+                  pr->u.getset.getter && js_class_of(pr->u.getset.getter) == JS_CLASS_C_FUNCTION &&
+                  js_fields(pr->u.getset.getter, cfunc).cproto == JS_CFUNC_getter &&
                   pr->u.getset.getter->u.cfunc.c_function.getter == js_get_this);
 }
 
@@ -432,7 +432,7 @@ static JSValue js_array_with(JSContext *ctx, JSValueConst this_val,
 
     p = JS_VALUE_GET_OBJ(arr);
     i = 0;
-    pval = p->u.array.u.values;
+    pval = js_elements_birth(p);
     if (js_get_fast_array(ctx, obj, &arrp, &count32) && count32 == len) {
         for (; i < idx; i++, pval++)
             *pval = js_dup(arrp[i]);
@@ -545,7 +545,7 @@ static JSObject *get_typed_array(JSContext *ctx, JSValueConst this_val)
     if (JS_VALUE_GET_TAG(this_val) != JS_TAG_OBJECT)
         goto fail;
     p = JS_VALUE_GET_OBJ(this_val);
-    if (!is_typed_array(p->class_id)) {
+    if (!is_typed_array(js_class_of(p))) {
     fail:
         JS_ThrowTypeError(ctx, "not a TypedArray");
         return NULL;
@@ -571,7 +571,7 @@ static int js_typed_array_get_length_unsafe(JSContext *ctx, JSValueConst obj)
         JS_ThrowTypeErrorArrayBufferOOB(ctx);
         return -1;
     }
-    return p->u.array.count;
+    return js_elements_length(p);
 }
 
 static JSValue js_typed_array___speciesCreate(JSContext *ctx,
@@ -646,8 +646,8 @@ static JSValue js_array_every(JSContext *ctx, JSValueConst this_val,
         JS_VALUE_GET_TAG(ret) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT) {
         JSObject *p = JS_VALUE_GET_OBJ(obj);
         JSObject *r = JS_VALUE_GET_OBJ(ret);
-        if (p->class_id == JS_CLASS_ARRAY && p->fast_array && p->u.array.count >= (uint32_t)len &&
-            r->class_id == JS_CLASS_ARRAY && r->fast_array && r->u.array.u1.size < (uint32_t)len) {
+        if (js_class_of(p) == JS_CLASS_ARRAY && js_has_fast_elements(p) && js_elements_length(p) >= (uint32_t)len &&
+            js_class_of(r) == JS_CLASS_ARRAY && js_has_fast_elements(r) && r->u.array.u1.size < (uint32_t)len) {
             if (expand_fast_array(ctx, r, (uint32_t)len))
                 goto exception;
         }
@@ -662,10 +662,10 @@ static JSValue js_array_every(JSContext *ctx, JSValueConst this_val,
                 goto exception;
             present = true;
         } else if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
-                          JS_VALUE_GET_OBJ(obj)->class_id == JS_CLASS_ARRAY &&
-                          JS_VALUE_GET_OBJ(obj)->fast_array &&
+                          js_class_of(JS_VALUE_GET_OBJ(obj)) == JS_CLASS_ARRAY &&
+                          js_has_fast_elements(JS_VALUE_GET_OBJ(obj)) &&
                           (uint64_t)k < JS_VALUE_GET_OBJ(obj)->u.array.count)) {
-            val = js_dup(JS_VALUE_GET_OBJ(obj)->u.array.u.values[k]);
+            val = js_dup(js_elements_as_values(JS_VALUE_GET_OBJ(obj))[k]);
             present = true;
         } else {
             present = JS_TryGetPropertyInt64(ctx, obj, k, &val);
@@ -699,11 +699,11 @@ static JSValue js_array_every(JSContext *ctx, JSValueConst this_val,
                 break;
             case special_map: {
                 JSObject *r = JS_VALUE_GET_TAG(ret) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(ret) : NULL;
-                if (likely(r && r->class_id == JS_CLASS_ARRAY && r->fast_array && r->extensible &&
-                           k == (int64_t)r->u.array.count)) {
-                    if (likely(r->u.array.count < r->u.array.u1.size &&
+                if (likely(r && js_class_of(r) == JS_CLASS_ARRAY && js_has_fast_elements(r) && js_is_extensible(r) &&
+                           k == (int64_t)js_elements_length(r))) {
+                    if (likely(js_elements_length(r) < r->u.array.u1.size &&
                                JS_VALUE_GET_TAG(r->prop[0].u.value) == JS_TAG_INT &&
-                               (uint32_t)JS_VALUE_GET_INT(r->prop[0].u.value) > r->u.array.count)) {
+                               (uint32_t)JS_VALUE_GET_INT(r->prop[0].u.value) > js_elements_length(r))) {
                         r->u.array.u.values[r->u.array.count++] = res;
                     } else if (add_fast_array_element(ctx, r, res, JS_PROP_C_W_E | JS_PROP_THROW) < 0) {
                         goto exception;
@@ -722,8 +722,8 @@ static JSValue js_array_every(JSContext *ctx, JSValueConst this_val,
             case special_filter | special_TA:
                 if (JS_ToBoolFree(ctx, res)) {
                     JSObject *r = JS_VALUE_GET_TAG(ret) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(ret) : NULL;
-                    if (likely(r && r->class_id == JS_CLASS_ARRAY && r->fast_array && r->extensible &&
-                               n == (int64_t)r->u.array.count)) {
+                    if (likely(r && js_class_of(r) == JS_CLASS_ARRAY && js_has_fast_elements(r) && js_is_extensible(r) &&
+                               n == (int64_t)js_elements_length(r))) {
                         if (add_fast_array_element(ctx, r, js_dup(val), JS_PROP_C_W_E | JS_PROP_THROW) < 0)
                             goto exception;
                         n++;
@@ -808,8 +808,8 @@ static inline __attribute__((always_inline)) bool js_maps_plainly(JSContext *ctx
     if (unlikely(!js_has_plain_species(ctx, obj)))
         return false;
     JSObject *p = JS_VALUE_GET_OBJ(obj);
-    return likely(p->fast_array && JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT &&
-                  (uint32_t)JS_VALUE_GET_INT(p->prop[0].u.value) == p->u.array.count && p->u.array.count <= MOST &&
+    return likely(js_has_fast_elements(p) && JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT &&
+                  (uint32_t)JS_VALUE_GET_INT(p->prop[0].u.value) == js_elements_length(p) && js_elements_length(p) <= MOST &&
                   argc > 0 && JS_IsFunction(ctx, argv[0]));
 }
 
@@ -822,7 +822,7 @@ static JSValue js_array_map(JSContext *ctx, JSValueConst this_val, int argc, JSV
 
     JSObject *p = JS_VALUE_GET_OBJ(this_val), *r;
     JSValueConst this_arg = argc > 1 ? argv[1] : JS_UNDEFINED;
-    uint32_t len = p->u.array.count;
+    uint32_t len = js_elements_length(p);
     JSValue ret = JS_NewArray(ctx);
 
     if (unlikely(JS_IsException(ret)))
@@ -835,11 +835,11 @@ static JSValue js_array_map(JSContext *ctx, JSValueConst this_val, int argc, JSV
         JSValueConst args[3];
         JSValue val, res;
 
-        if (unlikely(!p->fast_array || k >= p->u.array.count))
+        if (unlikely(!js_has_fast_elements(p) || k >= js_elements_length(p)))
             return js_array_map_rest(ctx, this_val, argv[0], this_arg, ret, k, len);
         if (unlikely(js_poll_interrupts(ctx)))
             goto exception;
-        val = js_dup(p->u.array.u.values[k]);
+        val = js_dup(js_elements_as_values(p)[k]);
         args[0] = val;
         args[1] = js_int32(k);
         args[2] = this_val;
@@ -925,10 +925,10 @@ static JSValue js_array_reduce(JSContext *ctx, JSValueConst this_val,
                 goto exception;
             present = true;
         } else if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
-                          JS_VALUE_GET_OBJ(obj)->class_id == JS_CLASS_ARRAY &&
-                          JS_VALUE_GET_OBJ(obj)->fast_array &&
+                          js_class_of(JS_VALUE_GET_OBJ(obj)) == JS_CLASS_ARRAY &&
+                          js_has_fast_elements(JS_VALUE_GET_OBJ(obj)) &&
                           (uint64_t)k1 < JS_VALUE_GET_OBJ(obj)->u.array.count)) {
-            val = js_dup(JS_VALUE_GET_OBJ(obj)->u.array.u.values[k1]);
+            val = js_dup(js_elements_as_values(JS_VALUE_GET_OBJ(obj))[k1]);
             present = true;
         } else {
             present = JS_TryGetPropertyInt64(ctx, obj, k1, &val);
@@ -1285,10 +1285,10 @@ static JSValue js_array_join_elements(JSContext *ctx, JSValueConst this_val,
     if (!toLocaleString && JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT
         && (argc < 1 || JS_IsUndefined(argv[0]) || JS_VALUE_GET_TAG(argv[0]) == JS_TAG_STRING)) {
         JSObject *array = JS_VALUE_GET_OBJ(this_val);
-        if (array->class_id == JS_CLASS_ARRAY && array->fast_array && array->u.array.count == 1
+        if (js_class_of(array) == JS_CLASS_ARRAY && js_has_fast_elements(array) && js_elements_length(array) == 1
             && JS_VALUE_GET_TAG(array->prop[0].u.value) == JS_TAG_INT && JS_VALUE_GET_INT(array->prop[0].u.value) == 1
-            && JS_VALUE_GET_TAG(array->u.array.u.values[0]) == JS_TAG_STRING)
-            return js_dup(array->u.array.u.values[0]);
+            && JS_VALUE_GET_TAG(js_elements_as_values(array)[0]) == JS_TAG_STRING)
+            return js_dup(js_elements_as_values(array)[0]);
     }
     obj = JS_ToObject(ctx, this_val);
     if (js_get_length64(ctx, &n, obj))
@@ -1300,7 +1300,7 @@ static JSValue js_array_join_elements(JSContext *ctx, JSValueConst this_val,
         if (JS_IsException(sep))
             goto exception;
         p = JS_VALUE_GET_STRING(sep);
-        if (p->len == 1 && !p->is_wide_char)
+        if (js_text_length(p) == 1 && !js_text_is_wide(p))
             c = str8(p)[0];
         else
             c = -1;
@@ -1314,7 +1314,7 @@ static JSValue js_array_join_elements(JSContext *ctx, JSValueConst this_val,
             if (c >= 0) {
                 string_buffer_putc8(b, c);
             } else {
-                string_buffer_concat(b, p, 0, p->len);
+                string_buffer_concat(b, p, 0, js_text_length(p));
             }
         }
         el = JS_GetPropertyUint32(ctx, obj, i);
@@ -1429,9 +1429,9 @@ static JSValue js_array_push(JSContext *ctx, JSValueConst this_val,
     /* fast path for push on fast arrays */
     if (likely(JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT && !unshift)) {
         JSObject *p = JS_VALUE_GET_OBJ(this_val);
-        if (likely(p->class_id == JS_CLASS_ARRAY &&
-                   p->fast_array &&
-                   p->extensible &&
+        if (likely(js_class_of(p) == JS_CLASS_ARRAY &&
+                   js_has_fast_elements(p) &&
+                   js_is_extensible(p) &&
                    p->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]) &&
                    ctx->std_array_prototype)) {
             uint32_t array_len, new_len;
@@ -1439,7 +1439,7 @@ static JSValue js_array_push(JSContext *ctx, JSValueConst this_val,
                        (get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE))) {
                 array_len = JS_VALUE_GET_INT(p->prop[0].u.value);
                 new_len = array_len + argc;
-                if (likely(array_len == p->u.array.count &&
+                if (likely(array_len == js_elements_length(p) &&
                            new_len >= array_len && new_len <= (uint32_t)INT32_MAX)) { /* no overflow and within fast-array bounds */
                     if (unlikely(new_len > p->u.array.u1.size)) {
                         if (expand_fast_array(ctx, p, new_len))
@@ -1586,7 +1586,7 @@ static JSValue js_array_toReversed(JSContext *ctx, JSValueConst this_val,
         p = JS_VALUE_GET_OBJ(arr);
 
         i = len - 1;
-        pval = p->u.array.u.values;
+        pval = js_elements_birth(p);
         if (js_get_fast_array(ctx, obj, &arrp, &count32) && count32 == len) {
             for (; i >= 0; i--, pval++)
                 *pval = js_dup(arrp[i]);
@@ -1769,8 +1769,8 @@ static JSValue js_array_toSpliced(JSContext *ctx, JSValueConst this_val,
         goto done;
 
     p = JS_VALUE_GET_OBJ(arr);
-    pval = &p->u.array.u.values[0];
-    last = &p->u.array.u.values[newlen];
+    pval = &js_elements_birth(p)[0];
+    last = &js_elements_birth(p)[newlen];
 
     if (js_get_fast_array(ctx, obj, &arrp, &count32) && count32 == len) {
         for (i = 0; i < start; i++, pval++)
@@ -2188,7 +2188,7 @@ static JSValue js_array_toSorted(JSContext *ctx, JSValueConst this_val,
     if (len > 0) {
         p = JS_VALUE_GET_OBJ(arr);
         i = 0;
-        pval = p->u.array.u.values;
+        pval = js_elements_birth(p);
         if (js_get_fast_array(ctx, obj, &arrp, &count32) && count32 == len) {
             for (; i < len; i++, pval++)
                 *pval = js_dup(arrp[i]);

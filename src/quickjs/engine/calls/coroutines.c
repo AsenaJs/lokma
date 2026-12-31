@@ -1064,3 +1064,11 @@ static JSValue js_async_generator_function_call(JSContext *ctx,
     return JS_EXCEPTION;
 }
 
+static JSValue js_waiting_generator_function(JSValueConst generator)
+{
+    const JSAsyncGeneratorData *s = JS_GetOpaque(generator, JS_CLASS_ASYNC_GENERATOR);
+    if (s->state == JS_ASYNC_GENERATOR_STATE_COMPLETED || s->state == JS_ASYNC_GENERATOR_STATE_AWAITING_RETURN)
+        return JS_UNDEFINED;
+    return s->func_state.frame.cur_func;
+}
+

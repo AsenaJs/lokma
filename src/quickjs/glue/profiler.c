@@ -182,11 +182,11 @@ static void profiler_put_code_point(DynBuf *out, uint32_t c)
 /// Appends at most `most` code units of a text of the engine, without linearizing or allocating anything in it.
 static void profiler_put_string(DynBuf *out, const JSString *string, size_t most)
 {
-    size_t length = string->len < most ? string->len : most;
+    size_t length = js_text_length(string) < most ? js_text_length(string) : most;
     const void *data = strv((JSString *)string);
     for (size_t i = 0; i < length; i++) {
-        uint32_t c = string->is_wide_char ? ((const uint16_t *)data)[i] : ((const uint8_t *)data)[i];
-        if (c >= 0xd800 && c < 0xdc00 && i + 1 < string->len) {
+        uint32_t c = js_text_is_wide(string) ? ((const uint16_t *)data)[i] : ((const uint8_t *)data)[i];
+        if (c >= 0xd800 && c < 0xdc00 && i + 1 < js_text_length(string)) {
             uint32_t low = ((const uint16_t *)data)[i + 1];
             if (low >= 0xdc00 && low < 0xe000) {
                 c = 0x10000 + ((c - 0xd800) << 10) + (low - 0xdc00);
@@ -267,7 +267,7 @@ static const JSString *profiler_own_string(const JSObject *object, JSAtom atom)
 
 static bool profiler_is_function(const JSRuntime *rt, const JSObject *object)
 {
-    return object->class_id != JS_CLASS_PROXY && (js_class_has_bytecode(object->class_id) || rt->class_array[object->class_id].call);
+    return js_class_of(object) != JS_CLASS_PROXY && (js_class_has_bytecode(js_class_of(object)) || rt->class_array[js_class_of(object)].call);
 }
 
 enum {
@@ -564,7 +564,7 @@ static uint32_t profiler_constructor_name(ProfilerGraph *graph, const JSObject *
         if (!shape || (shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || JS_VALUE_GET_TAG(property->u.value) != JS_TAG_OBJECT)
             continue;
         const JSString *name = profiler_own_string(JS_VALUE_GET_OBJ(property->u.value), JS_ATOM_name);
-        if (!name || !name->len)
+        if (!name || !js_text_length(name))
             continue;
         DynBuf text;
         dbuf_init(&text);
@@ -579,18 +579,18 @@ static uint32_t profiler_constructor_name(ProfilerGraph *graph, const JSObject *
 static void profiler_describe_object(ProfilerGraph *graph, ProfilerNode *node, const JSObject *object)
 {
     JSRuntime *rt = graph->rt;
-    node->class_name = profiler_intern_atom(rt, &graph->strings, "", rt->class_array[object->class_id].class_name, "");
+    node->class_name = profiler_intern_atom(rt, &graph->strings, "", rt->class_array[js_class_of(object)].class_name, "");
     node->type = PROFILER_V8_OBJECT;
     node->size = lk_object_memory(object);
-    if (object->class_id == JS_CLASS_REGEXP) {
+    if (js_class_of(object) == JS_CLASS_REGEXP) {
         DynBuf text;
         dbuf_init(&text);
         dbuf_putc(&text, '/');
-        if (object->u.regexp.pattern)
-            profiler_put_string(&text, object->u.regexp.pattern, PROFILER_LONGEST_NAME);
+        if (js_fields(object, regexp).pattern)
+            profiler_put_string(&text, js_fields(object, regexp).pattern, PROFILER_LONGEST_NAME);
         dbuf_putc(&text, '/');
-        if (object->u.regexp.bytecode) {
-            int flags = lre_get_flags(strv(object->u.regexp.bytecode));
+        if (js_fields(object, regexp).bytecode) {
+            int flags = lre_get_flags(strv(js_fields(object, regexp).bytecode));
             static const char letters[] = "gimsuyd";
             for (int i = 0; i < 7; i++)
                 if (flags & (1 << i))
@@ -697,7 +697,7 @@ static void profiler_name_variables(ProfilerGraph *graph, const JSObject *object
         if (index)
             graph->nodes[index].variable = entry->atom;
     }
-    if (!js_class_has_bytecode(object->class_id) || !object->u.func.var_refs)
+    if (!js_class_has_bytecode(js_class_of(object)) || !object->u.func.var_refs)
         return;
     const JSFunctionBytecode *code = object->u.func.function_bytecode;
     for (int i = 0; i < code->closure_var_count; i++) {
@@ -769,43 +769,43 @@ static void profiler_object_edges(ProfilerGraph *graph, const JSObject *object)
     lk_bindgen_each_field(JS_MKPTR(JS_TAG_OBJECT, (JSObject *)object), profiler_on_field, graph);
     lk_module_each_field(rt, JS_MKPTR(JS_TAG_OBJECT, (JSObject *)object), profiler_on_field, graph);
     lk_module_each_child(rt, JS_MKPTR(JS_TAG_OBJECT, (JSObject *)object), profiler_on_module_child, graph);
-    if (object->fast_array && (object->class_id == JS_CLASS_ARRAY || object->class_id == JS_CLASS_ARGUMENTS)) {
-        for (uint32_t i = 0; i < object->u.array.count; i++)
-            profiler_value_edge(graph, PROFILER_EDGE_ELEMENT, i, object->u.array.u.values[i]);
-    } else if (object->fast_array && object->class_id == JS_CLASS_MAPPED_ARGUMENTS) {
-        for (uint32_t i = 0; i < object->u.array.count; i++)
+    if (js_has_fast_elements(object) && (js_class_of(object) == JS_CLASS_ARRAY || js_class_of(object) == JS_CLASS_ARGUMENTS)) {
+        for (uint32_t i = 0; i < js_elements_length(object); i++)
+            profiler_value_edge(graph, PROFILER_EDGE_ELEMENT, i, js_elements_as_values(object)[i]);
+    } else if (js_has_fast_elements(object) && js_class_of(object) == JS_CLASS_MAPPED_ARGUMENTS) {
+        for (uint32_t i = 0; i < js_elements_length(object); i++)
             profiler_add_edge(graph, PROFILER_EDGE_ELEMENT, i, profiler_node_of_cell(graph, object->u.array.u.var_refs[i]));
-    } else if (js_class_has_bytecode(object->class_id)) {
+    } else if (js_class_has_bytecode(js_class_of(object))) {
         const JSFunctionBytecode *code = object->u.func.function_bytecode;
         profiler_cell_edge(graph, PROFILER_EDGE_INTERNAL, "shared", code);
         for (int i = 0; object->u.func.var_refs && i < code->closure_var_count; i++)
             profiler_add_edge(graph, PROFILER_EDGE_CONTEXT, profiler_intern_atom(rt, &graph->strings, "", code->closure_var ? code->closure_var[i].var_name : JS_ATOM_empty_string, ""),
                 profiler_node_of_cell(graph, object->u.func.var_refs[i]));
         profiler_cell_edge(graph, PROFILER_EDGE_INTERNAL, "home_object", object->u.func.home_object);
-    } else if (object->class_id == JS_CLASS_BOUND_FUNCTION) {
-        const JSBoundFunction *bound = object->u.bound_function;
+    } else if (js_class_of(object) == JS_CLASS_BOUND_FUNCTION) {
+        const JSBoundFunction *bound = js_fields(object, bound_function);
         profiler_named_value_edge(graph, "bound_function", bound->func_obj);
         profiler_named_value_edge(graph, "bound_this", bound->this_val);
         for (int i = 0; i < bound->argc; i++)
             profiler_named_value_edge(graph, "bound_argument", bound->argv[i]);
-    } else if (object->class_id == JS_CLASS_MAP || object->class_id == JS_CLASS_SET) {
-        const JSMapState *map = object->u.map_state;
+    } else if (js_class_of(object) == JS_CLASS_MAP || js_class_of(object) == JS_CLASS_SET) {
+        const JSMapState *map = js_fields(object, map_state);
         struct list_head *el;
         list_for_each(el, &map->records) {
             const JSMapRecord *record = list_entry(el, JSMapRecord, link);
             if (record->empty)
                 continue;
-            if (object->class_id == JS_CLASS_MAP)
+            if (js_class_of(object) == JS_CLASS_MAP)
                 profiler_named_value_edge(graph, "key", record->key);
-            profiler_named_value_edge(graph, "value", object->class_id == JS_CLASS_MAP ? record->value : record->key);
+            profiler_named_value_edge(graph, "value", js_class_of(object) == JS_CLASS_MAP ? record->value : record->key);
         }
-    } else if (object->class_id == JS_CLASS_PROMISE) {
-        profiler_named_value_edge(graph, "result", object->u.promise.promise_result);
-    } else if (object->class_id == JS_CLASS_PROXY && object->u.proxy_data) {
+    } else if (js_class_of(object) == JS_CLASS_PROMISE) {
+        profiler_named_value_edge(graph, "result", js_fields(object, promise).promise_result);
+    } else if (js_class_of(object) == JS_CLASS_PROXY && object->u.proxy_data) {
         profiler_named_value_edge(graph, "target", object->u.proxy_data->target);
         profiler_named_value_edge(graph, "handler", object->u.proxy_data->handler);
-    } else if (object->class_id >= JS_CLASS_UINT8C_ARRAY && object->class_id <= JS_CLASS_DATAVIEW && object->u.typed_array) {
-        profiler_cell_edge(graph, PROFILER_EDGE_INTERNAL, "buffer", object->u.typed_array->buffer);
+    } else if (js_class_of(object) >= JS_CLASS_UINT8C_ARRAY && js_class_of(object) <= JS_CLASS_DATAVIEW && js_fields(object, typed_array)) {
+        profiler_cell_edge(graph, PROFILER_EDGE_INTERNAL, "buffer", js_fields(object, typed_array)->buffer);
     }
 }
 
@@ -1620,7 +1620,7 @@ static uint32_t profiler_intern_engine_string(ProfilerStrings *strings, const JS
 {
     DynBuf text;
     dbuf_init(&text);
-    profiler_put_string(&text, string, string->len);
+    profiler_put_string(&text, string, js_text_length(string));
     uint32_t id = profiler_intern(strings, profiler_text(&text));
     dbuf_free(&text);
     return id;
@@ -1646,7 +1646,7 @@ static const JSString *profiler_displayed_name(JSContext *ctx, ProfilerState *st
     if (state->display_name == JS_ATOM_NULL)
         state->display_name = JS_NewAtom(ctx, "displayName");
     const JSString *shown = state->display_name == JS_ATOM_NULL ? NULL : profiler_own_string(object, state->display_name);
-    return shown && shown->len ? shown : NULL;
+    return shown && js_text_length(shown) ? shown : NULL;
 }
 
 /// The number of a sampled function. One with bytecode is found by it, and by its `displayName` too if it has one: the
@@ -1655,7 +1655,7 @@ static const JSString *profiler_displayed_name(JSContext *ctx, ProfilerState *st
 static uint32_t profiler_function_of_frame(JSContext *ctx, ProfilerState *state, const JSObject *object, JSFunctionBytecode *code)
 {
     const JSString *displayed = object ? profiler_displayed_name(ctx, state, object) : NULL;
-    if (object && !js_class_has_bytecode(object->class_id)) {
+    if (object && !js_class_has_bytecode(js_class_of(object))) {
         const JSString *given = displayed ? NULL : profiler_own_string(object, JS_ATOM_name);
         uint32_t name = displayed ? profiler_intern_displayed_name(ctx->rt, state, displayed)
             : given               ? profiler_intern_engine_string(&state->names, given)
@@ -1678,7 +1678,7 @@ static uint32_t profiler_function_of_frame(JSContext *ctx, ProfilerState *state,
         return *found;
     if (!displayed) {
         const JSString *given = object ? profiler_own_string(object, JS_ATOM_name) : NULL;
-        name = given && given->len ? profiler_intern_engine_string(&state->names, given)
+        name = given && js_text_length(given) ? profiler_intern_engine_string(&state->names, given)
                                    : profiler_intern_atom(ctx->rt, &state->names, "", code->func_name, "");
     }
     bool is_module = !strcmp(state->names.items[name], "<eval>");

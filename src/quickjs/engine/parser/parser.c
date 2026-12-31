@@ -1026,18 +1026,18 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
     JSShapeProperty *prs;
     const char *name;
 
-    if (p->class_id == JS_CLASS_PROXY) {
+    if (js_class_of(p) == JS_CLASS_PROXY) {
         dbuf_putstr(out, "ProxyObject");
         return;
     }
-    for (p1 = p; p1 && p1->class_id != JS_CLASS_PROXY; p1 = p1->shape->proto) {
+    for (p1 = p; p1 && js_class_of(p1) != JS_CLASS_PROXY; p1 = p1->shape->proto) {
         if (find_own_property(&pr, p1, JS_ATOM_constructor)) {
             if (js_put_constructor_name(ctx, out, p1))
                 return;
             break;
         }
     }
-    for (p1 = p; p1 && p1->class_id != JS_CLASS_PROXY; p1 = p1->shape->proto) {
+    for (p1 = p; p1 && js_class_of(p1) != JS_CLASS_PROXY; p1 = p1->shape->proto) {
         prs = find_own_property(&pr, p1, JS_ATOM_Symbol_toStringTag);
         if (!prs)
             continue;
@@ -1065,7 +1065,7 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
         return;
     }
     dbuf_putstr(out, JS_AtomGetStr(ctx, buf, sizeof(buf),
-                                   ctx->rt->class_array[p->class_id].class_name));
+                                   ctx->rt->class_array[js_class_of(p)].class_name));
 }
 
 /// A stop that comes meanwhile stays pending, and js_throw_type_error_text() leaves it at that.
@@ -4260,7 +4260,7 @@ static __exception int js_parse_template(JSParseState *s, int call, int *argc)
             if (js_parse_string(s, '`', true, p, &cooked, &p))
                 return -1;
             str = JS_VALUE_GET_STRING(cooked.u.str.str);
-            if (str->len != 0 || depth == 0) {
+            if (js_text_length(str) != 0 || depth == 0) {
                 ret = emit_push_const(s, cooked.u.str.str, 1);
                 JS_FreeValue(s->ctx, cooked.u.str.str);
                 if (ret)
@@ -5944,7 +5944,7 @@ static __exception int get_lvalue(JSParseState *s, int *popcode, int *pscope,
             emit_op(s, OP_get_array_el);
             break;
         case OP_get_super_value:
-            emit_op(s, OP_to_propkey);
+            emit_op(s, OP_to_propkey2);
             emit_op(s, OP_dup3);
             emit_op(s, OP_get_super_value);
             break;
@@ -6777,6 +6777,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
     JSImportPhase import_phase;
     bool is_meta;
     int new_line_num = 0, new_col_num = 0;
+    JSSourceLoc super_loc = { 0, 0 };
+    int super_this_end = -1;
     bool accept_lparen = (parse_flags & PF_POSTFIX_CALL) != 0;
     const uint8_t *start_ptr = s->new_ptr ? s->new_ptr : s->token.ptr;
 
@@ -7010,6 +7012,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
         }
         break;
     case TOK_SUPER:
+        super_loc = js_token_loc(s);
         if (next_token(s))
             return -1;
         if (s->token.val == '(') {
@@ -7026,6 +7029,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             emit_op(s, OP_scope_get_var);
             emit_atom(s, JS_ATOM_this);
             emit_u16(s, 0);
+            super_this_end = s->cur_func->byte_code.size;
+            emit_op(s, OP_nop);
             emit_op(s, OP_scope_get_var);
             emit_atom(s, JS_ATOM_home_object);
             emit_u16(s, 0);
@@ -7232,7 +7237,15 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                     }
                     break;
                 case OP_get_super_value:
-                    fd->byte_code.buf[fd->last_opcode_pos] = OP_get_array_el;
+                    if (super_this_end >= 0) {
+                        fd->byte_code.buf[super_this_end] = OP_dup;
+                    } else {
+                        fd->byte_code.size = fd->last_opcode_pos;
+                        emit_op(s, OP_dup3);
+                        emit_op(s, OP_get_super_value);
+                        emit_op(s, OP_nip);
+                        emit_op(s, OP_nip);
+                    }
                     /* on stack: this func_obj */
                     opcode = OP_get_array_el;
                     drop_count = 2;
@@ -7444,6 +7457,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                     JS_FreeValue(s->ctx, val);
                     if (ret)
                         return -1;
+                    emit_source_loc_at(s, super_loc.line_num, super_loc.col_num);
+                    emit_source_range(s, start_ptr, s->buf_ptr);
                     emit_op(s, OP_get_super_value);
                 } else {
                     if (has_optional_chain) {
@@ -7472,6 +7487,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             if (js_parse_expect(s, ']'))
                 return -1;
             if (prev_op == OP_get_super) {
+                emit_source_loc_at(s, super_loc.line_num, super_loc.col_num);
+                emit_source_range(s, start_ptr, s->last_ptr);
                 emit_op(s, OP_get_super_value);
             } else {
                 emit_source_loc_at(s, line_num, col_num);

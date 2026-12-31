@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -72714,9 +72714,19 @@
+@@ -72749,9 +72749,19 @@
                      src_abuf->data + src_ta->offset, src_len << shift);
              goto done;
          }
@@ -9,13 +9,13 @@
 -               would require a temporary buffer */
 +        uintptr_t to = (uintptr_t)dest_abuf->data + dest_ta->offset + (offset << shift);
 +        uintptr_t from = (uintptr_t)src_abuf->data + src_ta->offset;
-+        int src_shift = typed_array_size_log2(src_p->class_id);
++        int src_shift = typed_array_size_log2(js_class_of(src_p));
 +        int64_t boundary = shift > src_shift ? src_len - 1 : 1;
 +        if (src_len > 1 && to < from + (src_len << src_shift) &&
 +            to + (boundary << shift) > from + (boundary << src_shift)) {
 +            if (js_poll_work(ctx, src_len / 64))
 +                goto fail;
-+            JSValue copy = js_typed_array_constructor_ta(ctx, JS_UNDEFINED, src_obj, src_p->class_id, src_len);
++            JSValue copy = js_typed_array_constructor_ta(ctx, JS_UNDEFINED, src_obj, js_class_of(src_p), src_len);
 +            JS_FreeValue(ctx, src_obj);
 +            src_obj = copy;
 +            if (JS_IsException(src_obj))
@@ -26,20 +26,20 @@
 --- a/cut.tsv
 +++ b/cut.tsv
 @@ -50,10 +50,10 @@
- library/bigint_object.c	shared	70972
- library/base_objects.c	shared	71233
- library/typed_array.c	shared	71658
--library/atomics.c	shared	75031
--library/performance.c	shared	75585
--library/weak.c	shared	75735
--library/callsite.c	shared	76470
--library/domexception.c	shared	76650
--library/base64.c	shared	76880
--library/end.c	shared	77937
-+library/atomics.c	shared	75041
-+library/performance.c	shared	75595
-+library/weak.c	shared	75745
-+library/callsite.c	shared	76480
-+library/domexception.c	shared	76660
-+library/base64.c	shared	76890
-+library/end.c	shared	77947
+ library/bigint_object.c	shared	71007
+ library/base_objects.c	shared	71268
+ library/typed_array.c	shared	71693
+-library/atomics.c	shared	75066
+-library/performance.c	shared	75620
+-library/weak.c	shared	75770
+-library/callsite.c	shared	76505
+-library/domexception.c	shared	76685
+-library/base64.c	shared	76915
+-library/end.c	shared	77972
++library/atomics.c	shared	75076
++library/performance.c	shared	75630
++library/weak.c	shared	75780
++library/callsite.c	shared	76515
++library/domexception.c	shared	76695
++library/base64.c	shared	76925
++library/end.c	shared	77982

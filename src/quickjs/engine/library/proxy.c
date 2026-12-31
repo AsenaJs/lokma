@@ -1064,7 +1064,7 @@ bool JS_IsProxy(JSValueConst val)
 {
     if (JS_VALUE_GET_TAG(val) == JS_TAG_OBJECT) {
         JSObject *p = JS_VALUE_GET_OBJ(val);
-        return p->class_id == JS_CLASS_PROXY;
+        return js_class_of(p) == JS_CLASS_PROXY;
     }
     return false;
 }
@@ -1074,7 +1074,7 @@ static JSValue js_get_proxy_field(JSContext *ctx, JSValueConst proxy,
 {
     if (JS_VALUE_GET_TAG(proxy) == JS_TAG_OBJECT) {
         JSObject *p = JS_VALUE_GET_OBJ(proxy);
-        if (p->class_id == JS_CLASS_PROXY) {
+        if (js_class_of(p) == JS_CLASS_PROXY) {
             JSProxyData *s = JS_GetOpaque(proxy, JS_CLASS_PROXY);
             if (s->is_revoked)
                 return JS_ThrowTypeErrorRevokedProxy(ctx);

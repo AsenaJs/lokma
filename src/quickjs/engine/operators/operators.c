@@ -515,9 +515,9 @@ enum { JS_ROPE_PART = 1024 - (int)sizeof(JSString) - 8, JS_TEXT_GROWS_FROM = 32 
 /// Writes `count` characters behind a text that nobody else holds, if there is room.
 static bool js_put_behind(JSContext *ctx, JSString *p, const JSString *q, const uint8_t *digits, uint32_t count)
 {
-    const uint32_t length = p->len;
-    const int wide = p->is_wide_char;
-    if (JS_REF_COUNT(p) != 1 || p->atom_type || p->kind != JS_STRING_KIND_NORMAL || (q && q->is_wide_char != wide) || (!q && wide)
+    const uint32_t length = js_text_length(p);
+    const int wide = js_text_is_wide(p);
+    if (JS_REF_COUNT(p) != 1 || js_text_kind(p) || p->kind != JS_STRING_KIND_NORMAL || (q && js_text_is_wide(q) != wide) || (!q && wide)
         || js_malloc_usable_size(ctx, p) < sizeof(*p) + ((size_t)(length + count) << wide) + 1 - wide)
         return false;
     p->hash = 0;
@@ -534,14 +534,14 @@ static bool js_put_behind(JSContext *ctx, JSString *p, const JSString *q, const 
 /// A copy of a text with others behind it and room for more. NULL if there is no memory, without an exception.
 static JSString *js_copy_with_room(JSContext *ctx, JSString *p, const JSString *q, const uint8_t *digits, uint32_t count, uint32_t room)
 {
-    assert(p->len + count <= room);
+    assert(js_text_length(p) + count <= room);
     JSString *text = js_alloc_string_rt(ctx->rt, room, false);
     if (!text)
         return NULL;
-    memcpy(str8(text), str8(p), p->len);
-    memcpy(str8(text) + p->len, q ? str8((JSString *)q) : digits, count);
-    text->len = p->len + count;
-    str8(text)[text->len] = '\0';
+    memcpy(str8(text), str8(p), js_text_length(p));
+    memcpy(str8(text) + js_text_length(p), q ? str8((JSString *)q) : digits, count);
+    text->len = js_text_length(p) + count;
+    str8(text)[js_text_length(text)] = '\0';
     return text;
 }
 
@@ -555,7 +555,7 @@ static no_inline JSValue js_grow_text(JSContext *ctx, JSValue a, JSValue b)
 
     if (JS_VALUE_GET_TAG(b) == JS_TAG_STRING) {
         q = JS_VALUE_GET_STRING(b);
-        count = q->len;
+        count = js_text_length(q);
         if (count > JS_STRING_ROPE_SHORT_LEN)
             return JS_UNDEFINED;
     } else if (JS_VALUE_GET_TAG(b) == JS_TAG_INT) {
@@ -567,14 +567,14 @@ static no_inline JSValue js_grow_text(JSContext *ctx, JSValue a, JSValue b)
         return JS_UNDEFINED;
     if (JS_VALUE_GET_TAG(a) == JS_TAG_STRING) {
         JSString *p = JS_VALUE_GET_STRING(a);
-        const uint32_t length = p->len + count;
+        const uint32_t length = js_text_length(p) + count;
         if (!count)
             return js_dup(a);
-        if (p->len < JS_TEXT_GROWS_FROM || length > JS_STRING_ROPE_SHORT2_LEN)
+        if (js_text_length(p) < JS_TEXT_GROWS_FROM || length > JS_STRING_ROPE_SHORT2_LEN)
             return JS_UNDEFINED;
         if (js_put_behind(ctx, p, q, (uint8_t *)digits, count))
             return js_dup(a);
-        if (p->is_wide_char || (q && q->is_wide_char))
+        if (js_text_is_wide(p) || (q && js_text_is_wide(q)))
             return JS_UNDEFINED;
         JSString *text = js_copy_with_room(ctx, p, q, (uint8_t *)digits, count, length + length / 2);
         return text ? JS_MKPTR(JS_TAG_STRING, text) : JS_UNDEFINED;
@@ -586,7 +586,7 @@ static no_inline JSValue js_grow_text(JSContext *ctx, JSValue a, JSValue b)
         return JS_UNDEFINED;
     JSString *last = JS_VALUE_GET_STRING(rope->right);
     if (!js_put_behind(ctx, last, q, (uint8_t *)digits, count)) {
-        if (last->len > JS_STRING_ROPE_SHORT_LEN || last->len + count > JS_ROPE_PART || last->is_wide_char || (q && q->is_wide_char))
+        if (js_text_length(last) > JS_STRING_ROPE_SHORT_LEN || js_text_length(last) + count > JS_ROPE_PART || js_text_is_wide(last) || (q && js_text_is_wide(q)))
             return JS_UNDEFINED;
         JSString *text = js_copy_with_room(ctx, last, q, (uint8_t *)digits, count, JS_ROPE_PART);
         if (!text)
@@ -621,7 +621,7 @@ _Static_assert(OP_set_var_ref0 == OP_put_var_ref0 + 4 && OP_set_var_ref3 == OP_p
 /// operation goes over if there is a sum. Whoever else has the text holds a count too, so there are more than two then.
 static inline JSValue js_grow_captured(JSContext *ctx, JSValue a, JSValue b)
 {
-    if (!tag_is_string(JS_VALUE_GET_TAG(a)) || JS_REF_COUNT(JS_VALUE_GET_PTR(a)) != 2 || (JS_VALUE_GET_TAG(a) == JS_TAG_STRING && JS_VALUE_GET_STRING(a)->len < JS_TEXT_GROWS_FROM))
+    if (!tag_is_string(JS_VALUE_GET_TAG(a)) || JS_REF_COUNT(JS_VALUE_GET_PTR(a)) != 2 || (JS_VALUE_GET_TAG(a) == JS_TAG_STRING && js_text_length(JS_VALUE_GET_STRING(a)) < JS_TEXT_GROWS_FROM))
         return JS_UNDEFINED;
     const JSValue *target = js_captured_target(ctx->rt->current_stack_frame);
     if (!target || JS_VALUE_GET_TAG(*target) != JS_VALUE_GET_TAG(a) || JS_VALUE_GET_PTR(*target) != JS_VALUE_GET_PTR(a))
@@ -1044,7 +1044,7 @@ static no_inline int js_relational_slow(JSContext *ctx, JSValue *sp,
 
     if (tag_is_string(tag1) && tag_is_string(tag2)) {
         if (tag1 == JS_TAG_STRING && tag2 == JS_TAG_STRING) {
-            js_count_quietly(ctx, JS_VALUE_GET_STRING(op1)->len / 256);
+            js_count_quietly(ctx, js_text_length(JS_VALUE_GET_STRING(op1)) / 256);
             res = js_string_compare(JS_VALUE_GET_STRING(op1),
                                     JS_VALUE_GET_STRING(op2));
         } else {
@@ -1351,10 +1351,10 @@ static bool js_strict_eq2(JSContext *ctx, JSValueConst op1, JSValueConst op2,
                 res = false;
             } else if (tag1 == JS_TAG_STRING && tag2 == JS_TAG_STRING) {
                 JSString *text1 = JS_VALUE_GET_STRING(op1), *text2 = JS_VALUE_GET_STRING(op2);
-                res = text1->len == text2->len;
+                res = js_text_length(text1) == js_text_length(text2);
                 if (res) {
-                    js_count_quietly(ctx, text1->len / 256);
-                    res = js_string_memcmp(text1, text2, text1->len) == 0;
+                    js_count_quietly(ctx, js_text_length(text1) / 256);
+                    res = js_string_memcmp(text1, text2, js_text_length(text1)) == 0;
                 }
             } else {
                 js_count_quietly(ctx, js_steps_of_letters(string_rope_get_len(op1)));

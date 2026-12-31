@@ -1,12 +1,12 @@
 static void js_array_iterator_set_idx(JSValue iter, uint32_t idx)
 {
-    JS_VALUE_GET_OBJ(iter)->u.array_iterator_data->idx = idx;
+    js_fields(JS_VALUE_GET_OBJ(iter), array_iterator_data)->idx = idx;
 }
 
 static void js_array_iterator_finalizer(JSRuntime *rt, JSValueConst val)
 {
     JSObject *p = JS_VALUE_GET_OBJ(val);
-    JSArrayIteratorData *it = p->u.array_iterator_data;
+    JSArrayIteratorData *it = js_fields(p, array_iterator_data);
     if (it) {
         JS_FreeValueRT(rt, it->obj);
         js_free_rt(rt, it);
@@ -17,7 +17,7 @@ static void js_array_iterator_mark(JSRuntime *rt, JSValueConst val,
                                    JS_MarkFunc *mark_func)
 {
     JSObject *p = JS_VALUE_GET_OBJ(val);
-    JSArrayIteratorData *it = p->u.array_iterator_data;
+    JSArrayIteratorData *it = js_fields(p, array_iterator_data);
     if (it) {
         JS_MarkValue(rt, it->obj, mark_func);
     }
@@ -101,12 +101,12 @@ static JSValue js_array_iterator_next(JSContext *ctx, JSValueConst this_val,
     held = js_dup(it->obj);
     idx = it->idx;
     p = JS_VALUE_GET_OBJ(held);
-    if (is_typed_array(p->class_id)) {
+    if (is_typed_array(js_class_of(p))) {
         if (typed_array_is_oob(p)) {
             JS_ThrowTypeErrorArrayBufferOOB(ctx);
             goto fail2;
         }
-        len = p->u.array.count;
+        len = js_elements_length(p);
     } else {
         if (js_get_length32(ctx, &len, held)) {
         fail2:
@@ -161,7 +161,7 @@ typedef struct JSIteratorWrapData {
 static void js_iterator_wrap_finalizer(JSRuntime *rt, JSValueConst val)
 {
     JSObject *p = JS_VALUE_GET_OBJ(val);
-    JSIteratorWrapData *it = p->u.iterator_wrap_data;
+    JSIteratorWrapData *it = js_fields(p, iterator_wrap_data);
     if (it) {
         JS_FreeValueRT(rt, it->wrapped_iter);
         JS_FreeValueRT(rt, it->wrapped_next);
@@ -173,7 +173,7 @@ static void js_iterator_wrap_mark(JSRuntime *rt, JSValueConst val,
                                   JS_MarkFunc *mark_func)
 {
     JSObject *p = JS_VALUE_GET_OBJ(val);
-    JSIteratorWrapData *it = p->u.iterator_wrap_data;
+    JSIteratorWrapData *it = js_fields(p, iterator_wrap_data);
     if (it) {
         JS_MarkValue(rt, it->wrapped_iter, mark_func);
         JS_MarkValue(rt, it->wrapped_next, mark_func);
@@ -253,8 +253,8 @@ static JSValue js_iterator_constructor(JSContext *ctx, JSValueConst new_target,
     if (JS_TAG_OBJECT != JS_VALUE_GET_TAG(new_target))
         return js_throw_without_new(ctx);
     p = JS_VALUE_GET_OBJ(new_target);
-    if (p->class_id == JS_CLASS_C_FUNCTION)
-        if (p->u.cfunc.c_function.generic == js_iterator_constructor)
+    if (js_class_of(p) == JS_CLASS_C_FUNCTION)
+        if (js_fields(p, cfunc).c_function.generic == js_iterator_constructor)
             return JS_ThrowTypeError(ctx, "abstract class not constructable");
     return js_create_from_ctor(ctx, new_target, JS_CLASS_ITERATOR);
 }
@@ -270,7 +270,7 @@ typedef struct JSIteratorConcatData {
 static void js_iterator_concat_finalizer(JSRuntime *rt, JSValueConst val)
 {
     JSObject *p = JS_VALUE_GET_OBJ(val);
-    JSIteratorConcatData *it = p->u.iterator_concat_data;
+    JSIteratorConcatData *it = js_fields(p, iterator_concat_data);
     if (it) {
         JS_FreeValueRT(rt, it->iter);
         JS_FreeValueRT(rt, it->next);
@@ -284,7 +284,7 @@ static void js_iterator_concat_mark(JSRuntime *rt, JSValueConst val,
                                     JS_MarkFunc *mark_func)
 {
     JSObject *p = JS_VALUE_GET_OBJ(val);
-    JSIteratorConcatData *it = p->u.iterator_concat_data;
+    JSIteratorConcatData *it = js_fields(p, iterator_concat_data);
     if (it) {
         JS_MarkValue(rt, it->iter, mark_func);
         JS_MarkValue(rt, it->next, mark_func);
@@ -1022,7 +1022,7 @@ static JSValue js_iterator_proto_join(JSContext *ctx, JSValueConst this_val,
             return JS_EXCEPTION;
         }
         p = JS_VALUE_GET_STRING(sep);
-        if (p->len == 1 && !p->is_wide_char)
+        if (js_text_length(p) == 1 && !js_text_is_wide(p))
             c = str8(p)[0];
         else
             c = -1;
@@ -1043,7 +1043,7 @@ static JSValue js_iterator_proto_join(JSContext *ctx, JSValueConst this_val,
             if (c >= 0)
                 string_buffer_putc8(b, c);
             else
-                string_buffer_concat(b, p, 0, p->len);
+                string_buffer_concat(b, p, 0, js_text_length(p));
         }
         /* nullish values contribute the empty string */
         if (JS_IsNull(item) || JS_IsUndefined(item)) {
@@ -1165,7 +1165,7 @@ static JSValue js_iterator_proto_set_toStringTag(JSContext *ctx, JSValueConst th
 static void js_iterator_helper_finalizer(JSRuntime *rt, JSValueConst val)
 {
     JSObject *p = JS_VALUE_GET_OBJ(val);
-    JSIteratorHelperData *it = p->u.iterator_helper_data;
+    JSIteratorHelperData *it = js_fields(p, iterator_helper_data);
     if (it) {
         JS_FreeValueRT(rt, it->obj);
         JS_FreeValueRT(rt, it->func);
@@ -1182,7 +1182,7 @@ static void js_iterator_helper_mark(JSRuntime *rt, JSValueConst val,
                                    JS_MarkFunc *mark_func)
 {
     JSObject *p = JS_VALUE_GET_OBJ(val);
-    JSIteratorHelperData *it = p->u.iterator_helper_data;
+    JSIteratorHelperData *it = js_fields(p, iterator_helper_data);
     if (it) {
         JS_MarkValue(rt, it->obj, mark_func);
         JS_MarkValue(rt, it->func, mark_func);
@@ -1208,7 +1208,7 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
 
     // Iterator.concat() objects are Iterator Helpers too
     if (JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT &&
-        JS_VALUE_GET_OBJ(this_val)->class_id == JS_CLASS_ITERATOR_CONCAT) {
+        js_class_of(JS_VALUE_GET_OBJ(this_val)) == JS_CLASS_ITERATOR_CONCAT) {
         if (magic == GEN_MAGIC_RETURN)
             return js_iterator_concat_return(ctx, this_val, argc, argv, pdone,
                                              magic);

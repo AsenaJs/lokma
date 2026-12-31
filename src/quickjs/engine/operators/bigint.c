@@ -1640,9 +1640,9 @@ typedef enum JSToNumberHintEnum {
 /// The number that a text of one to nine decimal digits stands for.
 static bool js_short_integer(JSString *p, JSValue *result)
 {
-    uint32_t len = p->len, number = 0;
+    uint32_t len = js_text_length(p), number = 0;
 
-    if (len == 0 || len > 9 || p->is_wide_char)
+    if (len == 0 || len > 9 || js_text_is_wide(p))
         return false;
     const uint8_t *digits = str8(p);
     for (uint32_t i = 0; i < len; i++) {

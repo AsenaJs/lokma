@@ -216,7 +216,7 @@ static __exception int js_parse_export(JSParseState *s)
                     export_name = JS_DupAtom(ctx, s->token.u.ident.atom);
                 } else if (s->token.val == TOK_STRING) {
                     JSString *p = JS_VALUE_GET_STRING(s->token.u.str.str);
-                    if (p->is_wide_char && has_unmatched_surrogate(str16(p), p->len)) {
+                    if (js_text_is_wide(p) && has_unmatched_surrogate(str16(p), js_text_length(p))) {
                         js_parse_error(s, "illegal export name");
                         return -1;
                     }

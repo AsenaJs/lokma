@@ -520,7 +520,7 @@ static JSAtom timers_atom(JSContext *ctx, const BunString *name)
 /// A proxy has no properties of its own. Asking it for one would run its traps.
 static bool timers_is_proxy(LkValue owner)
 {
-    return JS_VALUE_GET_OBJ(lk_decode(owner))->class_id == JS_CLASS_PROXY;
+    return js_class_of(JS_VALUE_GET_OBJ(lk_decode(owner))) == JS_CLASS_PROXY;
 }
 
 /// The property that `owner` has itself. Runs no JavaScript: LK_EMPTY for an accessor, which is never a fake, as for none.
@@ -601,7 +601,7 @@ bool Bun__FakeTimers__isNativeFunction(LkValue value)
     JSValueConst function = lk_decode(value);
     if (!JS_IsObject(function) || JS_GetFunctionBytecode(function) || JSMock__stateOf(value) != LK_EMPTY)
         return false;
-    JSClassID id = JS_VALUE_GET_OBJ(function)->class_id;
+    JSClassID id = js_class_of(JS_VALUE_GET_OBJ(function));
     return id == JS_CLASS_C_FUNCTION || id == JS_CLASS_C_FUNCTION_DATA || id == JS_CLASS_C_CLOSURE || id == JS_CLASS_BOUND_FUNCTION
         || id == lk_thread_runtime->host_function_class;
 }

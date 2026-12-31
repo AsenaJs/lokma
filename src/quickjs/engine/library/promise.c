@@ -53,7 +53,7 @@ static inline bool js_promise_inherits(JSContext *ctx, JSValueConst v, JSAtom na
     if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT)
         return false;
     JSObject *p = JS_VALUE_GET_OBJ(v);
-    return p->class_id == JS_CLASS_PROMISE && p->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE]) &&
+    return js_class_of(p) == JS_CLASS_PROMISE && p->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE]) &&
         (p->shape->prop_count == 0 || !find_own_property1(p, name));
 }
 
@@ -75,14 +75,14 @@ static inline bool js_is_std_then(JSContext *ctx, JSValueConst then)
     if (JS_VALUE_GET_TAG(then) != JS_TAG_OBJECT)
         return false;
     JSObject *f = JS_VALUE_GET_OBJ(then);
-    return f->class_id == JS_CLASS_C_FUNCTION && f->u.cfunc.c_function.generic == js_promise_then && f->u.cfunc.realm == ctx;
+    return js_class_of(f) == JS_CLASS_C_FUNCTION && js_fields(f, cfunc).c_function.generic == js_promise_then && js_fields(f, cfunc).realm == ctx;
 }
 
 bool JS_IsPromise(JSValueConst val)
 {
     if (JS_VALUE_GET_TAG(val) != JS_TAG_OBJECT)
         return false;
-    return JS_VALUE_GET_OBJ(val)->class_id == JS_CLASS_PROMISE;
+    return js_class_of(JS_VALUE_GET_OBJ(val)) == JS_CLASS_PROMISE;
 }
 
 void JS_PromiseMarkAsHandled(JSContext *ctx, JSValueConst promise)
@@ -125,7 +125,7 @@ static bool js_is_reaction_to_stop(JSValueConst handler, JSValueConst error)
 {
     if (likely(!JS_IsUncatchableError(error)) || !JS_IsObject(handler))
         return false;
-    JSClassID class_id = JS_VALUE_GET_OBJ(handler)->class_id;
+    JSClassID class_id = js_class_of(JS_VALUE_GET_OBJ(handler));
     return js_class_has_bytecode(class_id) || class_id == JS_CLASS_BOUND_FUNCTION || class_id == JS_CLASS_PROXY;
 }
 
@@ -220,22 +220,22 @@ static no_inline JSContext *js_job_context_of_many(JSContext *ctx, JSValueConst 
     }
     while (JS_VALUE_GET_TAG(func) == JS_TAG_OBJECT) {
         JSObject *p = JS_VALUE_GET_OBJ(func);
-        switch(p->class_id) {
+        switch(js_class_of(p)) {
         case JS_CLASS_PROXY:
             {
-                JSProxyData *s = p->u.opaque;
+                JSProxyData *s = js_fields(p, opaque);
                 if (!s || s->is_revoked)
                     return ctx;
                 func = s->target;
             }
             break;
         case JS_CLASS_BOUND_FUNCTION:
-            func = p->u.bound_function->func_obj;
+            func = js_fields(p, bound_function)->func_obj;
             break;
         case JS_CLASS_ASYNC_FUNCTION_RESOLVE:
         case JS_CLASS_ASYNC_FUNCTION_REJECT:
             {
-                JSAsyncFunctionData *s = p->u.async_function_data;
+                JSAsyncFunctionData *s = js_fields(p, async_function_data);
                 if (!s->is_active)
                     return ctx;
                 func = s->func_state.frame.cur_func;
@@ -243,7 +243,7 @@ static no_inline JSContext *js_job_context_of_many(JSContext *ctx, JSValueConst 
             break;
         case JS_CLASS_C_FUNCTION_DATA:
             {
-                JSCFunctionDataRecord *f = p->u.opaque;
+                JSCFunctionDataRecord *f = js_fields(p, opaque);
                 JSAsyncGeneratorData *s;
                 if (f->func != js_async_generator_resolve_function)
                     return ctx;
@@ -486,7 +486,7 @@ static int js_create_resolving_functions(JSContext *ctx,
 static void js_promise_resolve_function_finalizer(JSRuntime *rt,
                                                   JSValueConst val)
 {
-    JSPromiseFunctionData *s = JS_VALUE_GET_OBJ(val)->u.promise_function_data;
+    JSPromiseFunctionData *s = js_fields(JS_VALUE_GET_OBJ(val), promise_function_data);
     if (s) {
         JSValue promise = s->promise;
         if (--s->ref_count == 0)
@@ -498,7 +498,7 @@ static void js_promise_resolve_function_finalizer(JSRuntime *rt,
 static void js_promise_resolve_function_mark(JSRuntime *rt, JSValueConst val,
                                              JS_MarkFunc *mark_func)
 {
-    JSPromiseFunctionData *s = JS_VALUE_GET_OBJ(val)->u.promise_function_data;
+    JSPromiseFunctionData *s = js_fields(JS_VALUE_GET_OBJ(val), promise_function_data);
     if (s) {
         JS_MarkValue(rt, s->promise, mark_func);
     }
@@ -570,10 +570,10 @@ static JSValue js_promise_resolve_function_call(JSContext *ctx,
     JSValueConst resolution;
     bool is_reject;
 
-    s = p->u.promise_function_data;
+    s = js_fields(p, promise_function_data);
     if (!s || s->already_resolved)
         return JS_UNDEFINED;
-    is_reject = p->class_id - JS_CLASS_PROMISE_RESOLVE_FUNCTION;
+    is_reject = js_class_of(p) - JS_CLASS_PROMISE_RESOLVE_FUNCTION;
     if (argc > 0)
         resolution = argv[0];
     else
@@ -590,7 +590,7 @@ static JSValue js_promise_resolve_function_call(JSContext *ctx,
 
 static void js_promise_finalizer(JSRuntime *rt, JSValueConst val)
 {
-    JSPromiseData *s = &JS_VALUE_GET_OBJ(val)->u.promise;
+    JSPromiseData *s = &js_fields(JS_VALUE_GET_OBJ(val), promise);
     JSJobEntry *first = js_promise_first(s);
 
     if (unlikely(first)) {
@@ -610,7 +610,7 @@ static void js_promise_finalizer(JSRuntime *rt, JSValueConst val)
 static void js_promise_mark(JSRuntime *rt, JSValueConst val,
                             JS_MarkFunc *mark_func)
 {
-    JSPromiseData *s = &JS_VALUE_GET_OBJ(val)->u.promise;
+    JSPromiseData *s = &js_fields(JS_VALUE_GET_OBJ(val), promise);
     JSJobEntry *first = js_promise_first(s);
 
     if (first) {
@@ -1035,10 +1035,10 @@ static JSValue js_promise_all_resolve_element(JSContext *ctx, JSValueConst this_
     JSObject *p = JS_IsObject(func_data[3]) ? JS_VALUE_GET_OBJ(func_data[3]) : NULL;
 
     if (unlikely(JS_IsException(ret)) && !js_is_stopped(ctx) && p &&
-        (p->class_id == JS_CLASS_PROMISE_RESOLVE_FUNCTION || p->class_id == JS_CLASS_PROMISE_REJECT_FUNCTION) &&
-        p->u.promise_function_data && !p->u.promise_function_data->already_resolved) {
+        (js_class_of(p) == JS_CLASS_PROMISE_RESOLVE_FUNCTION || js_class_of(p) == JS_CLASS_PROMISE_REJECT_FUNCTION) &&
+        js_fields(p, promise_function_data) && !js_fields(p, promise_function_data)->already_resolved) {
         JSValue error = JS_GetException(ctx);
-        ret = js_promise_settle_by(ctx, p->u.promise_function_data, error, true);
+        ret = js_promise_settle_by(ctx, js_fields(p, promise_function_data), error, true);
         JS_FreeValue(ctx, error);
     }
     return ret;

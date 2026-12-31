@@ -441,7 +441,7 @@ static int js_find_self_holders(JSObject *p, JSSelfHolder *holders, int most)
         if ((prs[i].flags & JS_PROP_TMASK) || !JS_IsObject(p->prop[i].u.value))
             continue;
         JSObject *f = JS_VALUE_GET_OBJ(p->prop[i].u.value);
-        if (!js_class_has_bytecode(f->class_id) || JS_REF_COUNT(f) != 1 || !f->u.func.var_refs)
+        if (!js_class_has_bytecode(js_class_of(f)) || JS_REF_COUNT(f) != 1 || !f->u.func.var_refs)
             continue;
         for (int k = 0; k < f->u.func.function_bytecode->closure_var_count; k++) {
             JSVarRef *variable = f->u.func.var_refs[k];
@@ -481,7 +481,7 @@ static no_inline void js_watch_self_held(JSContext *ctx, JSValueConst value)
     JSObject *p = JS_VALUE_GET_OBJ(value);
     int own;
 
-    if (JS_VALUE_GET_TAG(value) != JS_TAG_OBJECT || p->class_id != JS_CLASS_OBJECT || p->is_exotic)
+    if (JS_VALUE_GET_TAG(value) != JS_TAG_OBJECT || js_class_of(p) != JS_CLASS_OBJECT || js_is_exotic(p))
         return;
     own = js_find_self_holders(p, holders, JS_SELF_HOLDERS);
     if (own <= 0)
@@ -716,7 +716,7 @@ static bool is_valid_weakref_target(JSValueConst val)
     case JS_TAG_SYMBOL: {
         // Per spec: prohibit symbols registered with Symbol.for()
         JSAtomStruct *p = JS_VALUE_GET_PTR(val);
-        if (p->atom_type != JS_ATOM_TYPE_GLOBAL_SYMBOL)
+        if (js_text_kind(p) != JS_ATOM_TYPE_GLOBAL_SYMBOL)
             break;
         // fallthru
     }

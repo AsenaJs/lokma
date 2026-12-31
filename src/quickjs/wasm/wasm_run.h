@@ -602,7 +602,7 @@ static int64_t wasm_grow_memory(JSContext *ctx, WasmMemory *memory, uint64_t pag
 {
     JSRuntime *rt = ctx->rt;
     uint64_t old = memory->size / WASM_PAGE, most = memory->has_maximum ? min_uint32(memory->maximum, WASM_MOST_PAGES) : WASM_MOST_PAGES;
-    JSArrayBuffer *shown = JS_IsObject(memory->buffer) ? JS_VALUE_GET_OBJ(memory->buffer)->u.array_buffer : NULL;
+    JSArrayBuffer *shown = JS_IsObject(memory->buffer) ? js_fields(JS_VALUE_GET_OBJ(memory->buffer), array_buffer) : NULL;
     bool follows = shown && !shown->detached && shown->pin_count == 0;
     WasmHeldBytes *held = NULL;
     size_t size;
@@ -741,7 +741,7 @@ static int wasm_write_elements(WasmInstance *in, WasmTable *table, uint64_t to, 
         if (entries[i] != WASM_NONE) {
             if (entries[i] & WASM_ENTRY_IS_GLOBAL) {
                 value = ((const WasmGlobal *)(uintptr_t)in->globals[entries[i] & ~WASM_ENTRY_IS_GLOBAL])->u.value;
-                func = table->type == WASM_FUNCREF && !JS_IsNull(value) ? JS_VALUE_GET_OBJ(value)->u.opaque : NULL;
+                func = table->type == WASM_FUNCREF && !JS_IsNull(value) ? js_fields(JS_VALUE_GET_OBJ(value), opaque) : NULL;
             } else {
                 func = wasm_func_of(in, entries[i]);
             }

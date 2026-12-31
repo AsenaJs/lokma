@@ -33,7 +33,7 @@ JSValue JS_ToObject(JSContext *ctx, JSValueConst val)
             if (!JS_IsException(obj)) {
                 JS_SetObjectData(ctx, obj, js_dup(str));
                 if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_length,
-                                           JS_NewInt32(ctx, JS_VALUE_GET_STRING(str)->len), 0) < 0) {
+                                           JS_NewInt32(ctx, js_text_length(JS_VALUE_GET_STRING(str))), 0) < 0) {
                     JS_FreeValue(ctx, obj);
                     obj = JS_EXCEPTION;
                 }
@@ -490,7 +490,7 @@ static JSValue js_object_getOwnPropertyDescriptors(JSContext *ctx, JSValueConst 
         return JS_EXCEPTION;
 
     p = JS_VALUE_GET_OBJ(obj);
-    if (p->class_id == JS_CLASS_ERROR && js_init_host_names(ctx, p)) {
+    if (js_class_of(p) == JS_CLASS_ERROR && js_init_host_names(ctx, p)) {
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
@@ -575,7 +575,7 @@ static no_inline __attribute__((minsize)) JSValue js_list_plain_object(JSContext
     int count = 0, numbered = 0;
     bool in_order = true;
 
-    if (p->class_id != JS_CLASS_OBJECT || p->is_exotic || (kind != JS_ITERATOR_KIND_KEY && sh->has_other_kinds))
+    if (js_class_of(p) != JS_CLASS_OBJECT || js_is_exotic(p) || (kind != JS_ITERATOR_KIND_KEY && sh->has_other_kinds))
         return JS_UNINITIALIZED;
     if (unlikely(sh->prop_count >= 256) && js_poll_work(ctx, sh->prop_count))
         return JS_EXCEPTION;
@@ -593,7 +593,7 @@ static no_inline __attribute__((minsize)) JSValue js_list_plain_object(JSContext
             number = __JS_AtomToUInt32(atom);
         } else {
             JSString *name = ctx->rt->atom_array[atom];
-            if (name->atom_type != JS_ATOM_TYPE_STRING)
+            if (js_text_kind(name) != JS_ATOM_TYPE_STRING)
                 continue;
             name = js_atom_string(ctx->rt, atom);
             if (likely(!js_may_be_number(name) || !JS_AtomIsArrayIndex(ctx, &number, atom))) {
@@ -659,7 +659,7 @@ static JSValue JS_GetOwnPropertyNames2(JSContext *ctx, JSValueConst obj1,
     if (JS_IsException(obj))
         return JS_EXCEPTION;
     p = JS_VALUE_GET_OBJ(obj);
-    if (p->class_id == JS_CLASS_ERROR && !(flags & JS_GPN_ENUM_ONLY) && js_init_host_names(ctx, p)) {
+    if (js_class_of(p) == JS_CLASS_ERROR && !(flags & JS_GPN_ENUM_ONLY) && js_init_host_names(ctx, p)) {
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
@@ -911,11 +911,11 @@ static JSValue js_object_hasOwnProperty(JSContext *ctx, JSValueConst this_val,
 
     if (likely(JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT)) {
         p = JS_VALUE_GET_OBJ(this_val);
-        if (likely(!p->is_exotic)) {
+        if (likely(!js_is_exotic(p))) {
             uint32_t tag = JS_VALUE_GET_TAG(argv[0]);
             if (tag == JS_TAG_STRING) {
                 JSString *str = JS_VALUE_GET_STRING(argv[0]);
-                if (str->atom_type == JS_ATOM_TYPE_STRING) {
+                if (js_text_kind(str) == JS_ATOM_TYPE_STRING) {
                     JSShapeProperty *prs = find_own_property1(p, js_get_atom_index(ctx->rt, str));
                     if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_VARREF)
                         return js_bool(prs != NULL);
@@ -957,11 +957,11 @@ static JSValue js_object_hasOwn(JSContext *ctx, JSValueConst this_val,
 
     if (likely(JS_VALUE_GET_TAG(argv[0]) == JS_TAG_OBJECT)) {
         p = JS_VALUE_GET_OBJ(argv[0]);
-        if (likely(!p->is_exotic)) {
+        if (likely(!js_is_exotic(p))) {
             uint32_t tag = JS_VALUE_GET_TAG(argv[1]);
             if (tag == JS_TAG_STRING) {
                 JSString *str = JS_VALUE_GET_STRING(argv[1]);
-                if (str->atom_type == JS_ATOM_TYPE_STRING) {
+                if (js_text_kind(str) == JS_ATOM_TYPE_STRING) {
                     JSShapeProperty *prs = find_own_property1(p, js_get_atom_index(ctx->rt, str));
                     if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_VARREF)
                         return js_bool(prs != NULL);
@@ -1026,7 +1026,7 @@ static JSValue js_object_toString(JSContext *ctx, JSValueConst this_val,
             atom = JS_ATOM_Function;
         } else {
             p = JS_VALUE_GET_OBJ(obj);
-            switch(p->class_id) {
+            switch(js_class_of(p)) {
             case JS_CLASS_STRING:
             case JS_CLASS_ARGUMENTS:
             case JS_CLASS_MAPPED_ARGUMENTS:
@@ -1035,7 +1035,7 @@ static JSValue js_object_toString(JSContext *ctx, JSValueConst this_val,
             case JS_CLASS_NUMBER:
             case JS_CLASS_DATE:
             case JS_CLASS_REGEXP:
-                atom = ctx->rt->class_array[p->class_id].class_name;
+                atom = ctx->rt->class_array[js_class_of(p)].class_name;
                 break;
             default:
                 atom = JS_ATOM_Object;
@@ -1124,9 +1124,9 @@ static JSValue js_object_seal(JSContext *ctx, JSValueConst this_val,
                                  freeze_flag ? "freeze" : "seal");
     }
 
-    if (freeze_flag && is_typed_array(p->class_id)) {
-        ta = p->u.typed_array;
-        abuf = ta->buffer->u.array_buffer;
+    if (freeze_flag && is_typed_array(js_class_of(p))) {
+        ta = js_fields(p, typed_array);
+        abuf = js_fields(ta->buffer, array_buffer);
         if (array_buffer_is_resizable(abuf) || typed_array_is_oob(p))
             return JS_ThrowTypeError(ctx, "Unable to prevent extension in Object.%s",
                                  freeze_flag ? "freeze" : "seal");
