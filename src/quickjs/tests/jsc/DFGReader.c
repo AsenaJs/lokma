@@ -174,6 +174,22 @@ static SpeculatedType readSpeculation(Reader *r, const char *until)
     return result;
 }
 
+enum { maxTextOperandIndex = 65535 };
+
+static uint32_t readOperandIndex(Reader *r)
+{
+    if (*r->p < '0' || *r->p > '9') {
+        fail(r, "an unsigned operand index");
+        return 0;
+    }
+    uint64_t index = readNumber(r, 10);
+    if (index > maxTextOperandIndex) {
+        fail(r, "an operand index in 0..65535");
+        return 0;
+    }
+    return (uint32_t)index;
+}
+
 static VirtualRegister readVirtualRegister(Reader *r)
 {
     static const char *const header[] = { "callerFrame", "returnPC", "codeBlock", "callee", "argumentCountIncludingThis" };
@@ -184,25 +200,34 @@ static VirtualRegister readVirtualRegister(Reader *r)
             return i;
     }
     if (eat(r, "const"))
-        return FirstConstantRegisterIndex + readSigned(r);
+        return FirstConstantRegisterIndex + (int32_t)readOperandIndex(r);
     if (eat(r, "loc"))
-        return virtualRegisterForLocal(readUnsigned(r));
+        return virtualRegisterForLocal(readOperandIndex(r));
     if (eat(r, "this"))
         return CallFrame_thisArgumentOffset;
     need(r, "arg");
-    return virtualRegisterForArgumentIncludingThis(readUnsigned(r));
+    return virtualRegisterForArgumentIncludingThis(readOperandIndex(r));
 }
 
 static DFGOperand readOperand(Reader *r)
 {
     if (eat(r, "this"))
         return (DFGOperand){ DFG_OPERAND_ARGUMENT, 0 };
+    DFGOperandKind kind;
     if (eat(r, "arg"))
-        return (DFGOperand){ DFG_OPERAND_ARGUMENT, readSigned(r) };
-    if (eat(r, "loc"))
-        return (DFGOperand){ DFG_OPERAND_LOCAL, readSigned(r) };
-    need(r, "tmp");
-    return (DFGOperand){ DFG_OPERAND_TMP, readSigned(r) };
+        kind = DFG_OPERAND_ARGUMENT;
+    else if (eat(r, "loc"))
+        kind = DFG_OPERAND_LOCAL;
+    else {
+        need(r, "tmp");
+        kind = DFG_OPERAND_TMP;
+    }
+    uint32_t index = readOperandIndex(r);
+    DFGOperandCounts counts = r->g->operands;
+    uint32_t limit = kind == DFG_OPERAND_ARGUMENT ? counts.arguments : kind == DFG_OPERAND_LOCAL ? counts.locals : counts.tmps;
+    if (index >= limit)
+        fail(r, "an operand within the graph");
+    return (DFGOperand){ kind, (int32_t)index };
 }
 
 static BytecodeIndex readBytecodeIndex(Reader *r)
@@ -1020,7 +1045,12 @@ static void readVarLinks(Reader *r, DFGNode **variables)
         eat(r, " ");
         DFGOperand o = readOperand(r);
         need(r, ":");
-        variables[DFGOperandCounts_operandIndex(r->g->operands, o)] = nodeOf(r);
+        DFGNode *node = nodeOf(r);
+        if (r->failed)
+            return;
+        variables[DFGOperandCounts_operandIndex(r->g->operands, o)] = node;
+        if (*r->p != ' ' && *r->p != '\n')
+            fail(r, "a space or newline after a variable link");
     }
 }
 
@@ -1183,15 +1213,21 @@ static bool endsWith(const char *line, const char *at, const char *what)
 }
 
 /// Registers of the machine do not count: they stand behind a colon, or in the places of LoadVarargs that say so.
-static void countOperands(DFGGraph *g, const char *line, const char *end)
+static void countOperands(Reader *r, const char *line, const char *end)
 {
+    DFGGraph *g = r->g;
     static const char *const names[] = { [DFG_OPERAND_ARGUMENT] = "arg", [DFG_OPERAND_LOCAL] = "loc", [DFG_OPERAND_TMP] = "tmp" };
     uint32_t *const counts[] = { [DFG_OPERAND_ARGUMENT] = &g->operands.arguments, [DFG_OPERAND_LOCAL] = &g->operands.locals, [DFG_OPERAND_TMP] = &g->operands.tmps };
-    for (const char *c = line + 1; c + 3 < end; c++) {
+    for (const char *c = line; end - c >= 4; c++) {
         for (uint32_t kind = 0; kind < 3; kind++) {
-            if (memcmp(c, names[kind], 3) || c[3] < '0' || c[3] > '9' || !strchr(" (<", c[-1]) || endsWith(line, c, "machineStart = ") || endsWith(line, c, "machineCount = "))
+            if (c == line || memcmp(c, names[kind], 3) || c[3] < '0' || c[3] > '9' || !strchr(" (<", c[-1]) || endsWith(line, c, "machineStart = ") || endsWith(line, c, "machineCount = "))
                 continue;
-            uint32_t count = (uint32_t)strtoul(c + 3, NULL, 10) + 1;
+            const char *saved = r->p;
+            r->p = c + 3;
+            uint32_t count = readOperandIndex(r) + 1;
+            if (r->failed)
+                return;
+            r->p = saved;
             if (*counts[kind] < count)
                 *counts[kind] = count;
         }
@@ -1212,7 +1248,9 @@ static void makeNodesAndBlocks(Reader *r)
         r->p += strspn(r->p, " ");
         if (isNext(r, "--> ") || isNext(r, "<-- "))
             continue;
-        countOperands(g, line, end);
+        countOperands(r, line, end);
+        if (r->failed)
+            return;
         if (eat(r, "Phi Nodes:")) {
             while (r->p < end) {
                 if (eat(r, " D@") && r->p + strspn(r->p, "0123456789") < end && r->p[strspn(r->p, "0123456789")] == '<')
@@ -1233,6 +1271,8 @@ static void makeNodesAndBlocks(Reader *r)
     }
     if (r->failed)
         return;
+    g->localVars = g->operands.locals;
+    g->tmps = g->operands.tmps;
     Vector_for(&blocks, i) {
         uint32_t index = blocks.data[i];
         if (g->blocks.size <= index)
@@ -1276,7 +1316,7 @@ static void readArguments(Reader *r)
             Vector_append(g->arena, &formats, readFlushFormat(r));
         }
         Vector_append(g->arena, &g->argumentFormats, formats.data);
-        if (g->operands.arguments < formats.size)
+        if (g->operands.arguments != formats.size)
             fail(r, "as many formats as arguments");
     }
     while (eat(r, "  Arguments for block")) {
@@ -1287,6 +1327,8 @@ static void readArguments(Reader *r)
             eat(r, ", ");
             Vector_append(g->arena, &arguments, nodeOf(r));
         }
+        if (g->operands.arguments != arguments.size)
+            fail(r, "as many argument nodes as arguments");
         Vector_append(g->arena, &g->rootToArguments, (__typeof__(*g->rootToArguments.data)){ root, arguments.data });
     }
     need(r, "\n");
