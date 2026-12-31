@@ -21,7 +21,10 @@ static void *allocate(VM *vm, Structure *s, size_t size)
 }
 JSInternalFieldObject *JSInternalFieldObject_create(VM *vm, Structure *structure, uint32_t count, const JSValue *fields)
 {
-    JSInternalFieldObject *o = allocate(vm, structure, sizeof(JSObject) + count * sizeof(JSValue));
+    size_t size = sizeof(JSObject) + count * sizeof(JSValue);
+    if (Structure_type(structure) == JSIteratorHelperType)
+        size += sizeof(void *);
+    JSInternalFieldObject *o = allocate(vm, structure, size);
     __builtin_memcpy(o->internalFields, fields, count * sizeof(JSValue));
     return JSCell_finishCreation(vm, o);
 }
