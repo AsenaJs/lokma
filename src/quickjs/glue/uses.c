@@ -2987,7 +2987,7 @@ static void uses_mark_imports_of_process(UsesReader *reader, const JSModuleDef *
 static void uses_note_names_of_module(UsesReader *reader, const JSModuleDef *definition)
 {
     for (int i = 0; i < definition->req_module_entries_count; i++) {
-        JSValueConst attributes = definition->req_module_entries[i].attributes;
+        JSValueConst attributes = WriteBarrier_get(&definition->req_module_entries[i].attributes);
         JSValue type = JS_IsObject(attributes) ? JS_GetPropertyStr(reader->ctx, attributes, "type") : JS_UNDEFINED;
         if (JS_IsString(type)) {
             const char *const keys[] = { "with", "type" };
@@ -3079,7 +3079,7 @@ bool lk_compiled_uses(JSContext *ctx, const uint8_t *bytes, size_t length, LkUse
         JS_FreeValue(ctx, read);
         return false;
     }
-    JSFunctionBytecode *program = JS_VALUE_GET_PTR(is_module ? definition->func_obj : read);
+    JSFunctionBytecode *program = JS_VALUE_GET_PTR(is_module ? WriteBarrier_get(&definition->func_obj) : read);
     UsesReader reader = { .ctx = ctx, .looks_for_known = true };
     uses_read(&reader, program, definition);
     if (reader.candidate_count) {

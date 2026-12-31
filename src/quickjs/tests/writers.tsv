@@ -69,7 +69,6 @@ value	engine/quickjs.c	js_build_arguments	2	new
 value	engine/quickjs.c	js_build_mapped_arguments	3	new
 value	engine/quickjs.c	js_closure	2	new
 value	engine/quickjs.c	js_create_array	1	length
-value	engine/quickjs.c	js_create_resolving_functions	2	new
 value	engine/quickjs.c	js_function_bind	4	new
 value	engine/quickjs.c	js_make_bound	1	because: a watched object has an unhashed shape and goes through js_shape_prepare_update before the write
 value	engine/quickjs.c	js_new_array_around	1	new
@@ -114,3 +113,4 @@ value	engine/doors_today.h	js_elements_set_length	1	length
 value	engine/doors_today.h	js_new_with	1	new
 value	engine/write_barrier.h	WriteBarrier_values	1	reads
 value	engine/doors_today.h	js_add_own	1	tells
+value	engine/bindings_today.h	js_binding_make_export	1	because: the value is a mark that is only compared, and no property

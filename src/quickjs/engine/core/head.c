@@ -1530,8 +1530,8 @@ typedef struct JSRegExp {
 } JSRegExp;
 
 typedef struct JSProxyData {
-    JSValue target;
-    JSValue handler;
+    WriteBarrier target;
+    WriteBarrier handler;
     uint8_t is_func;
     uint8_t is_revoked;
 } JSProxyData;
@@ -1568,9 +1568,9 @@ typedef struct JSJobEntry {
     struct list_head link;
     JSContext *ctx;
     JSJobFunc *job_func;
-    JSValue async_context;
+    WriteBarrier async_context;
     int argc;
-    JSValue argv[];
+    WriteBarrier argv[];
 } JSJobEntry;
 
 typedef struct JSAsyncFunctionState {
@@ -1589,9 +1589,9 @@ typedef struct JSAsyncJob {
     struct list_head link;
     JSContext *ctx;
     JSJobFunc *job_func;
-    JSValue async_context;
+    WriteBarrier async_context;
     int argc;
-    JSValue argv[1];
+    WriteBarrier argv[1];
 } JSAsyncJob;
 
 _Static_assert(offsetof(JSAsyncJob, ctx) == offsetof(JSJobEntry, ctx) && offsetof(JSAsyncJob, job_func) == offsetof(JSJobEntry, job_func) &&
@@ -1616,7 +1616,7 @@ typedef struct JSReqModuleEntry {
     JSModuleDef *module; /* used using resolution */
     JSImportPhase phase;
     bool is_eager;
-    JSValue attributes; /* JS_UNDEFINED or an object containing the attributes as key/value */
+    WriteBarrier attributes; /* JS_UNDEFINED or an object containing the attributes as key/value */
 } JSReqModuleEntry;
 
 typedef enum JSExportTypeEnum {
@@ -1680,11 +1680,11 @@ struct JSModuleDef {
     /* import attributes the module was requested with, JS_UNDEFINED if
        none; the same module name can be loaded with different attributes
        (e.g. as both a JS module and a text module) */
-    JSValue attributes;
+    WriteBarrier attributes;
 
-    JSValue module_ns;
-    JSValue deferred_ns;
-    JSValue func_obj; /* only used for JS modules */
+    WriteBarrier module_ns;
+    WriteBarrier deferred_ns;
+    WriteBarrier func_obj; /* only used for JS modules */
     JSModuleInitFunc *init_func; /* only used for C modules */
     JSHostAutoInitFunc *read_export;
     JSHostReadImportFunc *read_import;
@@ -1704,16 +1704,16 @@ struct JSModuleDef {
     bool async_evaluation;
     int64_t async_evaluation_timestamp;
     JSModuleDef *cycle_root;
-    JSValue promise; /* corresponds to spec field: capability */
-    JSValue resolving_funcs[2]; /* corresponds to spec field: capability */
+    WriteBarrier promise; /* corresponds to spec field: capability */
+    WriteBarrier resolving_funcs[2]; /* corresponds to spec field: capability */
     /* true if evaluation yielded an exception. It is saved in
        eval_exception */
     bool eval_has_exception;
-    JSValue eval_exception;
-    JSValue completion;
+    WriteBarrier eval_exception;
+    WriteBarrier completion;
     JSAsyncFunctionData *body;
-    JSValue meta_obj; /* for import.meta */
-    JSValue private_value; /* private value for C modules */
+    WriteBarrier meta_obj; /* for import.meta */
+    WriteBarrier private_value; /* private value for C modules */
 };
 
 /// Stands before a field that a remembered answer may rest on (jit/t2_looks.h). `tests/writers.ts` makes it `const` and so finds everybody who writes one.
@@ -1803,7 +1803,7 @@ typedef struct JSPromiseData {
     /// Made by `then()`, `catch()` or `finally()`: no script has functions that settle it.
     uint64_t is_derived : 1;
     uint64_t reactions : 60;
-    JSValue promise_result;
+    WriteBarrier promise_result;
 } JSPromiseData;
 
 struct JSObject {
@@ -1913,7 +1913,7 @@ typedef struct JSCallSiteData {
 /// first time. From then on neither can do anything more, `promise` is undefined, and a program that stores them beside the promise has
 /// made no ring.
 typedef struct JSPromiseFunctionData {
-    JSValue promise;
+    WriteBarrier promise;
     int ref_count;
     bool already_resolved;
 } JSPromiseFunctionData;

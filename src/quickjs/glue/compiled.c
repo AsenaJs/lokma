@@ -107,13 +107,13 @@ static JSValue compiled_attributes(JSContext *ctx, const JSModuleDef *definition
 {
     int count = definition->req_module_entries_count;
     int first = 0;
-    while (first < count && !JS_IsObject(definition->req_module_entries[first].attributes))
+    while (first < count && !JS_IsObject(WriteBarrier_get(&definition->req_module_entries[first].attributes)))
         first++;
     if (first == count)
         return JS_UNDEFINED;
     JSValue list = JS_NewArray(ctx);
     for (int i = 0; !JS_IsException(list) && i < count; i++) {
-        if (JS_DefinePropertyValueUint32(ctx, list, i, js_dup(definition->req_module_entries[i].attributes), JS_PROP_C_W_E) < 0) {
+        if (JS_DefinePropertyValueUint32(ctx, list, i, js_dup(WriteBarrier_get(&definition->req_module_entries[i].attributes)), JS_PROP_C_W_E) < 0) {
             JS_FreeValue(ctx, list);
             return JS_EXCEPTION;
         }
@@ -288,7 +288,7 @@ static bool compiled_restore_attributes(JSContext *ctx, JSModuleDef *definition,
         JSValue attributes = JS_GetPropertyUint32(ctx, list, i);
         succeeded = !JS_IsException(attributes) && (!JS_IsObject(attributes) || JS_SetPrototype(ctx, attributes, JS_NULL) >= 0);
         if (succeeded && JS_IsObject(attributes))
-            set_value(ctx, &definition->req_module_entries[i].attributes, attributes);
+            WriteBarrier_setOwned(ctx->rt, &definition->req_module_entries[i].attributes, definition, attributes);
         else
             JS_FreeValue(ctx, attributes);
     }

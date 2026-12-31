@@ -1780,7 +1780,7 @@ static bool module_mock_patch(JSContext *ctx, LkInstance *instance)
         LkValue wrapper = lk_own(ctx, lk_instance_wrapper(instance));
         if (JS_IsObject(instance->slots[MODULE_MOCK_ORIGINALS])) {
             if (JS_IsUndefined(instance->slots[MODULE_MOCK_PREVIOUS]))
-                module_mock_set(ctx, instance, MODULE_MOCK_PREVIOUS, lk_module_live_mock(ctx, definition->module_ns));
+                module_mock_set(ctx, instance, MODULE_MOCK_PREVIOUS, lk_module_live_mock(ctx, WriteBarrier_get(&definition->module_ns)));
             mock->patched = definition;
         }
         if (!lk_module_set_mock(ctx, definition, lk_decode(wrapper)))

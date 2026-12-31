@@ -78,7 +78,7 @@ static JSContext *JS_GetFunctionRealm(JSContext *ctx, JSValueConst func_obj)
                     JS_ThrowTypeErrorRevokedProxy(ctx);
                     return NULL;
                 }
-                func_obj = s->target;
+                func_obj = WriteBarrier_get(&s->target);
             }
             break;
         case JS_CLASS_BOUND_FUNCTION:

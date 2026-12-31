@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -72749,9 +72749,19 @@
+@@ -72721,9 +72721,19 @@
                      src_abuf->data + src_ta->offset, src_len << shift);
              goto done;
          }
@@ -26,20 +26,20 @@
 --- a/cut.tsv
 +++ b/cut.tsv
 @@ -50,10 +50,10 @@
- library/bigint_object.c	shared	71007
- library/base_objects.c	shared	71268
- library/typed_array.c	shared	71693
--library/atomics.c	shared	75066
--library/performance.c	shared	75620
--library/weak.c	shared	75770
--library/callsite.c	shared	76505
--library/domexception.c	shared	76685
--library/base64.c	shared	76915
--library/end.c	shared	77972
-+library/atomics.c	shared	75076
-+library/performance.c	shared	75630
-+library/weak.c	shared	75780
-+library/callsite.c	shared	76515
-+library/domexception.c	shared	76695
-+library/base64.c	shared	76925
-+library/end.c	shared	77982
+ library/bigint_object.c	shared	70979
+ library/base_objects.c	shared	71240
+ library/typed_array.c	shared	71665
+-library/atomics.c	shared	75038
+-library/performance.c	shared	75592
+-library/weak.c	shared	75742
+-library/callsite.c	shared	76477
+-library/domexception.c	shared	76657
+-library/base64.c	shared	76887
+-library/end.c	shared	77944
++library/atomics.c	shared	75048
++library/performance.c	shared	75602
++library/weak.c	shared	75752
++library/callsite.c	shared	76487
++library/domexception.c	shared	76667
++library/base64.c	shared	76897
++library/end.c	shared	77954
