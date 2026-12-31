@@ -1,0 +1,199 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -25473,6 +25473,10 @@
+                 JSValue val;
+                 JSAtom atom;
+                 sf->cur_pc = pc;
++                if (unlikely(JS_IsNull(sp[-2]))) {
++                    js_throw_not_an_object(ctx, sp[-2], JS_ATOM_NULL);
++                    goto exception;
++                }
+                 atom = JS_ValueToAtom(ctx, sp[-1]);
+                 if (unlikely(atom == JS_ATOM_NULL))
+                     goto exception;
+@@ -25583,13 +25587,14 @@
+                 int ret;
+                 JSAtom atom;
+                 sf->cur_pc = pc;
++                atom = JS_ValueToAtom(ctx, sp[-2]);
++                if (unlikely(atom == JS_ATOM_NULL))
++                    goto exception;
+                 if (JS_VALUE_GET_TAG(sp[-3]) != JS_TAG_OBJECT) {
++                    JS_FreeAtom(ctx, atom);
+                     JS_ThrowTypeErrorNotAnObject(ctx);
+                     goto exception;
+                 }
+-                atom = JS_ValueToAtom(ctx, sp[-2]);
+-                if (unlikely(atom == JS_ATOM_NULL))
+-                    goto exception;
+                 ret = JS_SetPropertyInternal2(ctx,
+                                               sp[-3], atom,
+                                               sp[-1], sp[-4],
+@@ -33762,7 +33767,7 @@
+             emit_op(s, OP_get_array_el);
+             break;
+         case OP_get_super_value:
+-            emit_op(s, OP_to_propkey);
++            emit_op(s, OP_to_propkey2);
+             emit_op(s, OP_dup3);
+             emit_op(s, OP_get_super_value);
+             break;
+@@ -34595,6 +34600,8 @@
+     JSImportPhase import_phase;
+     bool is_meta;
+     int new_line_num = 0, new_col_num = 0;
++    JSSourceLoc super_loc = { 0, 0 };
++    int super_this_end = -1;
+     bool accept_lparen = (parse_flags & PF_POSTFIX_CALL) != 0;
+     const uint8_t *start_ptr = s->new_ptr ? s->new_ptr : s->token.ptr;
+
+@@ -34828,6 +34835,7 @@
+         }
+         break;
+     case TOK_SUPER:
++        super_loc = js_token_loc(s);
+         if (next_token(s))
+             return -1;
+         if (s->token.val == '(') {
+@@ -34844,6 +34852,8 @@
+             emit_op(s, OP_scope_get_var);
+             emit_atom(s, JS_ATOM_this);
+             emit_u16(s, 0);
++            super_this_end = s->cur_func->byte_code.size;
++            emit_op(s, OP_nop);
+             emit_op(s, OP_scope_get_var);
+             emit_atom(s, JS_ATOM_home_object);
+             emit_u16(s, 0);
+@@ -35050,7 +35060,15 @@
+                     }
+                     break;
+                 case OP_get_super_value:
+-                    fd->byte_code.buf[fd->last_opcode_pos] = OP_get_array_el;
++                    if (super_this_end >= 0) {
++                        fd->byte_code.buf[super_this_end] = OP_dup;
++                    } else {
++                        fd->byte_code.size = fd->last_opcode_pos;
++                        emit_op(s, OP_dup3);
++                        emit_op(s, OP_get_super_value);
++                        emit_op(s, OP_nip);
++                        emit_op(s, OP_nip);
++                    }
+                     /* on stack: this func_obj */
+                     opcode = OP_get_array_el;
+                     drop_count = 2;
+@@ -35262,6 +35280,8 @@
+                     JS_FreeValue(s->ctx, val);
+                     if (ret)
+                         return -1;
++                    emit_source_loc_at(s, super_loc.line_num, super_loc.col_num);
++                    emit_source_range(s, start_ptr, s->buf_ptr);
+                     emit_op(s, OP_get_super_value);
+                 } else {
+                     if (has_optional_chain) {
+@@ -35290,6 +35310,8 @@
+             if (js_parse_expect(s, ']'))
+                 return -1;
+             if (prev_op == OP_get_super) {
++                emit_source_loc_at(s, super_loc.line_num, super_loc.col_num);
++                emit_source_range(s, start_ptr, s->last_ptr);
+                 emit_op(s, OP_get_super_value);
+             } else {
+                 emit_source_loc_at(s, line_num, col_num);
+@@ -44576,6 +44598,7 @@
+     case OP_get_array_el:
+     case OP_get_array_el2:
+     case OP_put_array_el:
++    case OP_get_super_value:
+     case OP_get_private_field:
+     case OP_put_private_field:
+     case OP_check_brand:
+@@ -44598,6 +44621,7 @@
+ static bool js_op_keeps_source_range(int op)
+ {
+     switch(op) {
++    case OP_dup3:
+     case OP_insert2:
+     case OP_insert3:
+     case OP_insert4:
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -19,41 +19,41 @@
+ operators/operators.c	shared	19692
+ arguments/arguments.c	core	21370
+ interpreter/interpreter.c	core	23006
+-calls/calls.c	core	26542
+-calls/coroutines.c	core	26753
+-parser/parser.c	shared	27819
+-parser/modules.c	shared	38204
+-parser/functions.c	shared	41142
+-parser/code.c	shared	42373
+-image/eval.c	shared	47317
+-image/image.c	shared	47700
+-library/lists.c	shared	50525
+-library/object.c	shared	50989
+-library/function.c	shared	52502
+-library/error.c	shared	52998
+-library/array.c	shared	53308
+-library/iterator.c	shared	55532
+-library/number.c	shared	57125
+-library/string.c	shared	57488
+-library/math.c	shared	59451
+-library/regexp.c	shared	60123
+-library/json.c	shared	62443
+-library/reflect.c	shared	63507
+-library/proxy.c	shared	63686
+-library/symbol.c	shared	64782
+-library/map.c	shared	64909
+-library/generator.c	shared	66687
+-library/promise.c	shared	67386
+-library/async.c	shared	69070
+-library/uri.c	shared	69429
+-library/date.c	shared	69720
+-library/bigint_object.c	shared	70972
+-library/base_objects.c	shared	71233
+-library/typed_array.c	shared	71658
+-library/atomics.c	shared	75031
+-library/performance.c	shared	75585
+-library/weak.c	shared	75735
+-library/callsite.c	shared	76470
+-library/domexception.c	shared	76650
+-library/base64.c	shared	76880
+-library/end.c	shared	77937
++calls/calls.c	core	26547
++calls/coroutines.c	core	26758
++parser/parser.c	shared	27824
++parser/modules.c	shared	38226
++parser/functions.c	shared	41164
++parser/code.c	shared	42395
++image/eval.c	shared	47341
++image/image.c	shared	47724
++library/lists.c	shared	50549
++library/object.c	shared	51013
++library/function.c	shared	52526
++library/error.c	shared	53022
++library/array.c	shared	53332
++library/iterator.c	shared	55556
++library/number.c	shared	57149
++library/string.c	shared	57512
++library/math.c	shared	59475
++library/regexp.c	shared	60147
++library/json.c	shared	62467
++library/reflect.c	shared	63531
++library/proxy.c	shared	63710
++library/symbol.c	shared	64806
++library/map.c	shared	64933
++library/generator.c	shared	66711
++library/promise.c	shared	67410
++library/async.c	shared	69094
++library/uri.c	shared	69453
++library/date.c	shared	69744
++library/bigint_object.c	shared	70996
++library/base_objects.c	shared	71257
++library/typed_array.c	shared	71682
++library/atomics.c	shared	75055
++library/performance.c	shared	75609
++library/weak.c	shared	75759
++library/callsite.c	shared	76494
++library/domexception.c	shared	76674
++library/base64.c	shared	76904
++library/end.c	shared	77961
