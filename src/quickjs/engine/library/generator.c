@@ -19,8 +19,8 @@ enum {
 };
 
 typedef struct JSDisposableResource {
-    JSValue value;
-    JSValue method; /* dispose method */
+    WriteBarrier value;
+    WriteBarrier method; /* dispose method */
     uint8_t hint;
 } JSDisposableResource;
 
@@ -69,7 +69,7 @@ static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
    It is consumed (freed) by this function. */
 /// A stop is no error of a resource: the ones that are left are not disposed of.
 static int js_dispose_resources(JSContext *ctx, JSDisposableStack *ds,
-                                JSValue completion_error)
+                                const JSObject *owner, JSValue completion_error)
 {
     JSValue error = completion_error;
     bool has_error = !JS_IsUndefined(error);
@@ -80,27 +80,24 @@ static int js_dispose_resources(JSContext *ctx, JSDisposableStack *ds,
     for (i = ds->resource_count - 1; i >= 0; i--) {
         JSDisposableResource *res = &ds->resources[i];
         JSValue ret;
-        if (JS_IsUndefined(res->method)) {
+        if (JS_IsUndefined(WriteBarrier_get(&res->method))) {
             /* null/undefined resource, skip */
-            JS_FreeValue(ctx, res->value);
-            res->value = JS_UNDEFINED;
+            WriteBarrier_set(ctx->rt, &res->value, owner, JS_UNDEFINED);
             continue;
         }
         switch (res->hint) {
         case JS_DISPOSE_HINT_ADOPT:
-            ret = JS_Call(ctx, res->method, JS_UNDEFINED, 1, vc(&res->value));
+            ret = JS_Call(ctx, WriteBarrier_get(&res->method), JS_UNDEFINED, 1, vc(WriteBarrier_values(&res->value)));
             break;
         case JS_DISPOSE_HINT_DEFER:
-            ret = JS_Call(ctx, res->method, JS_UNDEFINED, 0, NULL);
+            ret = JS_Call(ctx, WriteBarrier_get(&res->method), JS_UNDEFINED, 0, NULL);
             break;
         default: /* JS_DISPOSE_HINT_SYNC */
-            ret = JS_Call(ctx, res->method, res->value, 0, NULL);
+            ret = JS_Call(ctx, WriteBarrier_get(&res->method), WriteBarrier_get(&res->value), 0, NULL);
             break;
         }
-        JS_FreeValue(ctx, res->value);
-        JS_FreeValue(ctx, res->method);
-        res->value = JS_UNDEFINED;
-        res->method = JS_UNDEFINED;
+        WriteBarrier_set(ctx->rt, &res->value, owner, JS_UNDEFINED);
+        WriteBarrier_set(ctx->rt, &res->method, owner, JS_UNDEFINED);
         if (JS_IsException(ret)) {
             JSValue new_error = JS_GetException(ctx);
             if (has_error) {
@@ -118,8 +115,8 @@ static int js_dispose_resources(JSContext *ctx, JSDisposableStack *ds,
             }
             if (JS_IsUncatchableError(error)) {
                 while (--i >= 0) {
-                    JS_FreeValue(ctx, ds->resources[i].value);
-                    JS_FreeValue(ctx, ds->resources[i].method);
+                    WriteBarrier_clear(ctx->rt, &ds->resources[i].value);
+                    WriteBarrier_clear(ctx->rt, &ds->resources[i].method);
                 }
                 ds->resource_count = 0;
                 JS_Throw(ctx, error);
@@ -141,14 +138,14 @@ static void js_disposable_stack_clear(JSRuntime *rt, JSDisposableStack *ds)
 {
     int i;
     for (i = 0; i < ds->resource_count; i++) {
-        JS_FreeValueRT(rt, ds->resources[i].value);
-        JS_FreeValueRT(rt, ds->resources[i].method);
+        WriteBarrier_destroy(rt, &ds->resources[i].value);
+        WriteBarrier_destroy(rt, &ds->resources[i].method);
     }
     js_free_rt(rt, ds->resources);
 }
 
 static int js_disposable_stack_add(JSContext *ctx, JSDisposableStack *ds,
-                                   JSValueConst value, JSValueConst method,
+                                   const JSObject *owner, JSValueConst value, JSValueConst method,
                                    int hint)
 {
     if (ds->resource_count >= ds->resource_capacity) {
@@ -161,10 +158,11 @@ static int js_disposable_stack_add(JSContext *ctx, JSDisposableStack *ds,
         ds->resources = new_res;
         ds->resource_capacity = new_cap;
     }
-    ds->resources[ds->resource_count].value = js_dup(value);
-    ds->resources[ds->resource_count].method = js_dup(method);
+    WriteBarrier_initialize(&ds->resources[ds->resource_count].value, value);
+    WriteBarrier_initialize(&ds->resources[ds->resource_count].method, method);
     ds->resources[ds->resource_count].hint = hint;
     ds->resource_count++;
+    Heap_writeBarrierOwner(ctx->rt, owner);
     return 0;
 }
 
@@ -278,8 +276,8 @@ static void js_disposable_stack_mark(JSRuntime *rt, JSValueConst val,
     s = js_fields(p, opaque);
     if (s) {
         for (i = 0; i < s->resource_count; i++) {
-            JS_MarkValue(rt, s->resources[i].value, mark_func);
-            JS_MarkValue(rt, s->resources[i].method, mark_func);
+            WriteBarrier_mark(rt, &s->resources[i].value, mark_func);
+            WriteBarrier_mark(rt, &s->resources[i].method, mark_func);
         }
     }
 }
@@ -318,7 +316,7 @@ static JSValue js_disposable_stack_use(JSContext *ctx, JSValueConst this_val,
         /* For async stacks, a null/undefined resource still needs a record
            so disposeAsync performs the required Await(undefined). */
         if (class_id == JS_CLASS_ASYNC_DISPOSABLE_STACK) {
-            if (js_disposable_stack_add(ctx, s, JS_UNDEFINED, JS_UNDEFINED,
+            if (js_disposable_stack_add(ctx, s, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED, JS_UNDEFINED,
                                         JS_DISPOSE_HINT_SYNC) < 0)
                 return JS_EXCEPTION;
         }
@@ -329,7 +327,7 @@ static JSValue js_disposable_stack_use(JSContext *ctx, JSValueConst this_val,
     method = js_get_dispose_method(ctx, value, hint);
     if (JS_IsException(method))
         return JS_EXCEPTION;
-    if (js_disposable_stack_add(ctx, s, value, method, JS_DISPOSE_HINT_SYNC) < 0) {
+    if (js_disposable_stack_add(ctx, s, JS_VALUE_GET_OBJ(this_val), value, method, JS_DISPOSE_HINT_SYNC) < 0) {
         JS_FreeValue(ctx, method);
         return JS_EXCEPTION;
     }
@@ -351,7 +349,7 @@ static JSValue js_disposable_stack_adopt(JSContext *ctx, JSValueConst this_val,
     if (!JS_IsFunction(ctx, on_dispose))
         return js_throw_in_builtin(ctx, class_id == JS_CLASS_DISPOSABLE_STACK ? "DisposableStack.prototype" : "AsyncDisposableStack.prototype",
                                    "requires that onDispose argument be a callable");
-    if (js_disposable_stack_add(ctx, s, value, on_dispose, JS_DISPOSE_HINT_ADOPT) < 0)
+    if (js_disposable_stack_add(ctx, s, JS_VALUE_GET_OBJ(this_val), value, on_dispose, JS_DISPOSE_HINT_ADOPT) < 0)
         return JS_EXCEPTION;
     return js_dup(value);
 }
@@ -369,7 +367,7 @@ static JSValue js_disposable_stack_defer(JSContext *ctx, JSValueConst this_val,
     if (!JS_IsFunction(ctx, on_dispose))
         return js_throw_in_builtin(ctx, class_id == JS_CLASS_DISPOSABLE_STACK ? "DisposableStack.prototype" : "AsyncDisposableStack.prototype",
                                    "requires that onDispose argument be a callable");
-    if (js_disposable_stack_add(ctx, s, JS_UNDEFINED, on_dispose, JS_DISPOSE_HINT_DEFER) < 0)
+    if (js_disposable_stack_add(ctx, s, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED, on_dispose, JS_DISPOSE_HINT_DEFER) < 0)
         return JS_EXCEPTION;
     return JS_UNDEFINED;
 }
@@ -518,21 +516,21 @@ static JSValue js_disposable_stack_dispose(JSContext *ctx,
                 goto async_dispose_fail;
         } else {
             JSDisposableResource *res = &s->resources[i];
-            if (JS_IsUndefined(res->method)) {
+            if (JS_IsUndefined(WriteBarrier_get(&res->method))) {
                 /* null/undefined resource: Await(undefined) */
                 chain = js_promise_resolve(ctx, ctx->promise_ctor, 1,
                                            vc(&undef), /*is_reject*/0);
             } else {
                 switch (res->hint) {
                 case JS_DISPOSE_HINT_ADOPT:
-                    ret = JS_Call(ctx, res->method, JS_UNDEFINED, 1,
-                                  vc(&res->value));
+                    ret = JS_Call(ctx, WriteBarrier_get(&res->method), JS_UNDEFINED, 1,
+                                  vc(WriteBarrier_values(&res->value)));
                     break;
                 case JS_DISPOSE_HINT_DEFER:
-                    ret = JS_Call(ctx, res->method, JS_UNDEFINED, 0, NULL);
+                    ret = JS_Call(ctx, WriteBarrier_get(&res->method), JS_UNDEFINED, 0, NULL);
                     break;
                 default:
-                    ret = JS_Call(ctx, res->method, res->value, 0, NULL);
+                    ret = JS_Call(ctx, WriteBarrier_get(&res->method), WriteBarrier_get(&res->value), 0, NULL);
                     break;
                 }
                 if (JS_IsException(ret) && js_is_stopped(ctx)) {
@@ -548,10 +546,8 @@ static JSValue js_disposable_stack_dispose(JSContext *ctx,
                     JS_FreeValue(ctx, ret);
                 }
             }
-            JS_FreeValue(ctx, res->value);
-            JS_FreeValue(ctx, res->method);
-            res->value = JS_UNDEFINED;
-            res->method = JS_UNDEFINED;
+            WriteBarrier_set(ctx->rt, &res->value, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED);
+            WriteBarrier_set(ctx->rt, &res->method, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED);
             if (JS_IsException(chain)) {
                 i--;
                 goto async_dispose_fail;
@@ -566,18 +562,16 @@ static JSValue js_disposable_stack_dispose(JSContext *ctx,
             JSValue hint_val, resolve_fn, reject_fn, then_args[2], new_chain;
 
             hint_val = JS_NewInt32(ctx, res->hint);
-            data[0] = res->value;
-            data[1] = res->method;
+            data[0] = WriteBarrier_get(&res->value);
+            data[1] = WriteBarrier_get(&res->method);
             data[2] = hint_val;
             resolve_fn = JS_NewCFunctionData(ctx, js_async_dispose_step, 0, 0,
                                              3, data);
             reject_fn = JS_NewCFunctionData(ctx, js_async_dispose_step, 1, 1,
                                             3, data);
             JS_FreeValue(ctx, hint_val);
-            JS_FreeValue(ctx, res->value);
-            JS_FreeValue(ctx, res->method);
-            res->value = JS_UNDEFINED;
-            res->method = JS_UNDEFINED;
+            WriteBarrier_set(ctx->rt, &res->value, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED);
+            WriteBarrier_set(ctx->rt, &res->method, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED);
             if (JS_IsException(resolve_fn) || JS_IsException(reject_fn)) {
                 JS_FreeValue(ctx, resolve_fn);
                 JS_FreeValue(ctx, reject_fn);
@@ -618,15 +612,13 @@ static JSValue js_disposable_stack_dispose(JSContext *ctx,
     async_dispose_fail:
         for (; i >= 0; i--) {
             JSDisposableResource *res = &s->resources[i];
-            JS_FreeValue(ctx, res->value);
-            JS_FreeValue(ctx, res->method);
-            res->value = JS_UNDEFINED;
-            res->method = JS_UNDEFINED;
+            WriteBarrier_set(ctx->rt, &res->value, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED);
+            WriteBarrier_set(ctx->rt, &res->method, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED);
         }
         s->resource_count = 0;
         return JS_EXCEPTION;
     }
-    if (js_dispose_resources(ctx, s, JS_UNDEFINED) < 0)
+    if (js_dispose_resources(ctx, s, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED) < 0)
         return JS_EXCEPTION;
     return JS_UNDEFINED;
 }
@@ -661,6 +653,7 @@ static JSValue js_disposable_stack_move(JSContext *ctx, JSValueConst this_val,
     s->resource_count = 0;
     s->resource_capacity = 0;
     s->disposed = true;
+    Heap_writeBarrierOwner(ctx->rt, JS_VALUE_GET_OBJ(new_obj));
     return new_obj;
 }
 

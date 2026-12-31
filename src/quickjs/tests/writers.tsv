@@ -69,7 +69,6 @@ value	engine/quickjs.c	js_build_arguments	2	new
 value	engine/quickjs.c	js_build_mapped_arguments	3	new
 value	engine/quickjs.c	js_closure	2	new
 value	engine/quickjs.c	js_create_array	1	length
-value	engine/quickjs.c	js_create_resolving_functions	2	new
 value	engine/quickjs.c	js_function_bind	4	new
 value	engine/quickjs.c	js_make_bound	1	because: a watched object has an unhashed shape and goes through js_shape_prepare_update before the write
 value	engine/quickjs.c	js_new_array_around	1	new

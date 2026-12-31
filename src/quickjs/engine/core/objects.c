@@ -139,7 +139,7 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
         p->u.regexp.bytecode = NULL;
         goto set_exotic;
     case JS_CLASS_PROMISE:
-        p->u.promise.promise_result = JS_UNDEFINED;
+        WriteBarrier_initialize(&p->u.promise.promise_result, JS_UNDEFINED);
         break;
     default:
     set_exotic:

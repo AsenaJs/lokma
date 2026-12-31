@@ -257,6 +257,13 @@ typedef enum JSUntouched {
     Untouched_regExpPrimordialProperties, Untouched_regExpReplace, Untouched_regExpSplit, Untouched_regExpMatch, numberOfUntouched
 } JSUntouched;
 static bool js_has_plain_species(JSContext *ctx, JSValueConst obj);
+JS_DOOR void js_promise_intrinsics_ready(JSContext *ctx)
+{
+    ctx->std_promise_then = true;
+    ctx->std_promise_species = true;
+    ctx->std_promise_resolve = true;
+}
+
 static bool js_promise_inherits(JSContext *ctx, JSValueConst v, JSAtom name);
 static bool js_regexp_matches_plainly(JSContext *ctx, JSObject *p);
 static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p);
@@ -400,7 +407,7 @@ JS_DOOR_FAR JSValue js_waiting_generator_function(JSValueConst generator);
 JS_DOOR void js_waiting_settle(JSContext *ctx, JSWaiting *waiting, JSValue owned, bool isThrown)
 {
     waiting->func_state.throw_flag = isThrown;
-    *(JSValue *)&waiting->job.argv[0] = owned;
+    WriteBarrier_setOwned(ctx->rt, &waiting->job.argv[0], waiting, owned);
 }
 
 /// The class table. The name is borrowed.
