@@ -1,0 +1,1 @@
+-DLOKMA_CORE=1 -include jsc/dfg/DFGGate.h -Iengine -Ijsc -Ijsc/runtime -Ijsc/heap -Ijsc/bytecode -Ijsc/interpreter -Ijsc/llint -Ijsc/jit -Ijsc/assembler -Ijsc/dfg -Ijsc/wtf/graph
