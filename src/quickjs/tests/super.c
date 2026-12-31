@@ -64,6 +64,10 @@ static void a_getter_of_the_parent_gets_the_object(void)
     SAYS(IN_METHOD("super.f(super.f())"), "get,get,call,call", "1");
     SAYS("() => { me = { __proto__: new Proxy(above, { get(target, name, receiver) { note('proxy', receiver); return Reflect.get(target, name, receiver) } }), m() { return super.f(1) } }; return me.m() }", "proxy,get,call", "1");
     SAYS("() => { me = { __proto__: { get f() { note('get', this); throw new RangeError() } }, m() { return (super.f)(note('argument', me)) } }; return me.m() }", "get", "'RangeError'");
+    CHECK(holds("(() => { const base = { f() { return this.x } }; const o = { __proto__: Object.create(base), x: 1, m() { return super.f() } };"
+                "  for (let i = 0; i < " ROUNDS "; i++) if (o.m() !== 1) return false;"
+                "  for (const n of [2, 3]) { Object.defineProperty(base, 'f', { get() { const x = this.x; return function () { return x + this.x + n } }, configurable: true });"
+                "    for (let i = 0; i < " ROUNDS "; i++) if (o.m() !== n + 2) return false } return true })()"));
     SAYS(IN_METHOD("super.plain(1, 2)"), "call", "2");
     SAYS(IN_METHOD("super.plain?.(...[1])"), "call", "1");
     SAYS(IN_METHOD("super.missing?.()"), "", "undefined");
