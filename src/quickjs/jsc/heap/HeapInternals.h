@@ -166,6 +166,9 @@ static inline size_t Heap_size(const Heap *heap)
     return __builtin_add_overflow(heap->totalBytesVisited, heap->extraMemorySize, &size) ? SIZE_MAX : size;
 }
 
+typedef void EndPassFunction(VM *vm, CollectionScope scope);
+enum { mostFunctionsOfAPass = 4 };
+
 void Heap_addEngineConstraints(Heap *heap);
 void Heap_addOutputConstraintSpace(Heap *heap, Subspace *space);
 void Heap_visitSmallRoots(Heap *heap, SlotVisitor *visitor);
