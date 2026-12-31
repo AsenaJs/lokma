@@ -21,9 +21,11 @@
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { engineText } from "../tools/engine-join.ts";
 
 const quickjs = join(import.meta.dir, "..");
-const read = (file: string) => readFileSync(join(quickjs, file), "utf8").replace(/__attribute__\(\(\w+\)\) /g, "");
+const withoutAttributes = (text: string) => text.replace(/__attribute__\(\(\w+\)\) /g, "");
+const read = (file: string) => withoutAttributes(readFileSync(join(quickjs, file), "utf8"));
 const problems: string[] = [];
 
 const table = new Map<string, string>();
@@ -48,7 +50,7 @@ function mustNotAsk(name: string, where: string) {
   if (!places.includes(where)) places.push(where);
 }
 
-const engine = read("engine/quickjs.c");
+const engine = withoutAttributes(engineText());
 const begin = engine.indexOf("\nstatic JSValue JS_CallInternal(JSContext *caller_ctx");
 const interpreter = engine.slice(begin, engine.indexOf("\n exception:", begin));
 let names: string[] = [];

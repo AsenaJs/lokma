@@ -12,6 +12,8 @@
  * - `key`: the address is compared and never followed into a count or a write.
  * - `table`: the function makes, keeps or frees the table and knows which entries are shared.
  *
+ * A place in one of the pieces of the engine (`engine/cut.tsv`) counts as one of `engine/quickjs.c`.
+ *
  * A function that is not in the table is an error, and so is a row with another number of places. `jit2` and `plans` are read when a tree has
  * them.
  *
@@ -19,10 +21,13 @@
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pieces } from "../tools/engine-join.ts";
 
 const quickjs = join(import.meta.dir, "..");
+const ofEngine = pieces().map(({ file }) => `engine/${file}`);
 const files = [
   "engine/quickjs.c",
+  ...ofEngine,
   "core.c",
   ...["jit", "jit2", "plans", "wasm", "glue"].filter(folder => existsSync(join(quickjs, folder))).flatMap(folder =>
     readdirSync(join(quickjs, folder))
@@ -48,7 +53,8 @@ for (const file of files) {
     const helper = /^HELPER\((\w+)\)/.exec(line);
     if (helper) name = helper[1]!;
     const places = line.match(/\batom_array\s*\[|->atom_array\b|\.atom_array\b/g)?.length ?? 0;
-    if (places) found.set(`${file}\t${name}`, (found.get(`${file}\t${name}`) ?? 0) + places);
+    const key = `${ofEngine.includes(file) ? "engine/quickjs.c" : file}\t${name}`;
+    if (places) found.set(key, (found.get(key) ?? 0) + places);
   }
 }
 

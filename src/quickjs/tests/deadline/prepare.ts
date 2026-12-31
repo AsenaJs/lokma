@@ -1,4 +1,4 @@
-/// Checks `loops.tsv`, every loop of the built-in functions in `engine/quickjs.c`, against the source. A script says how long most of them are, so
+/// Checks `loops.tsv`, every loop of the built-in functions in the pieces of `engine/quickjs.c`, against the source. A script says how long most of them are, so
 /// each has to let the host stop it (`JS_SetInterruptHandler`), or there is a reason why it cannot be long. The third column counts the loops in
 /// which nothing asks, and the last one says why that is right for them. The fourth says how the function asks:
 ///
@@ -18,11 +18,12 @@
 ///
 /// `bun prepare.ts --found` prints the loops. `../deadline.c` runs the functions against a deadline.
 import { join } from "node:path";
+import { engineText } from "../../tools/engine-join.ts";
 
 const kinds = ["rounds", "work", "each", "iterator", "calls", "text", "once", "short", "letters"];
 const outside = "js_bigint_from_string js_bigint_to_string1 js_bigint_mul js_bigint_divrem js_bigint_pow js_skip_spaces js_atof js_text_beyond_bigint JS_ToQuotedString build_for_in_iterator JS_CopyDataProperties JS_GetOwnPropertyNamesInternal js_allocate_fast_array".split(" ");
 const names = [...(await Bun.file(join(import.meta.dir, "programs.js")).text()).matchAll(/^ {4}"([^"]+)":/gm)].map(match => match[1]);
-const lines = (await Bun.file(join(import.meta.dir, "../../engine/quickjs.c")).text()).split("\n");
+const lines = engineText().split("\n");
 const start = lines.findIndex(line => line.includes("/* Object class */"));
 const found = new Map<string, { count: number; silent: number; body: string }>();
 const isLoop = (text: string) =>

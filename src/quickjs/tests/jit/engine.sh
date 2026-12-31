@@ -28,6 +28,7 @@ mkdir -p "$out/engine"
 cp "$upstream"/*.[ch] "$out/engine/"
 cp -r "$upstream/gen" "$out/engine/gen"
 cp "$here"/../../engine/*.[ch] "$out/engine/"
+cp -r "$here"/../../engine/*/ "$out/engine/"
 cp -r "$here/../../jit" "$out/jit"
 cp -r "$here/../../jit2" "$out/jit2"
 build() {
