@@ -39,7 +39,7 @@ void CodeBlock_updateValueProfilePredictionsAndCountLiveness(CodeBlock *code, ui
 }
 
 typedef struct ArrayProfileWalk { CodeBlock *code; uint32_t index; } ArrayProfileWalk;
-static void updateArrayProfiles(ArrayProfileWalk *walk, OpcodeID op, size_t offset)
+static void CodeBlockEndOfCollection_updateArrayProfiles(ArrayProfileWalk *walk, OpcodeID op, size_t offset)
 {
     CodeBlock *code = walk->code;
     uint32_t count;
@@ -57,7 +57,7 @@ void CodeBlock_updateAllArrayProfilePredictions(CodeBlock *code)
     ArrayProfileWalk walk = { code, 0 };
     if (!code->metadata)
         return;
-#define VISIT(op, Metadata, field) updateArrayProfiles(&walk, op_##op, offsetof(Metadata, field));
+#define VISIT(op, Metadata, field) CodeBlockEndOfCollection_updateArrayProfiles(&walk, op_##op, offsetof(Metadata, field));
     FOR_EACH_OPCODE_WITH_ARRAY_PROFILE_IN(VISIT)
 #undef VISIT
 }
@@ -76,7 +76,7 @@ void CodeBlock_updateAllPredictions(CodeBlock *code)
     CodeBlock_updateAllArrayAllocationProfilePredictions(code);
 }
 
-static void reconcileToThis(CodeBlock *code)
+static void CodeBlockEndOfCollection_reconcileToThis(CodeBlock *code)
 {
     uint32_t count;
     OpToThis_Metadata *records = code->metadata ? MetadataTable_records(code->metadata, op_to_this, &count) : NULL;
@@ -89,13 +89,16 @@ static void reconcileToThis(CodeBlock *code)
     }
 }
 
-static void lookForDeadLink(void *found, CallLinkInfo *info) { *(bool *)found |= CallLinkInfo_hasDeadWeakReferenceAtGCEnd(info); }
+static void CodeBlockEndOfCollection_lookForDeadLink(void *found, CallLinkInfo *info) { *(bool *)found |= CallLinkInfo_hasDeadWeakReferenceAtGCEnd(info); }
 /// The links that the interpreter and Baseline share lie in the metadata.
-static bool callLinkInfosHaveDeadWeakReference(CodeBlock *code)
+static bool CodeBlockEndOfCollection_callLinkInfosHaveDeadWeakReference(CodeBlock *code)
 {
     bool found = false;
-    if (JITCode_isBaselineCode(CodeBlock_jitType(code)) && code->metadata)
-        MetadataTable_forEachCallLinkInfo(code->metadata, lookForDeadLink, &found);
+    if (JITCode_isBaselineCode(CodeBlock_jitType(code)) && code->metadata) {
+        Lock_lock(&code->lock);
+        MetadataTable_forEachCallLinkInfo(code->metadata, CodeBlockEndOfCollection_lookForDeadLink, &found);
+        Lock_unlock(&code->lock);
+    }
     return found;
 }
 void CodeBlock_reconcileOwnDataAtGCEnd(VM *vm, CodeBlock *code)
@@ -105,15 +108,15 @@ void CodeBlock_reconcileOwnDataAtGCEnd(VM *vm, CodeBlock *code)
         CodeBlock_updateAllPredictions(code);
         CodeBlock_reconcileLLIntPropertyCachesAtGCEnd(vm, code);
         CodeBlock_reconcileLLIntBirthsAndScopesAtGCEnd(vm, code);
-        reconcileToThis(code);
+        CodeBlockEndOfCollection_reconcileToThis(code);
     }
-    code->callLinkInfosNeedReconciliationAtGCEnd = callLinkInfosHaveDeadWeakReference(code);
+    code->callLinkInfosNeedReconciliationAtGCEnd = CodeBlockEndOfCollection_callLinkInfosHaveDeadWeakReference(code);
     code->jitInlineCachesNeedReconciliationAtGCEnd = CodeBlock_jitType(code) >= JITType_BaselineJIT;
     code->ownDataReconciledAtGCEnd = true;
 }
 
-static void reconcileLink(void *vm, CallLinkInfo *info) { CallLinkInfo_reconcileWeakReferencesAtGCEnd(vm, info); }
-static void reconcileLinkOfOptimizedCode(void *vm, CallLinkInfoBase *base)
+static void CodeBlockEndOfCollection_reconcileLink(void *vm, CallLinkInfo *info) { CallLinkInfo_reconcileWeakReferencesAtGCEnd(vm, info); }
+static void CodeBlockEndOfCollection_reconcileLinkOfOptimizedCode(void *vm, CallLinkInfoBase *base)
 {
     switch ((CallSiteType)base->callSiteType) {
     case CallSiteType_CallLinkInfo:
@@ -127,11 +130,11 @@ static void reconcileLinkOfOptimizedCode(void *vm, CallLinkInfoBase *base)
     }
     __builtin_trap();
 }
-static void reconcileCache(void *code, PropertyInlineCache *cache) { PropertyInlineCache_reconcileWeakReferencesAtGCEnd(code, cache); }
-static float count(const ExecutionCounter *c) { return c->totalCount + (float)c->counter; }
+static void CodeBlockEndOfCollection_reconcileCache(void *code, PropertyInlineCache *cache) { PropertyInlineCache_reconcileWeakReferencesAtGCEnd(code, cache); }
+static float CodeBlockEndOfCollection_count(const ExecutionCounter *c) { return c->totalCount + (float)c->counter; }
 
 /// The text of code that ran since the last collection is young again.
-static void updateActivity(CodeBlock *code)
+static void CodeBlockEndOfCollection_updateActivity(CodeBlock *code)
 {
     if (!VM_useUnlinkedCodeBlockJettisoning())
         return;
@@ -141,11 +144,11 @@ static void updateActivity(CodeBlock *code)
     case JITType_None: case JITType_HostCallThunk:
         return;
     case JITType_InterpreterThunk:
-        now = count(&code->unlinkedCode->llintExecuteCounter);
+        now = CodeBlockEndOfCollection_count(&code->unlinkedCode->llintExecuteCounter);
         break;
     case JITType_BaselineJIT:
         if (code->jitData)
-            now = count(&((const BaselineJITData *)code->jitData)->executeCounter);
+            now = CodeBlockEndOfCollection_count(&((const BaselineJITData *)code->jitData)->executeCounter);
         break;
     case JITType_DFGJIT: case JITType_FTLJIT:
         alwaysActive = !code->jitCode->vtable->executionCount;
@@ -161,21 +164,27 @@ static void updateActivity(CodeBlock *code)
 void CodeBlock_finalizeUnconditionally(VM *vm, CodeBlock *code, CollectionScope scope)
 {
     (void)scope;
-    ASSERT(code->ownDataReconciledAtGCEnd);
+    ASSERT(code->ownDataReconciledAtGCEnd || (code->callLinkInfosNeedReconciliationAtGCEnd && code->jitInlineCachesNeedReconciliationAtGCEnd));
     code->ownDataReconciledAtGCEnd = false;
     JITType type = CodeBlock_jitType(code);
-    if (code->callLinkInfosNeedReconciliationAtGCEnd && JITCode_isBaselineCode(type) && code->metadata)
-        MetadataTable_forEachCallLinkInfo(code->metadata, reconcileLink, vm);
+    if (code->callLinkInfosNeedReconciliationAtGCEnd && JITCode_isBaselineCode(type) && code->metadata) {
+        Lock_lock(&code->lock);
+        MetadataTable_forEachCallLinkInfo(code->metadata, CodeBlockEndOfCollection_reconcileLink, vm);
+        Lock_unlock(&code->lock);
+    }
     if (code->jitInlineCachesNeedReconciliationAtGCEnd && type >= JITType_BaselineJIT) {
         const JITCodeMethods *methods = code->jitCode->vtable;
-        if (JITCode_isOptimizingJIT(type) && methods->forEachCallLinkInfo)
-            methods->forEachCallLinkInfo(code->jitCode, code, reconcileLinkOfOptimizedCode, vm);
+        if (JITCode_isOptimizingJIT(type) && methods->forEachCallLinkInfo) {
+            Lock_lock(&code->lock);
+            methods->forEachCallLinkInfo(code->jitCode, code, CodeBlockEndOfCollection_reconcileLinkOfOptimizedCode, vm);
+            Lock_unlock(&code->lock);
+        }
         if (methods->forEachPropertyInlineCache)
-            methods->forEachPropertyInlineCache(code->jitCode, code, reconcileCache, code);
+            methods->forEachPropertyInlineCache(code->jitCode, code, CodeBlockEndOfCollection_reconcileCache, code);
         if (JITCode_isOptimizingJIT(type) && methods->reconcileWeakReferencesAtGCEnd)
             methods->reconcileWeakReferencesAtGCEnd(vm, code->jitCode, code);
     }
-    updateActivity(code);
+    CodeBlockEndOfCollection_updateActivity(code);
     code->callLinkInfosNeedReconciliationAtGCEnd = code->jitInlineCachesNeedReconciliationAtGCEnd = true;
     code->visitChildrenSkippedDueToOldAge = false;
 }
