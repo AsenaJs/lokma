@@ -6,16 +6,16 @@
 #include <semaphore.h>
 #include <signal.h>
 #include <stdlib.h>
-#include <ucontext.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach/mach.h>
 #include <mach/thread_act.h>
 #else
 #include <sys/syscall.h>
+#include <ucontext.h>
 #endif
 
-static _Noreturn void crash(const char *what)
+static _Noreturn void Threading_crash(const char *what)
 {
     static const char head[] = "lokma: ";
     ssize_t ignored = write(2, head, sizeof head - 1);
@@ -124,7 +124,6 @@ bool Thread_initializeSuspension(void)
         letSignalsThrough(current);
     return true;
 }
-static void renewSemaphore(void) { }
 
 static bool readRegisters(mach_port_t port, PlatformRegisters *registers)
 {
@@ -152,7 +151,8 @@ static bool suspendAndTell(Thread *t, ThreadMessage *message, void *opaque)
     bool isThere = readRegisters(port, &registers) && StackBounds_contains(t->stack, registers.stackPointer);
     if (isThere)
         message(opaque, &registers);
-    thread_resume(port);
+    if (thread_resume(port) != KERN_SUCCESS)
+        Threading_crash("thread_resume failed while resuming suspended thread");
     return isThere;
 }
 
@@ -191,7 +191,7 @@ static SuspendResumeRequest requestForCurrentThread(void)
     }
 }
 
-static PlatformRegisters registersFromUContext(const ucontext_t *context)
+static PlatformRegisters Threading_registersFromUContext(const ucontext_t *context)
 {
 #if defined(__x86_64__)
     const greg_t *r = context->uc_mcontext.gregs;
@@ -210,7 +210,7 @@ static void signalHandlerSuspendResume(int signal, siginfo_t *info, void *contex
     if (requestForCurrentThread() != Request_Suspend)
         return;
     Thread *t = atomic_load(&targetThread);
-    t->registers = registersFromUContext(context);
+    t->registers = Threading_registersFromUContext(context);
     t->hasRegisters = StackBounds_contains(t->stack, t->registers.stackPointer);
     if (!t->hasRegisters) {
         sem_post(&globalSemaphoreForSuspendResume);
@@ -248,7 +248,7 @@ bool Thread_initializeSuspension(void)
         return false;
     }
     if (sem_init(&globalSemaphoreForSuspendResume, 0, 0))
-        crash("sem_init failed for thread suspension");
+        Threading_crash("sem_init failed for thread suspension");
     sigfillset(&action.sa_mask);
     if (sigaction(sigThreadSuspendResume, &action, NULL)) {
         sem_destroy(&globalSemaphoreForSuspendResume);
@@ -266,7 +266,7 @@ static void waitForSemaphore(void)
 {
     while (sem_wait(&globalSemaphoreForSuspendResume)) {
         if (errno != EINTR)
-            crash("sem_wait failed during thread suspension");
+            Threading_crash("sem_wait failed during thread suspension");
     }
 }
 static void renewSemaphore(void)
@@ -274,7 +274,7 @@ static void renewSemaphore(void)
     if (atomic_load_explicit(&isInitialized, memory_order_acquire)) {
         sem_destroy(&globalSemaphoreForSuspendResume);
         if (sem_init(&globalSemaphoreForSuspendResume, 0, 0))
-            crash("sem_init failed after fork");
+            Threading_crash("sem_init failed after fork");
     }
     clearRequest();
 }
@@ -288,7 +288,7 @@ static bool suspendAndTell(Thread *t, ThreadMessage *message, void *opaque)
     }
     struct timespec deadline;
     if (clock_gettime(CLOCK_REALTIME, &deadline))
-        crash("clock_gettime failed during thread suspension");
+        Threading_crash("clock_gettime failed during thread suspension");
     deadline.tv_sec++;
     while (sem_timedwait(&globalSemaphoreForSuspendResume, &deadline)) {
         if (errno == EINTR)
@@ -304,7 +304,7 @@ static bool suspendAndTell(Thread *t, ThreadMessage *message, void *opaque)
     message(opaque, &t->registers);
     publishRequest(t->handle, Request_Resume);
     if (pthread_kill(t->handle, sigThreadSuspendResume))
-        crash("pthread_kill failed while resuming suspended thread");
+        Threading_crash("pthread_kill failed while resuming suspended thread");
     waitForSemaphore();
     return true;
 }
@@ -328,7 +328,7 @@ static void letSignalsThrough(Thread *t)
 bool Thread_sendMessage(Thread *t, ThreadMessage *message, void *opaque)
 {
     if (t == current)
-        crash("Thread_sendMessage called on current thread");
+        Threading_crash("Thread_sendMessage called on current thread");
     if (t->generation != generation || !atomic_load_explicit(&isInitialized, memory_order_acquire) || !atomic_load_explicit(&t->signalsUnblocked, memory_order_acquire))
         return false;
     int previous;
@@ -350,6 +350,8 @@ void Thread_childAfterFork(void)
     ++generation;
     if (current)
         current->generation = generation;
+#ifndef __APPLE__
     renewSemaphore();
+#endif
     pthread_mutex_unlock(&suspendMutex);
 }

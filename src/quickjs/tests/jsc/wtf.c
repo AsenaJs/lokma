@@ -9,7 +9,9 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef BUS_MCEERR_AO
 #include <ucontext.h>
+#endif
 
 #include "wtf.h"
 #include "../../jsc/wtf/Signals.h"

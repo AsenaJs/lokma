@@ -7,6 +7,8 @@ borders=${BORDERS:-$(cd "$(dirname "$0")/../.." && pwd)/jsc/borders}
 out=$TMPDIR/jsc-wtf.$$
 mkdir -p "$out"
 trap 'rm -f "$out"/address "$out"/thread "$out"/plain "$out"/address.log "$out"/thread.log; rmdir "$out"' EXIT
+printf '#include "%s"\n' "$src"/jsc/wtf/*.c |
+  "$LOKMA/tools/limited" free nice clang -std=c23 -D_GNU_SOURCE -Wall -Wextra -Werror -I "$borders" -x c -fsyntax-only -
 one() {
   kind=$1
   shift
@@ -16,7 +18,7 @@ one() {
 }
 one address -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all > "$out/address.log" 2>&1 &
 first=$!
-one thread -O1 -g -fsanitize=thread > "$out/thread.log" 2>&1 &
+TSAN_OPTIONS="${TSAN_OPTIONS:+$TSAN_OPTIONS:}halt_on_error=1:exitcode=66" one thread -O1 -g -fsanitize=thread > "$out/thread.log" 2>&1 &
 second=$!
 failed=0
 wait "$first" || failed=1

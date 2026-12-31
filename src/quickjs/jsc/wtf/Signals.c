@@ -4,7 +4,11 @@
 #include <errno.h>
 #include <signal.h>
 #include <stdlib.h>
+#ifdef __APPLE__
+#include <sys/ucontext.h>
+#else
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 
 static const int systemSignals[] = { SIGSEGV, SIGBUS };
@@ -15,7 +19,7 @@ static _Atomic bool consumed[numberOfSystemSignals];
 static atomic_flag attempted = ATOMIC_FLAG_INIT;
 _Static_assert(ATOMIC_POINTER_LOCK_FREE == 2 && ATOMIC_BOOL_LOCK_FREE == 2, "signal handler atomics");
 
-static _Noreturn void crash(const char *what)
+static _Noreturn void Signals_crash(const char *what)
 {
     static const char head[] = "lokma: ";
     ssize_t ignored = write(2, head, sizeof head - 1);
@@ -34,7 +38,7 @@ static bool isSoftwareSignal(const siginfo_t *info)
 #endif
 }
 
-static PlatformRegisters registersFromUContext(const ucontext_t *context)
+static PlatformRegisters Signals_registersFromUContext(const ucontext_t *context)
 {
 #if defined(__APPLE__) && defined(__aarch64__)
     return (PlatformRegisters){ (void *)arm_thread_state64_get_pc(context->uc_mcontext->__ss), (void *)arm_thread_state64_get_sp(context->uc_mcontext->__ss), (void *)arm_thread_state64_get_fp(context->uc_mcontext->__ss) };
@@ -89,7 +93,7 @@ static void handOver(int signal, siginfo_t *info, void *context)
 static void jscSignalHandler(int signal, siginfo_t *info, void *context)
 {
     int savedErrno = errno;
-    PlatformRegisters registers = registersFromUContext(context);
+    PlatformRegisters registers = Signals_registersFromUContext(context);
     AccessFaultHandler *handler = atomic_load(&accessFaultHandler);
     bool handled = false;
     if (!isAsynchronous(signal, info)) {
@@ -99,10 +103,10 @@ static void jscSignalHandler(int signal, siginfo_t *info, void *context)
         sigdelset(&blocked, SIGPWR);
 #endif
         if (pthread_sigmask(SIG_BLOCK, &blocked, &previous))
-            crash("cannot block signals during fault handling");
+            Signals_crash("cannot block signals during fault handling");
         handled = handler(&registers);
         if (pthread_sigmask(SIG_SETMASK, &previous, NULL))
-            crash("cannot restore signal mask after fault handling");
+            Signals_crash("cannot restore signal mask after fault handling");
     }
     if (!handled)
         handOver(signal, info, context);
@@ -112,7 +116,7 @@ static void jscSignalHandler(int signal, siginfo_t *info, void *context)
 bool activateAccessFaultHandler(AccessFaultHandler *handler)
 {
     if (!handler)
-        crash("accessFaultHandler is invalid");
+        Signals_crash("accessFaultHandler is invalid");
     if (atomic_flag_test_and_set(&attempted))
         return false;
     for (int i = 0; i < numberOfSystemSignals; i++) {
