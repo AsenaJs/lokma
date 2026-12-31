@@ -105,7 +105,7 @@ static JSValue js_array_constructor(JSContext *ctx, JSValueConst new_target,
             goto fail;
     } else {
         for(i = 0; i < argc; i++) {
-            if (JS_SetPropertyUint32(ctx, obj, i, js_dup(argv[i])) < 0)
+            if (JS_CreateDataPropertyUint32Const(ctx, obj, i, argv[i], JS_PROP_THROW) < 0)
                 goto fail;
         }
     }
