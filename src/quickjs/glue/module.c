@@ -5747,7 +5747,7 @@ static JSValue module_import_watched(JSContext *ctx, JSValueConst this_value, in
         JS_FreeValue(ctx, JS_Call(ctx, data[1], JS_UNDEFINED, 0, NULL));
         return JS_Call(ctx, data[0], JS_UNDEFINED, argc, argv);
     }
-    JSValue promise = js_dup(js_fields(JS_VALUE_GET_OBJ(data[0]), promise_function_data)->promise);
+    JSValue promise = js_dup(WriteBarrier_get(&js_fields(JS_VALUE_GET_OBJ(data[0]), promise_function_data)->promise));
     JSValue result = JS_Call(ctx, data[0], JS_UNDEFINED, argc, argv);
     if (!JS_IsException(result))
         module_watch_adopted(ctx, promise, data[1]);
@@ -5799,7 +5799,7 @@ static void module_name_watched_import(JSContext *ctx, JSValueConst watched, JSA
 /// Settles the caller's promise once `observed` is settled.
 static bool module_forward_import(JSContext *ctx, JSValueConst observed, JSValueConst resolve)
 {
-    JSValue *promise = &js_fields(JS_VALUE_GET_OBJ(resolve), promise_function_data)->promise;
+    JSValue *promise = WriteBarrier_values(&js_fields(JS_VALUE_GET_OBJ(resolve), promise_function_data)->promise);
     JSValue handlers[] = {
         JS_NewCFunctionData(ctx, module_import_settled, 1, 0, 1, vc(promise)),
         JS_NewCFunctionData(ctx, module_import_settled, 1, 1, 1, vc(promise)),
@@ -8251,13 +8251,13 @@ static void module_fetch_waiting_imports(JSContext *ctx)
     struct list_head *el;
     list_for_each(el, &JS_GetRuntime(ctx)->job_list) {
         JSJobEntry *job = list_entry(el, JSJobEntry, link);
-        if (job->job_func != module_import_job || JS_VALUE_GET_INT(job->argv[5]) != JS_IMPORT_PHASE_EVALUATION)
+        if (job->job_func != module_import_job || JS_VALUE_GET_INT(WriteBarrier_get(&job->argv[5])) != JS_IMPORT_PHASE_EVALUATION)
             continue;
         ModuleState *state = module_state(job->ctx);
         if (state->is_disposed || state->enter_graph)
             continue;
-        JSAtom referrer = JS_ValueToAtom(job->ctx, job->argv[2]);
-        ModuleEntry *entry = referrer == JS_ATOM_NULL ? NULL : module_entry_resolve(job->ctx, state, job->argv[3], job->argv[4], referrer, false);
+        JSAtom referrer = JS_ValueToAtom(job->ctx, WriteBarrier_get(&job->argv[2]));
+        ModuleEntry *entry = referrer == JS_ATOM_NULL ? NULL : module_entry_resolve(job->ctx, state, WriteBarrier_get(&job->argv[3]), WriteBarrier_get(&job->argv[4]), referrer, false);
         if (entry && entry->status == MODULE_NEW && !js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, count + 1)) {
             module_hold(entry);
             waiting[count++] = (ModuleWaiting){ JS_DupContext(job->ctx), entry, JS_DupAtom(ctx, referrer) };

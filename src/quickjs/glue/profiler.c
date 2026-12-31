@@ -800,7 +800,7 @@ static void profiler_object_edges(ProfilerGraph *graph, const JSObject *object)
             profiler_named_value_edge(graph, "value", js_class_of(object) == JS_CLASS_MAP ? record->value : record->key);
         }
     } else if (js_class_of(object) == JS_CLASS_PROMISE) {
-        profiler_named_value_edge(graph, "result", js_fields(object, promise).promise_result);
+        profiler_named_value_edge(graph, "result", WriteBarrier_get(&js_fields(object, promise).promise_result));
     } else if (js_class_of(object) == JS_CLASS_PROXY && object->u.proxy_data) {
         profiler_named_value_edge(graph, "target", object->u.proxy_data->target);
         profiler_named_value_edge(graph, "handler", object->u.proxy_data->handler);

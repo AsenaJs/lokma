@@ -400,7 +400,7 @@ JS_DOOR_FAR JSValue js_waiting_generator_function(JSValueConst generator);
 JS_DOOR void js_waiting_settle(JSContext *ctx, JSWaiting *waiting, JSValue owned, bool isThrown)
 {
     waiting->func_state.throw_flag = isThrown;
-    *(JSValue *)&waiting->job.argv[0] = owned;
+    WriteBarrier_setOwned(ctx->rt, &waiting->job.argv[0], waiting, owned);
 }
 
 /// The class table. The name is borrowed.

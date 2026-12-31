@@ -1568,9 +1568,9 @@ typedef struct JSJobEntry {
     struct list_head link;
     JSContext *ctx;
     JSJobFunc *job_func;
-    JSValue async_context;
+    WriteBarrier async_context;
     int argc;
-    JSValue argv[];
+    WriteBarrier argv[];
 } JSJobEntry;
 
 typedef struct JSAsyncFunctionState {
@@ -1589,9 +1589,9 @@ typedef struct JSAsyncJob {
     struct list_head link;
     JSContext *ctx;
     JSJobFunc *job_func;
-    JSValue async_context;
+    WriteBarrier async_context;
     int argc;
-    JSValue argv[1];
+    WriteBarrier argv[1];
 } JSAsyncJob;
 
 _Static_assert(offsetof(JSAsyncJob, ctx) == offsetof(JSJobEntry, ctx) && offsetof(JSAsyncJob, job_func) == offsetof(JSJobEntry, job_func) &&
@@ -1803,7 +1803,7 @@ typedef struct JSPromiseData {
     /// Made by `then()`, `catch()` or `finally()`: no script has functions that settle it.
     uint64_t is_derived : 1;
     uint64_t reactions : 60;
-    JSValue promise_result;
+    WriteBarrier promise_result;
 } JSPromiseData;
 
 struct JSObject {
@@ -1913,7 +1913,7 @@ typedef struct JSCallSiteData {
 /// first time. From then on neither can do anything more, `promise` is undefined, and a program that stores them beside the promise has
 /// made no ring.
 typedef struct JSPromiseFunctionData {
-    JSValue promise;
+    WriteBarrier promise;
     int ref_count;
     bool already_resolved;
 } JSPromiseFunctionData;

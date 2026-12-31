@@ -295,7 +295,7 @@ static void functions_that_wait(void)
     CHECK(!js_waiting_of(lk_decode(js("waits"))) && !js_waiting_of(JS_UNDEFINED));
     js_waiting_settle(ctx, waiting, JS_NewString(ctx, "thrown"), true);
     CHECK(waiting->func_state.throw_flag);
-    JSValue taken = js_async_take_value(waiting);
+    JSValue taken = js_async_take_value(rt, waiting);
     CHECK(JS_IsString(taken));
     JS_FreeValue(ctx, taken);
     js("globalThis.steps = async function* () { yield 1; yield 2 }; globalThis.walk = steps(); walk.next()");

@@ -1,0 +1,1201 @@
+--- /dev/null
++++ b/doors_promise_today.h
+@@ -0,0 +1,48 @@
++/// Doors of 4.G1.3 that only promises, async functions and their jobs use, with the bodies of today's core. `calls/coroutines.c` includes them behind its structs.
++/// The new core brings its own: JSPromise_create, and for a function that waits the JSGenerator or JSAsyncFunctionGenerator with its slot in the reactions.
++#ifndef LOKMA_DOORS_PROMISE_TODAY_H
++#define LOKMA_DOORS_PROMISE_TODAY_H
++
++/// A function that waits, as the handler that js_waiting_of() takes. No script sees it.
++JS_DOOR JSValueConst js_waiting_handler(JSWaiting *waiting) { return JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, waiting); }
++
++/// Whoever puts the job of the function into a list keeps the function by it, until the job has run or is freed.
++JS_DOOR void js_waiting_keep(JSWaiting *waiting) { JS_REF_COUNT_INC(waiting); }
++
++JS_DOOR JSObject *js_promise_resolver_new(JSContext *ctx, bool reject)
++{
++    JSProperty props[2] = { { .u.value = js_int32(1) }, { .u.value = JS_AtomToString(ctx, JS_ATOM_empty_string) } };
++    JSValue made = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->function_shape), JS_CLASS_PROMISE_RESOLVE_FUNCTION + reject, props);
++    return JS_IsException(made) ? NULL : JS_VALUE_GET_OBJ(made);
++}
++
++/// A promise that looks for its shape, and leaves it for the next ones if they can be born with it. If not, none is kept.
++static no_inline JSValue js_promise_born_slowly(JSContext *ctx)
++{
++    JSValue obj = js_create_from_ctor(ctx, JS_UNDEFINED, JS_CLASS_PROMISE);
++    if (!JS_IsException(obj)) {
++        JSShape *sh = JS_VALUE_GET_OBJ(obj)->shape;
++        if (sh != ctx->promise_shape) {
++            js_free_shape_null(ctx->rt, ctx->promise_shape);
++            ctx->promise_shape = sh->is_hashed && sh->prop_size <= JS_PROPS_INSIDE_MAX ? js_dup_shape(sh) : NULL;
++        }
++    }
++    return obj;
++}
++
++/// A promise of the class itself. Its shape counts the births as JS_NewObjectProtoClass() does, and is asked for anew at each 64th.
++static inline JSValue js_promise_birth(JSContext *ctx)
++{
++    JSShape *sh = ctx->promise_shape;
++    JSObject *p;
++
++    if (unlikely(!sh || sh->births.left <= 1))
++        return js_promise_born_slowly(ctx);
++    sh->births.left--;
++    p = js_birth(ctx, sh, (JSObject){ .extensible = true, .class_id = JS_CLASS_PROMISE }, 0);
++    if (unlikely(!p))
++        return JS_EXCEPTION;
++    p->u.promise = (JSPromiseData){ .promise_result = { JS_UNDEFINED } };
++    return JS_MKPTR(JS_TAG_OBJECT, p);
++}
++#endif
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1568,9 +1568,9 @@
+     struct list_head link;
+     JSContext *ctx;
+     JSJobFunc *job_func;
+-    JSValue async_context;
++    WriteBarrier async_context;
+     int argc;
+-    JSValue argv[];
++    WriteBarrier argv[];
+ } JSJobEntry;
+
+ typedef struct JSAsyncFunctionState {
+@@ -1589,9 +1589,9 @@
+     struct list_head link;
+     JSContext *ctx;
+     JSJobFunc *job_func;
+-    JSValue async_context;
++    WriteBarrier async_context;
+     int argc;
+-    JSValue argv[1];
++    WriteBarrier argv[1];
+ } JSAsyncJob;
+
+ _Static_assert(offsetof(JSAsyncJob, ctx) == offsetof(JSJobEntry, ctx) && offsetof(JSAsyncJob, job_func) == offsetof(JSJobEntry, job_func) &&
+@@ -1803,7 +1803,7 @@
+     /// Made by `then()`, `catch()` or `finally()`: no script has functions that settle it.
+     uint64_t is_derived : 1;
+     uint64_t reactions : 60;
+-    JSValue promise_result;
++    WriteBarrier promise_result;
+ } JSPromiseData;
+
+ struct JSObject {
+@@ -1913,7 +1913,7 @@
+ /// first time. From then on neither can do anything more, `promise` is undefined, and a program that stores them beside the promise has
+ /// made no ring.
+ typedef struct JSPromiseFunctionData {
+-    JSValue promise;
++    WriteBarrier promise;
+     int ref_count;
+     bool already_resolved;
+ } JSPromiseFunctionData;
+@@ -3814,12 +3814,9 @@
+ /// Takes out what a job of an async function goes on with. From here on the function may wait again. Whoever runs the job holds the value
+ /// until the step is over and the function is let go of: if it dies with that, the job of a FinalizationRegistry comes after all that
+ /// the step has queued.
+-static inline JSValue js_async_take_value(JSAsyncFunctionData *s)
++static inline JSValue js_async_take_value(JSRuntime *rt, JSAsyncFunctionData *s)
+ {
+-    JSValue value = s->job.argv[0];
+-    s->job.argv[0] = JS_UNDEFINED;
+-    s->job.async_context = JS_UNDEFINED;
+-    return value;
++    return WriteBarrier_take(rt, &s->job.argv[0]);
+ }
+
+ /// The end of a job that is in no list any more and does not run: all that it holds but its context. A job inside of an async function
+@@ -3827,21 +3824,22 @@
+ static void js_free_job(JSRuntime *rt, JSJobEntry *e)
+ {
+     JSAsyncFunctionData *waiting = js_async_handler_of(e);
+-    JSValue async_context = e->async_context;
++    WriteBarrier async_context, value;
+
++    WriteBarrier_move(&async_context, &e->async_context);
+     if (waiting) {
+-        JSValue value = e->argv[0];
+-        e->argv[0] = JS_UNDEFINED;
+-        e->async_context = JS_UNDEFINED;
++        WriteBarrier_move(&value, &e->argv[0]);
++        WriteBarrier_initialize(&e->argv[0], JS_UNDEFINED);
++        WriteBarrier_initialize(&e->async_context, JS_UNDEFINED);
+         e->link.prev = e->link.next = NULL;
+-        JS_FreeValueRT(rt, value);
+-        JS_FreeValueRT(rt, async_context);
++        WriteBarrier_destroy(rt, &value);
++        WriteBarrier_destroy(rt, &async_context);
+         js_async_function_free(rt, waiting);
+         return;
+     }
+     for (int i = 0; i < e->argc; i++)
+-        JS_FreeValueRT(rt, e->argv[i]);
+-    JS_FreeValueRT(rt, async_context);
++        WriteBarrier_destroy(rt, &e->argv[i]);
++    WriteBarrier_destroy(rt, &async_context);
+     js_free_rt(rt, e);
+ }
+
+@@ -3852,8 +3850,8 @@
+     if (waiting)
+         mark_func(rt, &waiting->header);
+     for (int i = 0; i < e->argc; i++)
+-        JS_MarkValue(rt, e->argv[i], mark_func);
+-    JS_MarkValue(rt, e->async_context, mark_func);
++        WriteBarrier_mark(rt, &e->argv[i], mark_func);
++    WriteBarrier_mark(rt, &e->async_context, mark_func);
+ }
+
+ /* return 0 if OK, < 0 if exception */
+@@ -3872,10 +3870,10 @@
+     if (!e)
+         return -1;
+     e->job_func = job_func;
+-    e->async_context = js_dup(async_context);
++    WriteBarrier_initialize(&e->async_context, async_context);
+     e->argc = argc;
+     for(i = 0; i < argc; i++) {
+-        e->argv[i] = js_dup(argv[i]);
++        WriteBarrier_initialize(&e->argv[i], argv[i]);
+     }
+     if (ctx->holds_jobs) {
+         e->ctx = ctx;
+@@ -3884,6 +3882,7 @@
+         e->ctx = JS_DupContext(ctx);
+         list_add_tail(&e->link, &rt->job_list);
+     }
++    js_job_queued(rt, e);
+     return 0;
+ }
+
+@@ -3953,6 +3952,15 @@
+     return NULL;
+ }
+
++/// Ends the hold that a job had of its realm. Gives the realm if it is still there, else NULL. On the new core a Weak of the realm answers that: made
++/// before the protection ends, asked after it, and true until a marking has found nobody who holds the realm.
++static JSContext *js_realm_let_go(JSContext *ctx)
++{
++    bool is_kept = JS_REF_COUNT(ctx) > 1;
++    JS_FreeContext(ctx);
++    return is_kept ? ctx : NULL;
++}
++
+ /* return < 0 if exception, 0 if no job pending, 1 if a job was
+    executed successfully. the context of the job is stored in '*pctx',
+    or NULL if the job held the last reference to it */
+@@ -3974,19 +3982,21 @@
+     list_del(&e->link);
+     ctx = e->ctx;
+     previous = rt->async_context;
+-    rt->async_context = e->async_context;
++    rt->async_context = WriteBarrier_take(rt, &e->async_context);
+     waiting = js_async_handler_of(e);
+     if (waiting) {
+-        JSValue value = js_async_take_value(waiting);
++        JSValue value = js_async_take_value(rt, waiting);
+         ret = js_async_step(ctx, waiting, js_dup(value)) ? 1 : -1;
+         JS_SetAsyncContext(rt, previous);
+         js_async_function_free(rt, waiting);
+         JS_FreeValueRT(rt, value);
+     } else {
+-        res = e->job_func(e->ctx, e->argc, vc(e->argv));
++        for(i = 0; i < e->argc; i++)
++            WriteBarrier_protect(rt, &e->argv[i]);
++        res = WriteBarrier_callJob(ctx, e->job_func, e->argc, e->argv);
+         JS_SetAsyncContext(rt, previous);
+         for(i = 0; i < e->argc; i++)
+-            JS_FreeValue(ctx, e->argv[i]);
++            WriteBarrier_release(rt, &e->argv[i]);
+         if (JS_IsException(res))
+             ret = -1;
+         else
+@@ -3996,8 +4006,7 @@
+     }
+     if (unlikely(JS_HasException(ctx)))
+         ret = -1;
+-    *pctx = JS_REF_COUNT(ctx) > 1 ? ctx : NULL;
+-    JS_FreeContext(ctx);
++    *pctx = js_realm_let_go(ctx);
+     return ret;
+ }
+
+@@ -8620,7 +8629,7 @@
+         p->u.regexp.bytecode = NULL;
+         goto set_exotic;
+     case JS_CLASS_PROMISE:
+-        p->u.promise.promise_result = JS_UNDEFINED;
++        WriteBarrier_initialize(&p->u.promise.promise_result, JS_UNDEFINED);
+         break;
+     default:
+     set_exotic:
+@@ -27280,8 +27289,8 @@
+     s->resolving_funcs[1] = JS_UNDEFINED;
+     s->job.job_func = js_async_step_job;
+     s->job.argc = 1;
+-    s->job.argv[0] = JS_UNDEFINED;
+-    s->job.async_context = JS_UNDEFINED;
++    WriteBarrier_initialize(&s->job.argv[0], JS_UNDEFINED);
++    WriteBarrier_initialize(&s->job.async_context, JS_UNDEFINED);
+
+     promise = js_promise_new_plain(ctx);
+     if (JS_IsException(promise))
+@@ -27827,6 +27836,7 @@
+     return s->func_state.frame.cur_func;
+ }
+
++#include "doors_promise_today.h"
+ /* JS parser */
+
+ enum {
+@@ -66716,8 +66726,8 @@
+ };
+
+ typedef struct JSDisposableResource {
+-    JSValue value;
+-    JSValue method; /* dispose method */
++    WriteBarrier value;
++    WriteBarrier method; /* dispose method */
+     uint8_t hint;
+ } JSDisposableResource;
+
+@@ -66766,7 +66776,7 @@
+    It is consumed (freed) by this function. */
+ /// A stop is no error of a resource: the ones that are left are not disposed of.
+ static int js_dispose_resources(JSContext *ctx, JSDisposableStack *ds,
+-                                JSValue completion_error)
++                                const JSObject *owner, JSValue completion_error)
+ {
+     JSValue error = completion_error;
+     bool has_error = !JS_IsUndefined(error);
+@@ -66777,27 +66787,24 @@
+     for (i = ds->resource_count - 1; i >= 0; i--) {
+         JSDisposableResource *res = &ds->resources[i];
+         JSValue ret;
+-        if (JS_IsUndefined(res->method)) {
++        if (JS_IsUndefined(WriteBarrier_get(&res->method))) {
+             /* null/undefined resource, skip */
+-            JS_FreeValue(ctx, res->value);
+-            res->value = JS_UNDEFINED;
++            WriteBarrier_set(ctx->rt, &res->value, owner, JS_UNDEFINED);
+             continue;
+         }
+         switch (res->hint) {
+         case JS_DISPOSE_HINT_ADOPT:
+-            ret = JS_Call(ctx, res->method, JS_UNDEFINED, 1, vc(&res->value));
++            ret = JS_Call(ctx, WriteBarrier_get(&res->method), JS_UNDEFINED, 1, vc(WriteBarrier_values(&res->value)));
+             break;
+         case JS_DISPOSE_HINT_DEFER:
+-            ret = JS_Call(ctx, res->method, JS_UNDEFINED, 0, NULL);
++            ret = JS_Call(ctx, WriteBarrier_get(&res->method), JS_UNDEFINED, 0, NULL);
+             break;
+         default: /* JS_DISPOSE_HINT_SYNC */
+-            ret = JS_Call(ctx, res->method, res->value, 0, NULL);
++            ret = JS_Call(ctx, WriteBarrier_get(&res->method), WriteBarrier_get(&res->value), 0, NULL);
+             break;
+         }
+-        JS_FreeValue(ctx, res->value);
+-        JS_FreeValue(ctx, res->method);
+-        res->value = JS_UNDEFINED;
+-        res->method = JS_UNDEFINED;
++        WriteBarrier_set(ctx->rt, &res->value, owner, JS_UNDEFINED);
++        WriteBarrier_set(ctx->rt, &res->method, owner, JS_UNDEFINED);
+         if (JS_IsException(ret)) {
+             JSValue new_error = JS_GetException(ctx);
+             if (has_error) {
+@@ -66815,8 +66822,8 @@
+             }
+             if (JS_IsUncatchableError(error)) {
+                 while (--i >= 0) {
+-                    JS_FreeValue(ctx, ds->resources[i].value);
+-                    JS_FreeValue(ctx, ds->resources[i].method);
++                    WriteBarrier_clear(ctx->rt, &ds->resources[i].value);
++                    WriteBarrier_clear(ctx->rt, &ds->resources[i].method);
+                 }
+                 ds->resource_count = 0;
+                 JS_Throw(ctx, error);
+@@ -66838,14 +66845,14 @@
+ {
+     int i;
+     for (i = 0; i < ds->resource_count; i++) {
+-        JS_FreeValueRT(rt, ds->resources[i].value);
+-        JS_FreeValueRT(rt, ds->resources[i].method);
++        WriteBarrier_destroy(rt, &ds->resources[i].value);
++        WriteBarrier_destroy(rt, &ds->resources[i].method);
+     }
+     js_free_rt(rt, ds->resources);
+ }
+
+ static int js_disposable_stack_add(JSContext *ctx, JSDisposableStack *ds,
+-                                   JSValueConst value, JSValueConst method,
++                                   const JSObject *owner, JSValueConst value, JSValueConst method,
+                                    int hint)
+ {
+     if (ds->resource_count >= ds->resource_capacity) {
+@@ -66858,10 +66865,11 @@
+         ds->resources = new_res;
+         ds->resource_capacity = new_cap;
+     }
+-    ds->resources[ds->resource_count].value = js_dup(value);
+-    ds->resources[ds->resource_count].method = js_dup(method);
++    WriteBarrier_initialize(&ds->resources[ds->resource_count].value, value);
++    WriteBarrier_initialize(&ds->resources[ds->resource_count].method, method);
+     ds->resources[ds->resource_count].hint = hint;
+     ds->resource_count++;
++    Heap_writeBarrierOwner(ctx->rt, owner);
+     return 0;
+ }
+
+@@ -66975,8 +66983,8 @@
+     s = js_fields(p, opaque);
+     if (s) {
+         for (i = 0; i < s->resource_count; i++) {
+-            JS_MarkValue(rt, s->resources[i].value, mark_func);
+-            JS_MarkValue(rt, s->resources[i].method, mark_func);
++            WriteBarrier_mark(rt, &s->resources[i].value, mark_func);
++            WriteBarrier_mark(rt, &s->resources[i].method, mark_func);
+         }
+     }
+ }
+@@ -67015,7 +67023,7 @@
+         /* For async stacks, a null/undefined resource still needs a record
+            so disposeAsync performs the required Await(undefined). */
+         if (class_id == JS_CLASS_ASYNC_DISPOSABLE_STACK) {
+-            if (js_disposable_stack_add(ctx, s, JS_UNDEFINED, JS_UNDEFINED,
++            if (js_disposable_stack_add(ctx, s, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED, JS_UNDEFINED,
+                                         JS_DISPOSE_HINT_SYNC) < 0)
+                 return JS_EXCEPTION;
+         }
+@@ -67026,7 +67034,7 @@
+     method = js_get_dispose_method(ctx, value, hint);
+     if (JS_IsException(method))
+         return JS_EXCEPTION;
+-    if (js_disposable_stack_add(ctx, s, value, method, JS_DISPOSE_HINT_SYNC) < 0) {
++    if (js_disposable_stack_add(ctx, s, JS_VALUE_GET_OBJ(this_val), value, method, JS_DISPOSE_HINT_SYNC) < 0) {
+         JS_FreeValue(ctx, method);
+         return JS_EXCEPTION;
+     }
+@@ -67048,7 +67056,7 @@
+     if (!JS_IsFunction(ctx, on_dispose))
+         return js_throw_in_builtin(ctx, class_id == JS_CLASS_DISPOSABLE_STACK ? "DisposableStack.prototype" : "AsyncDisposableStack.prototype",
+                                    "requires that onDispose argument be a callable");
+-    if (js_disposable_stack_add(ctx, s, value, on_dispose, JS_DISPOSE_HINT_ADOPT) < 0)
++    if (js_disposable_stack_add(ctx, s, JS_VALUE_GET_OBJ(this_val), value, on_dispose, JS_DISPOSE_HINT_ADOPT) < 0)
+         return JS_EXCEPTION;
+     return js_dup(value);
+ }
+@@ -67066,7 +67074,7 @@
+     if (!JS_IsFunction(ctx, on_dispose))
+         return js_throw_in_builtin(ctx, class_id == JS_CLASS_DISPOSABLE_STACK ? "DisposableStack.prototype" : "AsyncDisposableStack.prototype",
+                                    "requires that onDispose argument be a callable");
+-    if (js_disposable_stack_add(ctx, s, JS_UNDEFINED, on_dispose, JS_DISPOSE_HINT_DEFER) < 0)
++    if (js_disposable_stack_add(ctx, s, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED, on_dispose, JS_DISPOSE_HINT_DEFER) < 0)
+         return JS_EXCEPTION;
+     return JS_UNDEFINED;
+ }
+@@ -67215,21 +67223,21 @@
+                 goto async_dispose_fail;
+         } else {
+             JSDisposableResource *res = &s->resources[i];
+-            if (JS_IsUndefined(res->method)) {
++            if (JS_IsUndefined(WriteBarrier_get(&res->method))) {
+                 /* null/undefined resource: Await(undefined) */
+                 chain = js_promise_resolve(ctx, ctx->promise_ctor, 1,
+                                            vc(&undef), /*is_reject*/0);
+             } else {
+                 switch (res->hint) {
+                 case JS_DISPOSE_HINT_ADOPT:
+-                    ret = JS_Call(ctx, res->method, JS_UNDEFINED, 1,
+-                                  vc(&res->value));
++                    ret = JS_Call(ctx, WriteBarrier_get(&res->method), JS_UNDEFINED, 1,
++                                  vc(WriteBarrier_values(&res->value)));
+                     break;
+                 case JS_DISPOSE_HINT_DEFER:
+-                    ret = JS_Call(ctx, res->method, JS_UNDEFINED, 0, NULL);
++                    ret = JS_Call(ctx, WriteBarrier_get(&res->method), JS_UNDEFINED, 0, NULL);
+                     break;
+                 default:
+-                    ret = JS_Call(ctx, res->method, res->value, 0, NULL);
++                    ret = JS_Call(ctx, WriteBarrier_get(&res->method), WriteBarrier_get(&res->value), 0, NULL);
+                     break;
+                 }
+                 if (JS_IsException(ret) && js_is_stopped(ctx)) {
+@@ -67245,10 +67253,8 @@
+                     JS_FreeValue(ctx, ret);
+                 }
+             }
+-            JS_FreeValue(ctx, res->value);
+-            JS_FreeValue(ctx, res->method);
+-            res->value = JS_UNDEFINED;
+-            res->method = JS_UNDEFINED;
++            WriteBarrier_set(ctx->rt, &res->value, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED);
++            WriteBarrier_set(ctx->rt, &res->method, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED);
+             if (JS_IsException(chain)) {
+                 i--;
+                 goto async_dispose_fail;
+@@ -67263,18 +67269,16 @@
+             JSValue hint_val, resolve_fn, reject_fn, then_args[2], new_chain;
+
+             hint_val = JS_NewInt32(ctx, res->hint);
+-            data[0] = res->value;
+-            data[1] = res->method;
++            data[0] = WriteBarrier_get(&res->value);
++            data[1] = WriteBarrier_get(&res->method);
+             data[2] = hint_val;
+             resolve_fn = JS_NewCFunctionData(ctx, js_async_dispose_step, 0, 0,
+                                              3, data);
+             reject_fn = JS_NewCFunctionData(ctx, js_async_dispose_step, 1, 1,
+                                             3, data);
+             JS_FreeValue(ctx, hint_val);
+-            JS_FreeValue(ctx, res->value);
+-            JS_FreeValue(ctx, res->method);
+-            res->value = JS_UNDEFINED;
+-            res->method = JS_UNDEFINED;
++            WriteBarrier_set(ctx->rt, &res->value, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED);
++            WriteBarrier_set(ctx->rt, &res->method, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED);
+             if (JS_IsException(resolve_fn) || JS_IsException(reject_fn)) {
+                 JS_FreeValue(ctx, resolve_fn);
+                 JS_FreeValue(ctx, reject_fn);
+@@ -67315,15 +67319,13 @@
+     async_dispose_fail:
+         for (; i >= 0; i--) {
+             JSDisposableResource *res = &s->resources[i];
+-            JS_FreeValue(ctx, res->value);
+-            JS_FreeValue(ctx, res->method);
+-            res->value = JS_UNDEFINED;
+-            res->method = JS_UNDEFINED;
++            WriteBarrier_set(ctx->rt, &res->value, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED);
++            WriteBarrier_set(ctx->rt, &res->method, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED);
+         }
+         s->resource_count = 0;
+         return JS_EXCEPTION;
+     }
+-    if (js_dispose_resources(ctx, s, JS_UNDEFINED) < 0)
++    if (js_dispose_resources(ctx, s, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED) < 0)
+         return JS_EXCEPTION;
+     return JS_UNDEFINED;
+ }
+@@ -67358,6 +67360,7 @@
+     s->resource_count = 0;
+     s->resource_capacity = 0;
+     s->disposed = true;
++    Heap_writeBarrierOwner(ctx->rt, JS_VALUE_GET_OBJ(new_obj));
+     return new_obj;
+ }
+
+@@ -67417,7 +67420,7 @@
+     JSPromiseData *s = js_promise_of(promise);
+     if (!s)
+         return JS_UNDEFINED;
+-    return js_dup(s->promise_result);
++    return js_dup(WriteBarrier_get(&s->promise_result));
+ }
+
+ // Notify the host tracker of an unreported rejection's state
+@@ -67428,7 +67431,7 @@
+     JSRuntime *rt = ctx->rt;
+     if (s && s->promise_state == JS_PROMISE_REJECTED && !s->is_handled &&
+         rt->host_promise_rejection_tracker) {
+-        rt->host_promise_rejection_tracker(ctx, promise, s->promise_result,
++        rt->host_promise_rejection_tracker(ctx, promise, WriteBarrier_get(&s->promise_result),
+                                            is_handled, rt->host_promise_rejection_tracker_opaque);
+     }
+ }
+@@ -67449,8 +67452,9 @@
+     if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT)
+         return false;
+     JSObject *p = JS_VALUE_GET_OBJ(v);
+-    return js_class_of(p) == JS_CLASS_PROMISE && p->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE]) &&
+-        (p->shape->prop_count == 0 || !find_own_property1(p, name));
++    JSPlace place;
++    return js_class_of(p) == JS_CLASS_PROMISE && js_proto_of(p) == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE]) &&
++        (js_count_own(p) == 0 || !js_find_own(ctx, p, name, &place));
+ }
+
+ /// Whether `then()` of the promise `v` would neither run script nor make anything but a promise of `ctx`.
+@@ -67557,7 +67561,7 @@
+     is_reject = JS_IsException(res);
+     func = argv[is_reject];
+     if (is_reject) {
+-        if (unlikely(JS_IsUncatchableError(ctx->rt->current_exception)) || (!JS_IsObject(func) && !JS_IsUndefined(handler)))
++        if (unlikely(JS_IsUncatchableError(js_exception_get(ctx->rt))) || (!JS_IsObject(func) && !JS_IsUndefined(handler)))
+             return JS_EXCEPTION;
+         res = JS_GetException(ctx);
+     }
+@@ -67608,12 +67612,9 @@
+ /// leaves as its handler, in a loop: a program can bind a function any number of times.
+ static no_inline JSContext *js_job_context_of_many(JSContext *ctx, JSValueConst func)
+ {
+-    JSAsyncFunctionData *waiting = js_async_handler(func);
+-    if (waiting) {
+-        if (!waiting->is_active)
+-            return ctx;
+-        func = waiting->func_state.frame.cur_func;
+-    }
++    JSWaiting *waiting = js_waiting_of(func);
++    if (waiting)
++        func = js_waiting_function(waiting);
+     while (JS_VALUE_GET_TAG(func) == JS_TAG_OBJECT) {
+         JSObject *p = JS_VALUE_GET_OBJ(func);
+         switch(js_class_of(p)) {
+@@ -67630,24 +67631,14 @@
+             break;
+         case JS_CLASS_ASYNC_FUNCTION_RESOLVE:
+         case JS_CLASS_ASYNC_FUNCTION_REJECT:
+-            {
+-                JSAsyncFunctionData *s = js_fields(p, async_function_data);
+-                if (!s->is_active)
+-                    return ctx;
+-                func = s->func_state.frame.cur_func;
+-            }
++            func = js_waiting_function(js_fields(p, async_function_data));
+             break;
+         case JS_CLASS_C_FUNCTION_DATA:
+             {
+                 JSCFunctionDataRecord *f = js_fields(p, opaque);
+-                JSAsyncGeneratorData *s;
+                 if (f->func != js_async_generator_resolve_function)
+                     return ctx;
+-                s = JS_GetOpaque(f->data[0], JS_CLASS_ASYNC_GENERATOR);
+-                if (s->state == JS_ASYNC_GENERATOR_STATE_COMPLETED ||
+-                    s->state == JS_ASYNC_GENERATOR_STATE_AWAITING_RETURN)
+-                    return ctx;
+-                func = s->func_state.frame.cur_func;
++                func = js_waiting_generator_function(f->data[0]);
+             }
+             break;
+         default:
+@@ -67667,19 +67658,20 @@
+
+ /// The job of a suspended async function gets into the queue of the context that it belongs to. Takes over `value` and the reference
+ /// that the ring of a promise had to the function.
+-static inline void js_async_queue(JSContext *ctx, JSAsyncFunctionData *s, JSValue value, bool is_reject)
++static inline void js_async_queue(JSContext *ctx, JSWaiting *s, JSValue value, bool is_reject)
+ {
+-    JSContext *owner = js_job_context(ctx, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, s));
++    JSContext *owner = js_job_context(ctx, js_waiting_handler(s));
++    JSAsyncJob *job = js_waiting_job(s);
+
+-    s->func_state.throw_flag = is_reject;
+-    s->job.argv[0] = value;
++    js_waiting_settle(ctx, s, value, is_reject);
+     if (unlikely(owner->holds_jobs)) {
+-        s->job.ctx = owner;
+-        list_add_tail(&s->job.link, &owner->held_jobs);
++        job->ctx = owner;
++        list_add_tail(&job->link, &owner->held_jobs);
+     } else {
+-        s->job.ctx = JS_DupContext(owner);
+-        list_add_tail(&s->job.link, &ctx->rt->job_list);
++        job->ctx = JS_DupContext(owner);
++        list_add_tail(&job->link, &ctx->rt->job_list);
+     }
++    js_job_queued(ctx->rt, job);
+ }
+
+ /// Turns the ring of reactions into jobs. A handler that the outcome does not need can be the last reference to a function, and its
+@@ -67692,13 +67684,14 @@
+     JSJobEntry *rd = first, *next;
+
+     if (likely(first->link.next == &first->link) && !js_async_handler_of(first)) {
+-        JSValue unused = first->argv[is_reject ? 2 : 4];
++        WriteBarrier unused;
+         JSContext *owner;
++        WriteBarrier_move(&unused, &first->argv[is_reject ? 2 : 4]);
+         if (is_reject)
+-            first->argv[2] = first->argv[4];
+-        first->argv[3] = js_bool(is_reject);
+-        first->argv[4] = js_dup(value);
+-        owner = js_job_context(ctx, first->argv[2]);
++            WriteBarrier_move(&first->argv[2], &first->argv[4]);
++        WriteBarrier_initialize(&first->argv[3], js_bool(is_reject));
++        WriteBarrier_initialize(&first->argv[4], value);
++        owner = js_job_context(ctx, WriteBarrier_get(&first->argv[2]));
+         first->ctx = owner;
+         if (likely(!owner->holds_jobs)) {
+             JS_DupContext(owner);
+@@ -67706,12 +67699,14 @@
+         } else {
+             list_add_tail(&first->link, &owner->held_jobs);
+         }
+-        JS_FreeValueRT(rt, unused);
++        js_job_queued(rt, first);
++        WriteBarrier_destroy(rt, &unused);
+         return;
+     }
+     do {
+-        JSAsyncFunctionData *waiting = js_async_handler_of(rd);
+-        JSValue unused;
++        JSWaiting *waiting = js_async_handler_of(rd);
++        WriteBarrier unused;
++        JSValue handler;
+         JSContext *owner;
+         next = list_entry(rd->link.next, JSJobEntry, link);
+         if (waiting) {
+@@ -67719,12 +67714,12 @@
+             rd = next;
+             continue;
+         }
+-        unused = rd->argv[is_reject ? 2 : 4];
++        WriteBarrier_move(&unused, &rd->argv[is_reject ? 2 : 4]);
+         if (is_reject)
+-            rd->argv[2] = rd->argv[4];
+-        rd->argv[3] = js_bool(is_reject);
+-        rd->argv[4] = js_dup(value);
+-        owner = js_job_context(ctx, rd->argv[2]);
++            WriteBarrier_move(&rd->argv[2], &rd->argv[4]);
++        WriteBarrier_initialize(&rd->argv[3], js_bool(is_reject));
++        WriteBarrier_initialize(&rd->argv[4], value);
++        owner = js_job_context(ctx, WriteBarrier_get(&rd->argv[2]));
+         if (unlikely(owner->holds_jobs)) {
+             rd->ctx = owner;
+             list_add_tail(&rd->link, &owner->held_jobs);
+@@ -67732,7 +67727,9 @@
+             rd->ctx = JS_DupContext(owner);
+             list_add_tail(&rd->link, &rt->job_list);
+         }
+-        if (JS_VALUE_HAS_REF_COUNT(unused) && JS_REF_COUNT(JS_VALUE_GET_PTR(unused)) == 1) {
++        js_job_queued(rt, rd);
++        handler = WriteBarrier_get(&unused);
++        if (JS_VALUE_HAS_REF_COUNT(handler) && js_is_only_mine(JS_VALUE_GET_PTR(handler))) {
+             if (unlikely(count == room)) {
+                 JSValue *more = js_malloc_rt(rt, sizeof(*more) * room * 2);
+                 if (more) {
+@@ -67744,11 +67741,11 @@
+                 }
+             }
+             if (count < room) {
+-                dying[count++] = unused;
+-                unused = JS_UNDEFINED;
++                dying[count++] = handler;
++                WriteBarrier_initialize(&unused, JS_UNDEFINED);
+             }
+         }
+-        JS_FreeValueRT(rt, unused);
++        WriteBarrier_destroy(rt, &unused);
+         rd = next;
+     } while (rd != first);
+     for (int i = 0; i < count; i++)
+@@ -67770,13 +67767,14 @@
+                                       JSValueConst value, bool is_reject)
+ {
+     JSPromiseData *s = js_promise_of(promise);
+-    JSAsyncFunctionData *waiting;
++    JSWaiting *waiting;
+     JSJobEntry *first;
+
+     if (!s || s->promise_state != JS_PROMISE_PENDING)
+         return; /* should never happen */
+-    assert(!JS_VALUE_HAS_REF_COUNT(s->promise_result));
+-    s->promise_result = js_dup(value);
++    assert(!JS_VALUE_HAS_REF_COUNT(WriteBarrier_get(&s->promise_result)));
++    WriteBarrier_initialize(&s->promise_result, value);
++    Heap_writeBarrierOwner(ctx->rt, JS_VALUE_GET_OBJ(promise));
+     s->promise_state = JS_PROMISE_FULFILLED + is_reject;
+     if (unlikely(is_reject || ctx->rt->promise_hook))
+         js_promise_tell_of_end(ctx, promise, is_reject);
+@@ -67847,7 +67845,7 @@
+                                          JSValueConst promise)
+
+ {
+-    JSValue obj;
++    JSObject *obj;
+     JSPromiseFunctionData *s;
+     int i;
+
+@@ -67856,15 +67854,11 @@
+     s = js_malloc(ctx, sizeof(*s));
+     if (!s)
+         return -1;
+-    s->promise = unsafe_unconst(promise);
+     s->ref_count = 0;
+     s->already_resolved = false; /* must be shared between the two functions */
+     for(i = 0; i < 2; i++) {
+-        JSProperty props[2];
+-        props[0].u.value = js_int32(1);
+-        props[1].u.value = JS_AtomToString(ctx, JS_ATOM_empty_string);
+-        obj = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->function_shape), JS_CLASS_PROMISE_RESOLVE_FUNCTION + i, props);
+-        if (JS_IsException(obj)) {
++        obj = js_promise_resolver_new(ctx, i != 0);
++        if (!obj) {
+             if (i == 0)
+                 js_free(ctx, s);
+             JS_FreeValue(ctx, resolving_funcs[0]);
+@@ -67872,9 +67866,12 @@
+             return -1;
+         }
+         s->ref_count++;
+-        js_dup(promise);
+-        JS_SetOpaqueInternal(obj, s);
+-        resolving_funcs[i] = obj;
++        if (i == 0)
++            WriteBarrier_initialize(&s->promise, promise);
++        else
++            WriteBarrier_shared(ctx->rt, &s->promise, obj);
++        js_fields(obj, promise_function_data) = s;
++        resolving_funcs[i] = JS_MKPTR(JS_TAG_OBJECT, obj);
+     }
+     return 0;
+ }
+@@ -67884,10 +67881,11 @@
+ {
+     JSPromiseFunctionData *s = js_fields(JS_VALUE_GET_OBJ(val), promise_function_data);
+     if (s) {
+-        JSValue promise = s->promise;
++        WriteBarrier promise;
++        WriteBarrier_move(&promise, &s->promise);
+         if (--s->ref_count == 0)
+             js_free_rt(rt, s);
+-        JS_FreeValueRT(rt, promise);
++        WriteBarrier_destroy(rt, &promise);
+     }
+ }
+
+@@ -67896,7 +67894,7 @@
+ {
+     JSPromiseFunctionData *s = js_fields(JS_VALUE_GET_OBJ(val), promise_function_data);
+     if (s) {
+-        JS_MarkValue(rt, s->promise, mark_func);
++        WriteBarrier_mark(rt, &s->promise, mark_func);
+     }
+ }
+
+@@ -67946,12 +67944,12 @@
+     int held;
+
+     s->already_resolved = true;
+-    promise = s->promise;
+     held = s->ref_count;
+-    s->promise = JS_UNDEFINED;
++    promise = WriteBarrier_take(ctx->rt, &s->promise);
+     ret = js_promise_settle(ctx, promise, resolution, is_reject);
+-    while (held-- > 0)
+-        JS_FreeValue(ctx, promise);
++    while (--held > 0)
++        WriteBarrier_unshared(ctx->rt, promise);
++    JS_FreeValue(ctx, promise);
+     return ret;
+ }
+
+@@ -68000,7 +67998,7 @@
+             rd = next;
+         }
+     }
+-    JS_FreeValueRT(rt, s->promise_result);
++    WriteBarrier_destroy(rt, &s->promise_result);
+ }
+
+ static void js_promise_mark(JSRuntime *rt, JSValueConst val,
+@@ -68016,37 +68014,7 @@
+             rd = list_entry(rd->link.next, JSJobEntry, link);
+         } while (rd != first);
+     }
+-    JS_MarkValue(rt, s->promise_result, mark_func);
+-}
+-
+-/// A promise that looks for its shape, and leaves it for the next ones if they can be born with it. If not, none is kept.
+-static no_inline JSValue js_promise_born_slowly(JSContext *ctx)
+-{
+-    JSValue obj = js_create_from_ctor(ctx, JS_UNDEFINED, JS_CLASS_PROMISE);
+-    if (!JS_IsException(obj)) {
+-        JSShape *sh = JS_VALUE_GET_OBJ(obj)->shape;
+-        if (sh != ctx->promise_shape) {
+-            js_free_shape_null(ctx->rt, ctx->promise_shape);
+-            ctx->promise_shape = sh->is_hashed && sh->prop_size <= JS_PROPS_INSIDE_MAX ? js_dup_shape(sh) : NULL;
+-        }
+-    }
+-    return obj;
+-}
+-
+-/// A promise of the class itself. Its shape counts the births as JS_NewObjectProtoClass() does, and is asked for anew at each 64th.
+-static inline JSValue js_promise_birth(JSContext *ctx)
+-{
+-    JSShape *sh = ctx->promise_shape;
+-    JSObject *p;
+-
+-    if (unlikely(!sh || sh->births.left <= 1))
+-        return js_promise_born_slowly(ctx);
+-    sh->births.left--;
+-    p = js_birth(ctx, sh, (JSObject){ .extensible = true, .class_id = JS_CLASS_PROMISE }, 0);
+-    if (unlikely(!p))
+-        return JS_EXCEPTION;
+-    p->u.promise = (JSPromiseData){ .promise_result = JS_UNDEFINED };
+-    return JS_MKPTR(JS_TAG_OBJECT, p);
++    WriteBarrier_mark(rt, &s->promise_result, mark_func);
+ }
+
+ // resolving_funcs[0] is resolve, resolving_funcs[1] is reject
+@@ -68713,7 +68681,7 @@
+         if (!JS_IsFunction(ctx, args[2]) && !JS_IsUninitialized(args[2]))
+             args[2] = JS_UNDEFINED;
+         args[3] = js_bool(i);
+-        args[4] = s->promise_result;
++        args[4] = WriteBarrier_get(&s->promise_result);
+         if (js_enqueue_job(js_job_context(ctx, args[2]), promise_reaction_job,
+                            5, args, ctx->rt->async_context))
+             return -1;
+@@ -68726,16 +68694,16 @@
+         return -1;
+     rd->ctx = NULL;
+     rd->job_func = promise_reaction_job;
+-    rd->async_context = js_dup(ctx->rt->async_context);
++    WriteBarrier_initialize(&rd->async_context, ctx->rt->async_context);
+     rd->argc = 5;
+-    rd->argv[0] = js_dup(cap_resolving_funcs[0]);
+-    rd->argv[1] = js_dup(cap_resolving_funcs[1]);
+-    rd->argv[3] = JS_UNDEFINED;
++    WriteBarrier_initialize(&rd->argv[0], cap_resolving_funcs[0]);
++    WriteBarrier_initialize(&rd->argv[1], cap_resolving_funcs[1]);
++    WriteBarrier_initialize(&rd->argv[3], JS_UNDEFINED);
+     for(i = 0; i < 2; i++) {
+         JSValueConst handler = resolve_reject[i];
+         if (!JS_IsFunction(ctx, handler) && !JS_IsUninitialized(handler))
+             handler = JS_UNDEFINED;
+-        rd->argv[2 + 2 * i] = js_dup(handler);
++        WriteBarrier_initialize(&rd->argv[2 + 2 * i], handler);
+     }
+     first = js_promise_first(s);
+     if (first) {
+@@ -68744,6 +68712,7 @@
+         init_list_head(&rd->link);
+         s->reactions = (uint64_t)(uintptr_t)rd >> 3;
+     }
++    Heap_writeBarrierOwner(ctx->rt, JS_VALUE_GET_OBJ(promise));
+     s->is_handled = true;
+     return 0;
+ }
+@@ -68756,15 +68725,16 @@
+ }
+
+ /// Lets the async function go on when `value`, which is freed, has settled.
+-static int js_promise_await(JSContext *ctx, JSAsyncFunctionData *s, JSValue value)
++static int js_promise_await(JSContext *ctx, JSWaiting *s, JSValue value)
+ {
+     JSPromiseData *of;
+-    JSJobEntry *job = (JSJobEntry *)&s->job, *first;
++    JSJobEntry *job = (JSJobEntry *)js_waiting_job(s), *first;
+
+-    assert(!s->job.link.next);
++    assert(!job->link.next);
+     if (!JS_IsObject(value) && !ctx->rt->promise_hook) {
+-        JS_REF_COUNT_INC(s);
+-        s->job.async_context = js_dup(ctx->rt->async_context);
++        js_waiting_keep(s);
++        WriteBarrier_initialize(&job->async_context, ctx->rt->async_context);
++        Heap_writeBarrierOwner(ctx->rt, s);
+         js_async_queue(ctx, s, value, false);
+         return 0;
+     }
+@@ -68776,11 +68746,12 @@
+         value = promise;
+     }
+     of = js_promise_of(value);
+-    JS_REF_COUNT_INC(s);
+-    s->job.async_context = js_dup(ctx->rt->async_context);
++    js_waiting_keep(s);
++    WriteBarrier_initialize(&job->async_context, ctx->rt->async_context);
++    Heap_writeBarrierOwner(ctx->rt, s);
+     if (of->promise_state != JS_PROMISE_PENDING) {
+         call_promise_rejection_tracker(ctx, value, true);
+-        js_async_queue(ctx, s, js_dup(of->promise_result), of->promise_state == JS_PROMISE_REJECTED);
++        js_async_queue(ctx, s, js_dup(WriteBarrier_get(&of->promise_result)), of->promise_state == JS_PROMISE_REJECTED);
+     } else {
+         first = js_promise_first(of);
+         if (first) {
+@@ -68789,6 +68760,7 @@
+             init_list_head(&job->link);
+             of->reactions = (uint64_t)(uintptr_t)job >> 3;
+         }
++        Heap_writeBarrierOwner(ctx->rt, JS_VALUE_GET_OBJ(value));
+     }
+     of->is_handled = true;
+     JS_FreeValue(ctx, value);
+@@ -69112,8 +69084,8 @@
+ /* AsyncFromSyncIteratorPrototype */
+
+ typedef struct JSAsyncFromSyncIteratorData {
+-    JSValue sync_iter;
+-    JSValue next_method;
++    WriteBarrier sync_iter;
++    WriteBarrier next_method;
+ } JSAsyncFromSyncIteratorData;
+
+ static void js_async_from_sync_iterator_finalizer(JSRuntime *rt,
+@@ -69122,8 +69094,8 @@
+     JSAsyncFromSyncIteratorData *s =
+         JS_GetOpaque(val, JS_CLASS_ASYNC_FROM_SYNC_ITERATOR);
+     if (s) {
+-        JS_FreeValueRT(rt, s->sync_iter);
+-        JS_FreeValueRT(rt, s->next_method);
++        WriteBarrier_destroy(rt, &s->sync_iter);
++        WriteBarrier_destroy(rt, &s->next_method);
+         js_free_rt(rt, s);
+     }
+ }
+@@ -69134,8 +69106,8 @@
+     JSAsyncFromSyncIteratorData *s =
+         JS_GetOpaque(val, JS_CLASS_ASYNC_FROM_SYNC_ITERATOR);
+     if (s) {
+-        JS_MarkValue(rt, s->sync_iter, mark_func);
+-        JS_MarkValue(rt, s->next_method, mark_func);
++        WriteBarrier_mark(rt, &s->sync_iter, mark_func);
++        WriteBarrier_mark(rt, &s->next_method, mark_func);
+     }
+ }
+
+@@ -69159,8 +69131,8 @@
+         JS_FreeValue(ctx, next_method);
+         return JS_EXCEPTION;
+     }
+-    s->sync_iter = js_dup(sync_iter);
+-    s->next_method = next_method;
++    WriteBarrier_set(ctx->rt, &s->sync_iter, JS_VALUE_GET_OBJ(async_iter), sync_iter);
++    WriteBarrier_setOwned(ctx->rt, &s->next_method, JS_VALUE_GET_OBJ(async_iter), next_method);
+     JS_SetOpaqueInternal(async_iter, s);
+     return async_iter;
+ }
+@@ -69194,9 +69166,9 @@
+     }
+
+     if (magic == GEN_MAGIC_NEXT) {
+-        method = js_dup(s->next_method);
++        method = js_dup(WriteBarrier_get(&s->next_method));
+     } else {
+-        method = JS_GetProperty(ctx, s->sync_iter,
++        method = JS_GetProperty(ctx, WriteBarrier_get(&s->sync_iter),
+                                 magic == GEN_MAGIC_RETURN ? JS_ATOM_return :
+                                 JS_ATOM_throw);
+         if (JS_IsException(method))
+@@ -69205,7 +69177,7 @@
+             if (magic == GEN_MAGIC_RETURN) {
+                 err = js_create_iterator_result(ctx, js_dup(argv[0]), true);
+                 is_reject = 0;
+-            } else if (JS_IteratorClose(ctx, s->sync_iter, false)) {
++            } else if (JS_IteratorClose(ctx, WriteBarrier_get(&s->sync_iter), false)) {
+                 goto reject;
+             } else {
+                 err = JS_MakeError2(ctx, JS_TYPE_ERROR, /*add_backtrace*/true,
+@@ -69215,7 +69187,7 @@
+             goto done_resolve;
+         }
+     }
+-    value = JS_IteratorNext2(ctx, s->sync_iter, method,
++    value = JS_IteratorNext2(ctx, WriteBarrier_get(&s->sync_iter), method,
+                              argc >= 1 ? 1 : 0, argv, &done);
+     JS_FreeValue(ctx, method);
+     if (JS_IsException(value))
+@@ -69256,7 +69228,7 @@
+         if (JS_IsException(value_wrapper_promise)) {
+             JS_FreeValue(ctx, value);
+             if (closes)
+-                JS_IteratorClose(ctx, s->sync_iter, true);
++                JS_IteratorClose(ctx, WriteBarrier_get(&s->sync_iter), true);
+             goto reject;
+         }
+
+@@ -69270,7 +69242,7 @@
+         if (closes) {
+             resolve_reject[1] =
+                 JS_NewCFunctionData(ctx, js_async_from_sync_iterator_close,
+-                                    1, 0, 1, vc(&s->sync_iter));
++                                    1, 0, 1, vc(WriteBarrier_values(&s->sync_iter)));
+             if (JS_IsException(resolve_reject[1])) {
+                 JS_FreeValue(ctx, resolve_reject[0]);
+                 JS_FreeValue(ctx, value_wrapper_promise);
+@@ -69346,12 +69318,12 @@
+         if (init_class_range(rt, js_async_class_def, JS_CLASS_PROMISE,
+                              countof(js_async_class_def)))
+             return -1;
+-        rt->class_array[JS_CLASS_PROMISE_RESOLVE_FUNCTION].call = js_promise_resolve_function_call;
+-        rt->class_array[JS_CLASS_PROMISE_REJECT_FUNCTION].call = js_promise_resolve_function_call;
+-        rt->class_array[JS_CLASS_ASYNC_FUNCTION].call = js_async_function_call;
+-        rt->class_array[JS_CLASS_ASYNC_FUNCTION_RESOLVE].call = js_async_function_resolve_call;
+-        rt->class_array[JS_CLASS_ASYNC_FUNCTION_REJECT].call = js_async_function_resolve_call;
+-        rt->class_array[JS_CLASS_ASYNC_GENERATOR_FUNCTION].call = js_async_generator_function_call;
++        js_class_set_call(rt, JS_CLASS_PROMISE_RESOLVE_FUNCTION, js_promise_resolve_function_call);
++        js_class_set_call(rt, JS_CLASS_PROMISE_REJECT_FUNCTION, js_promise_resolve_function_call);
++        js_class_set_call(rt, JS_CLASS_ASYNC_FUNCTION, js_async_function_call);
++        js_class_set_call(rt, JS_CLASS_ASYNC_FUNCTION_RESOLVE, js_async_function_resolve_call);
++        js_class_set_call(rt, JS_CLASS_ASYNC_FUNCTION_REJECT, js_async_function_resolve_call);
++        js_class_set_call(rt, JS_CLASS_ASYNC_GENERATOR_FUNCTION, js_async_generator_function_call);
+     }
+
+     /* Promise */
+@@ -69366,8 +69338,8 @@
+     ctx->promise_ctor = obj1;
+     if (JS_SetPropertyFunctionList(ctx, obj1, js_promise_late_funcs, countof(js_promise_late_funcs)))
+         return -1;
+-    JS_VALUE_GET_OBJ(obj1)->is_prototype = true;
+-    JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE])->is_prototype = true;
++    js_set_flag(JS_VALUE_GET_OBJ(obj1), JSObjectFlag_prototype, true);
++    js_set_flag(JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE]), JSObjectFlag_prototype, true);
+     ctx->std_promise_then = true;
+     ctx->std_promise_species = true;
+     ctx->std_promise_resolve = true;
+--- a/write_barrier.h
++++ b/write_barrier.h
+@@ -7,6 +7,7 @@
+ /// How the fields of a class are written down, `library/promise.c` being the first:
+ ///   a field          `WriteBarrier promise_result;`
+ ///   at the birth     WriteBarrier_initialize, and Heap_writeBarrierOwner if anything was allocated between the birth of `owner` and the store
++///   its first store  later on, when the field is known to hold no cell: WriteBarrier_initialize, then Heap_writeBarrierOwner. It asks nothing of the old value
+ ///   a store          WriteBarrier_set, or WriteBarrier_setOwned if the value is the caller's to give away
+ ///   a move inside    WriteBarrier_move, within one owner; the source has to be written or forgotten
+ ///   a read           WriteBarrier_get; WriteBarrier_values where a call wants `JSValue *`
+@@ -25,13 +26,27 @@
+     return slot->value;
+ }
+
+-/// A call that takes its arguments as values, as `JS_Call()` or a job. The values stay where they lie, so it is for reading.
++/// Borrows one value for a call. For an array of arguments use WriteBarrier_callJob, since each slot is a separate struct.
+ static inline JSValue *WriteBarrier_values(const WriteBarrier *slot)
+ {
+     _Static_assert(sizeof(WriteBarrier) == sizeof(JSValue), "a row of fields is a row of values");
+     return (JSValue *)&slot->value;
+ }
+
++static inline JSValue WriteBarrier_callJob(JSContext *ctx, JSJobFunc *func, int argc, const WriteBarrier *slots)
++{
++    JSValue local[8];
++    JSValue *args = argc <= 8 ? local : js_malloc(ctx, (size_t)argc * sizeof(*args));
++    if (!args)
++        return JS_EXCEPTION;
++    for (int i = 0; i < argc; i++)
++        args[i] = WriteBarrier_get(&slots[i]);
++    JSValue result = func(ctx, argc, (JSValueConst *)args);
++    if (args != local)
++        js_free(ctx, args);
++    return result;
++}
++
+ static inline void WriteBarrier_initialize(WriteBarrier *slot, JSValueConst v)
+ {
+     slot->value = js_dup(v);
+--- a/doors_today.h
++++ b/doors_today.h
+@@ -400,7 +400,7 @@
+ JS_DOOR void js_waiting_settle(JSContext *ctx, JSWaiting *waiting, JSValue owned, bool isThrown)
+ {
+     waiting->func_state.throw_flag = isThrown;
+-    *(JSValue *)&waiting->job.argv[0] = owned;
++    WriteBarrier_setOwned(ctx->rt, &waiting->job.argv[0], waiting, owned);
+ }
+
+ /// The class table. The name is borrowed.
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -3,57 +3,57 @@
+ core/values.c	core	2357
+ core/memory.c	core	2463
+ core/runtime.c	core	3399
+-core/texts_make.c	core	4004
+-core/contexts.c	core	4116
+-core/names.c	core	4805
+-core/classes.c	core	6240
+-core/texts.c	core	6346
+-core/shapes.c	core	7684
+-core/objects.c	core	8482
+-core/collector.c	core	9489
+-core/errors.c	core	11036
+-core/properties.c	core	12373
+-core/convert.c	core	16562
+-operators/bigint.c	shared	16774
+-operators/numbers.c	shared	18613
+-operators/operators.c	shared	19695
+-arguments/arguments.c	core	21373
+-interpreter/interpreter.c	core	23009
+-calls/calls.c	core	26545
+-calls/coroutines.c	core	26756
+-parser/parser.c	shared	27830
+-parser/modules.c	shared	38215
+-parser/functions.c	shared	41153
+-parser/code.c	shared	42384
+-image/eval.c	shared	47328
+-image/image.c	shared	47711
+-library/lists.c	shared	50536
+-library/object.c	shared	51000
+-library/function.c	shared	52513
+-library/error.c	shared	53009
+-library/array.c	shared	53319
+-library/iterator.c	shared	55543
+-library/number.c	shared	57136
+-library/string.c	shared	57499
+-library/math.c	shared	59462
+-library/regexp.c	shared	60134
+-library/json.c	shared	62454
+-library/reflect.c	shared	63518
+-library/proxy.c	shared	63697
+-library/symbol.c	shared	64793
+-library/map.c	shared	64920
+-library/generator.c	shared	66698
+-library/promise.c	shared	67397
+-library/async.c	shared	69081
+-library/uri.c	shared	69440
+-library/date.c	shared	69731
+-library/bigint_object.c	shared	70983
+-library/base_objects.c	shared	71244
+-library/typed_array.c	shared	71669
+-library/atomics.c	shared	75042
+-library/performance.c	shared	75596
+-library/weak.c	shared	75746
+-library/callsite.c	shared	76481
+-library/domexception.c	shared	76661
+-library/base64.c	shared	76891
+-library/end.c	shared	77948
++core/texts_make.c	core	4013
++core/contexts.c	core	4125
++core/names.c	core	4814
++core/classes.c	core	6249
++core/texts.c	core	6355
++core/shapes.c	core	7693
++core/objects.c	core	8491
++core/collector.c	core	9498
++core/errors.c	core	11045
++core/properties.c	core	12382
++core/convert.c	core	16571
++operators/bigint.c	shared	16783
++operators/numbers.c	shared	18622
++operators/operators.c	shared	19704
++arguments/arguments.c	core	21382
++interpreter/interpreter.c	core	23018
++calls/calls.c	core	26554
++calls/coroutines.c	core	26765
++parser/parser.c	shared	27840
++parser/modules.c	shared	38225
++parser/functions.c	shared	41163
++parser/code.c	shared	42394
++image/eval.c	shared	47338
++image/image.c	shared	47721
++library/lists.c	shared	50546
++library/object.c	shared	51010
++library/function.c	shared	52523
++library/error.c	shared	53019
++library/array.c	shared	53329
++library/iterator.c	shared	55553
++library/number.c	shared	57146
++library/string.c	shared	57509
++library/math.c	shared	59472
++library/regexp.c	shared	60144
++library/json.c	shared	62464
++library/reflect.c	shared	63528
++library/proxy.c	shared	63707
++library/symbol.c	shared	64803
++library/map.c	shared	64930
++library/generator.c	shared	66708
++library/promise.c	shared	67400
++library/async.c	shared	69053
++library/uri.c	shared	69412
++library/date.c	shared	69703
++library/bigint_object.c	shared	70955
++library/base_objects.c	shared	71216
++library/typed_array.c	shared	71641
++library/atomics.c	shared	75014
++library/performance.c	shared	75568
++library/weak.c	shared	75718
++library/callsite.c	shared	76453
++library/domexception.c	shared	76633
++library/base64.c	shared	76863
++library/end.c	shared	77920

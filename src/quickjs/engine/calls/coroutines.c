@@ -525,8 +525,8 @@ static JSValue js_async_function_call1(JSContext *ctx, JSValueConst func_obj,
     s->resolving_funcs[1] = JS_UNDEFINED;
     s->job.job_func = js_async_step_job;
     s->job.argc = 1;
-    s->job.argv[0] = JS_UNDEFINED;
-    s->job.async_context = JS_UNDEFINED;
+    WriteBarrier_initialize(&s->job.argv[0], JS_UNDEFINED);
+    WriteBarrier_initialize(&s->job.async_context, JS_UNDEFINED);
 
     promise = js_promise_new_plain(ctx);
     if (JS_IsException(promise))
@@ -1072,3 +1072,4 @@ static JSValue js_waiting_generator_function(JSValueConst generator)
     return s->func_state.frame.cur_func;
 }
 
+#include "../doors_promise_today.h"

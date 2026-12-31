@@ -256,9 +256,9 @@ static LkValue promise_create(JSContext *ctx)
 static bool promise_claim(LkValue promise)
 {
     JSPromiseData *data = promise_data(promise);
-    if (!data || data->promise_state != JS_PROMISE_PENDING || !JS_IsUndefined(data->promise_result))
+    if (!data || data->promise_state != JS_PROMISE_PENDING || !JS_IsUndefined(WriteBarrier_get(&data->promise_result)))
         return false;
-    data->promise_result = JS_TRUE;
+    WriteBarrier_initialize(&data->promise_result, JS_TRUE);
     return true;
 }
 
@@ -460,7 +460,7 @@ LkValue JSC__JSPromise__result(LkValue promise, JSRuntime *rt)
         return LK_EMPTY;
     if (data->promise_state == JS_PROMISE_REJECTED && data->is_derived)
         data->is_handled = true;
-    return lk_own_runtime(lk_runtime_of(rt), js_dup(data->promise_result));
+    return lk_own_runtime(lk_runtime_of(rt), js_dup(WriteBarrier_get(&data->promise_result)));
 }
 
 void JSC__JSPromise__setHandled(LkValue promise)
@@ -471,7 +471,7 @@ void JSC__JSPromise__setHandled(LkValue promise)
 void JSC__JSPromise__pipeFrom(LkValue promise, JSContext *ctx, LkValue from)
 {
     if (promise_claim(promise) && !promise_react(ctx, from, promise_pipe_fulfilled, promise_pipe_rejected, promise))
-        promise_data(promise)->promise_result = JS_UNDEFINED;
+        WriteBarrier_initialize(&promise_data(promise)->promise_result, JS_UNDEFINED);
 }
 
 void JSC__JSValue___then(LkValue value, JSContext *ctx, LkValue context, LkHostFunction *on_fulfilled, LkHostFunction *on_rejected)
@@ -1015,9 +1015,9 @@ static bool promise_job_is_retired(LkRuntime *runtime, const JSJobEntry *job)
     if (js_async_handler_of(job))
         function = JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, js_async_handler_of(job));
     else if (job->job_func == promise_reaction_job || job->job_func == js_promise_resolve_thenable_job)
-        function = job->argv[2];
+        function = WriteBarrier_get(&job->argv[2]);
     else if (job->job_func == promise_microtask_job)
-        function = job->argv[1];
+        function = WriteBarrier_get(&job->argv[1]);
     return promise_realm_is_retired(promise_realm_of_function(runtime, job->ctx, function));
 }
 
@@ -1041,24 +1041,26 @@ static bool promise_run_job(LkRuntime *runtime, PromiseState *state, JSJobEntry 
     JSContext *ctx = job->ctx;
     size_t mark = lk_scope_open(runtime);
     JSValue previous = rt->async_context;
-    JSValue of_job = unlikely(state->graphs != NULL) ? js_dup(job->async_context) : JS_UNDEFINED;
+    JSValue of_job = unlikely(state->graphs != NULL) ? js_dup(WriteBarrier_get(&job->async_context)) : JS_UNDEFINED;
     list_del(&job->link);
     state->running_jobs++;
-    rt->async_context = job->async_context;
+    rt->async_context = WriteBarrier_take(rt, &job->async_context);
     JSAsyncFunctionData *waiting = js_async_handler_of(job);
     bool has_thrown;
     if (waiting) {
-        JSValue value = js_async_take_value(waiting);
+        JSValue value = js_async_take_value(rt, waiting);
         has_thrown = !js_async_step(ctx, waiting, js_dup(value));
         JS_SetAsyncContext(rt, previous);
         js_async_function_free(rt, waiting);
         JS_FreeValueRT(rt, value);
     } else {
-        JSValue result = job->job_func(ctx, job->argc, vc(job->argv));
+        for (int i = 0; i < job->argc; i++)
+            WriteBarrier_protect(rt, &job->argv[i]);
+        JSValue result = WriteBarrier_callJob(ctx, job->job_func, job->argc, job->argv);
         has_thrown = JS_IsException(result);
         JS_SetAsyncContext(rt, previous);
         for (int i = 0; i < job->argc; i++)
-            JS_FreeValueRT(rt, job->argv[i]);
+            WriteBarrier_release(rt, &job->argv[i]);
         JS_FreeValueRT(rt, result);
         js_free_rt(rt, job);
     }

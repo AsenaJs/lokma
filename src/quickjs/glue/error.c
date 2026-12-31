@@ -415,7 +415,7 @@ static JSValueConst error_promise_of(JSValueConst resolve)
     if (js_promise_of(resolve))
         return resolve;
     JSPromiseFunctionData *data = JS_GetOpaque(resolve, JS_CLASS_PROMISE_RESOLVE_FUNCTION);
-    return data ? data->promise : JS_UNDEFINED;
+    return data ? WriteBarrier_get(&data->promise) : JS_UNDEFINED;
 }
 
 /// What resolves the promise of a combinator: `finish`, or for `Promise.allKeyed()` and `allSettledKeyed()` the last value
@@ -444,15 +444,15 @@ static JSStackFrame *error_awaiting_frame(JSValueConst promise)
         JSAsyncFunctionData *waiting = js_async_handler_of(reaction);
         if (waiting)
             return waiting->is_active && !error_is_module_body(waiting->func_state.frame.cur_func) ? &waiting->func_state.frame : NULL;
-        JSValueConst next = reaction->argv[0];
-        if (JS_VALUE_GET_TAG(reaction->argv[2]) == JS_TAG_OBJECT) {
-            JSObject *handler = JS_VALUE_GET_OBJ(reaction->argv[2]);
+        JSValueConst next = WriteBarrier_get(&reaction->argv[0]), handles = WriteBarrier_get(&reaction->argv[2]);
+        if (JS_VALUE_GET_TAG(handles) == JS_TAG_OBJECT) {
+            JSObject *handler = JS_VALUE_GET_OBJ(handles);
             if (js_class_of(handler) == JS_CLASS_ASYNC_FUNCTION_RESOLVE) {
                 JSAsyncFunctionData *awaiting = js_fields(handler, async_function_data);
                 return awaiting->is_active && !error_is_module_body(awaiting->func_state.frame.cur_func) ? &awaiting->func_state.frame : NULL;
             }
             if (js_class_of(handler) == JS_CLASS_PROMISE_RESOLVE_FUNCTION)
-                next = reaction->argv[2];
+                next = handles;
             else if (js_class_of(handler) == JS_CLASS_C_FUNCTION_DATA && handler->u.c_function_data_record->func == js_promise_all_resolve_element)
                 next = error_resolve_of_combinator(handler->u.c_function_data_record->data[3]);
         }
