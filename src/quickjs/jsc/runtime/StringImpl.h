@@ -3,8 +3,8 @@
 ///
 /// Counts are the thread of the runtime's alone. The names that are built in are static and one for all runtimes of the process: nobody counts them.
 ///
-/// A name that is an index ("7", up to 2^31 - 1) is an atom like any other, unique among all letters, but it has no place in the table of numbers: its JSAtom is the index with
-/// JSAtom_tagInt, as in quickjs-ng. So two texts that are atoms are equal exactly if their letters have the same address, and JavaScriptCore's parseIndex(uid) is JSAtom_isInt().
+/// JSAtom_isInt tests only the inline representation of indices through 2^31 - 1. Higher array indices through 2^32 - 2 are string atoms.
+/// JS_AtomIsArrayIndex in jsc/core/names.c checks both representations.
 #ifndef LOKMA_STRINGIMPL_H
 #define LOKMA_STRINGIMPL_H
 #include "layout.h"
@@ -73,8 +73,11 @@ StringImpl *StringImpl_createExternal(const void *letters, uint32_t length, bool
 StringImpl *StringImpl_createSubstringSharingImpl(StringImpl *s, uint32_t offset, uint32_t length);
 static inline StringImpl *StringImpl_ref(StringImpl *s)
 {
-    if (!StringImpl_isStatic(s))
+    if (!StringImpl_isStatic(s)) {
+        if (s->refCount > UINT32_MAX - StringImpl_refCountIncrement)
+            __builtin_trap();
         s->refCount += StringImpl_refCountIncrement;
+    }
     return s;
 }
 void StringImpl_destroy(VM *vm, StringImpl *s);
