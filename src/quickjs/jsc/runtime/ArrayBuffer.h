@@ -3,7 +3,7 @@
 ///
 /// Who keeps a buffer: the views and the JSArrayBuffer that name it, all together with one count, which ends when a marking has found none of them; and whoever counts by itself with ArrayBuffer_ref().
 /// Who keeps the JSArrayBuffer: a script, or any marked view of the same buffer (an opaque root), so `view.buffer` is the same object as long as somebody could tell.
-/// The memory of a buffer that can change its size lies in a reserved range of addresses and never moves. A resize touches no view: those whose raw fields do not count ask the buffer each time.
+/// The memory of a buffer that can change its size lies in a reserved range of addresses and never moves.
 #ifndef LOKMA_ARRAY_BUFFER_H
 #define LOKMA_ARRAY_BUFFER_H
 #include "layout.h"
