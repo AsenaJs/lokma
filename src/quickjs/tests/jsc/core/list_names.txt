@@ -1,0 +1,50 @@
+value	function f(a,i){a.p1=i;a.p2=i;a.p3=i;a.p4=i;a.p5=i;return a} var s=0;for(var i=0;i<300;i++){var a=f([i,i+1,"x"],i);s+=a.length+a.p1+a.p5+a[1]} s
+value	(function(){var r=[];const l=x=>r.push(x);for(var i=0;i++<2;){l(1);for(let z of [1])l(z)}return r.join()})()
+value	const n=["a","b"], all=[{},{}]; let c=0; const r = k => c++ % k; const o={}; function g(z) { for (const o of all) for (let i = r(n.length + 1); i--;) o[n[r(n.length)]] = r(2) ? 1 : all[r(z)]; } for (let i=0;i<30;i++) g(2); 1
+value	(function(){try{const {n:y=y}={};return y}catch(e){return e.name}})()
+value	(function(){try{let {["n"]:z,["m"]:y=z+y}={};return y}catch(e){return e.name}})()
+value	[1,,3][3]
+value	[1,2,3][3]
+value	var a=[1,,3];a[7]
+value	var a=[1,,3];a[4]
+value	var a=[1,,3];a["3"]
+value	var a=["a","b","c"];delete a[1];a[3]
+value	var a=[1,2,3];a[1]=undefined;a[3]
+value	var a=[1,2,3];a[1]="x";a[3]
+value	var a=[1,2,3];a.pop();a[3]
+value	var a=[1,2,3];a.push(4);a[5]
+value	function f(a,i){return a[i]} f([1,,3],3)
+value	function f(a,i){return a[i]} f([1,2,3],3)
+value	function f(a){return a.at(3)} f([1,,3])
+value	var a=[1,2,3];delete a[1];[0 in a,1 in a,3 in a].join()
+value	var a=[1,,3];3 in a
+value	Object.getOwnPropertyDescriptor({ get g() {} }, "g").get.name
+value	Object.getOwnPropertyDescriptor({ set g(v) {} }, "g").set.name
+value	class A{static get z(){return 1}};Object.getOwnPropertyDescriptor(A,"z").get.name
+value	(function(){let a=Math.random(),b=Math.random();return a!==b&&a>0&&a<1})()
+value	let s=0;for(let i=0;i<500;i++){s+=Math.floor(i/3)+Math.sqrt(i)+Math.abs(-i)+Math.max(i,3)+"abc".charCodeAt(i%3)+Math.imul(i,3)}s
+value	function f(a,b){return this.x+a+b}var g=f.bind({x:1},2),s=0;for(let i=0;i<500;i++)s+=g(i);s
+value	try{try{throw 1}finally{[].push(1)}}catch(e){e}
+value	[1,,3][3]
+value	var s="";new Map([[1,2],[3,4]]).forEach((v,k)=>s+=k+":"+v+" ");s
+value	var s="";new Set([1,2,1]).forEach(function(v){s+=v+this.x},{x:7});s
+value	[3,1,2].map(x=>x*2).filter(x=>x>2).reduce((a,b)=>a+b)
+value	Array.from({length:4},(v,i)=>i*i).join()
+value	Array.from(new Set([1,2,2])).flatMap(x=>[x,[x]]).length
+value	[1,2,3].findLast(x=>x<3)+[1,2,3].at(-1)
+value	Object.entries(Object.fromEntries([["a",1],["b",2]])).join()
+value	(()=>{try{[1].map(3)}catch(e){return e.name+e.message}})()
+value	(()=>{try{[1,2].forEach(x=>{throw Error("in"+x)})}catch(e){return e.message+e.stack.split("\n").length}})()
+value	"aXbXc".replace(/x/gi,m=>m+m)+"2026-12-31".match(/(\d+)-(\d+)/)[2]+RegExp.$1
+value	[..."a1b22".matchAll(/\d+/g)].map(m=>m.index+m[0]).join()+"a,b;c".split(/[,;]/).length
+value	/(?<y>\d{4})/.exec("in 2026").groups.y+/^(?:a|ab)(?:c|bcd)(d*)$/.exec("abcd")
+value	var r=/a/g,n=0;while(r.exec("aaaa"))n++;n+":"+r.lastIndex
+value	[1,2,3,4].values().filter(x=>x%2).map(x=>x+1).toArray().join()
+value	eval("this")===globalThis
+value	eval("typeof this")+eval("(()=>this===globalThis)()")+eval("eval('this')===globalThis")
+value	(function(){return eval("this.x")}).call({x:5})
+value	(function(){"use strict";return eval("typeof this")})()
+value	(function(){return (()=>eval("this.x"))()}).call({x:6})
+value	class A{constructor(){this.y=8} m(){return eval("this.y+eval('this.y')")}};new A().m()
+value	class B{z=eval("this.constructor.name")};new B().z
+value	let f=new Float16Array([1.5,65504,1e-8,-0,NaN,1.0009765625]),s=[];for(let k=0;k<3;k++)for(let i=0;i<7;i++)s.push(Object.is(f[i],-0)?"-0":f[i]);for(let i=0;i<40;i++)f[i%6]=i/3+2**-12;s.join()+f.join()
