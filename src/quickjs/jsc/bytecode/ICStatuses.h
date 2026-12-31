@@ -5,7 +5,6 @@
 #ifndef LOKMA_IC_STATUSES_H
 #define LOKMA_IC_STATUSES_H
 #include "InlineCacheInternals.h"
-#include "InlineCacheWanted.h"
 #include "osr.h"
 
 static inline Structure *StructureSet_onlyStructure(const StructureSet *s) { return s->size == 1 ? s->list[0] : NULL; }

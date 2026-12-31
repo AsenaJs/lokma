@@ -1,5 +1,6 @@
 /// What the DFG hears of a place that reads a property. After bytecode/GetByStatus.cpp (two-clause BSD).
 #include "ICStatuses.h"
+#include "InlineCacheWanted.h"
 #include "StructureInternals.h"
 enum {
     __JS_ATOM_NULL,

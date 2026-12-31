@@ -1,6 +1,7 @@
 /// The caches and links of a CodeBlock by place, and what a compile leaves behind for the next one. After bytecode/ICStatusMap.cpp, RecordedStatuses.cpp, CodeOrigin.cpp and CodeBlock::getICStatusMap()
 /// of bytecode/CodeBlock.cpp (two-clause BSD).
 #include "ICStatuses.h"
+#include "InlineCacheWanted.h"
 #include "StructureInternals.h"
 
 /// `terminal`: the place lies in a function that is being merged; the way out ends there as if it were the machine function.

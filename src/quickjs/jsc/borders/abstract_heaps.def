@@ -7,14 +7,16 @@
 /// ABSTRACT_HEAP(name)                                    a heap that is only a parent
 /// ABSTRACT_FIELD(name, struct, path, mutability)         one field: offsetof(struct, path), sizeof of the same
 /// ABSTRACT_OFFSET(name, struct, offset, size, mutability) a place that is no field of its own in our struct
-/// ABSTRACT_PENDING(name, what is missing, mutability)    a field that JavaScriptCore names and our headers do not have yet. F1.1 is not done while one of them is left: each becomes a field, or
-///                                                        goes with the node that reads it into the table of excluded nodes
+/// No row is pending any more (31 December 2026). A field that is missing gets a place in a struct first: the heaps are made from these rows, and a row without a place does not compile.
 /// `VM_…` rows are fields of HeapBarrierState and VMFields, `JSGlobalObject_…` rows of JSGlobalObjectFields: the lowering takes the address of that struct as its base, once for a function.
 /// The base of `CompleteSubspace_allocatorForSizeStep` is the address that Heap_allocatorTable() gives.
 /// INDEXED_ABSTRACT_HEAP(name, first, size)               elements: distance of the first one, bytes of each
 /// NUMBERED_ABSTRACT_HEAP(name)                           one child for each number that is asked for
 /// ABSTRACT_PARENT(child, parent)                         B3AbstractHeapRepository.cpp, lines 112 to 132. Every heap that is not a child here stands right under the root
-/// ABSTRACT_ALIAS(name, heap)                             a second name for the same heap, no heap of its own
+/// ABSTRACT_ALIAS(name, heap)                             a second name for the same heap, no heap of its own. Of an indexed heap it is the first element: JSWrapperObject has its value there
+///
+/// **Two fields are narrower than in JavaScriptCore**, so the loads of its lowering must not be taken over as they stand. `RegExp_flags` has 8 bits, and `state` comes behind it: load8ZeroExt32
+/// where FTLLowerDFGToB3.cpp has load16ZeroExt32 (three places). `StringImpl_state` has 32 bits, and `atom` comes behind it: load32 and masks of 32 bits where it has load64 (35 places).
 ///
 /// Two rows that name the same bytes of the same struct must stand in one line of parents; probe_abstract_heaps.c asks that of every pair. JavaScriptCore has one exception, `Butterfly_arrayBuffer`
 /// over the two lengths: a butterfly has either lengths or the address of an ArrayBuffer (typed arrays), never both, and the lowering has asked which.

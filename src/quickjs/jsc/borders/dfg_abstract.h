@@ -141,4 +141,11 @@ bool DFG_clobbersExitState(DFGGraph *g, DFGNode *node);
 bool DFG_doesGC(DFGGraph *g, DFGNode *node);
 /// Whether the node may run where its questions have not been asked, if `s` says what is known there. For LICM.
 bool DFG_safeToExecute(DFGInPlaceAbstractState *s, DFGGraph *g, DFGNode *node, bool ignoreEmpty);
+
+/// DFGGraphDesires.c. Graph::tryWatchArrayIteratorProtocol and tryWatchSetIteratorProtocol: true is ProtocolWatchResult::Proven, so to iterate over it runs no script. What to check if it is not proven is left to the phase.
+bool DFGGraph_tryWatchArrayIteratorProtocol(DFGGraph *g, DFGNode *iterable, const DFGAbstractValue *v), DFGGraph_tryWatchSetIteratorProtocol(DFGGraph *g, DFGNode *iterable, const DFGAbstractValue *v);
+/// tryEnsureAbsence and watchConditions in one: neither an object of this structure nor its prototypes have the name.
+bool DFGGraph_tryWatchAbsence(DFGGraph *g, JSGlobalObject *ctx, Structure *headStructure, JSAtom uid);
+/// tryGetFoldableView: a constant view with a length whose fields can be written into the code, watched from then on. NULL if not. Ask only if the array mode is that of a typed array.
+JSArrayBufferView *DFGGraph_tryGetFoldableView(DFGGraph *g, JSValue value);
 #endif

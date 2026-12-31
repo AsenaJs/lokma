@@ -1,5 +1,6 @@
 /// What the DFG hears of a place that writes a property. After bytecode/PutByStatus.cpp (two-clause BSD).
 #include "ICStatuses.h"
+#include "InlineCacheWanted.h"
 #include "StructureInternals.h"
 
 static bool append(Arena *a, PutByStatus *s, const ICVariant *v) { return appendICStatusVariant(a, s, v, PutByVariant_attemptToMerge); }
