@@ -1542,13 +1542,16 @@ static void testLocalCSEPhase(void *a, void *b)
     checkRoundTrip(g, "LocalCSE redundant", false);
 
     DFGGraph *g2 = readGraph(&arena, clobberedGlobal);
+    DFGNode *oldValue = g2->nodes.data[3];
+    DFGNode *storedValue = g2->nodes.data[2];
     CHECK(DFG_performLocalCSE(g2));
     CHECK_EQ(countOp(g2, DFG_GetGlobalVar), 1u);
     DFGNode *sum = findFirstOp(g2, DFG_ArithAdd);
-    CHECK(sum && DFGNode_child(sum, 0) == findFirstOp(g2, DFG_GetGlobalVar));
+    CHECK(findFirstOp(g2, DFG_GetGlobalVar) == oldValue);
+    CHECK(sum && DFGNode_child(sum, 0) == oldValue);
     DFGNode *store = findFirstOp(g2, DFG_PutGlobalVariable);
-    CHECK(store && DFGNode_child(store, 1) == g2->nodes.data[2]);
-    CHECK(DFGNode_child(sum, 1) == g2->nodes.data[2]);
+    CHECK(store && DFGNode_child(store, 1) == storedValue);
+    CHECK(DFGNode_child(sum, 1) == storedValue);
     DFG_validate(g2, true, "LocalCSE clobber");
     checkRoundTrip(g2, "LocalCSE clobber", false);
     Arena_end(&arena);
