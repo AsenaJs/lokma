@@ -26,7 +26,7 @@ Structure *JSBigInt_createStructure(VM *vm);
 
 static inline bool JSBigInt_sign(const JSBigInt *x) { return x->cell.flags & TypeInfoPerCellBit; }
 static inline bool JSBigInt_isZero(const JSBigInt *x) { return !x->length; }
-static inline void JSBigInt_setSign(JSBigInt *x, bool sign) { x->cell.flags = (x->cell.flags & ~TypeInfoPerCellBit) | (sign ? TypeInfoPerCellBit : 0); }
+static inline void JSBigInt_setSign(JSBigInt *x, bool sign) { x->cell.flags = (x->cell.flags & ~TypeInfoPerCellBit) | (sign && x->length ? TypeInfoPerCellBit : 0); }
 
 JSBigInt *JSBigInt_createZero(VM *vm);
 /// The digits are not written yet: nothing may allocate before they are. The caller sees to it that none at the top is zero (JSBigInt_rightTrim).

@@ -1794,14 +1794,9 @@ static bool uses_step(UsesWalk *walk, int position)
         return true;
     case OP_get_super_value:
         key = uses_pop(walk);
+        uses_read_computed(walk, uses_pop(walk), key, &value);
         uses_let_go(reader, uses_pop(walk));
-        uses_let_go(reader, uses_pop(walk));
-        if (key.kind == USES_TEXT && uses_method_named(reader, reader->texts[key.index]) >= 0) {
-            uses_push(walk, (UsesValue){ USES_METHOD, uses_method_named(reader, reader->texts[key.index]) });
-            return true;
-        }
-        uses_let_go(reader, key);
-        uses_push(walk, uses_other());
+        uses_push(walk, value);
         return true;
     case OP_in:
         object = uses_pop(walk);
