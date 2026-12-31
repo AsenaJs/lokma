@@ -28,6 +28,6 @@ void JSAsyncFromSyncIterator_setTarget(VM *vm, JSAsyncFromSyncIterator *o, JSCel
 
 /// One step over a list: false at the end, for good. `*index` is the place; the reading of the value is the caller's, since a getter may run. `length` is the one of now.
 bool JSArrayIterator_step(VM *vm, JSObject *iterator, uint64_t length, uint64_t *index);
-/// One step over a text: a whole code point. `*length` is 1 or 2 units, `*first` the first of them. False at the end, for good.
+/// Step through a string of `length` UTF-16 code units. On success, `*first` is the starting index and `*units` is the width (1 or 2). Once exhausted, the iterator keeps returning false.
 bool JSStringIterator_step(VM *vm, JSObject *iterator, uint32_t length, uint16_t (*unitAt)(JSString *s, uint32_t index), uint32_t *first, uint32_t *units);
 #endif
