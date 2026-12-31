@@ -355,7 +355,8 @@ static void loops(const CFG *g, const Dominators *d, const bool *dominates)
     uint32_t n = g->numNodes(g->graph), numLoops = 0;
     Arena arena;
     Arena_begin(&arena);
-    NaturalLoops *l = NaturalLoops_new(&arena, g, d);
+    NaturalLoops copy = *NaturalLoops_new(&arena, g, d);
+    NaturalLoops *l = &copy;
     bool *bodies = calloc(n, n), *reached = malloc(n);
     uint32_t *sizes = calloc(n, 4);
     for (uint32_t header = 0; header < n; header++) {

@@ -4,16 +4,6 @@
 
 enum { numInnerMostLoopIndices = 2 };
 
-typedef struct LoopAnalysis {
-    NaturalLoops loops;
-    BitVector disconnected;
-} LoopAnalysis;
-
-static bool isDisconnected(const NaturalLoops *loops, uint32_t node)
-{
-    return BitVector_get(&((const LoopAnalysis *)loops)->disconnected, node);
-}
-
 static NaturalLoop *findOrAddLoop(Arena *arena, NaturalLoops *l, uint32_t header)
 {
     for (uint32_t i = l->loops.size; i--;) {
@@ -26,8 +16,7 @@ static NaturalLoop *findOrAddLoop(Arena *arena, NaturalLoops *l, uint32_t header
 
 NaturalLoops *NaturalLoops_new(Arena *arena, const CFG *g, const Dominators *d)
 {
-    LoopAnalysis *analysis = Arena_allocate(arena, sizeof *analysis);
-    NaturalLoops *l = &analysis->loops;
+    NaturalLoops *l = Arena_allocate(arena, sizeof *l);
     uint32_t numNodes = g->numNodes(g->graph);
     l->innerMostLoopIndices = newArray(arena, numNodes, sizeof *l->innerMostLoopIndices);
     Arena scratch;
@@ -76,8 +65,11 @@ NaturalLoops *NaturalLoops_new(Arena *arena, const CFG *g, const Dominators *d)
         const NaturalLoop *loop = &l->loops.data[loopIndex];
         for (uint32_t blockIndexInLoop = loop->body.size; blockIndexInLoop--;) {
             uint32_t node = loop->body.data[blockIndexInLoop];
-            if (node && Dominators_idom(d, node) == NoNode)
-                BitVector_set(arena, &analysis->disconnected, node);
+            if (node && Dominators_idom(d, node) == NoNode) {
+                if (!l->disconnectedDepth)
+                    l->disconnectedDepth = newArray(arena, numNodes, sizeof *l->disconnectedDepth);
+                l->disconnectedDepth[node]++;
+            }
             uint32_t *indices = l->innerMostLoopIndices[node];
             for (uint32_t i = 0; i < numInnerMostLoopIndices; i++) {
                 if (indices[i] != NoNode && loop->body.size >= l->loops.data[indices[i]].body.size)
@@ -128,7 +120,7 @@ const NaturalLoop *NaturalLoops_headerOf(const NaturalLoops *l, uint32_t node)
 
 bool NaturalLoops_belongsTo(const NaturalLoops *l, uint32_t node, const NaturalLoop *candidateLoop)
 {
-    if (candidateLoop->body.size < 4 || isDisconnected(l, node))
+    if (candidateLoop->body.size < 4 || (l->disconnectedDepth && l->disconnectedDepth[node]))
         return NaturalLoop_contains(candidateLoop, node);
     for (const NaturalLoop *loop = NaturalLoops_innerMostLoopOf(l, node); loop; loop = NaturalLoops_innerMostOuterLoop(l, loop)) {
         if (loop == candidateLoop)
@@ -139,12 +131,9 @@ bool NaturalLoops_belongsTo(const NaturalLoops *l, uint32_t node, const NaturalL
 
 uint32_t NaturalLoops_loopDepth(const NaturalLoops *l, uint32_t node)
 {
+    if (l->disconnectedDepth && l->disconnectedDepth[node])
+        return l->disconnectedDepth[node];
     uint32_t depth = 0;
-    if (isDisconnected(l, node)) {
-        for (uint32_t i = 0; i < l->loops.size; i++)
-            depth += NaturalLoop_contains(&l->loops.data[i], node);
-        return depth;
-    }
     for (const NaturalLoop *loop = NaturalLoops_innerMostLoopOf(l, node); loop; loop = NaturalLoops_innerMostOuterLoop(l, loop))
         depth++;
     return depth;
