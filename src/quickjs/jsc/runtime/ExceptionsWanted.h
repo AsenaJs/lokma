@@ -3,13 +3,12 @@
 #ifndef LOKMA_EXCEPTIONS_WANTED_H
 #define LOKMA_EXCEPTIONS_WANTED_H
 #include "VMTraps.h"
+#include "JSObjectProperties.h"
 #include "error_type.h"
 
-/// The library, error.c: an error of the realm with this message in UTF-8, not protected. Births with Assert, so never NULL.
 bool JS_IsUncatchableError(JSValue value);
+/// The library, error.c: an error of the realm with this message in UTF-8, not protected. Births with Assert, so never NULL.
 JSCell *ErrorInstance_create(JSGlobalObject *ctx, ErrorType type, const char *message, size_t length);
-/// The objects, JSObject::calculatedClassName. Runs no script. The text lives as long as the object.
-const char *JSObject_calculatedClassName(JSObject *object);
 /// 4.K: "Symbol(description)" as a text, protected. ValueException without memory.
 JSValue js_symbol_descriptive_string(JSGlobalObject *ctx, JSValue symbol);
 /// The executables: the text that the offsets of ExpressionInfo count in, UTF-8. False if it was not kept.
