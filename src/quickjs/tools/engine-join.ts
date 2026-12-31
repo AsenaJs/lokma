@@ -7,7 +7,7 @@
 ///
 /// Whoever reads the engine as text calls `engineText()`, and `pieceOf()` for the place of a line in it.
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
 export interface Piece {
@@ -20,10 +20,11 @@ export interface Piece {
 }
 
 export const engineFolder = resolve(import.meta.dirname, "../engine");
-const included = /^#include "([^"]+)"$/;
+const included = /^\s*#\s*include\s*"([^"]+)"/;
 
 export function pieces(engine = engineFolder): Piece[] {
-  const [, ...rows] = readFileSync(join(engine, "cut.tsv"), "utf8").trimEnd().split("\n");
+  const [header, ...rows] = readFileSync(join(engine, "cut.tsv"), "utf8").trimEnd().split("\n");
+  if (header !== "file\thalf\tfirst_line") throw new Error("cut.tsv: invalid header");
   const seen = new Set<string>();
   let previous = 0;
   if (!rows.length) throw new Error("cut.tsv: no pieces");
@@ -82,6 +83,9 @@ function writePieces(text: string, all: Piece[], borders: number[], engine: stri
     if (!existsSync(path) || readFileSync(path, "utf8") !== now) writeFileSync(path, now);
   });
   const main = `${all.map(piece => `#include "${piece.file}"\n`).join("")}\n${lines.slice(borders[all.length] - 1).join("\n")}`;
+  const manifest = "file\thalf\tfirst_line\n" + all.map(({ file, half }, i) => `${file}\t${half}\t${borders[i]}\n`).join("");
+  const table = join(engine, "cut.tsv");
+  if (!existsSync(table) || readFileSync(table, "utf8") !== manifest) writeFileSync(table, manifest);
   const path = join(engine, "quickjs.c");
   if (!existsSync(path) || readFileSync(path, "utf8") !== main) writeFileSync(path, main);
 }
@@ -114,7 +118,7 @@ function patch(files: string[]) {
   const all = pieces(), folder = mkdtempSync(join(tmpdir(), "engine-join-")), text = engineText();
   try {
     const plain = readdirSync(engineFolder, { withFileTypes: true }).filter(entry => entry.isFile() && /\.[ch]$/.test(entry.name) && entry.name !== "quickjs.c").map(entry => entry.name);
-    for (const name of plain) copyFileSync(join(engineFolder, name), join(folder, name));
+    for (const name of [...plain, "cut.tsv"]) copyFileSync(join(engineFolder, name), join(folder, name));
     writeFileSync(join(folder, "quickjs.c"), text);
     for (const file of files) {
       const run = Bun.spawnSync(["patch", "--no-backup-if-mismatch", "-s", "-p1", "-i", resolve(file)], { cwd: folder });
@@ -123,6 +127,11 @@ function patch(files: string[]) {
     const before = join(folder, "before.txt");
     writeFileSync(before, text);
     const borders = moveBorders(bordersOf(engineFolder, all), before, join(folder, "quickjs.c"));
+    if (readFileSync(join(folder, "cut.tsv"), "utf8") !== readFileSync(join(engineFolder, "cut.tsv"), "utf8")) {
+      const updated = pieces(folder);
+      if (updated.length !== all.length || updated.some(({ file, half, firstLine }, i) => file !== all[i].file || half !== all[i].half || firstLine !== borders[i]))
+        throw new Error("cut.tsv in the patch does not match the patched source");
+    }
     writePieces(readFileSync(join(folder, "quickjs.c"), "utf8"), all, borders, engineFolder);
     for (const name of readdirSync(folder).filter(name => /\.[ch]$/.test(name) && name !== "quickjs.c")) {
       const now = readFileSync(join(folder, name)), path = join(engineFolder, name);
@@ -134,16 +143,36 @@ function patch(files: string[]) {
   }
 }
 
-function check() {
+function split(text: string, all: Piece[], engine: string) {
+  const tail = text.split("\n").indexOf("#undef malloc") + 1;
+  if (!tail) throw new Error("no line `#undef malloc`: is this quickjs.c?");
+  writePieces(text, all, [...all.map(piece => piece.firstLine), tail], engine);
+}
+
+function check(patched?: string) {
   const all = pieces(), named = new Set(all.map(piece => piece.file)), text = engineText();
-  for (const folder of new Set(all.map(piece => dirname(piece.file))))
-    for (const name of readdirSync(join(engineFolder, folder)))
-      if (name.endsWith(".c") && !named.has(`${folder}/${name}`)) throw new Error(`${folder}/${name} is not in cut.tsv`);
-  for (const line of text.split("\n")) if (named.has(included.exec(line)?.[1] ?? "")) throw new Error(`a piece is included twice: ${line}`);
+  for (const entry of readdirSync(engineFolder, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    for (const name of readdirSync(join(engineFolder, entry.name)))
+      if (name.endsWith(".c") && !named.has(`${entry.name}/${name}`)) throw new Error(`${entry.name}/${name} is not in cut.tsv`);
+  }
+  const actual = bordersOf(engineFolder, all);
+  for (const [i, piece] of all.entries())
+    if (actual[i] !== piece.firstLine) throw new Error(`cut.tsv: wrong first line for ${piece.file}, expected ${actual[i]}`);
+  function checkIncludes(folder: string, source: string) {
+    for (const line of source.split("\n")) {
+      const file = included.exec(line)?.[1];
+      if (file && named.has(relative(engineFolder, resolve(folder, file)).replaceAll("\\", "/")))
+        throw new Error(`a piece is included twice: ${line}`);
+    }
+  }
+  checkIncludes(engineFolder, tailOf(engineFolder, all));
+  for (const { file } of all) checkIncludes(dirname(join(engineFolder, file)), readFileSync(join(engineFolder, file), "utf8"));
   const folder = mkdtempSync(join(tmpdir(), "engine-join-"));
   try {
-    writePieces(text, all, bordersOf(engineFolder, all), folder);
-    for (const file of [...named, "quickjs.c"])
+    if (patched) split(readFileSync(join(patched, "quickjs.c"), "utf8"), pieces(patched), folder);
+    else split(text, all, folder);
+    for (const file of [...named, "quickjs.c", "cut.tsv"])
       if (readFileSync(join(folder, file), "utf8") !== readFileSync(join(engineFolder, file), "utf8")) throw new Error(`${file} is another one after joining and cutting`);
   } finally {
     rmSync(folder, { recursive: true });
@@ -155,14 +184,10 @@ if (import.meta.main) {
   const [what, ...files] = process.argv.slice(2);
   if (what === "join" && files.length === 1) writeFileSync(files[0], engineText());
   else if (what === "patch" && files.length) patch(files);
-  else if (what === "split" && files.length === 1) {
-    const text = readFileSync(files[0], "utf8"), all = pieces();
-    const tail = text.split("\n").indexOf("#undef malloc") + 1;
-    if (!tail) throw new Error("no line `#undef malloc`: is this quickjs.c?");
-    writePieces(text, all, [...all.map(piece => piece.firstLine), tail], engineFolder);
-  } else if (what === "check" && !files.length) check();
+  else if (what === "split" && files.length === 1) split(readFileSync(files[0], "utf8"), pieces(), engineFolder);
+  else if (what === "check" && files.length <= 1) check(files[0]);
   else {
-    console.error("usage: engine-join.ts join <file> | patch <patch>... | split <file> | check");
+    console.error("usage: engine-join.ts join <file> | patch <patch>... | split <file> | check [patched-directory]");
     process.exit(1);
   }
 }
