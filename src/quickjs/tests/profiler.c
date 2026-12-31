@@ -482,18 +482,27 @@ static LkValue profile_json(const char *source, const char *file, BunString *mar
     return text;
 }
 
+static LkValue thread_cpu_ms(JSContext *context, LkCallFrame *frame)
+{
+    return lk_own(context, JS_NewFloat64(context, profiler_thread_cpu_ns() / 1e6));
+}
+
 static const char *const busy =
     "function hot(n) {\n"
     "  let x = 0;\n"
     "  for (let i = 0; i < n; i++) x += i % 7 + Math.abs(0);\n"
     "  return x;\n"
     "}\n"
-    "const end = Date.now() + 60;\n"
-    "while (Date.now() < end) hot(20000);\n"
+    "const end = threadCpuMs() + 60, deadline = Date.now() + 5000;\n"
+    "while (threadCpuMs() < end) {\n"
+    "  if (Date.now() > deadline) throw new Error('CPU profile workload timed out');\n"
+    "  hot(20000);\n"
+    "}\n"
     "spin();\n";
 
 static void cpu_profile(void)
 {
+    define("threadCpuMs", thread_cpu_ms, 0);
     define("spin", spin, 0);
     CHECK(!Bun__isCPUProfilerRunning() && lk_sampler == NULL);
     BunString markdown = { .tag = LK_BUN_STRING_EMPTY };
