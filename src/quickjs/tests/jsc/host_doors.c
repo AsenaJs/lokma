@@ -100,7 +100,14 @@ static void release(JSRuntime *runtime, void *letters, void *opaque)
     released_letters = letters;
     released_opaque = opaque;
 }
-static void other_release(JSRuntime *runtime, void *letters, void *opaque) { }
+static int wide_released;
+static void *wide_letters, *wide_opaque;
+static void other_release(JSRuntime *runtime, void *letters, void *opaque)
+{
+    wide_released++;
+    wide_letters = letters;
+    wide_opaque = opaque;
+}
 
 static void letters_of_somebody_else(void)
 {
@@ -114,17 +121,18 @@ static void letters_of_somebody_else(void)
     CHECK(js_text_outside(text, &by, &letters, &opaque) && by == release && letters == narrow && opaque == &released);
     JS_SetPropertyStr(ctx, global, "outside", JS_MKPTR(JS_TAG_STRING, text));
     CHECK(number("outside === 'h\\xe9llo' && outside.length") == 5);
-    text = js_text_from_outside(ctx, wide, 2, true, other_release, NULL);
+    text = js_text_from_outside(ctx, wide, 2, true, other_release, &wide_released);
     CHECK(js_text_is_wide(text) && js_text_letters(ctx, text) == wide);
     JS_SetPropertyStr(ctx, global, "wide", JS_MKPTR(JS_TAG_STRING, text));
     CHECK(number("wide === '\\u4f60\\u597d' && wide.length") == 2);
     JSValue own = run("'an own ' + 'text of the engine'.slice(3)");
     CHECK(JS_VALUE_GET_TAG(own) != JS_TAG_STRING || !js_text_outside(JS_VALUE_GET_STRING(own), &by, &letters, &opaque));
     JS_FreeValue(ctx, own);
-    CHECK(released == 0);
+    CHECK(released == 0 && wide_released == 0);
     run_away("delete globalThis.outside; delete globalThis.wide; 0");
     JS_RunGC(rt);
     CHECK(released == 1 && released_letters == narrow && released_opaque == &released);
+    CHECK(wide_released == 1 && wide_letters == wide && wide_opaque == &wide_released);
     JS_FreeValue(ctx, global);
 }
 

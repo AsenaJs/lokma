@@ -57,7 +57,7 @@
 +/// An edge that is no WriteBarrier: a struct of C that belongs to `owner` leads to a value or a realm, and the mark function of `owner` goes there. js_edge_take() makes an edge of a value that
 +/// the caller owns, js_edge_drop() stands in finalizers and where the edge goes away.
 +JS_DOOR void js_edge_hold(JSRuntime *rt, const void *owner, JSValueConst to) { js_dup(to); }
-+JS_DOOR void js_edge_take(JSRuntime *rt, const void *owner, JSValue owned) { }
++JS_DOOR void js_edge_take(JSRuntime *rt, const void *owner, JSValue owned) { Heap_writeBarrierOwner(rt, owner); }
 +JS_DOOR void js_edge_drop(JSRuntime *rt, JSValue to) { JS_FreeValueRT(rt, to); }
 +JS_DOOR JSContext *js_realm_edge_hold(const void *owner, JSContext *to) { return JS_DupContext(to); }
 +JS_DOOR void js_realm_edge_drop(JSContext *to) { JS_FreeContext(to); }

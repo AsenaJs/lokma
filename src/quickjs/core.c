@@ -521,7 +521,10 @@ JSValue lk_instance_wrapper(LkInstance *instance)
 void lk_instance_set_slot(LkRuntime *runtime, LkInstance *instance, uint32_t index, JSValue v)
 {
     const void *owner = lk_is_heap(instance->wrapper) ? lk_cell(instance->wrapper) : NULL;
-    WriteBarrier_setOwned(runtime->rt, lk_slot(instance, index), owner, v);
+    WriteBarrier *slot = lk_slot(instance, index);
+    JSValue previous = WriteBarrier_take(runtime->rt, slot);
+    WriteBarrier_setOwned(runtime->rt, slot, owner, v);
+    lk_release(runtime, lk_peek(previous));
 }
 
 JSValue lk_new_latin1(JSContext *ctx, const uint8_t *characters, size_t length)
