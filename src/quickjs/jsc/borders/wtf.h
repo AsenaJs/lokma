@@ -25,6 +25,8 @@ typedef struct Arena {
     ArenaBlock *blocks, *ownBlocks, *current;
     char *next, *end;
     size_t bytes;
+    /// Each allocation is a block of its own size: for something that lives long and is mostly a few words.
+    bool isSmall;
 } Arena;
 void Arena_begin(Arena *arena);
 /// Zeroed, a multiple of 16, never NULL.
