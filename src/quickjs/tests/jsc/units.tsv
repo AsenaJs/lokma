@@ -21,4 +21,5 @@ testdfggraph	60	sh tests/jsc/shell/run.sh tests/jsc/testdfggraph.c
 testdfgblocks	60	sh tests/jsc/shell/run.sh tests/jsc/testdfgblocks.c
 testdfgreader	60	sh tests/jsc/shell/run.sh tests/jsc/testdfgreader.c
 testdfgcse	60	sh tests/jsc/shell/run.sh tests/jsc/testdfgcse.c
-testabstractinterpreter	60	sh tests/jsc/shell/run.sh tests/jsc/testabstractinterpreter.c
+testabstractinterpreter	180	python3 tests/jsc/testabstractinterpreter.py
+testdfg	90	sh tests/jsc/shell/run.sh tests/jsc/testdfg.c
