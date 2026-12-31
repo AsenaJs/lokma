@@ -118,6 +118,7 @@ static void without_a_parent_the_name_is_asked_as_bun_asks_it(void)
     SAYS(IN_ORPHAN("super[{ toString() { throw new RangeError() } }] = 1"), "", "'RangeError'");
     CHECK(holds("(() => { try { ({ __proto__: null, m() { return super.f } }).m() } catch (error) { return error.message } })() === \"null is not an object (evaluating 'super.f')\""));
     CHECK(holds("(() => { try { ({ __proto__: null, m() { super.f(1) } }).m() } catch (error) { return error.message } })() === \"null is not an object (evaluating 'super.f')\""));
+    CHECK(holds("(() => { try { ({ __proto__: null, m() { new super.f() } }).m() } catch (error) { return error.message } })() === \"null is not an object (evaluating 'new super.f')\""));
     CHECK(holds("(() => { try { ({ __proto__: null, m() { super['f']++ } }).m() } catch (error) { return error.message } })() === \"null is not an object (evaluating 'super['f']')\""));
 }
 

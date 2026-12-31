@@ -46,7 +46,7 @@
 +    int super_this_end = -1;
      bool accept_lparen = (parse_flags & PF_POSTFIX_CALL) != 0;
      const uint8_t *start_ptr = s->new_ptr ? s->new_ptr : s->token.ptr;
- 
+
 @@ -34828,6 +34835,7 @@
          }
          break;
