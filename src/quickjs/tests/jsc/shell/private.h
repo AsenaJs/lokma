@@ -3,9 +3,14 @@
 #define LOKMA_TEST_SHELL_PRIVATE_H
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
+#include <sys/types.h>
 
 #define SHELL_STAND_IN_EXIT 70
 
+bool Shell_wait(pid_t process, int *status);
+void Shell_temporaryFile(char *path, size_t size);
+const char *Shell_executable(const char *argument);
 bool Shell_runsBesideOthers(void);
 /// Kept until the test that made it has passed; a VM of a failed test is left alone.
 void Shell_keep(void *vm, void (*release)(void *vm));

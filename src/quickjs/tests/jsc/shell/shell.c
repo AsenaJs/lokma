@@ -37,6 +37,36 @@ _Noreturn void Shell_refuse(const char *format, ...)
     _exit(1);
 }
 
+bool Shell_wait(pid_t process, int *status)
+{
+    pid_t waited;
+    do {
+        waited = waitpid(process, status, 0);
+    } while (waited < 0 && errno == EINTR);
+    return waited == process;
+}
+
+void Shell_temporaryFile(char *path, size_t size)
+{
+    const char *folder = getenv("TMPDIR");
+    int length = snprintf(path, size, "%s/jsc-test.XXXXXX", folder && *folder ? folder : ".");
+    CHECK(length > 0 && (size_t)length < size);
+    int descriptor = mkstemp(path);
+    CHECK(descriptor >= 0);
+    CHECK(!close(descriptor));
+}
+
+const char *Shell_executable(const char *argument)
+{
+#ifdef __linux__
+    if (!strchr(argument, '/'))
+        return "/proc/self/exe";
+#endif
+    static char path[PATH_MAX];
+    CHECK(realpath(argument, path));
+    return path;
+}
+
 static void *grown(void *items, size_t count, size_t *capacity, size_t size)
 {
     if (count < *capacity)
@@ -565,6 +595,7 @@ void FuzzerAgent_select(FuzzerAgentKind kind, const char *path)
     Prediction *loaded = NULL;
     size_t loadedCount = 0, loadedCapacity = 0;
     FILE *newFile = NULL;
+    pthread_mutex_lock(&agentLock);
     if (kind == Agent_FromFile || kind == Agent_WritesFile) {
         if (!path || !*path)
             Shell_refuse("agent %s needs a path", agentNames[kind]);
@@ -596,7 +627,6 @@ void FuzzerAgent_select(FuzzerAgentKind kind, const char *path)
                 Shell_refuse("agent: %s cannot be read", path);
         }
     }
-    pthread_mutex_lock(&agentLock);
     Prediction *oldPredictions = predictions;
     size_t oldCount = predictionCount;
     FILE *oldFile = predictionFile;
@@ -790,9 +820,9 @@ bool Test_usesInstruction(const ExecutableMemoryHandle *code, const char *mnemon
     FILE *out = fdopen(ends[0], "r");
     if (!out) {
         close(ends[0]);
-        int status = 0;
-        while (waitpid(process, &status, 0) < 0 && errno == EINTR) { }
+        bool waited = Shell_wait(process, NULL);
         unlink(path);
+        CHECK(waited);
         Test_fail(__FILE__, __LINE__, "fdopen failed");
     }
     bool found = false, bad = false, atStart = true;
@@ -817,9 +847,10 @@ bool Test_usesInstruction(const ExecutableMemoryHandle *code, const char *mnemon
             found = true;
     }
     fclose(out);
-    int status = 0;
-    while (waitpid(process, &status, 0) < 0 && errno == EINTR) { }
+    int status;
+    bool waited = Shell_wait(process, &status);
     unlink(path);
+    CHECK(waited);
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || bad)
         Test_fail(__FILE__, __LINE__, "the disassembler did not read the code (LOKMA_LLVM_MC names it)");
     return found;

@@ -1,6 +1,8 @@
 //! The half of the shell with an engine: a VM of each test, `$vm`, collections at each birth (MODES=stress).
 #include "today.h"
 
+#include "private.h"
+#include <limits.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -115,7 +117,7 @@ static int runChild(const char *extraEnv, const char *const *args, char *buf, si
         buf[used] = 0;
     close(ends[0]);
     int status = 0;
-    while (waitpid(process, &status, 0) < 0 && errno == EINTR) { }
+    CHECK(Shell_wait(process, &status));
     CHECK(WIFEXITED(status));
     return WEXITSTATUS(status);
 }
@@ -135,9 +137,8 @@ static void dollarVMStandsInAndStops(void *a, void *b)
 
 static void evidenceIsNotContaminated(void *a, void *b)
 {
-    char path[512], env[560];
-    snprintf(path, sizeof(path), "%s.evidence", self);
-    unlink(path);
+    char path[PATH_MAX], env[PATH_MAX + 32];
+    Shell_temporaryFile(path, sizeof(path));
     snprintf(env, sizeof(env), "LOKMA_EVIDENCE=%s", path);
     const char *args[] = { self, "dollarVMStandsInAndStops", NULL };
     CHECK(runChild(env, args, NULL, 0) == 0);
@@ -218,9 +219,7 @@ static void addAll(void)
 
 int main(int argc, char **argv)
 {
-    static char path[4096];
-    CHECK(realpath(argv[0], path));
-    self = path;
+    self = Shell_executable(argv[0]);
     if (argc >= 3 && !strcmp(argv[1], "--planted-eval")) {
         JSContext *ctx = world();
         JSRuntime *rt = JS_GetRuntime(ctx);

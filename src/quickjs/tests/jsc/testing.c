@@ -1,6 +1,8 @@
 //! The unit of the unit shell itself: every way to fail is planted in a child process, and the child has to say so. Numbers and names are typed from the documents, not read from the headers.
 #include "testing.h"
 
+#include "shell/private.h"
+#include <limits.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -91,7 +93,7 @@ static Ended child(const char *environment, const char *const *words)
     said[size] = 0;
     close(ends[0]);
     int status;
-    while (waitpid(process, &status, 0) < 0 && errno == EINTR) { }
+    CHECK(Shell_wait(process, &status));
     return (Ended){ WIFEXITED(status) ? WEXITSTATUS(status) : -1, WIFSIGNALED(status) ? WTERMSIG(status) : 0, said };
 }
 #define CHILD(environment, ...) child(environment, (const char *const[]){ __VA_ARGS__, NULL })
@@ -341,13 +343,15 @@ static void fuzzCountsAndFires(void *a, void *b)
 
 static void evidenceIsCounted(void *a, void *b)
 {
+    int status;
+    CHECK(!Shell_wait(getpid(), &status) && errno == ECHILD);
     char expectedRow[256];
     snprintf(expectedRow, sizeof(expectedRow),
         "{\"evidence\":\"NodeLowered\",\"what\":7,\"tier\":2,\"detail\":0,\"code\":\"%p\",\"bytecodeIndex\":40,\"hits\":3}\n", (const void *)NULL);
     expect(CHILD(NULL, "--planted", "plantedNote"), 0, expectedRow, "\"tier\":3", "Exception");
     expect(CHILD(NULL, "--planted", "plantedNote"), 0, "{\"fuzz\":\"Trap\",\"count\":2}\n", NULL, "StandIn");
-    char path[512], variable[560];
-    snprintf(path, sizeof(path), "%s.evidence", self);
+    char path[PATH_MAX], variable[PATH_MAX + 32];
+    Shell_temporaryFile(path, sizeof(path));
     snprintf(variable, sizeof(variable), "LOKMA_EVIDENCE=%s", path);
     expect(CHILD(variable, "--planted", "plantedNote"), 0, "0 failed", "{\"manifest\":", "NodeLowered");
     FILE *file = fopen(path, "r");
@@ -394,6 +398,15 @@ static void *reselectAgent(void *path)
     for (int i = 0; i < 40; i++) {
         FuzzerAgent_select(Agent_FromFile, path);
         FuzzerAgent_select(Agent_None, NULL);
+    }
+    return NULL;
+}
+
+static void *writeAgent(void *path)
+{
+    for (int i = 0; i < 40; i++) {
+        FuzzerAgent_select(Agent_WritesFile, path);
+        FuzzerAgent_getPrediction(NULL, NULL, 4, 0xabc);
     }
     return NULL;
 }
@@ -451,8 +464,8 @@ static void agentsAnswer(void *a, void *b)
         expect(CHILD(NULL, "--planted", "plantedAgentWrite", "--agent=WritesFile:/dev/full"), 1, "write failed", NULL, "0 failed");
     expect(CHILD(NULL, "--planted", "plantedPass", "--agent=FromFile:."), 1, "cannot be read", NULL, "0 failed");
 
-    char keepPath[512], keepArg[560];
-    snprintf(keepPath, sizeof(keepPath), "%s.keep", self);
+    char keepPath[PATH_MAX], keepArg[PATH_MAX + 32];
+    Shell_temporaryFile(keepPath, sizeof(keepPath));
     snprintf(keepArg, sizeof(keepArg), "--agent=WritesFile:%s", keepPath);
     FILE *keep = fopen(keepPath, "w");
     CHECK(keep && fputs("keep:1\n", keep) >= 0 && !fclose(keep));
@@ -465,8 +478,8 @@ static void agentsAnswer(void *a, void *b)
     CHECK(keep && fgets(keptLine, sizeof(keptLine), keep) && !strcmp(keptLine, "keep:1\n") && !fclose(keep));
     unlink(keepPath);
 
-    char path[512];
-    snprintf(path, sizeof(path), "%s.predictions", self);
+    char path[PATH_MAX];
+    Shell_temporaryFile(path, sizeof(path));
     FuzzerAgent_setKeyFunction(key);
     FuzzerAgent_select(Agent_WritesFile, path);
     CHECK(FuzzerAgent_getPrediction(NULL, NULL, 4, 0xabc) == 0xabc && FuzzerAgent_getPrediction(NULL, NULL, 9, 0x1) == 1);
@@ -477,6 +490,11 @@ static void agentsAnswer(void *a, void *b)
     CHECK(!pthread_create(&reader, NULL, readAgent, NULL));
     pthread_join(writer, NULL);
     pthread_join(reader, NULL);
+    CHECK(!pthread_create(&writer, NULL, writeAgent, path));
+    writeAgent(path);
+    CHECK(!pthread_join(writer, NULL));
+    FuzzerAgent_select(Agent_FromFile, path);
+    CHECK(FuzzerAgent_getPrediction(NULL, NULL, 4, 0) == 0xabc);
     FuzzerAgent_select(Agent_None, NULL);
     unlink(path);
 }
@@ -562,9 +580,7 @@ static void addOwnBody(void)
 
 int main(int argc, char **argv)
 {
-    static char path[4096];
-    CHECK(realpath(argv[0], path));
-    self = path;
+    self = Shell_executable(argv[0]);
     if (argc < 2 || strcmp(argv[1], "--planted"))
         return Test_main(argc, argv, addAll);
     char *words[16] = { argv[0] };
