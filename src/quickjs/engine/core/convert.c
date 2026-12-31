@@ -208,3 +208,5 @@ static inline int js_to_digit(int c)
         return 36;
 }
 
+#include "../doors.h"
+

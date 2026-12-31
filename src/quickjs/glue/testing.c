@@ -220,11 +220,11 @@ static bool testing_view_bytes(LkValue value, uint8_t **bytes, size_t *length)
     if (!JS_IsObject(v))
         return false;
     JSObject *object = JS_VALUE_GET_OBJ(v);
-    bool is_data_view = object->class_id == JS_CLASS_DATAVIEW;
-    if (!is_data_view && !is_typed_array(object->class_id))
+    bool is_data_view = js_class_of(object) == JS_CLASS_DATAVIEW;
+    if (!is_data_view && !is_typed_array(js_class_of(object)))
         return false;
-    JSTypedArray *view = object->u.typed_array;
-    JSArrayBuffer *buffer = view->buffer->u.array_buffer;
+    JSTypedArray *view = js_fields(object, typed_array);
+    JSArrayBuffer *buffer = js_fields(view->buffer, array_buffer);
     if (buffer->detached)
         return false;
     *length = 0;
@@ -232,7 +232,7 @@ static bool testing_view_bytes(LkValue value, uint8_t **bytes, size_t *length)
         if (!dataview_is_oob(object))
             *length = view->track_rab ? buffer->byte_length - view->offset : view->length;
     } else if (!typed_array_is_oob(object)) {
-        *length = (size_t)object->u.array.count << typed_array_size_log2(object->class_id);
+        *length = (size_t)js_elements_length(object) << typed_array_size_log2(js_class_of(object));
     }
     *bytes = *length ? buffer->data + view->offset : NULL;
     return true;
@@ -245,7 +245,7 @@ LkValue Bun__xxhash3_64_forTesting(JSContext *ctx, LkCallFrame *frame)
     size_t length;
     if (!testing_view_bytes(testing_argument(frame, 0), &bytes, &length)) {
         JSObject *object = JS_IsObject(lk_decode(testing_argument(frame, 0))) ? JS_VALUE_GET_OBJ(lk_decode(frame->argv[0])) : NULL;
-        bool is_view = object && (object->class_id == JS_CLASS_DATAVIEW || is_typed_array(object->class_id));
+        bool is_view = object && (js_class_of(object) == JS_CLASS_DATAVIEW || is_typed_array(js_class_of(object)));
         JS_ThrowTypeError(ctx, is_view ? "ArrayBufferView is detached" : "expected an ArrayBufferView");
         return LK_EMPTY;
     }
@@ -424,8 +424,8 @@ LkValue jsFunction_arrayBufferViewHasBuffer(JSContext *ctx, LkCallFrame *frame)
 {
     JSValue value = lk_decode(testing_argument(frame, 0));
     JSObject *object = JS_IsObject(value) ? JS_VALUE_GET_OBJ(value) : NULL;
-    if (object && (object->class_id == JS_CLASS_DATAVIEW || is_typed_array(object->class_id)))
-        return lk_bool(object->u.typed_array->buffer != NULL);
+    if (object && (js_class_of(object) == JS_CLASS_DATAVIEW || is_typed_array(js_class_of(object))))
+        return lk_bool(js_fields(object, typed_array)->buffer != NULL);
     JS_ThrowTypeError(ctx, "expected an ArrayBufferView");
     return LK_EMPTY;
 }

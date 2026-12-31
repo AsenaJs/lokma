@@ -169,7 +169,7 @@ static LkValue native_modules_is_rope(JSContext *ctx, LkCallFrame *frame)
     if (JS_VALUE_GET_TAG(value) != JS_TAG_STRING_ROPE)
         return LK_FALSE;
     JSValueConst right = JS_VALUE_GET_STRING_ROPE(value)->right;
-    return lk_bool(JS_VALUE_GET_TAG(right) != JS_TAG_STRING || JS_VALUE_GET_STRING(right)->len != 0);
+    return lk_bool(JS_VALUE_GET_TAG(right) != JS_TAG_STRING || js_text_length(JS_VALUE_GET_STRING(right)) != 0);
 }
 
 static LkValue native_modules_memory_usage(JSContext *ctx, LkCallFrame *frame)
@@ -342,12 +342,12 @@ static void native_modules_note_strings(NativeModulesStrings *strings, const JSO
         else if (kind == JS_PROP_VARREF)
             native_modules_note_string(strings, *object->prop[i].u.var_ref->pvalue);
     }
-    if (object->fast_array && (object->class_id == JS_CLASS_ARRAY || object->class_id == JS_CLASS_ARGUMENTS)) {
-        for (uint32_t i = 0; i < object->u.array.count; i++)
-            native_modules_note_string(strings, object->u.array.u.values[i]);
+    if (js_has_fast_elements(object) && (js_class_of(object) == JS_CLASS_ARRAY || js_class_of(object) == JS_CLASS_ARGUMENTS)) {
+        for (uint32_t i = 0; i < js_elements_length(object); i++)
+            native_modules_note_string(strings, js_elements_as_values(object)[i]);
     }
-    if (object->fast_array && object->class_id == JS_CLASS_MAPPED_ARGUMENTS) {
-        for (uint32_t i = 0; i < object->u.array.count; i++)
+    if (js_has_fast_elements(object) && js_class_of(object) == JS_CLASS_MAPPED_ARGUMENTS) {
+        for (uint32_t i = 0; i < js_elements_length(object); i++)
             native_modules_note_string(strings, *object->u.array.u.var_refs[i]->pvalue);
     }
 }
@@ -380,7 +380,7 @@ static bool native_modules_has_tag(JSObject *object, const char *tag)
     if (!found || (found->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || JS_VALUE_GET_TAG(property->u.value) != JS_TAG_STRING)
         return false;
     JSString *text = JS_VALUE_GET_STRING(property->u.value);
-    return !text->is_wide_char && text->len == strlen(tag) && !memcmp(str8(text), tag, text->len);
+    return !js_text_is_wide(text) && js_text_length(text) == strlen(tag) && !memcmp(str8(text), tag, js_text_length(text));
 }
 
 /// The web streams are classes of JavaScript here: their objects are of the class `Object`. They and their prototypes
@@ -389,14 +389,14 @@ static uint32_t native_modules_type_of(JSRuntime *rt, JSObject *object)
 {
     if (js_is_module_ns(object) || lk_module_live_is(JS_MKPTR(JS_TAG_OBJECT, (void *)object)))
         return rt->class_count + 7;
-    if (object->class_id != JS_CLASS_OBJECT)
-        return object->class_id;
+    if (js_class_of(object) != JS_CLASS_OBJECT)
+        return js_class_of(object);
     static const char *const streams[] = { "ReadableStream", "WritableStream" };
     for (size_t i = 0; i < countof(streams); i++) {
         if (native_modules_has_tag(object, streams[i]) || native_modules_has_tag(object->shape->proto, streams[i]))
             return rt->class_count + 5 + i;
     }
-    return object->class_id;
+    return js_class_of(object);
 }
 
 static void native_modules_count_heap(JSRuntime *rt, NativeModulesHeap *heap)
@@ -430,7 +430,7 @@ static void native_modules_count_heap(JSRuntime *rt, NativeModulesHeap *heap)
             heap->counts[rt->class_count + 4]++;
         }
         if (JS_IsObject(realm->global_obj))
-            heap->counts[JS_VALUE_GET_OBJ(realm->global_obj)->class_id]--;
+            heap->counts[js_class_of(JS_VALUE_GET_OBJ(realm->global_obj))]--;
     }
     LkValue *values = lk_strong_values(rt, &heap->protected_values);
     for (size_t i = 0; i < heap->protected_values; i++) {
@@ -523,7 +523,7 @@ static LkValue native_modules_number_of_dfg_compiles(JSContext *ctx, LkCallFrame
     if (!frame->argc)
         return LK_UNDEFINED;
     JSValueConst value = lk_decode(frame->argv[0]);
-    bool has_bytecode = JS_IsObject(value) && js_class_has_bytecode(JS_VALUE_GET_OBJ(value)->class_id);
+    bool has_bytecode = JS_IsObject(value) && js_class_has_bytecode(js_class_of(JS_VALUE_GET_OBJ(value)));
     return lk_peek(JS_NewInt32(ctx, has_bytecode ? 1000000 : 0));
 }
 
@@ -565,16 +565,16 @@ static void native_modules_describe_string(StringBuffer *text, JSValueConst valu
 {
     while (JS_VALUE_GET_TAG(value) == JS_TAG_STRING_ROPE) {
         const JSStringRope *rope = JS_VALUE_GET_STRING_ROPE(value);
-        if (JS_VALUE_GET_TAG(rope->right) != JS_TAG_STRING || JS_VALUE_GET_STRING(rope->right)->len != 0) {
+        if (JS_VALUE_GET_TAG(rope->right) != JS_TAG_STRING || js_text_length(JS_VALUE_GET_STRING(rope->right)) != 0) {
             native_modules_write(text, "String (rope) (unresolved),8Bit:(%d),length:(%" PRIu32 ")", !rope->is_wide_char, rope->len);
             return;
         }
         value = rope->left;
     }
     JSString *string = JS_VALUE_GET_STRING(value);
-    native_modules_write(text, "String%s,8Bit:(%d),length:(%" PRIu32 "): ", string->atom_type ? " (atomic)" : "",
-        !string->is_wide_char, (uint32_t)string->len);
-    string_buffer_concat(text, string, 0, string->len);
+    native_modules_write(text, "String%s,8Bit:(%d),length:(%" PRIu32 "): ", js_text_kind(string) ? " (atomic)" : "",
+        !js_text_is_wide(string), (uint32_t)js_text_length(string));
+    string_buffer_concat(text, string, 0, js_text_length(string));
 }
 
 /// A private symbol that is no `#name` of a class is bookkeeping of ours, which JavaScriptCore keeps beside the object.
@@ -583,7 +583,7 @@ static bool native_modules_is_mark(JSContext *ctx, JSAtom name)
     if (JS_AtomGetKind(ctx, name) != JS_ATOM_KIND_PRIVATE)
         return false;
     JSString *description = ctx->rt->atom_array[name];
-    return !description->len || string_get(description, 0) != '#';
+    return !js_text_length(description) || string_get(description, 0) != '#';
 }
 
 /// What JavaScriptCore calls a structure is a shape here: objects that have the same one share its number.
@@ -594,13 +594,13 @@ static void native_modules_describe_object(JSContext *ctx, StringBuffer *text, c
 {
     JSShape *shape = object->shape;
     native_modules_write(text, "Object: 0x%" PRIxPTR " (Structure 0x%" PRIxPTR ":[0x%" PRIxPTR "/%u, ", (uintptr_t)object,
-        (uintptr_t)shape, (uintptr_t)shape, (unsigned)object->class_id);
-    if (object->class_id == JS_CLASS_PROXY)
+        (uintptr_t)shape, (uintptr_t)shape, (unsigned)js_class_of(object));
+    if (js_class_of(object) == JS_CLASS_PROXY)
         native_modules_write(text, "ProxyObject");
-    else if (object->class_id == JS_CLASS_MODULE_NS || lk_module_live_is(JS_MKPTR(JS_TAG_OBJECT, (void *)object)))
+    else if (js_class_of(object) == JS_CLASS_MODULE_NS || lk_module_live_is(JS_MKPTR(JS_TAG_OBJECT, (void *)object)))
         native_modules_write(text, "ModuleNamespaceObject");
     else
-        native_modules_write_atom(ctx, text, ctx->rt->class_array[object->class_id].class_name);
+        native_modules_write_atom(ctx, text, ctx->rt->class_array[js_class_of(object)].class_name);
     native_modules_write(text, ", {");
     const char *separator = "";
     for (int i = 0; i < shape->prop_count; i++) {
@@ -692,11 +692,11 @@ static LkValue native_modules_describe_array(JSContext *ctx, LkCallFrame *frame)
     const JSObject *object = JS_VALUE_GET_OBJ(value);
     const void *elements = NULL;
     uint32_t length = 0, room = 0;
-    if (object->class_id == JS_CLASS_ARRAY) {
+    if (js_class_of(object) == JS_CLASS_ARRAY) {
         JSValueConst stored = object->prop[0].u.value;
         length = JS_VALUE_GET_TAG(stored) == JS_TAG_INT ? (uint32_t)JS_VALUE_GET_INT(stored) : (uint32_t)JS_VALUE_GET_FLOAT64(stored);
-        if (object->fast_array) {
-            elements = object->u.array.u.values;
+        if (js_has_fast_elements(object)) {
+            elements = js_elements_as_values(object);
             room = object->u.array.u1.size;
         }
     }
@@ -709,7 +709,7 @@ static LkValue native_modules_describe_array(JSContext *ctx, LkCallFrame *frame)
 
 static size_t native_modules_string_size(const JSString *string)
 {
-    size_t characters = ((size_t)string->len << string->is_wide_char) + !string->is_wide_char;
+    size_t characters = ((size_t)js_text_length(string) << js_text_is_wide(string)) + !js_text_is_wide(string);
     if (string->kind == JS_STRING_KIND_SLICE)
         return sizeof(JSString) + sizeof(JSStringSlice);
     if (string->kind == JS_STRING_KIND_INDIRECT)
@@ -723,31 +723,31 @@ static size_t native_modules_string_size(const JSString *string)
 static size_t native_modules_object_size(const JSObject *object)
 {
     size_t size = sizeof(*object) + (size_t)object->shape->prop_size * sizeof(JSProperty);
-    switch (object->class_id) {
+    switch (js_class_of(object)) {
     case JS_CLASS_ARRAY:
-        return size + (object->fast_array ? (size_t)object->u.array.u1.size * sizeof(JSValue) : 0);
+        return size + (js_has_fast_elements(object) ? (size_t)object->u.array.u1.size * sizeof(JSValue) : 0);
     case JS_CLASS_ARGUMENTS:
-        return size + (object->fast_array ? (size_t)object->u.array.count * sizeof(JSValue) : 0);
+        return size + (js_has_fast_elements(object) ? (size_t)js_elements_length(object) * sizeof(JSValue) : 0);
     case JS_CLASS_MAPPED_ARGUMENTS:
-        return size + (object->fast_array ? (size_t)object->u.array.count * sizeof(JSVarRef *) : 0);
+        return size + (js_has_fast_elements(object) ? (size_t)js_elements_length(object) * sizeof(JSVarRef *) : 0);
     case JS_CLASS_ARRAY_BUFFER:
     case JS_CLASS_SHARED_ARRAY_BUFFER:
-        return size + sizeof(JSArrayBuffer) + object->u.array_buffer->byte_length;
+        return size + sizeof(JSArrayBuffer) + js_fields(object, array_buffer)->byte_length;
     case JS_CLASS_MAP:
     case JS_CLASS_SET:
     case JS_CLASS_WEAKMAP:
     case JS_CLASS_WEAKSET: {
-        const JSMapState *map = object->u.map_state;
+        const JSMapState *map = js_fields(object, map_state);
         return size + sizeof(*map) + map->record_count * (map->is_weak ? sizeof(JSWeakMapRecord) : sizeof(JSMapRecord)) + map->hash_size * sizeof(*map->hash_table);
     }
     case JS_CLASS_PROMISE:
         return size;
     case JS_CLASS_BOUND_FUNCTION:
-        return size + sizeof(JSBoundFunction) + (size_t)object->u.bound_function->argc * sizeof(JSValue);
+        return size + sizeof(JSBoundFunction) + (size_t)js_fields(object, bound_function)->argc * sizeof(JSValue);
     default:
-        if (js_class_has_bytecode(object->class_id))
+        if (js_class_has_bytecode(js_class_of(object)))
             return size + (size_t)object->u.func.function_bytecode->closure_var_count * sizeof(JSVarRef *);
-        if (object->class_id >= JS_CLASS_UINT8C_ARRAY && object->class_id <= JS_CLASS_DATAVIEW)
+        if (js_class_of(object) >= JS_CLASS_UINT8C_ARRAY && js_class_of(object) <= JS_CLASS_DATAVIEW)
             return size + sizeof(JSTypedArray);
         return size;
     }
@@ -778,7 +778,7 @@ size_t lk_instance_memory(const JSObject *object)
 {
     LkValue value = lk_peek(JS_MKPTR(JS_TAG_OBJECT, (JSObject *)object));
     const BindgenClass *type = bindgen_class_of(value);
-    if (!type || !object->u.opaque)
+    if (!type || !js_fields(object, opaque))
         return 0;
     size_t reported = native_modules_reported_size(value, type);
     return reported ? reported + (type->struct_size ? *type->struct_size : 0) : 0;
@@ -789,7 +789,7 @@ size_t lk_object_memory(const JSObject *object)
 {
     LkValue value = lk_peek(JS_MKPTR(JS_TAG_OBJECT, (JSObject *)object));
     const BindgenClass *type = bindgen_class_of(value);
-    return native_modules_object_size(object) + (type && object->u.opaque ? native_modules_instance_size(value, type) : 0);
+    return native_modules_object_size(object) + (type && js_fields(object, opaque) ? native_modules_instance_size(value, type) : 0);
 }
 
 size_t lk_string_memory(const JSString *string)
@@ -816,7 +816,7 @@ static LkValue native_modules_estimate_shallow_memory_usage(JSContext *ctx, LkCa
         const JSObject *object = JS_VALUE_GET_OBJ(value);
         size = native_modules_object_size(object);
         const BindgenClass *type = bindgen_class_of(frame->argv[0]);
-        if (type && object->u.opaque)
+        if (type && js_fields(object, opaque))
             size += native_modules_instance_size(frame->argv[0], type);
         break;
     }

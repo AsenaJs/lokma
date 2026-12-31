@@ -596,12 +596,12 @@ static JSValue JS_ToQuotedString(JSContext *ctx, JSValueConst val1)
         return val;
     p = JS_VALUE_GET_STRING(val);
 
-    if (string_buffer_init(ctx, b, p->len + 2))
+    if (string_buffer_init(ctx, b, js_text_length(p) + 2))
         goto fail;
 
     if (string_buffer_putc8(b, '\"'))
         goto fail;
-    for(i = 0; i < p->len; ) {
+    for(i = 0; i < js_text_length(p); ) {
         if (js_poll_round(ctx, round++))
             goto fail;
         c = string_getc(p, &i);
@@ -681,16 +681,16 @@ static __maybe_unused void JS_DumpObject(JSRuntime *rt, JSObject *p)
         printf("%3s  %14s ", "-", "-");
     }
     printf("%10s ",
-           JS_AtomGetStrRT(rt, atom_buf, sizeof(atom_buf), rt->class_array[p->class_id].class_name));
-    if (p->is_exotic && p->fast_array) {
+           JS_AtomGetStrRT(rt, atom_buf, sizeof(atom_buf), rt->class_array[js_class_of(p)].class_name));
+    if (js_is_exotic(p) && js_has_fast_elements(p)) {
         printf("[ ");
-        for(i = 0; i < p->u.array.count; i++) {
+        for(i = 0; i < js_elements_length(p); i++) {
             if (i != 0)
                 printf(", ");
-            switch (p->class_id) {
+            switch (js_class_of(p)) {
             case JS_CLASS_ARRAY:
             case JS_CLASS_ARGUMENTS:
-                JS_DumpValue(rt, p->u.array.u.values[i]);
+                JS_DumpValue(rt, js_elements_as_values(p)[i]);
                 break;
             case JS_CLASS_UINT8C_ARRAY:
             case JS_CLASS_INT8_ARRAY:
@@ -705,8 +705,8 @@ static __maybe_unused void JS_DumpObject(JSRuntime *rt, JSObject *p)
             case JS_CLASS_FLOAT32_ARRAY:
             case JS_CLASS_FLOAT64_ARRAY:
                 {
-                    int size = 1 << typed_array_size_log2(p->class_id);
-                    const uint8_t *b = p->u.array.u.uint8_ptr + i * size;
+                    int size = 1 << typed_array_size_log2(js_class_of(p));
+                    const uint8_t *b = ((uint8_t *)js_view_memory(p)) + i * size;
                     while (size-- > 0)
                         printf("%02X", *b++);
                 }
@@ -744,7 +744,7 @@ static __maybe_unused void JS_DumpObject(JSRuntime *rt, JSObject *p)
         printf(" }");
     }
 
-    if (js_class_has_bytecode(p->class_id)) {
+    if (js_class_has_bytecode(js_class_of(p))) {
         JSFunctionBytecode *b = p->u.func.function_bytecode;
         JSVarRef **var_refs;
         if (b->closure_var_count) {
@@ -879,7 +879,7 @@ static __maybe_unused void JS_DumpValue(JSRuntime *rt, JSValueConst val)
     case JS_TAG_OBJECT:
         {
             JSObject *p = JS_VALUE_GET_OBJ(val);
-            JSAtom atom = rt->class_array[p->class_id].class_name;
+            JSAtom atom = rt->class_array[js_class_of(p)].class_name;
             char atom_buf[ATOM_GET_STR_BUF_SIZE];
             printf("[%s %p]",
                    JS_AtomGetStrRT(rt, atom_buf, sizeof(atom_buf), atom), (void *)p);
@@ -906,7 +906,7 @@ bool JS_IsArray(JSValueConst val)
 {
     if (JS_VALUE_GET_TAG(val) == JS_TAG_OBJECT) {
         JSObject *p = JS_VALUE_GET_OBJ(val);
-        return p->class_id == JS_CLASS_ARRAY;
+        return js_class_of(p) == JS_CLASS_ARRAY;
     }
     return false;
 }
@@ -917,10 +917,10 @@ static int js_is_array(JSContext *ctx, JSValueConst val)
     JSObject *p;
     if (JS_VALUE_GET_TAG(val) == JS_TAG_OBJECT) {
         p = JS_VALUE_GET_OBJ(val);
-        if (unlikely(p->class_id == JS_CLASS_PROXY))
+        if (unlikely(js_class_of(p) == JS_CLASS_PROXY))
             return js_proxy_isArray(ctx, val);
         else
-            return p->class_id == JS_CLASS_ARRAY;
+            return js_class_of(p) == JS_CLASS_ARRAY;
     } else {
         return false;
     }

@@ -120,7 +120,7 @@ static size_t heap_snapshot_string_size(JSValueConst value)
     if (JS_VALUE_GET_TAG(value) == JS_TAG_STRING_ROPE)
         return sizeof(JSStringRope);
     const JSString *string = JS_VALUE_GET_STRING(value);
-    size_t characters = ((size_t)string->len << string->is_wide_char) + !string->is_wide_char;
+    size_t characters = ((size_t)js_text_length(string) << js_text_is_wide(string)) + !js_text_is_wide(string);
     switch (string->kind) {
     case JS_STRING_KIND_SLICE:
         return sizeof(JSString) + sizeof(JSStringSlice);
@@ -138,7 +138,7 @@ static JSValueConst heap_snapshot_string(JSValueConst value)
 {
     if (JS_VALUE_GET_TAG(value) == JS_TAG_STRING_ROPE) {
         const JSStringRope *rope = JS_VALUE_GET_STRING_ROPE(value);
-        if (JS_VALUE_GET_TAG(rope->right) == JS_TAG_STRING && !JS_VALUE_GET_STRING(rope->right)->len)
+        if (JS_VALUE_GET_TAG(rope->right) == JS_TAG_STRING && !js_text_length(JS_VALUE_GET_STRING(rope->right)))
             return rope->left;
     }
     return value;
@@ -332,13 +332,13 @@ static uint32_t heap_snapshot_class(JSContext *ctx, HeapSnapshotNames *names, co
     if (JS_GC_TYPE(cell) != JS_GC_OBJ_TYPE_JS_OBJECT)
         return JS_GC_TYPE(cell);
     const JSObject *object = (const JSObject *)cell;
-    if (object->class_id == JS_CLASS_OBJECT) {
+    if (js_class_of(object) == JS_CLASS_OBJECT) {
         JSAtom name = heap_snapshot_constructor(ctx, object);
         if (name != JS_ATOM_NULL)
             return heap_snapshot_named(ctx, names, name);
     }
     uint32_t first = 0;
-    while (rt->class_array[first].class_name != rt->class_array[object->class_id].class_name)
+    while (rt->class_array[first].class_name != rt->class_array[js_class_of(object)].class_name)
         first++;
     return HEAP_SNAPSHOT_KINDS + first;
 }
@@ -349,8 +349,8 @@ static void *heap_snapshot_native(LkRuntime *runtime, const JSGCObjectHeader *ce
         return NULL;
     const JSObject *object = (const JSObject *)cell;
     for (const LkClass *known = runtime->classes; known; known = known->next)
-        if (known->id == object->class_id)
-            return object->u.opaque ? ((LkInstance *)object->u.opaque)->native : NULL;
+        if (known->id == js_class_of(object))
+            return js_fields(object, opaque) ? ((LkInstance *)js_fields(object, opaque))->native : NULL;
     return NULL;
 }
 

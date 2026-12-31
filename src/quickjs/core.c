@@ -52,7 +52,7 @@ LkLook lk_look(JSContext *ctx, JSValueConst object, JSAtom atom, JSValue *value)
     const JSObject *end = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]);
     JSObject *p = JS_VALUE_GET_OBJ(object);
     do {
-        if (unlikely(p->is_exotic))
+        if (unlikely(js_is_exotic(p)))
             return LK_LOOK_ASK;
         JSProperty *property;
         JSShapeProperty *found = find_own_property(&property, p, atom);
@@ -248,7 +248,7 @@ bool lk_after_call_add(LkRuntime *runtime, LkAfterCall *work)
     JSRuntime *rt = runtime->rt;
     const JSStackFrame *frame = rt->current_stack_frame;
     if (!frame || rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES || !JS_IsObject(frame->cur_func)
-        || JS_VALUE_GET_OBJ(frame->cur_func)->class_id < JS_CLASS_INIT_COUNT)
+        || js_class_of(JS_VALUE_GET_OBJ(frame->cur_func)) < JS_CLASS_INIT_COUNT)
         return false;
     work->next = runtime->after_call;
     work->frame = frame;
@@ -362,7 +362,7 @@ static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValu
 
 static JSValue lk_host_function_call(JSContext *ctx, JSValueConst callee, JSValueConst this_val, int argc, JSValueConst *argv, int flags)
 {
-    LkHostFunctionData *data = JS_VALUE_GET_OBJ(callee)->u.opaque;
+    LkHostFunctionData *data = js_fields(JS_VALUE_GET_OBJ(callee), opaque);
     return lk_call_native(data->realm, data->function, callee, this_val, argc, argv, flags);
 }
 
@@ -549,12 +549,12 @@ JSValue lk_new_utf16(JSContext *ctx, const uint16_t *characters, size_t length)
 
 JSValue lk_widen(JSContext *ctx, JSValue text)
 {
-    if (JS_VALUE_GET_TAG(text) != JS_TAG_STRING || JS_VALUE_GET_STRING(text)->is_wide_char)
+    if (JS_VALUE_GET_TAG(text) != JS_TAG_STRING || js_text_is_wide(JS_VALUE_GET_STRING(text)))
         return text;
     JSString *narrow = JS_VALUE_GET_STRING(text);
-    JSString *string = js_alloc_string(ctx, narrow->len, 1);
+    JSString *string = js_alloc_string(ctx, js_text_length(narrow), 1);
     if (string)
-        for (uint32_t i = 0; i < narrow->len; i++)
+        for (uint32_t i = 0; i < js_text_length(narrow); i++)
             str16(string)[i] = str8(narrow)[i];
     JS_FreeValue(ctx, text);
     return string ? JS_MKPTR(JS_TAG_STRING, string) : JS_EXCEPTION;
@@ -646,8 +646,8 @@ bool lk_view(JSContext *ctx, JSValueConst v, LkStringView *view)
         return false;
     JSString *string = JS_VALUE_GET_STRING(v);
     view->characters = strv(string);
-    view->length = string->len;
-    view->is_16_bit = string->is_wide_char;
+    view->length = js_text_length(string);
+    view->is_16_bit = js_text_is_wide(string);
     return true;
 }
 
@@ -732,7 +732,7 @@ BunString lk_to_bun(JSContext *ctx, JSValueConst v)
         owned = lk_own(ctx, js_linearize_string_rope(ctx, text));
     if (owned == LK_EMPTY)
         return (BunString){ .tag = LK_BUN_STRING_DEAD };
-    if (JS_VALUE_GET_STRING(lk_decode(owned))->len == 0)
+    if (js_text_length(JS_VALUE_GET_STRING(lk_decode(owned))) == 0)
         return (BunString){ .tag = LK_BUN_STRING_EMPTY };
     LkStringImpl *impl = lk_impl_of(lk_decode(owned));
     if (!impl)
@@ -811,9 +811,9 @@ static no_inline LkStringImpl *lk_impl_of_shared(const JSString *string, const J
     LkSharedText *text = external->opaque;
     atomic_fetch_add_explicit(&text->references, 1, memory_order_relaxed);
     atomic_init(&owner->impl.ref_count, LK_IMPL_REF);
-    owner->impl.length = string->len;
+    owner->impl.length = js_text_length(string);
     owner->impl.characters = external->characters;
-    atomic_init(&owner->impl.hash_and_flags, LK_IMPL_EXTERNAL | (string->is_wide_char ? 0 : LK_IMPL_8_BIT));
+    atomic_init(&owner->impl.hash_and_flags, LK_IMPL_EXTERNAL | (js_text_is_wide(string) ? 0 : LK_IMPL_8_BIT));
     owner->owner.external.context = text;
     owner->owner.external.release = lk_shared_text_release;
     return &owner->impl;
@@ -834,15 +834,15 @@ LkStringImpl *lk_impl_of(JSValueConst text)
         if (external->release == lk_shared_string_release)
             return lk_impl_of_shared(string, external);
     }
-    size_t bytes = (size_t)string->len << string->is_wide_char;
+    size_t bytes = (size_t)js_text_length(string) << js_text_is_wide(string);
     LkRuntime *runtime = lk_thread_runtime;
     if (likely(bytes < LK_LONG_TEXT) || bytes > LK_LONGEST_KEPT_TEXT || !runtime || !runtime->depth)
-        return lk_impl_create(strv(string), string->len, string->is_wide_char);
+        return lk_impl_create(strv(string), js_text_length(string), js_text_is_wide(string));
     if (runtime->text_impl && runtime->text == string) {
         lk_impl_ref(runtime->text_impl);
         return runtime->text_impl;
     }
-    LkStringImpl *impl = lk_impl_create(strv(string), string->len, string->is_wide_char);
+    LkStringImpl *impl = lk_impl_create(strv(string), js_text_length(string), js_text_is_wide(string));
     if (!impl)
         return NULL;
     lk_forget_text(runtime);

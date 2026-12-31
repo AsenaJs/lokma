@@ -271,9 +271,9 @@ static no_inline JsonTemplate *json_template_make(JSRuntime *rt, JSObject *p)
         if (atom == JS_ATOM_NULL || __JS_AtomIsTaggedInt(atom) || (properties[i].flags & (JS_PROP_TMASK | JS_PROP_ENUMERABLE)) != JS_PROP_ENUMERABLE)
             return NULL;
         JSString *name = rt->atom_array[atom];
-        if (name->atom_type != JS_ATOM_TYPE_STRING || name->is_wide_char || json_scan8(str8(name), str8(name) + name->len) != str8(name) + name->len)
+        if (js_text_kind(name) != JS_ATOM_TYPE_STRING || js_text_is_wide(name) || json_scan8(str8(name), str8(name) + js_text_length(name)) != str8(name) + js_text_length(name))
             return NULL;
-        size += name->len + 4;
+        size += js_text_length(name) + 4;
     }
     if (size > JSON_TEMPLATE_SIZE)
         return NULL;
@@ -285,17 +285,17 @@ static no_inline JsonTemplate *json_template_make(JSRuntime *rt, JSObject *p)
     for (int i = 0; i < count; i++) {
         JSString *name = rt->atom_array[properties[i].atom];
         t->names[i].at = to - (uint8_t *)t;
-        t->names[i].length = name->len + 4;
+        t->names[i].length = js_text_length(name) + 4;
         *to++ = ',';
         *to++ = '"';
-        memcpy(to, str8(name), name->len);
-        to += name->len;
+        memcpy(to, str8(name), js_text_length(name));
+        to += js_text_length(name);
         *to++ = '"';
         *to++ = ':';
     }
     memset(to, 0, 16);
     JSObject *proto = shape->proto;
-    if (proto && !proto->is_exotic && !proto->shape->proto && !find_own_property1(proto, JS_ATOM_toJSON) && !find_own_property1(p, JS_ATOM_toJSON))
+    if (proto && !js_is_exotic(proto) && !proto->shape->proto && !find_own_property1(proto, JS_ATOM_toJSON) && !find_own_property1(p, JS_ATOM_toJSON))
         t->proto_shape = js_dup_shape(proto->shape);
     *json_template_place(memory, shape) = t;
     memory->templates_made++;
@@ -493,7 +493,7 @@ static JSValue json_text8(JsonParser *s, const uint8_t *p, size_t length)
     uint32_t place = json_hash8(p, length) % JSON_TEXTS;
     JSString **slot = &s->texts[place];
     JSString *known = s->used_texts >> place & 1 ? *slot : NULL;
-    if (known && known->len == length && json_equal8((const uint8_t *)(known + 1), p, length))
+    if (known && js_text_length(known) == length && json_equal8((const uint8_t *)(known + 1), p, length))
         return js_dup(JS_MKPTR(JS_TAG_STRING, known));
     JSValue text = js_new_string8_len(s->ctx, (const char *)p, length);
     if (JS_IsException(text))
@@ -771,9 +771,9 @@ static no_inline JsonStatus json_unescape(JsonParser *s, const uint8_t *start, c
 
 JSON_TEMPLATE bool json_is_key(const JSString *key, const uint8_t *p, size_t length, bool wide)
 {
-    if (key->len != length)
+    if (js_text_length(key) != length)
         return false;
-    if (key->is_wide_char)
+    if (js_text_is_wide(key))
         return wide && !memcmp(key + 1, p, length * 2);
     if (!wide)
         return json_equal8((const uint8_t *)(key + 1), p, length);
@@ -954,8 +954,8 @@ JSON_TEMPLATE JsonStatus json_member(JsonParser *s, const uint8_t **pp, const ui
             JSAtom atom = get_shape_prop(expected)[index].atom;
             if (!__JS_AtomIsTaggedInt(atom)) {
                 const JSString *key = s->rt->atom_array[atom];
-                size_t bytes = (size_t)key->len * unit;
-                if ((size_t)(end - p) > bytes && json_unit(p + bytes, wide) == '"' && json_is_key(key, p, key->len, wide)) {
+                size_t bytes = (size_t)js_text_length(key) * unit;
+                if ((size_t)(end - p) > bytes && json_unit(p + bytes, wide) == '"' && json_is_key(key, p, js_text_length(key), wide)) {
                     *site = atom;
                     p += bytes + unit;
                     goto colon;
@@ -1404,13 +1404,13 @@ static JSValue json_parse_text(JSContext *ctx, JSValueConst text)
 {
     JSString *string = JS_VALUE_GET_STRING(text);
     JSValue result;
-    switch (json_read(ctx, strv(string), string->len, string->is_wide_char, &result)) {
+    switch (json_read(ctx, strv(string), js_text_length(string), js_text_is_wide(string), &result)) {
     case JSON_OK:
         return result;
     case JSON_THROWN:
         return JS_EXCEPTION;
     default:
-        return json_throw_mistake(ctx, strv(string), string->len, string->is_wide_char);
+        return json_throw_mistake(ctx, strv(string), js_text_length(string), js_text_is_wide(string));
     }
 }
 
@@ -1659,11 +1659,11 @@ static size_t json_lines_offset(int argc, JSValueConst *argv, int index, size_t 
 /// The bytes of a typed array, UTF-8.
 static JSValue json_lines_of_bytes(JSContext *ctx, JSObject *object, int argc, JSValueConst *argv, bool is_chunk, JsonLines *lines)
 {
-    JSTypedArray *view = object->u.typed_array;
-    JSArrayBuffer *buffer = view->buffer->u.array_buffer;
+    JSTypedArray *view = js_fields(object, typed_array);
+    JSArrayBuffer *buffer = js_fields(view->buffer, array_buffer);
     if (buffer->detached)
         return JS_ThrowTypeError(ctx, "ArrayBuffer is detached");
-    size_t length = typed_array_is_oob(object) ? 0 : (size_t)object->u.array.count << typed_array_size_log2(object->class_id);
+    size_t length = typed_array_is_oob(object) ? 0 : (size_t)js_elements_length(object) << typed_array_size_log2(js_class_of(object));
     size_t end = is_chunk ? json_lines_offset(argc, argv, 2, length, length) : length;
     size_t start = is_chunk ? json_lines_offset(argc, argv, 1, length, 0) : 0;
     if (start > end)
@@ -1712,13 +1712,13 @@ static JSValue json_lines_call(JSContext *ctx, JSValueConst this_value, int argc
     if (JS_IsUndefined(argv[0]) || JS_IsNull(argv[0]))
         return JS_ThrowTypeError(ctx, "%s requires a string argument", is_chunk ? "JSONL.parseChunk" : "JSONL.parse");
     JsonLines lines = { 0 };
-    JSValue values = JS_IsObject(argv[0]) && is_typed_array(JS_VALUE_GET_OBJ(argv[0])->class_id)
+    JSValue values = JS_IsObject(argv[0]) && is_typed_array(js_class_of(JS_VALUE_GET_OBJ(argv[0])))
         ? json_lines_of_bytes(ctx, JS_VALUE_GET_OBJ(argv[0]), argc, argv, is_chunk, &lines)
         : json_lines_of_text(ctx, argv[0], argc, argv, is_chunk, &lines);
     if (JS_IsException(values))
         return values;
     if (!is_chunk) {
-        if (!lines.failed || JS_VALUE_GET_OBJ(values)->u.array.count)
+        if (!lines.failed || js_elements_length(JS_VALUE_GET_OBJ(values)))
             return values;
         JS_FreeValue(ctx, values);
         return JS_ThrowSyntaxError(ctx, "Failed to parse JSONL");
@@ -1904,11 +1904,11 @@ static bool json_put_quoted16(JsonWriter *w, const uint16_t *p, size_t length)
 
 static bool json_put_quoted(JsonWriter *w, JSString *string)
 {
-    if (string->is_wide_char)
-        return json_put_quoted16(w, str16(string), string->len);
-    const uint8_t *p = str8(string), *end = p + string->len;
+    if (js_text_is_wide(string))
+        return json_put_quoted16(w, str16(string), js_text_length(string));
+    const uint8_t *p = str8(string), *end = p + js_text_length(string);
     if (!w->buffer.is_wide_char)
-        return json_put_quoted8(w, p, string->len);
+        return json_put_quoted8(w, p, js_text_length(string));
     if (!json_put(w, '"'))
         return false;
     while (p < end) {
@@ -1978,12 +1978,12 @@ static bool json_put_number(JsonWriter *w, double d)
 static bool json_put_line(JsonWriter *w)
 {
     JSString *gap = JS_VALUE_GET_STRING(w->gap);
-    if (gap->len == 0)
+    if (js_text_length(gap) == 0)
         return true;
     if (!json_put(w, '\n'))
         return false;
     for (uint32_t i = 0; i < w->depth; i++)
-        if (string_buffer_concat(&w->buffer, gap, 0, gap->len))
+        if (string_buffer_concat(&w->buffer, gap, 0, js_text_length(gap)))
             return false;
     return true;
 }
@@ -1992,10 +1992,10 @@ static bool json_put_line(JsonWriter *w)
 static inline bool json_has_no_method(JSRuntime *rt, JSObject *p)
 {
     JsonTemplate *t = json_template_of(rt, p->shape);
-    if (t && t->proto_shape && !p->is_exotic && !p->shape->proto->is_exotic && p->shape->proto->shape == t->proto_shape)
+    if (t && t->proto_shape && !js_is_exotic(p) && !js_is_exotic(p->shape->proto) && p->shape->proto->shape == t->proto_shape)
         return true;
     for (; p; p = p->shape->proto) {
-        if ((p->is_exotic && p->class_id != JS_CLASS_ARRAY) || find_own_property1(p, JS_ATOM_toJSON))
+        if ((js_is_exotic(p) && js_class_of(p) != JS_CLASS_ARRAY) || find_own_property1(p, JS_ATOM_toJSON))
             return false;
     }
     return true;
@@ -2133,13 +2133,13 @@ static bool json_put_array(JsonWriter *w, JSValueConst v, const JsonParent *self
     for (int64_t i = 0; i < length; i++) {
         if ((i > 0 && !json_put(w, ',')) || !json_put_line(w))
             return false;
-        bool in_place = p->class_id == JS_CLASS_ARRAY && p->fast_array && i < p->u.array.count;
-        if (in_place && json_is_simple(w, p->u.array.u.values[i])) {
-            if (!json_put_primitive(w, p->u.array.u.values[i]))
+        bool in_place = js_class_of(p) == JS_CLASS_ARRAY && js_has_fast_elements(p) && i < js_elements_length(p);
+        if (in_place && json_is_simple(w, js_elements_as_values(p)[i])) {
+            if (!json_put_primitive(w, js_elements_as_values(p)[i]))
                 return false;
             continue;
         }
-        JSValue item = in_place ? js_dup(p->u.array.u.values[i]) : JS_GetPropertyInt64(ctx, v, i);
+        JSValue item = in_place ? js_dup(js_elements_as_values(p)[i]) : JS_GetPropertyInt64(ctx, v, i);
         if (JS_IsException(item))
             return false;
         item = json_replace(w, v, item, (JsonKey){ .index = i });
@@ -2159,7 +2159,7 @@ static bool json_put_member_start(JsonWriter *w, JSAtom atom, bool *has_content)
     if ((*has_content && !json_put(w, ',')) || !json_put_line(w) || !json_put_key(w, atom) || !json_put(w, ':'))
         return false;
     *has_content = true;
-    return JS_VALUE_GET_STRING(w->gap)->len == 0 || json_put(w, ' ');
+    return js_text_length(JS_VALUE_GET_STRING(w->gap)) == 0 || json_put(w, ' ');
 }
 
 /// Writes one property. Takes over `member`.
@@ -2194,7 +2194,7 @@ static bool json_is_plain_shape(JsonWriter *w, JSShape *shape)
         if (__JS_AtomIsTaggedInt(atom) || (properties[i].flags & JS_PROP_TMASK) == JS_PROP_VARREF)
             return false;
         JSString *key = w->ctx->rt->atom_array[atom];
-        if (key->atom_type == JS_ATOM_TYPE_STRING && key->len && is_digit(string_get(key, 0)))
+        if (js_text_kind(key) == JS_ATOM_TYPE_STRING && js_text_length(key) && is_digit(string_get(key, 0)))
             return false;
     }
     js_free_shape_null(w->ctx->rt, *slot);
@@ -2249,7 +2249,7 @@ static bool json_put_shape(JsonWriter *w, JSValueConst v, const JsonParent *self
     JSObject *p = JS_VALUE_GET_OBJ(v);
     JSShape *shape = js_dup_shape(p->shape);
     int i = 0;
-    if (JS_IsUndefined(w->replacer) && JS_VALUE_GET_STRING(w->gap)->len == 0) {
+    if (JS_IsUndefined(w->replacer) && js_text_length(JS_VALUE_GET_STRING(w->gap)) == 0) {
         JsonTemplate *t = json_template_of(ctx->rt, shape);
         if (!t)
             t = json_template_make(ctx->rt, p);
@@ -2335,14 +2335,14 @@ static bool json_put_object(JsonWriter *w, JSValueConst v, const JsonParent *par
         JS_ThrowStackOverflow(ctx);
         return false;
     }
-    switch (p->class_id) {
+    switch (js_class_of(p)) {
     case JS_CLASS_STRING:
         return json_put_unwrapped(w, JS_ToString(ctx, v));
     case JS_CLASS_NUMBER:
         return json_put_unwrapped(w, JS_ToNumber(ctx, v));
     case JS_CLASS_BOOLEAN:
     case JS_CLASS_BIG_INT:
-        return json_put_unwrapped(w, js_dup(p->u.object_data));
+        return json_put_unwrapped(w, js_dup(js_fields(p, object_data)));
     case JS_CLASS_RAWJSON: {
         JSValue text = JS_GetProperty(ctx, v, JS_ATOM_rawJSON);
         return !JS_IsException(text) && string_buffer_concat_value_free(&w->buffer, text) == 0;
@@ -2365,7 +2365,7 @@ static bool json_put_object(JsonWriter *w, JSValueConst v, const JsonParent *par
         return false;
     w->depth++;
     bool written = w->has_list                                            ? json_put_listed(w, v, w->list, w->list_count, &self, &has_content)
-                   : !p->is_exotic && json_is_plain_shape(w, p->shape) ? json_put_shape(w, v, &self, &has_content)
+                   : !js_is_exotic(p) && json_is_plain_shape(w, p->shape) ? json_put_shape(w, v, &self, &has_content)
                                                                           : json_put_own_keys(w, v, &self, &has_content);
     w->depth--;
     return written && (!has_content || json_put_line(w)) && json_put(w, '}');
@@ -2384,7 +2384,7 @@ static bool json_read_list(JsonWriter *w, JSValueConst replacer)
         JSValue item = JS_GetPropertyInt64(ctx, replacer, i);
         if (JS_IsException(item))
             return false;
-        JSClassID class_id = JS_IsObject(item) ? JS_VALUE_GET_OBJ(item)->class_id : 0;
+        JSClassID class_id = JS_IsObject(item) ? js_class_of(JS_VALUE_GET_OBJ(item)) : 0;
         if (!JS_IsString(item) && !JS_IsNumber(item) && class_id != JS_CLASS_STRING && class_id != JS_CLASS_NUMBER) {
             JS_FreeValue(ctx, item);
             continue;
@@ -2416,7 +2416,7 @@ static JSValue json_read_gap(JSContext *ctx, JSValueConst space)
 {
     JSValue v = js_dup(space);
     if (JS_IsObject(v)) {
-        JSClassID class_id = JS_VALUE_GET_OBJ(v)->class_id;
+        JSClassID class_id = js_class_of(JS_VALUE_GET_OBJ(v));
         if (class_id == JS_CLASS_NUMBER)
             v = JS_ToNumberFree(ctx, v);
         else if (class_id == JS_CLASS_STRING)
@@ -2435,7 +2435,7 @@ static JSValue json_read_gap(JSContext *ctx, JSValueConst space)
         if (JS_IsException(v))
             return v;
         JSString *text = JS_VALUE_GET_STRING(v);
-        JSValue gap = js_sub_string(ctx, text, 0, min_int(text->len, 10));
+        JSValue gap = js_sub_string(ctx, text, 0, min_int(js_text_length(text), 10));
         JS_FreeValue(ctx, v);
         return gap;
     }
@@ -2521,9 +2521,9 @@ static void json_refuse_raw(JSContext *ctx, JSValueConst text)
 {
     JSString *string = JS_VALUE_GET_STRING(text);
     JSValue thrown = JS_GetException(ctx);
-    int first = string->len ? string_get(string, 0) : 0;
-    int last = string->len ? string_get(string, string->len - 1) : 0;
-    if (!string->len) {
+    int first = js_text_length(string) ? string_get(string, 0) : 0;
+    int last = js_text_length(string) ? string_get(string, js_text_length(string) - 1) : 0;
+    if (!js_text_length(string)) {
         JS_ThrowSyntaxError(ctx, "JSON.rawJSON cannot accept empty string");
     } else if (json_is_space(first)) {
         JS_ThrowSyntaxError(ctx, "JSON.rawJSON cannot accept string starting with '%c'", first);
@@ -2533,14 +2533,14 @@ static void json_refuse_raw(JSContext *ctx, JSValueConst text)
         JS_ThrowSyntaxError(ctx, "JSON Parse error: Could not parse value expression");
     } else {
         JSValue read = JS_UNDEFINED;
-        JsonStatus status = json_read(ctx, strv(string), string->len, string->is_wide_char, &read);
+        JsonStatus status = json_read(ctx, strv(string), js_text_length(string), js_text_is_wide(string), &read);
         if (status == JSON_OK)
             JS_FreeValue(ctx, read);
         if (status != JSON_SYNTAX) {
             JS_Throw(ctx, thrown);
             return;
         }
-        json_throw_mistake_or(ctx, strv(string), string->len, string->is_wide_char, "Unexpected content at end of JSON literal");
+        json_throw_mistake_or(ctx, strv(string), js_text_length(string), js_text_is_wide(string), "Unexpected content at end of JSON literal");
     }
     JS_FreeValue(ctx, thrown);
 }

@@ -138,7 +138,7 @@ static JSValue language_throw_across(JSContext *ctx, bool is_of_evaluate)
         }
     }
     JS_FreeValue(ctx, thrown);
-    if (is_found && !is_of_evaluate && JS_IsString(message) && !JS_VALUE_GET_STRING(message)->len) {
+    if (is_found && !is_of_evaluate && JS_IsString(message) && !js_text_length(JS_VALUE_GET_STRING(message))) {
         JS_FreeValue(ctx, message);
         is_found = false;
     }

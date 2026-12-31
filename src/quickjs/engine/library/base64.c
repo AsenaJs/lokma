@@ -164,9 +164,9 @@ static JSValue js_btoa(JSContext *ctx, JSValueConst this_val,
         return JS_EXCEPTION;
 
     s = JS_VALUE_GET_STRING(val);
-    len = (size_t)s->len;
+    len = (size_t)js_text_length(s);
 
-    if (likely(!s->is_wide_char)) {
+    if (likely(!js_text_is_wide(s))) {
         in8 = (const uint8_t *)str8(s);
     } else {
         const uint16_t *src = str16(s);
@@ -232,9 +232,9 @@ static JSValue js_atob(JSContext *ctx, JSValueConst this_val,
         return JS_EXCEPTION;
 
     s = JS_VALUE_GET_STRING(val);
-    slen = (size_t)s->len;
+    slen = (size_t)js_text_length(s);
 
-    if (likely(!s->is_wide_char)) {
+    if (likely(!js_text_is_wide(s))) {
         const uint8_t *p = (const uint8_t *)str8(s);
         for (size_t i = 0; i < slen; i++) {
             if (unlikely(p[i] & 0x80)) {
@@ -560,7 +560,7 @@ static JSObject *check_uint8array(JSContext *ctx, JSValueConst this_val)
     if (JS_VALUE_GET_TAG(this_val) != JS_TAG_OBJECT)
         goto fail;
     p = JS_VALUE_GET_OBJ(this_val);
-    if (p->class_id != JS_CLASS_UINT8_ARRAY)
+    if (js_class_of(p) != JS_CLASS_UINT8_ARRAY)
         goto fail;
     return p;
 fail:
@@ -578,8 +578,8 @@ static int get_uint8array_bytes(JSContext *ctx, JSObject *p,
         JS_ThrowTypeErrorArrayBufferOOB(ctx);
         return -1;
     }
-    *pdata = p->u.array.u.uint8_ptr;
-    *plen = p->u.array.count;
+    *pdata = ((uint8_t *)js_view_memory(p));
+    *plen = js_elements_length(p);
     return 0;
 }
 
@@ -846,7 +846,7 @@ static bool js_has_odd_length(JSValueConst str)
 {
     if (JS_VALUE_GET_TAG(str) == JS_TAG_STRING_ROPE)
         return JS_VALUE_GET_STRING_ROPE(str)->len & 1;
-    return JS_VALUE_GET_STRING(str)->len & 1;
+    return js_text_length(JS_VALUE_GET_STRING(str)) & 1;
 }
 
 /* Uint8Array.fromHex(string) */

@@ -69,7 +69,7 @@ static JSValue js_function_constructor(JSContext *ctx, JSValueConst new_target,
     if (ctx->rt->dynamic_code_hooks.ensure_can_compile) {
         // the hook sees the source text without the parentheses
         p = JS_VALUE_GET_STRING(s);
-        code = js_sub_string(ctx, p, 1, p->len - 1);
+        code = js_sub_string(ctx, p, 1, js_text_length(p) - 1);
         if (JS_IsException(code)) {
             JS_FreeValue(ctx, s);
             goto fail2;
@@ -153,7 +153,7 @@ static __exception int js_get_length64(JSContext *ctx, int64_t *pres,
                                        JSValueConst obj)
 {
     JSValue len_val;
-    if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(obj)->class_id == JS_CLASS_ARRAY
+    if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT && js_class_of(JS_VALUE_GET_OBJ(obj)) == JS_CLASS_ARRAY
         && JS_VALUE_GET_TAG(JS_VALUE_GET_OBJ(obj)->prop[0].u.value) == JS_TAG_INT) {
         *pres = JS_VALUE_GET_INT(JS_VALUE_GET_OBJ(obj)->prop[0].u.value);
         return 0;
@@ -172,7 +172,7 @@ static __exception int js_set_length64(JSContext *ctx, JSValueConst obj,
 {
     JSObject *p = JS_VALUE_GET_OBJ(obj);
 
-    if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT && p->class_id == JS_CLASS_ARRAY && p->fast_array && len >= p->u.array.count
+    if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT && js_class_of(p) == JS_CLASS_ARRAY && js_has_fast_elements(p) && len >= js_elements_length(p)
         && len <= INT32_MAX && (get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE)) {
         set_value(ctx, &p->prop[0].u.value, js_int32(len));
         return true;
@@ -212,11 +212,11 @@ static JSValue *build_arg_list(JSContext *ctx, uint32_t *plen,
     if (!tab)
         return NULL;
     p = JS_VALUE_GET_OBJ(array_arg);
-    if ((p->class_id == JS_CLASS_ARRAY || p->class_id == JS_CLASS_ARGUMENTS) &&
-        p->fast_array &&
-        len == p->u.array.count) {
+    if ((js_class_of(p) == JS_CLASS_ARRAY || js_class_of(p) == JS_CLASS_ARGUMENTS) &&
+        js_has_fast_elements(p) &&
+        len == js_elements_length(p)) {
         for(i = 0; i < len; i++) {
-            tab[i] = js_dup(p->u.array.u.values[i]);
+            tab[i] = js_dup(js_elements_as_values(p)[i]);
         }
     } else {
         for(i = 0; i < len; i++) {
@@ -390,12 +390,12 @@ static JSValue js_name_without_bound(JSContext *ctx, JSValue name)
     if (JS_VALUE_GET_TAG(name) != JS_TAG_STRING)
         return name;
     text = JS_VALUE_GET_STRING(name);
-    if (text->len < len)
+    if (js_text_length(text) < len)
         return name;
     for (i = 0; i < len; i++)
         if (string_get(text, i) != prefix[i])
             return name;
-    rest = js_sub_string(ctx, text, len, text->len);
+    rest = js_sub_string(ctx, text, len, js_text_length(text));
     JS_FreeValue(ctx, name);
     return rest;
 }
@@ -412,7 +412,7 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
         return JS_ThrowTypeError(ctx, "Type error");
 
     p = JS_VALUE_GET_OBJ(this_val);
-    if (js_class_has_bytecode(p->class_id)) {
+    if (js_class_has_bytecode(js_class_of(p))) {
         JSFunctionBytecode *b = p->u.func.function_bytecode;
         /* `b->source` must be pure ASCII or UTF-8 encoded */
         JSProperty *pr;
@@ -431,7 +431,7 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
         if (!b->is_builtin) {
             if (b->super_allowed && p->is_constructor) {
                 bool is_anonymous = JS_VALUE_GET_TAG(name) == JS_TAG_STRING &&
-                                    JS_VALUE_GET_STRING(name)->len == 0;
+                                    js_text_length(JS_VALUE_GET_STRING(name)) == 0;
                 suff = is_anonymous ? "{ [bytecode] }" : " { [bytecode] }";
                 return JS_ConcatString3(ctx, "class ", name, suff);
             }
@@ -460,11 +460,11 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
         // A proxy is callable even after it is revoked, so don't read
         // "name" through it: that throws for a revoked proxy and calls
         // the get trap otherwise.
-        if (JS_IsUndefined(name) && p->class_id != JS_CLASS_PROXY)
+        if (JS_IsUndefined(name) && js_class_of(p) != JS_CLASS_PROXY)
             name = JS_GetProperty(ctx, this_val, JS_ATOM_name);
         if (JS_IsUndefined(name))
-            name = p->class_id == JS_CLASS_PROXY ? JS_NewString(ctx, "ProxyObject") : js_empty_string(ctx->rt);
-        if (!js_class_has_bytecode(p->class_id))
+            name = js_class_of(p) == JS_CLASS_PROXY ? JS_NewString(ctx, "ProxyObject") : js_empty_string(ctx->rt);
+        if (!js_class_has_bytecode(js_class_of(p)))
             name = js_name_without_bound(ctx, name);
         return JS_ConcatString3(ctx, pref, name, suff);
     }

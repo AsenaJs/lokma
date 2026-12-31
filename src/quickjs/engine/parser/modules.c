@@ -904,7 +904,7 @@ static int js_module_ns_has(JSContext *ctx, JSValueConst obj, JSAtom atom)
 /// What a namespace has no export for: `__esModule` is true once a script or `require()` has set it, as in Bun.
 static JSValue js_module_ns_get(JSContext *ctx, JSValueConst obj, JSAtom atom, JSValueConst receiver)
 {
-    if (JS_VALUE_GET_OBJ(obj)->u.opaque && js_is_es_module_atom(ctx->rt, atom))
+    if (js_fields(JS_VALUE_GET_OBJ(obj), opaque) && js_is_es_module_atom(ctx->rt, atom))
         return JS_TRUE;
     return JS_UNDEFINED;
 }
@@ -1092,7 +1092,7 @@ static JSValue JS_NewModuleValue(JSContext *ctx, JSModuleDef *m);
 
 static void js_deferred_module_ns_finalizer(JSRuntime *rt, JSValueConst val)
 {
-    JSModuleDef *m = JS_VALUE_GET_OBJ(val)->u.opaque;
+    JSModuleDef *m = js_fields(JS_VALUE_GET_OBJ(val), opaque);
     if (m)
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_MODULE, m));
 }
@@ -1106,7 +1106,7 @@ static bool js_deferred_ns_is_symbol_like(JSContext *ctx, JSAtom prop)
 /// The namespace with the exports. The module has run then.
 static JSValue js_deferred_ns_evaluate(JSContext *ctx, JSValueConst obj)
 {
-    JSModuleDef *m = JS_VALUE_GET_OBJ(obj)->u.opaque;
+    JSModuleDef *m = js_fields(JS_VALUE_GET_OBJ(obj), opaque);
     if (js_evaluate_deferred_module(ctx, m))
         return JS_EXCEPTION;
     return JS_GetModuleNamespace(ctx, m);
@@ -2871,7 +2871,7 @@ static JSValue js_deferred_dependency_evaluated(JSContext *ctx, JSValueConst thi
                                                 int argc, JSValueConst *argv, int magic,
                                                 JSValueConst *func_data)
 {
-    JSValue *slot = &JS_VALUE_GET_OBJ(func_data[1])->u.object_data;
+    JSValue *slot = &js_fields(JS_VALUE_GET_OBJ(func_data[1]), object_data);
     int left = JS_VALUE_GET_INT(*slot) - 1;
 
     *slot = js_int32(left);

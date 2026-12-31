@@ -51,6 +51,7 @@
 #include "../cutils.h"
 #include "../list.h"
 #include "../quickjs.h"
+#include "../write_barrier.h"
 #include "../libregexp.h"
 #include "../dtoa.h"
 

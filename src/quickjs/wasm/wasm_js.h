@@ -50,7 +50,7 @@ static void JS_PRINTF_FORMAT_ATTR(4, 5) wasm_throw(JSContext *ctx, int class_id,
 
 static void *wasm_opaque(JSValueConst value, int class_id)
 {
-    return JS_VALUE_GET_TAG(value) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(value)->class_id == class_id ? JS_VALUE_GET_OBJ(value)->u.opaque : NULL;
+    return JS_VALUE_GET_TAG(value) == JS_TAG_OBJECT && js_class_of(JS_VALUE_GET_OBJ(value)) == class_id ? js_fields(JS_VALUE_GET_OBJ(value), opaque) : NULL;
 }
 
 static const WasmFuncType *wasm_type_of(const WasmInstance *in, uint32_t index)
@@ -87,26 +87,26 @@ void JS_FreeWasmModule(JSWasmModule *module)
 
 static void wasm_module_finalizer(JSRuntime *rt, JSValueConst value)
 {
-    wasm_free_module(rt, JS_VALUE_GET_OBJ(value)->u.opaque);
+    wasm_free_module(rt, js_fields(JS_VALUE_GET_OBJ(value), opaque));
 }
 
 static void wasm_instance_finalizer(JSRuntime *rt, JSValueConst value)
 {
-    JSObject *exports = JS_VALUE_GET_OBJ(value)->u.opaque;
+    JSObject *exports = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     if (exports)
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, exports));
 }
 
 static void wasm_instance_mark(JSRuntime *rt, JSValueConst value, JS_MarkFunc *mark)
 {
-    JSObject *exports = JS_VALUE_GET_OBJ(value)->u.opaque;
+    JSObject *exports = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     if (exports)
         JS_MarkValue(rt, JS_MKPTR(JS_TAG_OBJECT, exports), mark);
 }
 
 static void wasm_memory_finalizer(JSRuntime *rt, JSValueConst value)
 {
-    WasmMemory *memory = JS_VALUE_GET_OBJ(value)->u.opaque;
+    WasmMemory *memory = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     if (memory) {
         JSValue buffer = memory->buffer;
         memory->buffer = JS_UNDEFINED;
@@ -118,14 +118,14 @@ static void wasm_memory_finalizer(JSRuntime *rt, JSValueConst value)
 
 static void wasm_memory_mark(JSRuntime *rt, JSValueConst value, JS_MarkFunc *mark)
 {
-    WasmMemory *memory = JS_VALUE_GET_OBJ(value)->u.opaque;
+    WasmMemory *memory = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     if (memory)
         JS_MarkValue(rt, memory->buffer, mark);
 }
 
 static void wasm_table_finalizer(JSRuntime *rt, JSValueConst value)
 {
-    WasmTable *table = JS_VALUE_GET_OBJ(value)->u.opaque;
+    WasmTable *table = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     if (!table)
         return;
     for (uint32_t i = 0; i < table->count; i++) {
@@ -140,7 +140,7 @@ static void wasm_table_finalizer(JSRuntime *rt, JSValueConst value)
 
 static void wasm_table_mark(JSRuntime *rt, JSValueConst value, JS_MarkFunc *mark)
 {
-    const WasmTable *table = JS_VALUE_GET_OBJ(value)->u.opaque;
+    const WasmTable *table = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     if (!table)
         return;
     for (uint32_t i = 0; i < table->count; i++) {
@@ -153,7 +153,7 @@ static void wasm_table_mark(JSRuntime *rt, JSValueConst value, JS_MarkFunc *mark
 
 static void wasm_global_finalizer(JSRuntime *rt, JSValueConst value)
 {
-    WasmGlobal *global = JS_VALUE_GET_OBJ(value)->u.opaque;
+    WasmGlobal *global = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     if (global) {
         if (wasm_is_reference(global->type))
             JS_FreeValueRT(rt, global->u.value);
@@ -163,14 +163,14 @@ static void wasm_global_finalizer(JSRuntime *rt, JSValueConst value)
 
 static void wasm_global_mark(JSRuntime *rt, JSValueConst value, JS_MarkFunc *mark)
 {
-    const WasmGlobal *global = JS_VALUE_GET_OBJ(value)->u.opaque;
+    const WasmGlobal *global = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     if (global && wasm_is_reference(global->type))
         JS_MarkValue(rt, global->u.value, mark);
 }
 
 static void wasm_function_finalizer(JSRuntime *rt, JSValueConst value)
 {
-    WasmFunc *func = JS_VALUE_GET_OBJ(value)->u.opaque;
+    WasmFunc *func = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     if (func) {
         if (!func->stays)
             func->object = NULL;
@@ -180,14 +180,14 @@ static void wasm_function_finalizer(JSRuntime *rt, JSValueConst value)
 
 static void wasm_function_mark(JSRuntime *rt, JSValueConst value, JS_MarkFunc *mark)
 {
-    const WasmFunc *func = JS_VALUE_GET_OBJ(value)->u.opaque;
+    const WasmFunc *func = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     if (func)
         JS_MarkValue(rt, wasm_self(func->in), mark);
 }
 
 static void wasm_store_finalizer(JSRuntime *rt, JSValueConst value)
 {
-    WasmInstance *in = JS_VALUE_GET_OBJ(value)->u.opaque;
+    WasmInstance *in = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     if (!in)
         return;
     for (uint32_t i = 0; i < in->held_count; i++)
@@ -204,7 +204,7 @@ static void wasm_store_finalizer(JSRuntime *rt, JSValueConst value)
 
 static void wasm_store_mark(JSRuntime *rt, JSValueConst value, JS_MarkFunc *mark)
 {
-    const WasmInstance *in = JS_VALUE_GET_OBJ(value)->u.opaque;
+    const WasmInstance *in = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     if (!in)
         return;
     for (uint32_t i = 0; i < in->held_count; i++)
@@ -220,7 +220,7 @@ static void wasm_store_mark(JSRuntime *rt, JSValueConst value, JS_MarkFunc *mark
 /// A call of an exported function by a script. It has no frame of its own.
 static JSValue wasm_function_call(JSContext *ctx, JSValueConst object, JSValueConst this_value, int argc, JSValueConst *argv, int flags)
 {
-    WasmFunc *func = JS_VALUE_GET_OBJ(object)->u.opaque;
+    WasmFunc *func = js_fields(JS_VALUE_GET_OBJ(object), opaque);
     WasmCall call = { .argc = argc, .argv = argv, .result = JS_UNDEFINED };
 
     return wasm_run(func->in, &func->in->defs[func->index], NULL, &call) ? JS_EXCEPTION : call.result;
@@ -525,7 +525,7 @@ typedef struct WasmBytes {
 
 static int wasm_check_bytes(JSContext *ctx, JSValueConst value)
 {
-    JSClassID id = JS_VALUE_GET_TAG(value) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(value)->class_id : 0;
+    JSClassID id = JS_VALUE_GET_TAG(value) == JS_TAG_OBJECT ? js_class_of(JS_VALUE_GET_OBJ(value)) : 0;
 
     if (id == JS_CLASS_ARRAY_BUFFER || id == JS_CLASS_SHARED_ARRAY_BUFFER || id == JS_CLASS_DATAVIEW || is_typed_array(id))
         return 0;
@@ -542,19 +542,19 @@ static int wasm_get_bytes(JSContext *ctx, JSValueConst value, WasmBytes *bytes)
     *bytes = (WasmBytes){ 0 };
     if (wasm_check_bytes(ctx, value))
         return -1;
-    if (p && (p->class_id == JS_CLASS_ARRAY_BUFFER || p->class_id == JS_CLASS_SHARED_ARRAY_BUFFER)) {
-        buffer = p->u.array_buffer;
+    if (p && (js_class_of(p) == JS_CLASS_ARRAY_BUFFER || js_class_of(p) == JS_CLASS_SHARED_ARRAY_BUFFER)) {
+        buffer = js_fields(p, array_buffer);
         bytes->data = buffer->data;
         bytes->size = buffer->byte_length;
-    } else if (p && is_typed_array(p->class_id)) {
-        buffer = p->u.typed_array->buffer->u.array_buffer;
+    } else if (p && is_typed_array(js_class_of(p))) {
+        buffer = js_fields(js_fields(p, typed_array)->buffer, array_buffer);
         if (!typed_array_is_oob(p)) {
-            bytes->data = buffer->data + p->u.typed_array->offset;
-            bytes->size = (size_t)p->u.array.count << typed_array_size_log2(p->class_id);
+            bytes->data = buffer->data + js_fields(p, typed_array)->offset;
+            bytes->size = (size_t)js_elements_length(p) << typed_array_size_log2(js_class_of(p));
         }
     } else {
-        const JSTypedArray *view = p->u.typed_array;
-        buffer = view->buffer->u.array_buffer;
+        const JSTypedArray *view = js_fields(p, typed_array);
+        buffer = js_fields(view->buffer, array_buffer);
         if (!dataview_is_oob(p)) {
             bytes->data = buffer->data + view->offset;
             bytes->size = view->track_rab ? (size_t)buffer->byte_length - view->offset : view->length;
@@ -975,7 +975,7 @@ static int wasm_link_import(WasmInstance *in, const WasmImport *import, JSValueC
                 object = wasm_new_global(ctx, JS_UNDEFINED, def->type, false, bits, js_dup(value));
                 if (JS_IsException(object))
                     return -1;
-                global = JS_VALUE_GET_OBJ(object)->u.opaque;
+                global = js_fields(JS_VALUE_GET_OBJ(object), opaque);
             }
         }
         if (wants) {
@@ -1063,14 +1063,14 @@ static int wasm_fill_instance(WasmInstance *in)
         if (JS_IsException(value))
             return -1;
         in->held[1 + i] = value;
-        in->tables[i] = JS_VALUE_GET_OBJ(value)->u.opaque;
+        in->tables[i] = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     }
     if (module->has_memory && in->memory == &wasm_no_memory) {
         value = wasm_new_memory(ctx, JS_UNDEFINED, &module->memory);
         if (JS_IsException(value))
             return -1;
         in->held[0] = value;
-        in->memory = JS_VALUE_GET_OBJ(value)->u.opaque;
+        in->memory = js_fields(JS_VALUE_GET_OBJ(value), opaque);
     }
     for (uint32_t i = module->imported_globals; i < module->globals.count; i++) {
         const WasmGlobalDef *def = &WASM_LIST(module, globals, WasmGlobalDef)[i];
@@ -1084,7 +1084,7 @@ static int wasm_fill_instance(WasmInstance *in)
         if (JS_IsException(value))
             return -1;
         in->held[1 + module->tables.count + in->cells++] = value;
-        in->globals[i] = (uintptr_t)JS_VALUE_GET_OBJ(value)->u.opaque;
+        in->globals[i] = (uintptr_t)js_fields(JS_VALUE_GET_OBJ(value), opaque);
         if (def->type == WASM_V128)
             ((WasmGlobal *)(uintptr_t)in->globals[i])->u.number.high = bits[1];
     }
@@ -1242,7 +1242,7 @@ static JSValue wasm_link(JSContext *ctx, WasmModule *module, JSValueConst import
 /// Fills an instance, runs its start function and makes the object that a script gets.
 static JSValue wasm_finish(JSContext *ctx, JSValueConst new_target, JSValueConst store)
 {
-    WasmInstance *in = JS_VALUE_GET_OBJ(store)->u.opaque;
+    WasmInstance *in = js_fields(JS_VALUE_GET_OBJ(store), opaque);
     JSValue exports, object;
 
     if (wasm_fill_instance(in))
@@ -1410,12 +1410,12 @@ static JSValue js_wasm_memory_buffer(JSContext *ctx, JSValueConst this_value)
 
     if (!memory)
         return JS_EXCEPTION;
-    if (JS_IsObject(memory->buffer) && !JS_VALUE_GET_OBJ(memory->buffer)->u.array_buffer->detached)
+    if (JS_IsObject(memory->buffer) && !js_fields(JS_VALUE_GET_OBJ(memory->buffer), array_buffer)->detached)
         return js_dup(memory->buffer);
     buffer = JS_NewArrayBuffer(ctx, memory->data, memory->size, 0, wasm_free_buffer, memory, false);
     if (JS_IsException(buffer))
         return buffer;
-    JS_VALUE_GET_OBJ(buffer)->u.array_buffer->wasm_memory = memory;
+    js_fields(JS_VALUE_GET_OBJ(buffer), array_buffer)->wasm_memory = memory;
     memory->uses += 2;
     memory->owners += memory->room > 0;
     old = memory->buffer;

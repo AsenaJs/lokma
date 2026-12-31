@@ -492,7 +492,7 @@ static JSObject *bindgen_object(LkValue v)
 static bool bindgen_has_class(LkValue v, JSClassID id)
 {
     JSObject *object = bindgen_object(v);
-    return object && object->class_id == id;
+    return object && js_class_of(object) == id;
 }
 
 bool bindgen_is_string_object(LkValue v)
@@ -513,7 +513,7 @@ bool bindgen_is_array_buffer(LkValue v)
 bool bindgen_is_array_buffer_view(LkValue v)
 {
     JSObject *object = bindgen_object(v);
-    return object && (is_typed_array(object->class_id) || object->class_id == JS_CLASS_DATAVIEW);
+    return object && (is_typed_array(js_class_of(object)) || js_class_of(object) == JS_CLASS_DATAVIEW);
 }
 
 static bool bindgen_is_shared(LkValue v)
@@ -538,16 +538,16 @@ bool bindgen_is_callable(LkValue v)
     JSObject *object = bindgen_object(v);
     if (!object)
         return false;
-    if (object->class_id == JS_CLASS_PROXY)
-        return ((JSProxyData *)object->u.opaque)->is_func;
-    return object->class_id == JS_CLASS_BYTECODE_FUNCTION || lk_thread_runtime->rt->class_array[object->class_id].call;
+    if (js_class_of(object) == JS_CLASS_PROXY)
+        return ((JSProxyData *)js_fields(object, opaque))->is_func;
+    return js_class_of(object) == JS_CLASS_BYTECODE_FUNCTION || lk_thread_runtime->rt->class_array[js_class_of(object)].call;
 }
 
 static size_t bindgen_string_length(LkValue v)
 {
     if ((v & LK_KIND_MASK) == LK_KIND_ROPE)
         return JS_VALUE_GET_STRING_ROPE(lk_decode(v))->len;
-    return JS_VALUE_GET_STRING(lk_decode(v))->len;
+    return js_text_length(JS_VALUE_GET_STRING(lk_decode(v)));
 }
 
 bool bindgen_is_empty_string(LkValue v)
@@ -800,8 +800,8 @@ static void bindgen_put_received_number(StringBuffer *message, double number)
         return;
     JSString *digits = JS_VALUE_GET_STRING(text);
     uint32_t start = str8(digits)[0] == '-';
-    for (uint32_t i = 0; i < digits->len; i++) {
-        if (i > start && (digits->len - i) % 3 == 0)
+    for (uint32_t i = 0; i < js_text_length(digits); i++) {
+        if (i > start && (js_text_length(digits) - i) % 3 == 0)
             string_buffer_putc8(message, '_');
         string_buffer_putc8(message, str8(digits)[i]);
     }
@@ -1126,20 +1126,20 @@ static BindgenBytes bindgen_buffer_bytes(LkValue v)
     BindgenBytes bytes = { NULL, 0 };
     JSObject *object = bindgen_object(v);
     if (bindgen_is_array_buffer(v)) {
-        const JSArrayBuffer *buffer = object->u.array_buffer;
+        const JSArrayBuffer *buffer = js_fields(object, array_buffer);
         if (!buffer->detached)
             bytes = (BindgenBytes){ buffer->data, buffer->byte_length };
     } else {
-        const JSTypedArray *view = object->u.typed_array;
-        const JSArrayBuffer *buffer = view->buffer->u.array_buffer;
-        bool is_data_view = object->class_id == JS_CLASS_DATAVIEW;
+        const JSTypedArray *view = js_fields(object, typed_array);
+        const JSArrayBuffer *buffer = js_fields(view->buffer, array_buffer);
+        bool is_data_view = js_class_of(object) == JS_CLASS_DATAVIEW;
         bool is_empty = is_data_view ? dataview_is_oob(object) : typed_array_is_oob(object);
         if (!is_empty && !buffer->detached) {
             size_t length = view->length;
             if (view->track_rab)
                 length = buffer->byte_length - view->offset;
             if (!is_data_view)
-                length = (size_t)object->u.array.count << typed_array_size_log2(object->class_id);
+                length = (size_t)js_elements_length(object) << typed_array_size_log2(js_class_of(object));
             bytes = (BindgenBytes){ buffer->data + view->offset, length };
         }
     }
@@ -1389,7 +1389,7 @@ static void bindgen_close_array_iteration(JSContext *ctx, JSValueConst array, ui
         JS_FreeValue(ctx, exception);
         return;
     }
-    JS_VALUE_GET_OBJ(iterator)->u.array_iterator_data->idx = next;
+    js_fields(JS_VALUE_GET_OBJ(iterator), array_iterator_data)->idx = next;
     JS_Throw(ctx, exception);
     JS_IteratorClose(ctx, iterator, true);
     JS_FreeValue(ctx, iterator);
@@ -1504,7 +1504,7 @@ LkValue bindgen_member(JSContext *ctx, LkValue object, uint32_t name)
     JSValue holder = js_dup(receiver);
     while (true) {
         JSObject *p = JS_VALUE_GET_OBJ(holder);
-        if (p->class_id == JS_CLASS_PROXY) {
+        if (js_class_of(p) == JS_CLASS_PROXY) {
             result = JS_GetPropertyInternal(ctx, holder, atom, receiver, false);
             break;
         }
@@ -1592,7 +1592,7 @@ __attribute__((noinline)) const BindgenClass *bindgen_class_of(LkValue v)
     JSObject *object = bindgen_object(v);
     if (!object || !lk_thread_runtime)
         return NULL;
-    uint32_t index = object->class_id - bindgen_runtime_state_here(lk_thread_runtime->rt)->first_class;
+    uint32_t index = js_class_of(object) - bindgen_runtime_state_here(lk_thread_runtime->rt)->first_class;
     return index < bindgen_tables.class_count ? bindgen_tables.classes[index] : NULL;
 }
 
@@ -1669,7 +1669,7 @@ void bindgen_set_field(LkValue instance, uint32_t offset, LkValue v)
 
 static void bindgen_instance_finalizer(JSRuntime *rt, JSValueConst v)
 {
-    LkInstance *instance = JS_VALUE_GET_OBJ(v)->u.opaque;
+    LkInstance *instance = js_fields(JS_VALUE_GET_OBJ(v), opaque);
     if (!instance)
         return;
     BindgenCell *cell = bindgen_cell_of(instance);
@@ -1705,7 +1705,7 @@ static void bindgen_instance_finalizer(JSRuntime *rt, JSValueConst v)
 
 static void bindgen_instance_mark(JSRuntime *rt, JSValueConst v, JS_MarkFunc *mark)
 {
-    LkInstance *instance = JS_VALUE_GET_OBJ(v)->u.opaque;
+    LkInstance *instance = js_fields(JS_VALUE_GET_OBJ(v), opaque);
     if (!instance)
         return;
     BindgenCell *cell = bindgen_cell_of(instance);
@@ -1721,9 +1721,9 @@ static void bindgen_instance_mark(JSRuntime *rt, JSValueConst v, JS_MarkFunc *ma
 void lk_bindgen_each_field(JSValueConst value, void (*edge)(void *opaque, const char *name, JSValueConst value), void *opaque)
 {
     const BindgenClass *type = bindgen_class_of(lk_peek(value));
-    if (!type || !JS_VALUE_GET_OBJ(value)->u.opaque)
+    if (!type || !js_fields(JS_VALUE_GET_OBJ(value), opaque))
         return;
-    BindgenCell *cell = bindgen_cell_of(JS_VALUE_GET_OBJ(value)->u.opaque);
+    BindgenCell *cell = bindgen_cell_of(js_fields(JS_VALUE_GET_OBJ(value), opaque));
     for (; type; type = type->base) {
         const LkValue *fields = (const LkValue *)(const void *)((char *)cell + type->fields_offset);
         for (uint32_t i = 0; type->field_names && i < type->field_count; i++)
@@ -1742,7 +1742,7 @@ static void bindgen_finalize_cell(void *native)
 
 static JSValue bindgen_instance_call(JSContext *ctx, JSValueConst callee, JSValueConst this_val, int argc, JSValueConst *argv, int flags)
 {
-    BindgenCell *cell = bindgen_cell_of(JS_VALUE_GET_OBJ(callee)->u.opaque);
+    BindgenCell *cell = bindgen_cell_of(js_fields(JS_VALUE_GET_OBJ(callee), opaque));
     const BindgenClass *type = ((const BindgenClassInfo *)cell->class_info)->type;
     return lk_call_native(cell->realm, type->call_instance, callee, this_val, argc, argv, flags);
 }
@@ -1811,7 +1811,7 @@ static JSAtom bindgen_property_key(JSContext *ctx, const BindgenProperty *proper
         snprintf(name, sizeof(name), "Symbol.%s", property->name);
         for (JSAtom atom = JS_ATOM_Symbol_toPrimitive; atom < JS_ATOM_END; atom++) {
             JSString *description = ctx->rt->atom_array[atom];
-            if (description->len == strlen(name) && !memcmp(str8(description), name, description->len))
+            if (js_text_length(description) == strlen(name) && !memcmp(str8(description), name, js_text_length(description)))
                 return atom;
         }
         abort();
@@ -1890,13 +1890,13 @@ static bool bindgen_define_text(JSContext *ctx, JSValueConst object, JSAtom key,
 
 static JSValue bindgen_live_constructor_call(JSContext *ctx, JSValueConst callee, JSValueConst this_val, int argc, JSValueConst *argv, int flags)
 {
-    BindgenLiveConstructor *data = JS_VALUE_GET_OBJ(callee)->u.opaque;
+    BindgenLiveConstructor *data = js_fields(JS_VALUE_GET_OBJ(callee), opaque);
     return lk_call_native(data->realm, data->type->construct, callee, this_val, argc, argv, flags);
 }
 
 static void bindgen_live_constructor_finalizer(JSRuntime *rt, JSValueConst v)
 {
-    BindgenLiveConstructor *data = JS_VALUE_GET_OBJ(v)->u.opaque;
+    BindgenLiveConstructor *data = js_fields(JS_VALUE_GET_OBJ(v), opaque);
     if (!data)
         return;
     for (uint32_t i = 0; i < data->type->constructor_count; i++)
@@ -1907,7 +1907,7 @@ static void bindgen_live_constructor_finalizer(JSRuntime *rt, JSValueConst v)
 
 static void bindgen_live_constructor_mark(JSRuntime *rt, JSValueConst v, JS_MarkFunc *mark)
 {
-    BindgenLiveConstructor *data = JS_VALUE_GET_OBJ(v)->u.opaque;
+    BindgenLiveConstructor *data = js_fields(JS_VALUE_GET_OBJ(v), opaque);
     if (data)
         mark(rt, &data->realm->header);
 }
@@ -1923,7 +1923,7 @@ static int bindgen_live_index(const BindgenLiveConstructor *data, JSAtom name)
 
 static int bindgen_live_constructor_get(JSContext *ctx, JSPropertyDescriptor *desc, JSValueConst v, JSAtom name)
 {
-    BindgenLiveConstructor *data = JS_VALUE_GET_OBJ(v)->u.opaque;
+    BindgenLiveConstructor *data = js_fields(JS_VALUE_GET_OBJ(v), opaque);
     int index = bindgen_live_index(data, name);
     if (index < 0)
         return 0;
@@ -1938,7 +1938,7 @@ static int bindgen_live_constructor_get(JSContext *ctx, JSPropertyDescriptor *de
 
 static int bindgen_live_constructor_names(JSContext *ctx, JSPropertyEnum **names, uint32_t *count, JSValueConst v)
 {
-    BindgenLiveConstructor *data = JS_VALUE_GET_OBJ(v)->u.opaque;
+    BindgenLiveConstructor *data = js_fields(JS_VALUE_GET_OBJ(v), opaque);
     *count = 0;
     *names = js_mallocz(ctx, sizeof(JSPropertyEnum) * (data->type->constructor_count + 1));
     if (!*names)
@@ -1953,7 +1953,7 @@ static int bindgen_live_constructor_names(JSContext *ctx, JSPropertyEnum **names
 
 static int bindgen_live_constructor_delete(JSContext *ctx, JSValueConst v, JSAtom name)
 {
-    BindgenLiveConstructor *data = JS_VALUE_GET_OBJ(v)->u.opaque;
+    BindgenLiveConstructor *data = js_fields(JS_VALUE_GET_OBJ(v), opaque);
     int index = bindgen_live_index(data, name);
     if (index < 0)
         return true;
@@ -1968,7 +1968,7 @@ static int bindgen_live_constructor_delete(JSContext *ctx, JSValueConst v, JSAto
 static int bindgen_live_constructor_define(JSContext *ctx, JSValueConst v, JSAtom name, JSValueConst value,
     JSValueConst getter, JSValueConst setter, int flags)
 {
-    BindgenLiveConstructor *data = JS_VALUE_GET_OBJ(v)->u.opaque;
+    BindgenLiveConstructor *data = js_fields(JS_VALUE_GET_OBJ(v), opaque);
     int index = bindgen_live_index(data, name);
     if (index < 0)
         return JS_DefineProperty(ctx, v, name, value, getter, setter, flags | JS_PROP_NO_EXOTIC);
@@ -1988,7 +1988,7 @@ static int bindgen_live_constructor_define(JSContext *ctx, JSValueConst v, JSAto
         return true;
     }
     JSObject *object = JS_VALUE_GET_OBJ(v);
-    bool is_extensible = object->extensible;
+    bool is_extensible = js_is_extensible(object);
     object->extensible = true;
     int defined = JS_DefineProperty(ctx, v, name, value, getter, setter,
         merged | replaces | (flags & (JS_PROP_THROW | JS_PROP_THROW_STRICT)) | JS_PROP_NO_EXOTIC);
@@ -2277,7 +2277,7 @@ void *bindgen_direct_payload(LkValue v, const BindgenClass *type)
     BindgenCell *cell = bindgen_cell(v);
     JSObject *object = bindgen_object(v);
     JSShape *shape = object->shape;
-    if (!object->extensible || shape->proto != JS_VALUE_GET_OBJ(bindgen_realm_class(cell->realm, type)->prototype) || shape->prop_count != bindgen_own_count(type))
+    if (!js_is_extensible(object) || shape->proto != JS_VALUE_GET_OBJ(bindgen_realm_class(cell->realm, type)->prototype) || shape->prop_count != bindgen_own_count(type))
         return NULL;
     return bindgen_payload_of_cell(cell, type);
 }
@@ -2286,7 +2286,7 @@ bool bindgen_is_iterated_by(LkValue v, LkHostFunction *function)
 {
     LkRuntime *runtime = lk_thread_runtime;
     for (JSObject *object = bindgen_object(v); object; object = object->shape->proto) {
-        if (object->is_exotic && !object->fast_array)
+        if (js_is_exotic(object) && !js_has_fast_elements(object))
             return false;
         JSProperty *property;
         JSShapeProperty *shape = find_own_property(&property, object, JS_ATOM_Symbol_iterator);

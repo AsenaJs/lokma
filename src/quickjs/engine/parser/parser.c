@@ -1026,18 +1026,18 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
     JSShapeProperty *prs;
     const char *name;
 
-    if (p->class_id == JS_CLASS_PROXY) {
+    if (js_class_of(p) == JS_CLASS_PROXY) {
         dbuf_putstr(out, "ProxyObject");
         return;
     }
-    for (p1 = p; p1 && p1->class_id != JS_CLASS_PROXY; p1 = p1->shape->proto) {
+    for (p1 = p; p1 && js_class_of(p1) != JS_CLASS_PROXY; p1 = p1->shape->proto) {
         if (find_own_property(&pr, p1, JS_ATOM_constructor)) {
             if (js_put_constructor_name(ctx, out, p1))
                 return;
             break;
         }
     }
-    for (p1 = p; p1 && p1->class_id != JS_CLASS_PROXY; p1 = p1->shape->proto) {
+    for (p1 = p; p1 && js_class_of(p1) != JS_CLASS_PROXY; p1 = p1->shape->proto) {
         prs = find_own_property(&pr, p1, JS_ATOM_Symbol_toStringTag);
         if (!prs)
             continue;
@@ -1065,7 +1065,7 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
         return;
     }
     dbuf_putstr(out, JS_AtomGetStr(ctx, buf, sizeof(buf),
-                                   ctx->rt->class_array[p->class_id].class_name));
+                                   ctx->rt->class_array[js_class_of(p)].class_name));
 }
 
 /// A stop that comes meanwhile stays pending, and js_throw_type_error_text() leaves it at that.
@@ -4260,7 +4260,7 @@ static __exception int js_parse_template(JSParseState *s, int call, int *argc)
             if (js_parse_string(s, '`', true, p, &cooked, &p))
                 return -1;
             str = JS_VALUE_GET_STRING(cooked.u.str.str);
-            if (str->len != 0 || depth == 0) {
+            if (js_text_length(str) != 0 || depth == 0) {
                 ret = emit_push_const(s, cooked.u.str.str, 1);
                 JS_FreeValue(s->ctx, cooked.u.str.str);
                 if (ret)

@@ -768,7 +768,7 @@ static void js_map_finalizer(JSRuntime *rt, JSValueConst val)
     JSMapRecord *mr;
 
     p = JS_VALUE_GET_OBJ(val);
-    s = p->u.map_state;
+    s = js_fields(p, map_state);
     if (s) {
         /* if the object is deleted we are sure that no iterator is
            using it */
@@ -804,7 +804,7 @@ static void js_map_mark(JSRuntime *rt, JSValueConst val,
     struct list_head *el;
     JSMapRecord *mr;
 
-    s = p->u.map_state;
+    s = js_fields(p, map_state);
     if (s) {
         list_for_each(el, &s->records) {
             mr = list_entry(el, JSMapRecord, link);
@@ -834,7 +834,7 @@ static void js_map_iterator_finalizer(JSRuntime *rt, JSValueConst val)
     JSMapIteratorData *it;
 
     p = JS_VALUE_GET_OBJ(val);
-    it = p->u.map_iterator_data;
+    it = js_fields(p, map_iterator_data);
     if (it) {
         /* During the GC sweep phase the Map finalizer may be
            called before the Map iterator finalizer */
@@ -851,7 +851,7 @@ static void js_map_iterator_mark(JSRuntime *rt, JSValueConst val,
 {
     JSObject *p = JS_VALUE_GET_OBJ(val);
     JSMapIteratorData *it;
-    it = p->u.map_iterator_data;
+    it = js_fields(p, map_iterator_data);
     if (it) {
         /* the record is already marked by the object */
         JS_MarkValue(rt, it->obj, mark_func);
