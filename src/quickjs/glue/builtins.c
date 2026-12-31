@@ -445,7 +445,7 @@ LkValue lk_tuple_create(JSContext *ctx)
 /// Any object of native code that has slots: a tuple, or the queue of `process.nextTick`.
 static LkInstance *builtins_instance(JSContext *ctx, JSValueConst value)
 {
-    if (!JS_IsObject(value) || ctx->rt->class_array[JS_VALUE_GET_OBJ(value)->class_id].finalizer != lk_instance_finalizer)
+    if (!JS_IsObject(value) || ctx->rt->class_array[js_class_of(JS_VALUE_GET_OBJ(value))].finalizer != lk_instance_finalizer)
         return NULL;
     return lk_any_instance(value);
 }
@@ -479,7 +479,7 @@ static void builtins_enter(JSContext *ctx, JSStackFrame *frame)
 
 static JSClassID builtins_class_of(JSValueConst value)
 {
-    return JS_IsObject(value) ? JS_VALUE_GET_OBJ(value)->class_id : JS_INVALID_CLASS_ID;
+    return JS_IsObject(value) ? js_class_of(JS_VALUE_GET_OBJ(value)) : JS_INVALID_CLASS_ID;
 }
 
 static JSValue builtins_apply(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
@@ -509,11 +509,11 @@ static JSValue builtins_callIfPresent(JSContext *ctx, JSValueConst this_value, i
 static JSValue builtins_arrayPush(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     JSObject *array = JS_IsObject(argv[0]) ? JS_VALUE_GET_OBJ(argv[0]) : NULL;
-    if (array && array->class_id == JS_CLASS_ARRAY && array->fast_array && array->extensible
-        && JS_VALUE_GET_TAG(array->prop[0].u.value) == JS_TAG_INT && (uint32_t)JS_VALUE_GET_INT(array->prop[0].u.value) == array->u.array.count) {
+    if (array && js_class_of(array) == JS_CLASS_ARRAY && js_has_fast_elements(array) && js_is_extensible(array)
+        && JS_VALUE_GET_TAG(array->prop[0].u.value) == JS_TAG_INT && (uint32_t)JS_VALUE_GET_INT(array->prop[0].u.value) == js_elements_length(array)) {
         if (add_fast_array_element(ctx, array, js_dup(argv[1]), JS_PROP_THROW) < 0)
             return JS_EXCEPTION;
-        return js_uint32(array->u.array.count);
+        return js_uint32(js_elements_length(array));
     }
     return js_array_push(ctx, argv[0], 1, argv + 1, 0);
 }
@@ -604,7 +604,7 @@ static JSValue builtins_getInternalField(JSContext *ctx, JSValueConst this_value
         return JS_GetAsyncContext(ctx->rt);
     JSClassID class_id = builtins_class_of(argv[0]);
     if (class_id == JS_CLASS_MAP_ITERATOR || class_id == JS_CLASS_SET_ITERATOR) {
-        JSMapIteratorData *iterator = JS_VALUE_GET_OBJ(argv[0])->u.map_iterator_data;
+        JSMapIteratorData *iterator = js_fields(JS_VALUE_GET_OBJ(argv[0]), map_iterator_data);
         int32_t field;
         if (JS_ToInt32(ctx, &field, argv[1]))
             return JS_EXCEPTION;
@@ -756,7 +756,7 @@ static bool builtins_unlock_prototype(JSContext *ctx, JSObject *object)
 static bool builtins_remove_prototype(JSContext *ctx, JSValueConst function)
 {
     JSObject *object = JS_VALUE_GET_OBJ(function);
-    if (object->class_id != JS_CLASS_BYTECODE_FUNCTION || object->u.func.function_bytecode->source)
+    if (js_class_of(object) != JS_CLASS_BYTECODE_FUNCTION || object->u.func.function_bytecode->source)
         return true;
     JSProperty *property;
     JSShapeProperty *shape = find_own_property(&property, object, JS_ATOM_prototype);

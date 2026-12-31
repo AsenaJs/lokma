@@ -2367,9 +2367,9 @@ static int napi_key_passes(JSContext *ctx, JSValueConst object, bool prototypes,
     JS_FreeValue(ctx, descriptor.value);
     const JSObject *holder = JS_VALUE_GET_OBJ(lk_decode(owner));
     uint32_t index;
-    bool is_exempt = holder->class_id == JS_CLASS_PROXY
-        || (holder->class_id == JS_CLASS_STRING && JS_AtomIsArrayIndex(ctx, &index, key)
-            && JS_IsString(holder->u.object_data) && index < JS_VALUE_GET_STRING(holder->u.object_data)->len);
+    bool is_exempt = js_class_of(holder) == JS_CLASS_PROXY
+        || (js_class_of(holder) == JS_CLASS_STRING && JS_AtomIsArrayIndex(ctx, &index, key)
+            && JS_IsString(js_fields(holder, object_data)) && index < js_text_length(JS_VALUE_GET_STRING(js_fields(holder, object_data))));
     bool include = true;
     if (filter & napi_key_enumerable)
         include = descriptor.flags & JS_PROP_ENUMERABLE;
@@ -2654,7 +2654,7 @@ static void napi_string_release(void *characters, void *opaque)
     napi_strings_take_waiting();
     const JSStackFrame *frame = runtime->rt->current_stack_frame;
     bool is_in_addon = frame && JS_IsObject(frame->cur_func)
-        && JS_VALUE_GET_OBJ(frame->cur_func)->class_id == napi_state_of(runtime->rt)->function_class;
+        && js_class_of(JS_VALUE_GET_OBJ(frame->cur_func)) == napi_state_of(runtime->rt)->function_class;
     if (!string->callback || string->env->is_dead || is_in_addon || !lk_after_call_add(runtime, &string->after_call))
         napi_string_enqueue(string);
 }
@@ -2785,7 +2785,7 @@ napi_status napi_get_date_value(napi_env env, napi_value value, double *result)
     NAPI_CHECK_ARG(env, value);
     JSValueConst date = napi_get(value);
     NAPI_REQUIRE(env, JS_IsDate(date), napi_date_expected);
-    JS_ToFloat64(env->ctx, result, JS_VALUE_GET_OBJ(date)->u.object_data);
+    JS_ToFloat64(env->ctx, result, js_fields(JS_VALUE_GET_OBJ(date), object_data));
     NAPI_OK(env);
 }
 

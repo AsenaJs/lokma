@@ -42,8 +42,8 @@ static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
     if (JS_IsUncatchableError(error))
         return js_dup(error);
 
-    if (JS_IsObject(suppressed) && JS_VALUE_GET_OBJ(suppressed)->class_id == JS_CLASS_THROWN)
-        suppressed = ((JSThrown *)JS_VALUE_GET_OBJ(suppressed)->u.opaque)->value;
+    if (JS_IsObject(suppressed) && js_class_of(JS_VALUE_GET_OBJ(suppressed)) == JS_CLASS_THROWN)
+        suppressed = ((JSThrown *)js_fields(JS_VALUE_GET_OBJ(suppressed), opaque))->value;
 
     /* Construct via the intrinsic prototype rather than going through
        SuppressedError.prototype.constructor, which is user-writable. */
@@ -260,7 +260,7 @@ static void js_disposable_stack_finalizer(JSRuntime *rt, JSValueConst val)
     JSDisposableStack *s;
 
     p = JS_VALUE_GET_OBJ(val);
-    s = p->u.opaque;
+    s = js_fields(p, opaque);
     if (s) {
         js_disposable_stack_clear(rt, s);
         js_free_rt(rt, s);
@@ -275,7 +275,7 @@ static void js_disposable_stack_mark(JSRuntime *rt, JSValueConst val,
     int i;
 
     p = JS_VALUE_GET_OBJ(val);
-    s = p->u.opaque;
+    s = js_fields(p, opaque);
     if (s) {
         for (i = 0; i < s->resource_count; i++) {
             JS_MarkValue(rt, s->resources[i].value, mark_func);

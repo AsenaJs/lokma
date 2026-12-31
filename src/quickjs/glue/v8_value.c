@@ -419,14 +419,14 @@ V8_EXPORT bool _ZNK2v86String10IsExternalEv(V8Local this)
 V8_EXPORT bool _ZNK2v86String17IsExternalOneByteEv(V8Local this)
 {
     const JSString *text = v8_external_string(this);
-    return text && !text->is_wide_char;
+    return text && !js_text_is_wide(text);
 }
 
 /// `v8::String::IsExternalTwoByte() const`.
 V8_EXPORT bool _ZNK2v86String17IsExternalTwoByteEv(V8Local this)
 {
     const JSString *text = v8_external_string(this);
-    return text && text->is_wide_char;
+    return text && js_text_is_wide(text);
 }
 
 static bool v8_is_surrogate(uint32_t unit)
@@ -1016,7 +1016,7 @@ static JSObject *v8_array_view(V8Local this)
 {
     JSValue value = v8_get(this);
     JSObject *view = JS_VALUE_GET_TAG(value) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(value) : NULL;
-    if (!view || !(is_typed_array(view->class_id) || view->class_id == JS_CLASS_DATAVIEW))
+    if (!view || !(is_typed_array(js_class_of(view)) || js_class_of(view) == JS_CLASS_DATAVIEW))
         v8_fatal("a v8::Local<v8::ArrayBufferView> does not name a view");
     return view;
 }
@@ -1026,8 +1026,8 @@ static JSObject *v8_array_view(V8Local this)
 static void v8_view_range(V8Local this, size_t *offset, size_t *length)
 {
     JSObject *view = v8_array_view(this);
-    const JSTypedArray *array = view->u.typed_array;
-    bool is_data_view = view->class_id == JS_CLASS_DATAVIEW;
+    const JSTypedArray *array = js_fields(view, typed_array);
+    bool is_data_view = js_class_of(view) == JS_CLASS_DATAVIEW;
     *offset = *length = 0;
     if (is_data_view ? dataview_is_oob(view) : typed_array_is_oob(view))
         return;
@@ -1035,9 +1035,9 @@ static void v8_view_range(V8Local this, size_t *offset, size_t *length)
     if (!array->track_rab)
         *length = array->length;
     else if (is_data_view)
-        *length = array->buffer->u.array_buffer->byte_length - array->offset;
+        *length = js_fields(array->buffer, array_buffer)->byte_length - array->offset;
     else
-        *length = (size_t)view->u.array.count << typed_array_size_log2(view->class_id);
+        *length = (size_t)js_elements_length(view) << typed_array_size_log2(js_class_of(view));
 }
 
 /// `v8::ArrayBufferView::Buffer()`.

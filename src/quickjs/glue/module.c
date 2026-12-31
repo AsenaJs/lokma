@@ -1278,7 +1278,7 @@ static bool module_has_marker(JSContext *ctx, JSValueConst value, JSAtom marker)
 
 static bool module_is_plain_object(JSContext *ctx, JSValueConst object, const JSPropertyEnum *names, uint32_t count)
 {
-    if (JS_VALUE_GET_OBJ(object)->is_exotic || JS_IsFunction(ctx, object) || JS_IsArray(object))
+    if (js_is_exotic(JS_VALUE_GET_OBJ(object)) || JS_IsFunction(ctx, object) || JS_IsArray(object))
         return false;
     const LkModuleObserver *observer = module_observer(ctx);
     for (uint32_t i = 0; i < count; i++) {
@@ -1304,7 +1304,7 @@ static bool module_exports_of_commonjs(JSContext *ctx, ModuleExports *exports, J
     JSAtom marker = JS_NewAtom(ctx, "__esModule");
     if (marker == JS_ATOM_NULL)
         return false;
-    bool is_namespace = JS_VALUE_GET_OBJ(value)->class_id == JS_CLASS_MODULE_NS;
+    bool is_namespace = js_class_of(JS_VALUE_GET_OBJ(value)) == JS_CLASS_MODULE_NS;
     bool has_marker = !ignores_marker && !is_namespace && module_has_marker(ctx, value, marker);
     JSAtom skipped = has_marker ? marker : JS_ATOM_default;
     JSPropertyEnum *names = NULL;
@@ -1580,7 +1580,7 @@ static bool module_sync_inherited(JSContext *ctx, JSValueConst object, JSAtom na
     if (JS_IsException(inherited))
         return false;
     bool is_same = js_same_value(ctx, inherited, *current);
-    const JSBoundFunction *bound = JS_GetClassID(*current) == JS_CLASS_BOUND_FUNCTION ? JS_VALUE_GET_OBJ(*current)->u.bound_function : NULL;
+    const JSBoundFunction *bound = JS_GetClassID(*current) == JS_CLASS_BOUND_FUNCTION ? js_fields(JS_VALUE_GET_OBJ(*current), bound_function) : NULL;
     bool follows = bound && js_same_value(ctx, bound->this_val, object);
     if (follows)
         is_same = is_same || js_same_value(ctx, inherited, bound->func_obj);
@@ -2155,11 +2155,11 @@ void lk_module_each_child(JSRuntime *rt, JSValueConst value, void (*child)(void 
     if (!instance || ((ModuleObject *)instance->native)->are_children_exposed)
         return;
     JSValueConst children = instance->slots[MODULE_SLOT_CHILDREN];
-    if (!JS_IsObject(children) || !JS_VALUE_GET_OBJ(children)->fast_array)
+    if (!JS_IsObject(children) || !js_has_fast_elements(JS_VALUE_GET_OBJ(children)))
         return;
     const JSObject *array = JS_VALUE_GET_OBJ(children);
-    for (uint32_t i = 0; i < array->u.array.count; i++)
-        child(opaque, array->u.array.u.values[i]);
+    for (uint32_t i = 0; i < js_elements_length(array); i++)
+        child(opaque, js_elements_as_values(array)[i]);
 }
 
 static LkInstance *module_instance(JSContext *ctx, JSValueConst value)
@@ -2278,7 +2278,7 @@ static JSValue module_directory(JSContext *ctx, JSValueConst filename, JSValueCo
 
 static JSValue module_node_dirname(JSContext *ctx, JSValueConst path)
 {
-    JSValueConst text = JS_GetClassID(path) == JS_CLASS_STRING ? JS_VALUE_GET_OBJ(path)->u.object_data : path;
+    JSValueConst text = JS_GetClassID(path) == JS_CLASS_STRING ? js_fields(JS_VALUE_GET_OBJ(path), object_data) : path;
     if (!JS_IsString(text))
         return module_throw_invalid_type(ctx, "path", text);
 #ifdef _WIN32
@@ -2370,7 +2370,7 @@ static JSValueConst module_requirer_of(JSContext *ctx, JSValueConst function)
 {
     if (JS_GetClassID(function) != JS_CLASS_BOUND_FUNCTION)
         return JS_UNDEFINED;
-    JSValueConst bound = JS_VALUE_GET_OBJ(function)->u.bound_function->this_val;
+    JSValueConst bound = js_fields(JS_VALUE_GET_OBJ(function), bound_function)->this_val;
     return module_instance(ctx, bound) ? bound : JS_UNDEFINED;
 }
 
@@ -3133,10 +3133,10 @@ static bool module_getter_is_ours(JSContext *ctx, const JSObject *getter)
 {
     if (!getter)
         return false;
-    if (getter->class_id == JS_CLASS_C_FUNCTION || getter->class_id == JS_CLASS_C_FUNCTION_DATA || getter->class_id == JS_CLASS_C_CLOSURE
-        || getter->class_id == lk_runtime(ctx)->host_function_class)
+    if (js_class_of(getter) == JS_CLASS_C_FUNCTION || js_class_of(getter) == JS_CLASS_C_FUNCTION_DATA || js_class_of(getter) == JS_CLASS_C_CLOSURE
+        || js_class_of(getter) == lk_runtime(ctx)->host_function_class)
         return true;
-    return js_class_has_bytecode(getter->class_id) && getter->u.func.function_bytecode->is_builtin;
+    return js_class_has_bytecode(js_class_of(getter)) && getter->u.func.function_bytecode->is_builtin;
 }
 
 /// Whether `holder` has the property itself. Looking runs no code, so a proxy counts as having none.
@@ -3146,7 +3146,7 @@ static bool module_holds(JSContext *ctx, JSValueConst holder, JSAtom name)
     JSProperty *property;
     if (find_own_property(&property, object, name))
         return true;
-    return object->is_exotic && !JS_IsProxy(holder) && JS_GetOwnProperty(ctx, NULL, holder, name) > 0;
+    return js_is_exotic(object) && !JS_IsProxy(holder) && JS_GetOwnProperty(ctx, NULL, holder, name) > 0;
 }
 
 /// Whether an own property is read when somebody asks for the export, not while the module is made: Bun makes its value,
@@ -3506,7 +3506,7 @@ static bool module_transpile_contents(JSContext *ctx, const BunString *key, JSVa
         if (JS_GetTypedArrayType(contents) >= 0) {
             buffer = JS_GetTypedArrayBuffer(ctx, contents, &offset, &length, NULL);
         } else if (JS_IsDataView(contents)) {
-            JSTypedArray *data = JS_VALUE_GET_OBJ(contents)->u.typed_array;
+            JSTypedArray *data = js_fields(JS_VALUE_GET_OBJ(contents), typed_array);
             buffer = js_dup(JS_MKPTR(JS_TAG_OBJECT, data->buffer));
             offset = data->offset;
             length = data->length;
@@ -4709,7 +4709,7 @@ static bool module_default_is_named(const JSModuleDef *definition, JSAtom name)
     const JSFunctionBytecode *code = NULL;
     if (JS_VALUE_GET_TAG(definition->func_obj) == JS_TAG_FUNCTION_BYTECODE)
         code = JS_VALUE_GET_PTR(definition->func_obj);
-    else if (JS_IsObject(definition->func_obj) && js_class_has_bytecode(JS_VALUE_GET_OBJ(definition->func_obj)->class_id))
+    else if (JS_IsObject(definition->func_obj) && js_class_has_bytecode(js_class_of(JS_VALUE_GET_OBJ(definition->func_obj))))
         code = JS_VALUE_GET_OBJ(definition->func_obj)->u.func.function_bytecode;
     for (int i = 0; code && i < definition->export_entries_count; i++) {
         const JSExportEntry *exported = &definition->export_entries[i];
@@ -5747,7 +5747,7 @@ static JSValue module_import_watched(JSContext *ctx, JSValueConst this_value, in
         JS_FreeValue(ctx, JS_Call(ctx, data[1], JS_UNDEFINED, 0, NULL));
         return JS_Call(ctx, data[0], JS_UNDEFINED, argc, argv);
     }
-    JSValue promise = js_dup(JS_VALUE_GET_OBJ(data[0])->u.promise_function_data->promise);
+    JSValue promise = js_dup(js_fields(JS_VALUE_GET_OBJ(data[0]), promise_function_data)->promise);
     JSValue result = JS_Call(ctx, data[0], JS_UNDEFINED, argc, argv);
     if (!JS_IsException(result))
         module_watch_adopted(ctx, promise, data[1]);
@@ -5799,7 +5799,7 @@ static void module_name_watched_import(JSContext *ctx, JSValueConst watched, JSA
 /// Settles the caller's promise once `observed` is settled.
 static bool module_forward_import(JSContext *ctx, JSValueConst observed, JSValueConst resolve)
 {
-    JSValue *promise = &JS_VALUE_GET_OBJ(resolve)->u.promise_function_data->promise;
+    JSValue *promise = &js_fields(JS_VALUE_GET_OBJ(resolve), promise_function_data)->promise;
     JSValue handlers[] = {
         JS_NewCFunctionData(ctx, module_import_settled, 1, 0, 1, vc(promise)),
         JS_NewCFunctionData(ctx, module_import_settled, 1, 1, 1, vc(promise)),
@@ -6358,7 +6358,7 @@ static bool module_keep_old_metas(JSContext *ctx, ModuleState *state)
             continue;
         const JSObject *meta = JS_VALUE_GET_OBJ(entry->definition->meta_obj);
         const LkInstance *instance = module_meta_instance(ctx, entry->definition->meta_obj);
-        bool is_known = JS_REF_COUNT(meta) > 1 || meta->first_weak_ref || meta->shape->prop_count || meta->shape->proto || !meta->extensible
+        bool is_known = JS_REF_COUNT(meta) > 1 || meta->first_weak_ref || meta->shape->prop_count || meta->shape->proto || !js_is_extensible(meta)
             || (instance && JS_IsObject(instance->slots[MODULE_META_REQUIRE]));
         if (is_known && !module_add_old_meta(ctx, state, entry->definition->module_name, entry->definition->meta_obj))
             return false;
@@ -9306,8 +9306,8 @@ bool lk_module_is_module_class(JSRuntime *rt, JSClassID class_id)
 
 bool lk_module_is_field_getter(JSValueConst getter)
 {
-    return JS_IsObject(getter) && JS_VALUE_GET_OBJ(getter)->class_id == JS_CLASS_C_FUNCTION
-        && JS_VALUE_GET_OBJ(getter)->u.cfunc.c_function.getter_magic == module_get_field;
+    return JS_IsObject(getter) && js_class_of(JS_VALUE_GET_OBJ(getter)) == JS_CLASS_C_FUNCTION
+        && js_fields(JS_VALUE_GET_OBJ(getter), cfunc).c_function.getter_magic == module_get_field;
 }
 
 JSValue lk_module_prototype(JSContext *ctx)

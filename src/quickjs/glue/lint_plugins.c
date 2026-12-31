@@ -247,7 +247,7 @@ static bool lint_plugins_is_waiting(JSObject *object, JSAtom atom)
     if (!shape || (shape->flags & JS_PROP_TMASK) != JS_PROP_GETSET)
         return false;
     JSObject *getter = property->u.getset.getter;
-    return getter && getter->class_id == JS_CLASS_C_FUNCTION_DATA
+    return getter && js_class_of(getter) == JS_CLASS_C_FUNCTION_DATA
         && getter->u.c_function_data_record->func == lint_plugins_required_get;
 }
 
@@ -340,7 +340,7 @@ static JSFunctionBytecode *lint_plugins_bytecode(JSValueConst function)
     if (JS_VALUE_GET_TAG(function) != JS_TAG_OBJECT)
         return NULL;
     JSObject *native = JS_VALUE_GET_OBJ(function);
-    return js_class_has_bytecode(native->class_id) ? native->u.func.function_bytecode : NULL;
+    return js_class_has_bytecode(js_class_of(native)) ? native->u.func.function_bytecode : NULL;
 }
 
 /// Whether it is a file of the program that runs, not one of Bun's own.
@@ -439,7 +439,7 @@ static JSValue lint_plugins_texts_of_callees(JSContext *ctx, JSValueConst this_v
 
 static bool lint_plugins_is_plain_object(JSValueConst value)
 {
-    return JS_VALUE_GET_TAG(value) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(value)->class_id == JS_CLASS_OBJECT;
+    return JS_VALUE_GET_TAG(value) == JS_TAG_OBJECT && js_class_of(JS_VALUE_GET_OBJ(value)) == JS_CLASS_OBJECT;
 }
 
 static JSValue lint_plugins_make_property_lazy(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
@@ -449,7 +449,7 @@ static JSValue lint_plugins_make_property_lazy(JSContext *ctx, JSValueConst this
         return JS_EXCEPTION;
     bool is_made = false, has_failed = false;
     uint32_t index;
-    if (lint_plugins_is_plain_object(argv[0]) && JS_VALUE_GET_OBJ(argv[0])->extensible && !JS_AtomIsArrayIndex(ctx, &index, atom)) {
+    if (lint_plugins_is_plain_object(argv[0]) && js_is_extensible(JS_VALUE_GET_OBJ(argv[0])) && !JS_AtomIsArrayIndex(ctx, &index, atom)) {
         JSProperty *property;
         JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(argv[0]), atom);
         bool can_wait = shape && (shape->flags & (JS_PROP_C_W_E | JS_PROP_TMASK | JS_PROP_LENGTH)) == JS_PROP_C_W_E;

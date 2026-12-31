@@ -288,15 +288,15 @@ static JSValue json_parse_value(JSParseState *s, JSONParseRecord *pr)
         break;
     case TOK_STRING:
         val = js_dup(s->token.u.str.str);
-        if (s->keeps_wide && JS_VALUE_GET_STRING(val)->len > 16 && !JS_VALUE_GET_STRING(val)->is_wide_char) {
+        if (s->keeps_wide && js_text_length(JS_VALUE_GET_STRING(val)) > 16 && !js_text_is_wide(JS_VALUE_GET_STRING(val))) {
             JSString *narrow = JS_VALUE_GET_STRING(val);
-            JSString *wide = js_alloc_string(ctx, narrow->len, 1);
+            JSString *wide = js_alloc_string(ctx, js_text_length(narrow), 1);
             JS_FreeValue(ctx, val);
             if (!wide) {
                 val = JS_NULL;
                 goto fail;
             }
-            for (uint32_t i = 0; i < narrow->len; i++)
+            for (uint32_t i = 0; i < js_text_length(narrow); i++)
                 str16(wide)[i] = str8(narrow)[i];
             val = JS_MKPTR(JS_TAG_STRING, wide);
         }
@@ -532,7 +532,7 @@ static JSValue js_json_parse(JSContext *ctx, JSValueConst this_val,
 
         obj = JS_ParseJSON_internal(ctx, str, len, "<input>", pr1,
                                     JS_VALUE_GET_TAG(argv[0]) == JS_TAG_STRING_ROPE ? JS_VALUE_GET_STRING_ROPE(argv[0])->is_wide_char
-                                    : JS_VALUE_GET_TAG(argv[0]) == JS_TAG_STRING && JS_VALUE_GET_STRING(argv[0])->is_wide_char);
+                                    : JS_VALUE_GET_TAG(argv[0]) == JS_TAG_STRING && js_text_is_wide(JS_VALUE_GET_STRING(argv[0])));
         if (JS_IsException(obj))
             goto fail1;
 
@@ -564,7 +564,7 @@ static JSValue js_json_isRawJSON(JSContext *ctx, JSValueConst this_val,
     JSValueConst obj = argv[0];
     if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT) {
         JSObject *p = JS_VALUE_GET_OBJ(obj);
-        return js_bool(p->class_id == JS_CLASS_RAWJSON);
+        return js_bool(js_class_of(p) == JS_CLASS_RAWJSON);
     } else {
         return JS_FALSE;
     }
@@ -587,9 +587,9 @@ static JSValue js_json_rawJSON(JSContext *ctx, JSValueConst this_val,
     if (JS_IsException(str))
         return str;
     p = JS_VALUE_GET_STRING(str);
-    if (p->len == 0 ||
+    if (js_text_length(p) == 0 ||
         !is_valid_raw_json_char(string_get(p, 0)) ||
-        !is_valid_raw_json_char(string_get(p, p->len - 1))) {
+        !is_valid_raw_json_char(string_get(p, js_text_length(p) - 1))) {
         goto syntax_error;
     }
     res = js_json_parse(ctx, JS_UNDEFINED, 1, (JSValueConst *)&str);
@@ -709,7 +709,7 @@ static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
 
     if (JS_IsObject(val)) {
         p = JS_VALUE_GET_OBJ(val);
-        cl = p->class_id;
+        cl = js_class_of(p);
         if (cl == JS_CLASS_STRING) {
             val = JS_ToStringFree(ctx, val);
             if (JS_IsException(val))
@@ -721,7 +721,7 @@ static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
                 goto exception;
             goto concat_primitive;
         } else if (cl == JS_CLASS_BOOLEAN || cl == JS_CLASS_BIG_INT) {
-            set_value(ctx, &val, js_dup(p->u.object_data));
+            set_value(ctx, &val, js_dup(js_fields(p, object_data)));
             goto concat_primitive;
         } else if (cl == JS_CLASS_RAWJSON) {
             JSValue val1;
@@ -836,7 +836,7 @@ static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
                     has_content = true;
                 }
             }
-            if (has_content && JS_VALUE_GET_STRING(jsc->gap)->len != 0) {
+            if (has_content && js_text_length(JS_VALUE_GET_STRING(jsc->gap)) != 0) {
                 string_buffer_putc8(jsc->b, '\n');
                 string_buffer_concat_value(jsc->b, indent);
             }
@@ -931,8 +931,8 @@ JSValue JS_JSONStringify(JSContext *ctx, JSValueConst obj,
                     goto exception;
                 if (JS_IsObject(v)) {
                     JSObject *p = JS_VALUE_GET_OBJ(v);
-                    if (p->class_id == JS_CLASS_STRING ||
-                        p->class_id == JS_CLASS_NUMBER) {
+                    if (js_class_of(p) == JS_CLASS_STRING ||
+                        js_class_of(p) == JS_CLASS_NUMBER) {
                         v = JS_ToStringFree(ctx, v);
                         if (JS_IsException(v))
                             goto exception;
@@ -966,9 +966,9 @@ JSValue JS_JSONStringify(JSContext *ctx, JSValueConst obj,
     space = js_dup(space0);
     if (JS_IsObject(space)) {
         JSObject *p = JS_VALUE_GET_OBJ(space);
-        if (p->class_id == JS_CLASS_NUMBER) {
+        if (js_class_of(p) == JS_CLASS_NUMBER) {
             space = JS_ToNumberFree(ctx, space);
-        } else if (p->class_id == JS_CLASS_STRING) {
+        } else if (js_class_of(p) == JS_CLASS_STRING) {
             space = JS_ToStringFree(ctx, space);
         }
         if (JS_IsException(space)) {
@@ -987,7 +987,7 @@ JSValue JS_JSONStringify(JSContext *ctx, JSValueConst obj,
         if (JS_IsException(space))
             goto exception;
         p = JS_VALUE_GET_STRING(space);
-        jsc->gap = js_sub_string(ctx, p, 0, min_int(p->len, 10));
+        jsc->gap = js_sub_string(ctx, p, 0, min_int(js_text_length(p), 10));
     } else {
         jsc->gap = js_dup(jsc->empty);
     }

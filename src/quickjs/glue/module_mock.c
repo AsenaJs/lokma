@@ -314,7 +314,7 @@ static JSValue module_mock_path_of_url(JSContext *ctx, JSValueConst from, JSValu
     if (path.tag != LK_BUN_STRING_DEAD) {
         EncodedSlice query = URL__queryWithLeadingQuestionMark(&url);
         result = module_mock_string_take(ctx, &path);
-        if (JS_IsString(result) && !JS_VALUE_GET_STRING(result)->len) {
+        if (JS_IsString(result) && !js_text_length(JS_VALUE_GET_STRING(result))) {
             JS_FreeValue(ctx, result);
             result = JS_UNDEFINED;
         } else if (query.len > 1)

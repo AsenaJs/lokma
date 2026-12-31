@@ -56,8 +56,8 @@ static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, const JSWa
     // (promise reactions, async generator continuations, ...) and the
     // body of a module, which is async bytecode in a plain function
     // object and only runs correctly through js_async_function_call().
-    if (!p || p->class_id == JS_CLASS_C_FUNCTION_DATA ||
-        (p->class_id == JS_CLASS_BYTECODE_FUNCTION &&
+    if (!p || js_class_of(p) == JS_CLASS_C_FUNCTION_DATA ||
+        (js_class_of(p) == JS_CLASS_BYTECODE_FUNCTION &&
          p->u.func.function_bytecode->func_kind != JS_FUNC_NORMAL)) {
         csd->func = JS_UNDEFINED;
     } else {
@@ -73,7 +73,7 @@ static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, const JSWa
     if (JS_IsException(csd->func_name))
         csd->func_name = JS_NULL;
 
-    if (!p || js_class_has_bytecode(p->class_id)) {
+    if (!p || js_class_has_bytecode(js_class_of(p))) {
         JSFunctionBytecode *b = walk->code;
         int line_num1, col_num1;
         line_num1 = find_line_num(ctx, b, js_walk_position(walk), &col_num1);

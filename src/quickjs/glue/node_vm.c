@@ -553,7 +553,7 @@ static int node_vm_find_own(JSContext *ctx, JSValueConst object, JSAtom name, JS
         *value = js_dup(property->u.value);
         return 1;
     }
-    if (!shape && !raw->is_exotic)
+    if (!shape && !js_is_exotic(raw))
         return 0;
     JSPropertyDescriptor descriptor;
     int found = JS_GetOwnProperty(ctx, &descriptor, object, name);
@@ -775,7 +775,7 @@ static int node_vm_store_real(JSContext *ctx, JSValueConst object, JSAtom name, 
         JSValue holder = node_vm_prototype_of(object);
         while (JS_IsObject(holder)) {
             int own_flags = 0;
-            bool is_exotic = JS_VALUE_GET_OBJ(holder)->is_exotic;
+            bool is_exotic = js_is_exotic(JS_VALUE_GET_OBJ(holder));
             if (!is_exotic)
                 found = JS_GetOwnPropertyFlagsInternal(ctx, &own_flags, JS_VALUE_GET_OBJ(holder), name);
             if (found < 0 || is_exotic || (found && ((own_flags & JS_PROP_GETSET) || !(own_flags & JS_PROP_WRITABLE)))) {
@@ -889,7 +889,7 @@ static int node_vm_global_names(JSContext *ctx, JSPropertyEnum **names, uint32_t
     JSObject *sandbox = JS_VALUE_GET_OBJ(global->sandbox);
     for (uint32_t i = 0; i < real_length; i++) {
         bool is_known = false;
-        if (sandbox->is_exotic) {
+        if (js_is_exotic(sandbox)) {
             for (uint32_t same = 0; !is_known && same < of_sandbox; same++)
                 is_known = all[same].atom == real[i].atom;
         } else {
@@ -1488,7 +1488,7 @@ static bool node_vm_is_ordinary_promise(JSContext *ctx, JSValueConst value)
     if (!JS_IsPromise(value))
         return false;
     JSObject *main_prototype = JS_VALUE_GET_OBJ(lk_realm_default(ctx)->class_proto[JS_CLASS_PROMISE]);
-    for (JSObject *object = JS_VALUE_GET_OBJ(value); object && object->class_id != JS_CLASS_PROXY; object = object->shape->proto) {
+    for (JSObject *object = JS_VALUE_GET_OBJ(value); object && js_class_of(object) != JS_CLASS_PROXY; object = object->shape->proto) {
         JSProperty *property;
         JSShapeProperty *found = find_own_property(&property, object, JS_ATOM_then);
         if (!found)
@@ -2057,7 +2057,7 @@ static const uint8_t *node_vm_bytes_of(JSContext *ctx, JSValueConst data, size_t
     if (class_id == JS_CLASS_ARRAY_BUFFER || class_id == JS_CLASS_SHARED_ARRAY_BUFFER) {
         bytes = JS_GetArrayBuffer(ctx, length, data);
     } else {
-        JSTypedArray *view = JS_VALUE_GET_OBJ(data)->u.typed_array;
+        JSTypedArray *view = js_fields(JS_VALUE_GET_OBJ(data), typed_array);
         size_t whole;
         const uint8_t *buffer = JS_GetArrayBuffer(ctx, &whole, JS_MKPTR(JS_TAG_OBJECT, view->buffer));
         if (buffer && view->offset <= whole && (view->track_rab || view->length <= whole - view->offset)) {
@@ -2967,7 +2967,7 @@ static JSContext *node_vm_module_realm(JSContext *ctx, LkInstance *instance)
 
 static uint32_t node_vm_list_length(JSValueConst list)
 {
-    return JS_IsObject(list) ? JS_VALUE_GET_OBJ(list)->u.array.count : 0;
+    return JS_IsObject(list) ? js_elements_length(JS_VALUE_GET_OBJ(list)) : 0;
 }
 
 /// The name of a module in the engine: unique. What follows `\x01` is not shown.
@@ -3138,7 +3138,7 @@ static bool node_vm_graph_walk(JSContext *ctx, LkInstance *root, NodeVmGraph *gr
         JSValueConst list = graph->modules[i]->slots[NODE_VM_MODULE_DEPENDENCIES];
         uint32_t length = node_vm_list_length(list);
         for (uint32_t j = 0; has_memory && j < length; j++)
-            has_memory = node_vm_graph_add(graph, node_vm_module_of(ctx->rt, JS_VALUE_GET_OBJ(list)->u.array.u.values[j]));
+            has_memory = node_vm_graph_add(graph, node_vm_module_of(ctx->rt, js_elements_as_values(JS_VALUE_GET_OBJ(list))[j]));
     }
     for (size_t i = 0; i < graph->length; i++)
         node_vm_module(graph->modules[i])->is_visited = false;
@@ -3178,7 +3178,7 @@ static bool node_vm_module_wire(JSContext *ctx, LkInstance *instance)
     for (int i = 0; i < definition->req_module_entries_count; i++) {
         JSReqModuleEntry *request = &definition->req_module_entries[i];
         if (i < length) {
-            LkInstance *dependency = node_vm_module_of(ctx->rt, JS_VALUE_GET_OBJ(list)->u.array.u.values[i]);
+            LkInstance *dependency = node_vm_module_of(ctx->rt, js_elements_as_values(JS_VALUE_GET_OBJ(list))[i]);
             if (request->phase == JS_IMPORT_PHASE_SOURCE) {
                 node_vm_throw_no_source(ctx, js_dup(dependency->slots[NODE_VM_MODULE_IDENTIFIER]));
                 return false;
@@ -3228,7 +3228,7 @@ static bool node_vm_make_exported_namespaces(JSContext *ctx, LkInstance *instanc
         JSExportEntry *entry = &definition->export_entries[i];
         if (entry->export_type != JS_EXPORT_TYPE_INDIRECT || entry->local_name != JS_ATOM__star_)
             continue;
-        LkInstance *source = node_vm_module_of(ctx->rt, JS_VALUE_GET_OBJ(list)->u.array.u.values[entry->u.req_module_idx]);
+        LkInstance *source = node_vm_module_of(ctx->rt, js_elements_as_values(JS_VALUE_GET_OBJ(list))[entry->u.req_module_idx]);
         JSValue namespace = JS_GetModuleNamespace(realm, node_vm_definition(source));
         JS_FreeValue(ctx, namespace);
         if (JS_IsException(namespace) || !node_vm_keep_with_namespace(ctx, source))
@@ -3314,9 +3314,9 @@ static bool node_vm_keep_while_waiting(JSContext *ctx, LkInstance *instance, JSV
     JSValue handler = JS_NewCFunctionData(owner, node_vm_module_settled, 1, 0, 1, vc(&wrapper));
     JSValueConst handlers[] = { handler, handler };
     JSValueConst nowhere[] = { JS_UNDEFINED, JS_UNDEFINED };
-    bool was_handled = JS_VALUE_GET_OBJ(promise)->u.promise.is_handled;
+    bool was_handled = js_fields(JS_VALUE_GET_OBJ(promise), promise).is_handled;
     bool waits = !JS_IsException(added) && !JS_IsException(handler) && perform_promise_then(owner, promise, handlers, nowhere) >= 0;
-    JS_VALUE_GET_OBJ(promise)->u.promise.is_handled = was_handled;
+    js_fields(JS_VALUE_GET_OBJ(promise), promise).is_handled = was_handled;
     JS_FreeValue(ctx, added);
     JS_FreeValue(ctx, handler);
     JS_FreeValue(ctx, wrapper);
@@ -3349,7 +3349,7 @@ static bool node_vm_prepare(JSContext *ctx, LkInstance *instance)
     uint32_t length = node_vm_list_length(list);
     bool is_ready = true;
     for (uint32_t i = 0; is_ready && i < length; i++)
-        is_ready = node_vm_prepare(ctx, node_vm_module_of(ctx->rt, JS_VALUE_GET_OBJ(list)->u.array.u.values[i]));
+        is_ready = node_vm_prepare(ctx, node_vm_module_of(ctx->rt, js_elements_as_values(JS_VALUE_GET_OBJ(list))[i]));
     return is_ready;
 }
 

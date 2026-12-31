@@ -996,15 +996,15 @@ static JSContext *promise_realm_of_function(LkRuntime *runtime, JSContext *ctx, 
     if (!JS_IsObject(function))
         return ctx;
     JSObject *object = JS_VALUE_GET_OBJ(function);
-    if (object->class_id == runtime->host_function_class)
-        return ((LkHostFunctionData *)object->u.opaque)->realm;
-    if (object->class_id == promise_state(runtime->rt)->handler_class)
-        return ((PromiseHandler *)object->u.opaque)->realm;
-    if (object->class_id == JS_CLASS_ASYNC_FUNCTION_RESOLVE || object->class_id == JS_CLASS_ASYNC_FUNCTION_REJECT) {
-        const JSAsyncFunctionData *waiting = object->u.async_function_data;
+    if (js_class_of(object) == runtime->host_function_class)
+        return ((LkHostFunctionData *)js_fields(object, opaque))->realm;
+    if (js_class_of(object) == promise_state(runtime->rt)->handler_class)
+        return ((PromiseHandler *)js_fields(object, opaque))->realm;
+    if (js_class_of(object) == JS_CLASS_ASYNC_FUNCTION_RESOLVE || js_class_of(object) == JS_CLASS_ASYNC_FUNCTION_REJECT) {
+        const JSAsyncFunctionData *waiting = js_fields(object, async_function_data);
         return waiting->is_active ? JS_GetFunctionRealm(ctx, waiting->func_state.frame.cur_func) : ctx;
     }
-    return object->class_id == JS_CLASS_PROXY ? ctx : JS_GetFunctionRealm(ctx, function);
+    return js_class_of(object) == JS_CLASS_PROXY ? ctx : JS_GetFunctionRealm(ctx, function);
 }
 
 /// Whether a job would go on with script of a realm that is retired. The context of the job tells that only if it calls no
@@ -1180,7 +1180,7 @@ static inline bool promise_has_nothing(JSContext *ctx)
     const PromiseRealm *realm = (context->host ? context->host : context)->states[LK_UNIT_PROMISE].state;
     if (!realm || !JS_IsObject(realm->tick_queue))
         return true;
-    JSValueConst scheduled = ((const LkInstance *)JS_VALUE_GET_OBJ(realm->tick_queue)->u.opaque)->slots[PROMISE_TICKS_SCHEDULED];
+    JSValueConst scheduled = ((const LkInstance *)js_fields(JS_VALUE_GET_OBJ(realm->tick_queue), opaque))->slots[PROMISE_TICKS_SCHEDULED];
     return JS_VALUE_GET_TAG(scheduled) == JS_TAG_INT && JS_VALUE_GET_INT(scheduled) == 0;
 }
 
