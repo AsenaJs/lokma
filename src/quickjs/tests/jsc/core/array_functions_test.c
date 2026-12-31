@@ -1,70 +1,148 @@
 #include <assert.h>
-#include <math.h>
+#include <string.h>
 #include "../../../jsc/doors/lists.h"
 
-uintptr_t structureIDBase;
+static JSObject array;
+static JSValue receiver, arguments[2], answer;
+static ArrayFunction *called;
+static int references, conversions, validations;
+static const char *diagnostic;
+static StringRecursionChecker *active;
 
-typedef struct {
-    JSObject object;
-    uint32_t length;
-    JSValue items[5];
-} ReadFixture;
-
-uint32_t js_elements_length(const JSObject *object)
+JSValue JS_ToObject(JSContext *ctx, JSValueConst value)
 {
-    return ((const ReadFixture *)object)->length;
+    assert(!ctx);
+    conversions++;
+    if (JSValue_isUndefinedOrNull(value))
+        return ValueException;
+    ++references;
+    return receiver;
 }
 
-JSValue js_element_get(const JSObject *object, uint32_t index)
+JSValue JS_DupValue(JSContext *ctx, JSValueConst value)
 {
-    const ReadFixture *fixture = (const ReadFixture *)object;
-    assert(index < fixture->length);
-    return fixture->items[index];
+    assert(!ctx && references && value == receiver);
+    ++references;
+    return value;
+}
+
+void JS_FreeValue(JSContext *ctx, JSValue value)
+{
+    assert(!ctx && value == receiver && references > 0);
+    --references;
+}
+
+JSValue JS_ThrowTypeError(JSContext *ctx, const char *message, ...)
+{
+    assert(!ctx);
+    diagnostic = message;
+    return ValueException;
+}
+
+JSValue JS_NewStringLen(JSContext *ctx, const char *text, size_t length)
+{
+    assert(!ctx && !length && !*text && active);
+    return JSValue_fromInt32((int32_t)length);
+}
+
+bool ArrayPrototype_checkComparator(JSGlobalObject *ctx, JSValue value)
+{
+    assert(!ctx);
+    validations++;
+    return value == ValueUndefined;
+}
+
+bool StringRecursionChecker_begin(StringRecursionChecker *checker, JSObject *object)
+{
+    assert(object == &array);
+    if (active)
+        return false;
+    active = checker;
+    return true;
+}
+
+void StringRecursionChecker_end(StringRecursionChecker *checker)
+{
+    assert(active == checker);
+    active = NULL;
+}
+
+#define RECORD(name) \
+    JSValue ArrayPrototype_##name(JSGlobalObject *ctx, JSObject *object, uint32_t argc, const JSValue *argv) \
+    { \
+        assert(!ctx && object == &array && references == 1 && argc == 2 && argv == arguments); \
+        called = ArrayPrototype_##name; \
+        return answer; \
+    }
+
+RECORD(concat)
+RECORD(fill)
+RECORD(includes)
+RECORD(indexOf)
+RECORD(lastIndexOf)
+RECORD(join)
+RECORD(push)
+RECORD(unshift)
+RECORD(pop)
+RECORD(shift)
+RECORD(reverse)
+RECORD(slice)
+RECORD(splice)
+RECORD(sort)
+#undef RECORD
+
+static JSValue js_array_join_elements(JSContext *, JSValueConst, int, JSValueConst *, int);
+#include "../../../jsc/doors/array_functions.c"
+
+static JSValue js_array_join_elements(JSContext *ctx, JSValueConst object, int argc, JSValueConst *argv, int locale)
+{
+    assert(active && locale && object == receiver && argc == 2 && argv == arguments);
+    if (answer == ValueException)
+        return answer;
+    return js_array_join(ctx, object, argc, argv, locale);
+}
+
+static void check(JSValue result, ArrayFunction *expected)
+{
+    assert(result == receiver && references == 1 && called == expected);
+    JS_FreeValue(NULL, result);
+    called = NULL;
 }
 
 int main(void)
 {
-    Structure structure = { 0 };
-    structureIDBase = (uintptr_t)&structure - StructureID_encode(&structure);
-    JSValue one = JSValue_fromInt32(1);
-    JSValue minusOne = JSValue_fromInt32(-1);
-    JSValue nan = JSValue_fromDouble(NAN);
-    ReadFixture fixture = {
-        .object.cell = { .structureID = StructureID_encode(&structure), .type = ArrayType, .indexingTypeAndMisc = IsArray | Int32Shape },
-        .length = 3,
-        .items = { one, JSValue_fromInt32(0), one }
-    };
-    JSValue list = JSValue_fromCell(&fixture.object);
-    JSValue args[] = { one, ValueUndefined };
-    assert(js_try_array_read(ArrayReadLastIndexOf, list, 1, args) == JSValue_fromInt32(2));
-    assert(js_try_array_read(ArrayReadLastIndexOf, list, 2, args) == JSValue_fromInt32(0));
-    args[1] = JSValue_fromInt32(INT32_MIN);
-    assert(js_try_array_read(ArrayReadIndexOf, list, 2, args) == JSValue_fromInt32(0));
-    assert(js_try_array_read(ArrayReadLastIndexOf, list, 2, args) == minusOne);
-    args[1] = JSValue_fromInt32(INT32_MAX);
-    assert(js_try_array_read(ArrayReadIndexOf, list, 2, args) == minusOne);
-    assert(js_try_array_read(ArrayReadLastIndexOf, list, 2, args) == JSValue_fromInt32(2));
-    args[1] = list;
-    assert(js_try_array_read(ArrayReadIncludes, list, 2, args) == ValueEmpty);
-    fixture.object.cell.indexingTypeAndMisc = IsArray | DoubleShape;
-    fixture.items[0] = JSValue_fromDouble(-0.0);
-    fixture.items[1] = JSValue_fromDouble(1.0);
-    fixture.items[2] = JSValue_fromDouble(2.5);
-    assert(js_try_array_read(ArrayReadIndexOf, list, 1, &one) == one);
-    JSValue zero = JSValue_fromInt32(0);
-    assert(js_try_array_read(ArrayReadIndexOf, list, 1, &zero) == zero);
-    fixture.object.cell.indexingTypeAndMisc = IsArray | ContiguousShape;
-    fixture.items[1] = nan;
-    assert(js_try_array_read(ArrayReadIncludes, list, 1, &nan) == ValueTrue);
-    assert(js_try_array_read(ArrayReadIndexOf, list, 1, &nan) == minusOne);
-    fixture.items[1] = ValueEmpty;
-    assert(js_try_array_read(ArrayReadIncludes, list, 0, NULL) == ValueEmpty);
-    fixture.items[1] = ValueUndefined;
-    assert(js_try_array_read(ArrayReadIncludes, list, 0, NULL) == ValueTrue);
-    structure.outOfLineTypeFlags = InterceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero >> numberOfInlineBits;
-    assert(js_try_array_read(ArrayReadIndexOf, list, 0, NULL) == ValueEmpty);
-    structure.outOfLineTypeFlags = 0;
-    fixture.object.cell.indexingTypeAndMisc = IsArray | ArrayStorageShape;
-    assert(js_try_array_read(ArrayReadIndexOf, list, 0, NULL) == ValueEmpty);
-    assert(js_try_array_read(ArrayReadIndexOf, ValueNull, 0, NULL) == ValueEmpty);
+    array.cell.type = ArrayType;
+    receiver = answer = JSValue_fromCell(&array);
+    arguments[0] = ValueUndefined;
+    arguments[1] = JSValue_fromInt32(4);
+    check(js_array_concat(NULL, receiver, 2, arguments), ArrayPrototype_concat);
+    check(js_array_fill(NULL, receiver, 2, arguments), ArrayPrototype_fill);
+    check(js_array_indexOf(NULL, receiver, 2, arguments), ArrayPrototype_indexOf);
+    check(js_array_lastIndexOf(NULL, receiver, 2, arguments), ArrayPrototype_lastIndexOf);
+    check(js_array_includes(NULL, receiver, 2, arguments), ArrayPrototype_includes);
+    check(js_array_join(NULL, receiver, 2, arguments, 0), ArrayPrototype_join);
+    check(js_array_push(NULL, receiver, 2, arguments, 0), ArrayPrototype_push);
+    check(js_array_push(NULL, receiver, 2, arguments, 1), ArrayPrototype_unshift);
+    check(js_array_pop(NULL, receiver, 2, arguments, 0), ArrayPrototype_pop);
+    check(js_array_pop(NULL, receiver, 2, arguments, 1), ArrayPrototype_shift);
+    check(js_array_slice(NULL, receiver, 2, arguments, 0), ArrayPrototype_slice);
+    check(js_array_slice(NULL, receiver, 2, arguments, 1), ArrayPrototype_splice);
+    check(js_array_reverse(NULL, JSValue_fromInt32(2), 2, arguments), ArrayPrototype_reverse);
+    check(js_array_sort(NULL, receiver, 2, arguments), ArrayPrototype_sort);
+    assert(js_array_join(NULL, receiver, 2, arguments, 1) == JSValue_fromInt32(0));
+    assert(!active && !references);
+    answer = ValueException;
+    assert(js_array_join(NULL, receiver, 2, arguments, 1) == ValueException);
+    assert(!active && !references);
+    assert(js_array_push(NULL, receiver, 2, arguments, 0) == ValueException);
+    assert(!references && called == ArrayPrototype_push);
+    called = NULL;
+    conversions = 0;
+    assert(js_array_sort(NULL, ValueNull, 1, arguments + 1) == ValueException);
+    assert(validations == 2 && !conversions && !called);
+    assert(js_array_concat(NULL, ValueUndefined, 0, NULL) == ValueException && strstr(diagnostic, "concat"));
+    assert(js_array_includes(NULL, ValueNull, 0, NULL) == ValueException && strstr(diagnostic, "includes"));
+    assert(js_array_fill(NULL, ValueNull, 0, NULL) == ValueException && strstr(diagnostic, "fill"));
+    assert(!conversions && !called);
+    assert(js_array_reverse(NULL, ValueNull, 0, NULL) == ValueException && !called && !references);
 }

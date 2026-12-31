@@ -95,3 +95,49 @@
     check(Array.prototype.includes.call(proxy, undefined), true);
     check(trace.join(), "get length,get 0");
 })();
+
+(function () {
+    const list = [1, 2];
+    list.length = 5;
+    if (!list.includes(undefined, 2) || list.indexOf(undefined) !== -1 || list.lastIndexOf(2, -4) !== 1)
+        throw new Error("Search lost the trailing holes");
+
+    let conversions = 0;
+    [undefined, { toString() { conversions++; return "x"; } }].sort();
+    if (conversions !== 1)
+        throw new Error("Expected one sort conversion");
+    const singleton = Object.freeze([3]);
+    if (singleton.sort() !== singleton)
+        throw new Error("Unexpected singleton sort result");
+
+    const cyclic = [1];
+    cyclic.push(cyclic, 2);
+    if (cyclic.toLocaleString() !== "1,,2")
+        throw new Error("Locale recursion did not end");
+    const marker = new Error("locale");
+    cyclic[0] = { toLocaleString() { throw marker; } };
+    try {
+        cyclic.toLocaleString();
+        throw new Error("Locale exception lost");
+    } catch (e) {
+        if (e !== marker) throw e;
+    }
+    cyclic[0] = 1;
+    if (cyclic.toLocaleString() !== "1,,2")
+        throw new Error("Locale recursion guard leaked");
+
+    function message(f, expected) {
+        try {
+            f();
+        } catch (e) {
+            if (e instanceof TypeError && e.message === expected) return;
+            throw e;
+        }
+        throw new Error("Expected TypeError");
+    }
+    message(() => Array.prototype.sort.call(null, 1), "Array.prototype.sort requires the comparator argument to be a function or undefined");
+    const large = { length: Number.MAX_SAFE_INTEGER };
+    message(() => Array.prototype.push.call(large, 1), "push cannot produce an array of length larger than (2 ** 53) - 1");
+    message(() => Array.prototype.unshift.call(large, 1), "unshift cannot produce an array of length larger than (2 ** 53) - 1");
+    message(() => Array.prototype.splice.call(large, 0, 0, 1), "Splice cannot produce an array of length larger than (2 ** 53) - 1");
+})();

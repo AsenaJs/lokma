@@ -1,18 +1,29 @@
 # Array method dispatch
 
-The driver in Lokma #590 generates a translation unit. Its selection table keeps the declarations of eleven array functions and removes their bodies. It then includes the C files in this directory. The eleven static definitions here serve the existing registrations, including the alternate modes for shift, unshift, splice and toLocaleString. The shared implementation retains at. The checked-in engine placeholder is outside this build path.
+The driver in Lokma #590 generates a translation unit. Its selection table keeps the declarations of eleven array functions and removes their bodies. It then includes the C files in this directory. The eleven definitions here serve fifteen registrations. The shared implementation retains at. The checked-in engine placeholder is outside this build path.
 
-The three searches first try a bounded read of ordinary integer, double or contiguous elements. ValueEmpty means the generic path must run with the original arguments. No observable operation has run at that point. The generic path captures length before coercing the starting index. It reads through holes for includes and tests presence for indexOf and lastIndexOf.
+Fourteen registrations call the corresponding ArrayPrototype functions in #557 through the interface in #680. These functions receive the object after ToObject and the original arguments. The adapter protects the returned value before releasing the receiver, since the method can return the receiver itself. Comparator validation precedes receiver conversion. The three method-specific diagnostics for null and undefined follow the message tests.
 
-The mutation paths use property operations so that setters, deletion, holes and failed length writes remain observable. Slice and concat define properties on the species result. Sort keeps the owned values separate from the order being changed by comparisons so that a throwing comparison cannot change which references are released.
+The fifteenth registration, toLocaleString, shares the recursion checker with join. The shared locale formatter already returns an owned value. An unsuccessful recursion check returns an empty string without ending another call's check.
 
 ## Inputs
 
 - Lokma design plan and parts table for 4.K3 and the split with 5.C9.
-- Lokma 930f33570d0, the value, layout, heap, doors and intrinsic contracts under `jsc/borders`.
-- Lokma #486 at 7b90f5beb0a, array method and helper signatures, the iterator registrations, JSON and typed array call sites, property, number, polling and public API declarations, and the sort and join state interfaces.
-- Lokma #487 at 4a42a87ed2d, shared API declarations. The published 09-values64 header defines the value representation.
-- Lokma #598 at 0593434a880, the element read and length contracts and iterator polling boundary.
-- Lokma #590 at 42e91bbe470, the generator, selection table and test layout. The published 4.K2 intrinsic table and 5.C9 library registration identify methods already handled elsewhere.
+- Lokma 930f33570d0, the value, heap, doors and intrinsic contracts under `jsc/borders` and the diagnostics in `tests/messages/cases.tsv`.
+- Lokma #486 at 7b90f5beb0a, the array and locale formatter signatures, iterator registrations, JSON and typed array call sites, and the property, number, polling, join and sort interfaces considered before switching to the runtime methods.
+- Lokma #487 at 4a42a87ed2d, shared API declarations. Lokma #489 at ddc858c6bb2, the engine API under LOKMA_CORE.
+- Lokma #598 at 0593434a880, the element and iterator interfaces considered for the initial search path. The published 4.K2 intrinsic table and 5.C9 library registration identify methods handled elsewhere.
+- Lokma #590 at 42e91bbe470, the generator, selection table and test layout.
+- Lokma #680 at cc6d53a3093 and #682 at 956e0fe9d2a, the array and object interfaces. Lokma #557 at d82b83a0a83 and 679c317c1cd, the runtime method signatures and calls to the recursion and comparator helpers.
 
-The standalone C test exercises the guarded search with fixture reads. The JavaScript test is a behavior check for the integrated engine. A stock run establishes expected behavior only.
+## Focused checks
+
+In a tree with the headers from #489, #680 and #682, run from the repository root after loading the project environment.
+
+```sh
+limited run clang -std=gnu11 -DLOKMA_CORE=1 -Isrc/quickjs/engine -Isrc/quickjs/jsc/borders -Isrc/quickjs/jsc/runtime -Wall -Wextra -Werror -fsanitize=address,undefined src/quickjs/tests/jsc/core/array_functions_test.c -o "$TMPDIR/array-dispatch"
+limited run "$TMPDIR/array-dispatch"
+limited run bun src/quickjs/tests/jsc/core/array_functions.js
+```
+
+The C test records calls at the runtime boundary and checks argument forwarding, ownership and exception handling. The JavaScript test on stock Bun establishes expected behavior. Repeat it on the integrated engine before claiming runtime coverage.
