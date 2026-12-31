@@ -11,11 +11,11 @@ import { dirname, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
 export interface Piece {
-  /** Below `engine/`, for example `library/map.c`. */
+  /// Below `engine/`, for example `library/map.c`.
   file: string;
-  /** `core`: another core replaces it. `shared`: both cores have it. */
+  /// `core`: another core replaces it. `shared`: both cores have it.
   half: "core" | "shared";
-  /** Its first line in the file that was cut. */
+  /// Its first line in the file that was cut.
   firstLine: number;
 }
 
@@ -41,9 +41,9 @@ export function pieces(engine = engineFolder): Piece[] {
   });
 }
 
-/** An include of a piece is seen from a folder below `engine/`, one of the whole file from `engine/` itself. */
-const toPiece = (text: string) => text.replace(/^#include "/gm, '#include "../');
-const toWhole = (text: string) => text.replace(/^#include "\.\.\//gm, '#include "');
+/// An include of a piece is seen from a folder below `engine/`, one of the whole file from `engine/` itself.
+const toPiece = (text: string) => text.replace(/^([ \t]*#[ \t]*include[ \t]*")(?!\/)/gm, "$1../");
+const toWhole = (text: string) => text.replace(/^([ \t]*#[ \t]*include[ \t]*")\.\.\//gm, "$1");
 
 function tailOf(engine: string, all: Piece[]) {
   const lines = readFileSync(join(engine, "quickjs.c"), "utf8").split("\n");
@@ -59,7 +59,7 @@ export function engineText(engine = engineFolder): string {
   return all.map(piece => toWhole(readFileSync(join(engine, piece.file), "utf8"))).join("") + tailOf(engine, all);
 }
 
-/** Where a line of the joined text lies, both counted from 1. */
+/// Where a line of the joined text lies, both counted from 1.
 export function pieceOf(line: number, engine = engineFolder): { file: string; line: number } {
   const all = pieces(engine);
   let before = 0;
@@ -71,7 +71,7 @@ export function pieceOf(line: number, engine = engineFolder): { file: string; li
   return { file: "quickjs.c", line: line - before + all.length + 1 };
 }
 
-/** `borders`: the first line of each piece, and of what stays in `quickjs.c`, in `text`. */
+/// `borders`: the first line of each piece, and of what stays in `quickjs.c`, in `text`.
 function writePieces(text: string, all: Piece[], borders: number[], engine: string) {
   const lines = text.split("\n");
   if (borders.length !== all.length + 1 || borders.at(-1)! > lines.length || borders.some((line, i) => i > 0 && line <= borders[i - 1]))
@@ -96,7 +96,7 @@ function bordersOf(engine: string, all: Piece[]) {
   return borders;
 }
 
-/** Moves each border by the lines that changes before it added or took away. What is added exactly at a border goes to the piece before it. */
+/// Moves each border by the lines that changes before it added or took away. What is added exactly at a border goes to the piece before it.
 function moveBorders(borders: number[], before: string, after: string) {
   const run = Bun.spawnSync(["diff", "-U0", before, after]);
   if (run.exitCode !== 0 && run.exitCode !== 1) throw new Error(run.stderr.toString() || "diff failed");
@@ -113,7 +113,7 @@ function moveBorders(borders: number[], before: string, after: string) {
   return moved;
 }
 
-/** The other files that a patch touches lie in `engine/` itself, `quickjs.h` for example, and are written there. */
+/// The other files that a patch touches lie in `engine/` itself, `quickjs.h` for example, and are written there.
 function patch(files: string[]) {
   const all = pieces(), folder = mkdtempSync(join(tmpdir(), "engine-join-")), text = engineText();
   try {

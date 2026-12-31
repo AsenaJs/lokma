@@ -5,8 +5,6 @@
  * writes a value of an object or changes its layout has to tell. `js_write_value()`, `js_shape_prepare_update()` and `add_property()` do
  * that by themselves. Who forgets it makes answers wrong, and nothing else shows it.
  *
- * A place in one of the pieces of the engine (`engine/cut.tsv`) counts as one of `engine/quickjs.c`, so a function that moves from piece to piece keeps its row.
- *
  * The fields in question stand behind `JS_TOLD` in `engine/core/head.c`. Here the compiler gets `const` for that word, and so it names every
  * place that writes one, or that gives its address away, also in the operations of the JIT. Who reaches into the values of an object by
  * bytes is found by the text.

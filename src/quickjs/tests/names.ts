@@ -12,8 +12,6 @@
  * - `key`: the address is compared and never followed into a count or a write.
  * - `table`: the function makes, keeps or frees the table and knows which entries are shared.
  *
- * A place in one of the pieces of the engine (`engine/cut.tsv`) counts as one of `engine/quickjs.c`.
- *
  * A function that is not in the table is an error, and so is a row with another number of places. `jit2` and `plans` are read when a tree has
  * them.
  *

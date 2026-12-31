@@ -49,6 +49,13 @@ try {
   assert.match(run("patch", change).stderr.toString(), /goes over the border/);
   assert.equal(get("core/a.c"), "int a;\nint x;\nint aa;\n");
   succeeds("check");
+  const spaced = '  # include "quickjs.h"\n\t#\tinclude"local.h"\n#include "/absolute.h"\nint b;\n#undef malloc\n';
+  writeFileSync(join(root, "spaced.c"), spaced);
+  succeeds("split", "spaced.c");
+  assert.equal(get("core/a.c"), '  # include "../quickjs.h"\n\t#\tinclude"../local.h"\n#include "/absolute.h"\n');
+  succeeds("join", "joined.c");
+  assert.equal(readFileSync(join(root, "joined.c"), "utf8"), spaced);
+  succeeds("check");
 } finally {
   rmSync(root, { recursive: true });
 }
