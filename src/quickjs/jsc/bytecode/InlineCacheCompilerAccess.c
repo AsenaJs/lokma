@@ -1,5 +1,7 @@
 /// The cases of a stub that are asked by structure or by the type of a cell: guard, conditions, access. After generateWithGuard, generateWithConditionChecks and generateAccessCase of
 /// bytecode/InlineCacheCompiler.cpp of JavaScriptCore (two-clause BSD).
+#include "InlineCacheHandlers.h"
+#include "StructureInternals.h"
 #include "InlineCacheCompiler.h"
 #include <stdlib.h>
 

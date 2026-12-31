@@ -1,5 +1,8 @@
 /// The cases of a stub whose question is part of the access: lengths of arguments, `lastIndex`, module namespaces, Proxy, everything by index and the megamorphic cache. After generateWithGuard,
 /// emitModuleNamespaceLoad and emitProxyObjectAccess of bytecode/InlineCacheCompiler.cpp of JavaScriptCore (two-clause BSD).
+#include "InlineCacheHandlers.h"
+#include "InlineCacheIndexed.h"
+#include "StructureInternals.h"
 #include "InlineCacheCompiler.h"
 #include "InlineCacheCompilerWanted.h"
 #include "yarr.h"

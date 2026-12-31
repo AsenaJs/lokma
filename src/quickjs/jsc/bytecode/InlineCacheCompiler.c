@@ -1,5 +1,7 @@
 /// One stub for all cases of a cache of FTL: the list of cases is cleaned, a chain of questions or a tree over the structures leads to each, the rest calls the slow operation. After the functions of
 /// RepatchingPropertyInlineCache in bytecode/InlineCacheCompiler.cpp and bytecode/PropertyInlineCache.cpp of JavaScriptCore (two-clause BSD).
+#include "InlineCacheHandlers.h"
+#include "StructureInternals.h"
 #include "InlineCacheCompiler.h"
 #include "SharedJITStubSet.h"
 #include "BinarySwitch.h"

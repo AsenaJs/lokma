@@ -4,10 +4,9 @@
 /// the live registers saved in a SpillState.
 #ifndef LOKMA_INLINE_CACHE_COMPILER_H
 #define LOKMA_INLINE_CACHE_COMPILER_H
-#include "InlineCacheHandlers.h"
-#include "InlineCacheIndexed.h"
+#include "inline_cache.h"
+#include "code_block.h"
 #include "ScratchRegisterAllocator.h"
-#include "StructureInternals.h"
 
 #define I(n) TrustedImm(n)
 #define FIELD(reg, type, field) ((Address){ reg, (int32_t)offsetof(type, field) })

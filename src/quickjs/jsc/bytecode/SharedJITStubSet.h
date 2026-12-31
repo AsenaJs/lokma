@@ -7,7 +7,7 @@
 /// Stateless code has no table here: JITThunks_handlerThunk() keeps it by the type of the case and of the place. DOMJIT does not exist in Lokma.
 #ifndef LOKMA_SHARED_JIT_STUB_SET_H
 #define LOKMA_SHARED_JIT_STUB_SET_H
-#include "InlineCacheInternals.h"
+#include "inline_cache.h"
 #include "code_block.h"
 
 typedef struct PropertyInlineCacheKey { uint8_t accessType; bool propertyIsInt32, propertyIsString, propertyIsSymbol, prototypeIsKnownObject; } PropertyInlineCacheKey;
