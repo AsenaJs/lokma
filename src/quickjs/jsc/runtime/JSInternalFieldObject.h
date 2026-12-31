@@ -14,7 +14,6 @@ JSInternalFieldObject *JSInternalFieldObject_create(VM *vm, Structure *structure
 /// `value` is of the class's own kind already.
 JSObject *JSWrapperObject_create(VM *vm, Structure *structure, JSValue value);
 static inline JSValue JSWrapperObject_internalValue(const JSObject *o) { return JSInternalFieldObject_get((const JSInternalFieldObject *)(const void *)o, JSWrapperObject_WrappedValue); }
-typedef enum IterationKind { IterationKind_Keys, IterationKind_Values, IterationKind_Entries } IterationKind;
 JSObject *JSArrayIterator_create(VM *vm, Structure *structure, JSObject *iterated, IterationKind kind);
 JSObject *JSStringIterator_create(VM *vm, Structure *structure, JSString *iterated);
 /// `storage`: where the iterator begins, ValueEmpty until the first step.
