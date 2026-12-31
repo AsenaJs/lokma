@@ -40,6 +40,10 @@ int main(void) {
     assert(!VALID(op_new_reg_exp, -1, FirstConstantRegisterIndex + 1));
     assert(VALID(op_new_object, -1, 0, 0));
     assert(!VALID(op_new_object, -1, 0, 1));
+    assert(!VALID(op_new_reg_exp, -1, -2));
+    assert(VALID(op_call, -1, -2, 2, 7, 1, 0));
+    assert(!VALID(op_call, -1, -2, 0, 7, 1, 0));
+    assert(!VALID(op_call, -1, -2, 2, 6, 1, 0));
     assert(!VALID(op_call, -1, -2, 1, INT32_MIN, 1, 0));
     assert(VALID(op_call_varargs, -1, -2, -3, -4, -1, 0, 1, 0));
     assert(!VALID(op_call_varargs, -1, -2, -3, -4, InvalidVirtualRegister, 0, 1, 0));

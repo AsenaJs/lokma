@@ -511,8 +511,7 @@ static bool validRegisterRange(const UnlinkedCodeBlock *code, OpcodeID op, const
     case op_call_ignore_result: {
         unsigned k = op == op_call_ignore_result ? 1 : 2;
         int32_t argc = o[k], argv = o[k + 1];
-        return argc >= 0 && (uint32_t)argc <= code->numCalleeLocals && argv >= 0
-            && (int64_t)CallFrame_thisArgumentOffset - argv + argc <= INT32_MAX + 1LL;
+        return argc > 0 && (uint32_t)argc <= code->numCalleeLocals && argv >= (int64_t)CallFrame_thisArgumentOffset + argc;
     }
     case op_async_iterator_next:
         return !o[4] || o[5] >= 0;
@@ -546,8 +545,12 @@ static void validateInstruction(Validation *v, const JSInstruction *i) {
         fail(v, "invalid register range for %s", opcodeTraits[op].name);
         return;
     }
-    if (op == op_new_reg_exp)
-        validateRegister(v, i->operands[1]);
+    if (op == op_new_reg_exp) {
+        if (!VirtualRegister_isConstant(i->operands[1]))
+            fail(v, "regexp source is not a constant");
+        else
+            validateRegister(v, i->operands[1]);
+    }
     for (uint32_t k = 0; k < i->operandCount; k++) {
         uint32_t number = (uint32_t)i->operands[k];
         switch (opcodeTraits[op].operands[k]) {
