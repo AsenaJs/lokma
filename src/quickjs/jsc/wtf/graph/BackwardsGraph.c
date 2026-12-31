@@ -61,7 +61,7 @@ static SpanningTreeData *SpanningTree_new(Arena *arena, const CFG *g, uint32_t n
     SpanningTreeData *data = newArray(arena, numNodes, sizeof *data);
     BitVector seen = newBitVector(arena, numNodes);
     Vector(struct { uint32_t block, successorIndex; }) worklist = { 0 };
-    uint32_t number = 0;
+    uint32_t number = 1;
     addNode(&seen, 0);
     Vector_append(arena, &worklist, { 0, 0 });
     while (worklist.size) {
@@ -83,7 +83,7 @@ static SpanningTreeData *SpanningTree_new(Arena *arena, const CFG *g, uint32_t n
 
 static bool SpanningTree_isDescendent(const SpanningTreeData *data, uint32_t a, uint32_t b)
 {
-    return data[b].pre <= data[a].pre && data[b].post >= data[a].post;
+    return data[a].pre && data[b].pre && data[b].pre <= data[a].pre && data[b].post >= data[a].post;
 }
 
 typedef struct RootSuccessors { Arena *arena; const CFG *g; NodeList list, stack; BitVector set, saw; } RootSuccessors;

@@ -350,7 +350,7 @@ static void tree(const CFG *g, const Dominators *d, const bool *dominates, const
 
 static uint64_t loopsSeen, deepest;
 
-static void loops(const CFG *g, const Dominators *d, const bool *dominates, const bool *reachable)
+static void loops(const CFG *g, const Dominators *d, const bool *dominates)
 {
     uint32_t n = g->numNodes(g->graph), numLoops = 0;
     Arena arena;
@@ -388,8 +388,6 @@ static void loops(const CFG *g, const Dominators *d, const bool *dominates, cons
         check((NaturalLoops_innerMostOuterLoop(l, loop) == NULL) == NaturalLoop_isOuterMostLoop(loop));
     }
     for (uint32_t node = 0; node < n; node++) {
-        if (!reachable[node])
-            continue;
         uint32_t depth = 0, smallest = NoNode;
         for (uint32_t header = 0; header < n; header++) {
             if (!bodies[header * n + node])
@@ -435,7 +433,7 @@ static void all(const CFG *given, bool withLoops)
     tree(given, d, dominates, reachable);
     frontiers(given, d, dominates);
     if (withLoops)
-        loops(given, d, dominates, reachable);
+        loops(given, d, dominates);
     orders(given);
     free(dominates);
     free(reachable);
@@ -480,7 +478,7 @@ static void backwards(TestGraph *t)
                 continue;
             for (uint32_t j = 0; !phase && j < t->successors[node].size; j++) {
                 uint32_t to = t->successors[node].data[j];
-                add |= r.in[to] <= r.in[node] && r.out[to] >= r.out[node];
+                add |= r.seen[node] && r.in[to] <= r.in[node] && r.out[to] >= r.out[node];
             }
             if (phase == 1)
                 add = !t->successors[node].size;
@@ -526,6 +524,10 @@ static void severalRoots(uint32_t n)
         Vector_append(&arena, &roots, i);
     ordersFrom(&g, &roots);
     CFG s = SingleRootGraph_new(&arena, &g, &roots);
+    const uint32_t *entries;
+    check(s.successors(s.graph, 0, &entries) == roots.size);
+    for (uint32_t i = 0; i < roots.size; i++)
+        check(contains(entries, roots.size, SingleRootGraph_node(roots.data[i])));
     sameEdges(&s);
     all(&s, true);
     Arena_end(&arena);
@@ -609,6 +611,21 @@ int main(int argc, char **argv)
         measure();
         return 0;
     }
+    Arena disconnected;
+    Arena_begin(&disconnected);
+    TestGraph *t = newGraph(&disconnected, 7, 1);
+    memset(t->isThere, 1, 7);
+    addEdge(&disconnected, t, 5, 6);
+    backwards(t);
+    for (uint32_t header = 1; header <= 3; header += 2) {
+        addEdge(&disconnected, t, 0, header);
+        addEdge(&disconnected, t, header, header + 1);
+        addEdge(&disconnected, t, header + 1, header);
+        addEdge(&disconnected, t, 6, header + 1);
+    }
+    CFG cfg = TestGraph_cfg(t);
+    all(&cfg, true);
+    Arena_end(&disconnected);
     uint64_t rounds = argc > 1 ? strtoull(argv[1], NULL, 10) : 4000;
     for (uint64_t s = 1; s <= rounds; s++) {
         seedWith(s);

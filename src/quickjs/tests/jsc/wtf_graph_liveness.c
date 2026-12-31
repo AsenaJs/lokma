@@ -160,7 +160,6 @@ static void liveness(Arena *arena, TestGraph *g, bool streams)
     }
 }
 
-/// Defs only where the root reaches: for others JavaScriptCore's two ways to a frontier, over successors and over joins, do not give the same.
 typedef struct Phis { uint32_t numVariables, modulus; bool *asked; char *phis; } Phis;
 static void *makePhi(void *data, uint32_t variable, uint32_t block)
 {
@@ -168,6 +167,15 @@ static void *makePhi(void *data, uint32_t variable, uint32_t block)
     check(!p->asked[block * p->numVariables + variable]);
     p->asked[block * p->numVariables + variable] = true;
     return block % p->modulus ? NULL : &p->phis[block * p->numVariables + variable];
+}
+
+typedef struct ExpectedPhis { bool *asked; uint32_t modulus; } ExpectedPhis;
+
+static bool expectPhi(void *data, uint32_t block)
+{
+    ExpectedPhis *expected = data;
+    expected->asked[block] = true;
+    return !(block % expected->modulus);
 }
 
 static uint64_t phisSeen;
@@ -194,7 +202,7 @@ static void ssa(Arena *arena, TestGraph *g)
     NodeList *defBlocks = Arena_allocate(arena, numVariables * sizeof *defBlocks);
     for (uint32_t i = 0; i < numDefs; i++) {
         uint32_t v = below(numVariables), block = below(n);
-        if (block && Dominators_idom(d, block) == NoNode)
+        if (!g->isThere[block])
             continue;
         SSACalculatorDef *def = SSACalculator_newDef(s, v, block, &defBlocks[v]);
         check(def->variable == v && def->block == block && def->value == &defBlocks[v]);
@@ -203,15 +211,18 @@ static void ssa(Arena *arena, TestGraph *g)
         Vector_append(arena, &defBlocks[v], block);
     }
     Phis every = { numVariables, 1, calloc(cells, 1), Arena_allocate(arena, cells) }, some = { numVariables, 1 + below(3), calloc(cells, 1), Arena_allocate(arena, cells) };
+    bool *expectedPruned = Arena_allocate(arena, cells);
     SSACalculator_computePhis(s, makePhi, &every);
     SSACalculator_computePhis(pruned, makePhi, &some);
     for (uint32_t v = 0; v < numVariables; v++) {
         NodeList frontier = { 0 };
         Dominators_iteratedDominanceFrontier(arena, d, &defBlocks[v], &frontier);
+        ExpectedPhis expected = { expectedPruned + v * n, some.modulus };
+        Dominators_prunedIteratedDominanceFrontier(d, &defBlocks[v], expectPhi, &expected);
         uint32_t asked = 0;
         for (uint32_t block = 0; block < n; block++) {
             asked += every.asked[block * numVariables + v];
-            check(every.asked[block * numVariables + v] || !some.asked[block * numVariables + v]);
+            check(some.asked[block * numVariables + v] == expected.asked[block]);
         }
         check(asked == frontier.size);
         for (uint32_t i = 0; i < frontier.size; i++)
@@ -230,8 +241,13 @@ static void ssa(Arena *arena, TestGraph *g)
         }
         phis = SSACalculator_phisForBlock(pruned, block, &count);
         expected = 0;
-        for (uint32_t v = 0; v < numVariables; v++)
-            expected += some.asked[block * numVariables + v] && !(block % some.modulus);
+        for (uint32_t v = 0; v < numVariables; v++) {
+            if (!expectedPruned[v * n + block] || block % some.modulus)
+                continue;
+            check(expected < count && phis[expected]->variable == v);
+            check(phis[expected]->block == block && phis[expected]->value == &some.phis[block * numVariables + v]);
+            expected++;
+        }
         check(count == expected);
     }
     SSACalculatorDef **current = calloc(numVariables, sizeof *current);

@@ -1,4 +1,6 @@
 /// The containers of wtf_graph.h, each driven by random operations beside the same thing in plain arrays, and LEB128 against the standard's own examples and there and back.
+#include <errno.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -291,6 +293,7 @@ static void interference(Arena *arena, uint32_t members, uint32_t steps)
 static bool stops(const uint8_t *bytes, uint32_t size, bool isSigned)
 {
     pid_t child = fork();
+    check(child >= 0);
     if (!child) {
         fclose(stderr);
         uint32_t at = 0;
@@ -301,8 +304,12 @@ static bool stops(const uint8_t *bytes, uint32_t size, bool isSigned)
         _exit(0);
     }
     int status;
-    waitpid(child, &status, 0);
-    return WIFSIGNALED(status) && WTERMSIG(status) == 6;
+    pid_t result;
+    do {
+        result = waitpid(child, &status, 0);
+    } while (result < 0 && errno == EINTR);
+    check(result == child);
+    return WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
 }
 
 static void leb(Arena *arena)

@@ -76,8 +76,6 @@ static void ensureDominanceFrontiers(SSACalculator *s)
         if (!g->isThere(g->graph, block))
             continue;
         Neighbours predecessors = predecessorsOf(g, block);
-        if (predecessors.size < 2)
-            continue;
         uint32_t idom = Dominators_idom(s->dominators, block);
         for (uint32_t i = 0; i < predecessors.size; i++) {
             for (uint32_t runner = predecessors.list[i]; runner != NoNode && runner != idom; runner = Dominators_idom(s->dominators, runner)) {
