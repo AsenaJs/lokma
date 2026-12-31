@@ -35,20 +35,15 @@
 #include "executable.h"
 #include "watch.h"
 #include "ScopeStructures.h"
+#include "JSSegmentedVariableObject.h"
 
 /// What an instruction of a scope reads of the realm without a call. A member of JSContext; the driver defines `LLInt_realmScopeFieldsOffset` as its offset. `globalLexicalBindingEpoch` begins at 1:
 /// 0 in the metadata means "a new `let` may have this name, look again".
-typedef struct RealmScopeFields {
-    uint32_t globalLexicalBindingEpoch;
-    WatchpointSet *varInjectionWatchpointSet, *varReadOnlyWatchpointSet;
-    JSObject *globalObject;
-    JSSymbolTableObject *globalLexicalEnvironment;
-} RealmScopeFields;
 extern const uint32_t LLInt_realmScopeFieldsOffset;
 LLINT_INLINE RealmScopeFields *JSGlobalObject_scopeFields(JSGlobalObject *ctx) { return (RealmScopeFields *)(void *)((char *)ctx + LLInt_realmScopeFieldsOffset); }
 
 /// JSGenerator, JSAsyncGenerator, JSAsyncFunctionGenerator: behind the fields one word with the number of frame slots, then the slots. `slots` points at the first one.
-LLINT_INLINE uint32_t JSGenerator_numberOfFrameSlots(const JSValue *slots) { return *(const uint32_t *)(const void *)(slots - 1); }
+LLINT_INLINE uint32_t JSGenerator_numberOfFrameSlots(const JSValue *slots) { return (uint32_t)slots[-1]; }
 
 /// For the counters, in CodeBlock_finalizeUnconditionally, for each marked CodeBlock. The second one is a part of updateAllPredictions() and comes before the sweep: a profile holds its last list weakly and reads it here
 /// for the last time. Without it the first collection leaves an address of a dead list behind.
