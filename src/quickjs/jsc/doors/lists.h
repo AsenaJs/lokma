@@ -4,7 +4,6 @@
 #include "../borders/doors.h"
 
 typedef enum JSArrayReadMethod {
-    ArrayReadAt,
     ArrayReadIncludes,
     ArrayReadIndexOf,
     ArrayReadLastIndexOf

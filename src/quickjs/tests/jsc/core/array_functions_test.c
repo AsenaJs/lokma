@@ -36,7 +36,6 @@ int main(void)
     };
     JSValue list = JSValue_fromCell(&fixture.object);
     JSValue args[] = { one, ValueUndefined };
-    assert(js_try_array_read(ArrayReadAt, list, 0, NULL) == one);
     assert(js_try_array_read(ArrayReadLastIndexOf, list, 1, args) == JSValue_fromInt32(2));
     assert(js_try_array_read(ArrayReadLastIndexOf, list, 2, args) == JSValue_fromInt32(0));
     args[1] = JSValue_fromInt32(INT32_MIN);
@@ -51,7 +50,6 @@ int main(void)
     fixture.items[0] = JSValue_fromDouble(-0.0);
     fixture.items[1] = JSValue_fromDouble(1.0);
     fixture.items[2] = JSValue_fromDouble(2.5);
-    assert(js_try_array_read(ArrayReadAt, list, 1, &minusOne) == fixture.items[2]);
     assert(js_try_array_read(ArrayReadIndexOf, list, 1, &one) == one);
     JSValue zero = JSValue_fromInt32(0);
     assert(js_try_array_read(ArrayReadIndexOf, list, 1, &zero) == zero);
@@ -61,13 +59,12 @@ int main(void)
     assert(js_try_array_read(ArrayReadIndexOf, list, 1, &nan) == minusOne);
     fixture.items[1] = ValueEmpty;
     assert(js_try_array_read(ArrayReadIncludes, list, 0, NULL) == ValueEmpty);
-    assert(js_try_array_read(ArrayReadAt, list, 1, &one) == ValueEmpty);
     fixture.items[1] = ValueUndefined;
     assert(js_try_array_read(ArrayReadIncludes, list, 0, NULL) == ValueTrue);
     structure.outOfLineTypeFlags = InterceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero >> numberOfInlineBits;
-    assert(js_try_array_read(ArrayReadAt, list, 0, NULL) == ValueEmpty);
+    assert(js_try_array_read(ArrayReadIndexOf, list, 0, NULL) == ValueEmpty);
     structure.outOfLineTypeFlags = 0;
     fixture.object.cell.indexingTypeAndMisc = IsArray | ArrayStorageShape;
-    assert(js_try_array_read(ArrayReadAt, list, 0, NULL) == ValueEmpty);
-    assert(js_try_array_read(ArrayReadAt, ValueNull, 0, NULL) == ValueEmpty);
+    assert(js_try_array_read(ArrayReadIndexOf, list, 0, NULL) == ValueEmpty);
+    assert(js_try_array_read(ArrayReadIndexOf, ValueNull, 0, NULL) == ValueEmpty);
 }
