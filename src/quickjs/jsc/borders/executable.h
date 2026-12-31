@@ -7,17 +7,25 @@
 typedef enum ConstructAbility { ConstructAbility_CanConstruct, ConstructAbility_CannotConstruct } ConstructAbility;
 typedef enum ConstructorKind { ConstructorKind_None, ConstructorKind_Naked, ConstructorKind_Base, ConstructorKind_Extends } ConstructorKind;
 typedef enum CodeType { GlobalCode, EvalCode, FunctionCode, ModuleCode } CodeType;
-/// What an image of a program holds for a function: everything of JSFunctionBytecode that no realm changes. `codeBlockForCall` serves `new` too unless the text differs: a class
-/// constructor that is called throws, so it has two.
+/// What an image of a program holds for a function: everything of JSFunctionBytecode that no realm changes. What `new` runs is a text of its own: there the
+/// register of `this` holds new.target at the entry, and the function returns an object.
 typedef struct UnlinkedFunctionExecutable {
     JSCell cell;
     uint8_t parseMode, constructAbility, constructorKind, derivedContextType, functionMode, superBinding, lexicallyScopedFeatures;
-    bool isStrict, isBuiltinFunction, hasCapturedVariables, isInImage;
+    /// `isFunctionExpression`: a name of its own is a scope of its own. `isInModule`: which rules the parser has for the text.
+    bool isStrict, isBuiltinFunction, hasCapturedVariables, isInImage, usesNonSimpleParameterList, isFunctionExpression, isInModule;
+    /// Marks of a text of the library: InlineAttribute::Always, and ImplementationVisibility::Private: no stack trace shows the function.
+    bool isAlwaysInline, isPrivate;
     JSAtom name, ecmaName;
     uint32_t parameterCount, functionLength;
     UnlinkedCodeBlock *unlinkedCodeBlockForCall, *unlinkedCodeBlockForConstruct;
     struct { JSAtom fileName; int32_t line, column; uint32_t start, end; void *text; } source;
 } UnlinkedFunctionExecutable;
+static inline bool isGeneratorOrAsyncFunctionBodyParseMode(uint8_t parseMode)
+{
+    return parseMode == SourceParseMode_GeneratorBodyMode || parseMode == SourceParseMode_AsyncFunctionBodyMode || parseMode == SourceParseMode_AsyncArrowFunctionBodyMode ||
+        parseMode == SourceParseMode_AsyncGeneratorBodyMode;
+}
 /// One for a function text in a realm: takes the place of JSFunctionBytecode in JSFunction. ProgramExecutable, EvalExecutable and ModuleProgramExecutable are the same struct with
 /// another codeType and no `unlinkedExecutable`.
 typedef struct FunctionExecutable {
@@ -34,6 +42,7 @@ typedef struct FunctionExecutable {
     CodeBlock *codeBlockForCall, *codeBlockForConstruct;
     /// "Only one closure of this text was made", and which.
     InferredValue singleton;
+    /// The `set` of a SharedPolyProtoWatchpoint (layout.h), one count of it.
     InlineWatchpointSet *polyProtoWatchpoint;
     /// The one of the program, module or direct eval in which the text stands; that one has itself here. It keeps the template objects: an outer function whose code was thrown away links its
     /// inner functions anew, and a template has to stay the same object.
@@ -76,7 +85,8 @@ typedef enum VarKind { VarKind_Invalid, VarKind_Scope, VarKind_Stack, VarKind_Di
 /// A name in a scope. `watchpointSet` says "was written once": a compiler that has seen it whole takes the value for a constant. NULL until
 /// prepareToWatch(). It has an address of its own that never changes: metadata, `arguments` and code point at it, also when the table grows.
 typedef struct SymbolTableEntry { JSAtom uid; uint8_t varKind, attributes; uint32_t offset; InlineWatchpointSet *watchpointSet; } SymbolTableEntry;
-enum { SymbolTableEntry_ReadOnly = 1, SymbolTableEntry_DontEnum = 2, SymbolTableEntry_Lexical = 4 };
+/// The upper four bits: which kind of name it is for the parser (JSVarKindEnum), for a text that is parsed later in reach of it.
+enum { SymbolTableEntry_ReadOnly = 1, SymbolTableEntry_DontEnum = 2, SymbolTableEntry_Lexical = 4, SymbolTableEntry_varKindShift = 4 };
 typedef enum SymbolTableScopeType { SymbolTable_VarScope, SymbolTable_GlobalLexicalScope, SymbolTable_LexicalScope, SymbolTable_CatchScope, SymbolTable_CatchScopeWithSimpleParameter, SymbolTable_FunctionNameScope } SymbolTableScopeType;
 /// Lies in the constants of the code that makes the scope. Each CodeBlock clones it (SymbolTable::cloneScopePart), so that the watchpoints of two realms do not mix.
 struct SymbolTable {
@@ -119,5 +129,5 @@ static inline bool ResolveType_needsVarInjectionChecks(ResolveType type) { retur
 /// through resolve_variables(), so it is known which variables of `fd` are captured. A name of an outer function is written as resolve_scope with GlobalProperty, as JavaScriptCore
 /// does: JSScope_abstractResolve() finds it when the CodeBlock is linked, in the scopes that are really there.
 struct JSFunctionDef;
-UnlinkedCodeBlock *BytecodeGenerator_generate(JSGlobalObject *ctx, struct JSFunctionDef *fd);
+UnlinkedCodeBlock *BytecodeGenerator_generate(JSGlobalObject *ctx, struct JSFunctionDef *fd, CodeSpecializationKind kind);
 #endif
