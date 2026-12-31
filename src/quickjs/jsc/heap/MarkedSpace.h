@@ -371,7 +371,8 @@ static inline bool BlockDirectory_is(const BlockDirectory *d, BlockDirectoryBit 
 static inline bool BlockDirectory_testAndClearIs(BlockDirectory *d, BlockDirectoryBit bit, uint32_t index)
 {
     uint32_t mask = UINT32_C(1) << (index % 32);
-    return __atomic_fetch_and(&d->segments[index / 32].data[bit], ~mask, __ATOMIC_RELAXED) & mask;
+    int order = bit == Block_inUse ? __ATOMIC_RELEASE : __ATOMIC_RELAXED;
+    return __atomic_fetch_and(&d->segments[index / 32].data[bit], ~mask, order) & mask;
 }
 
 static inline void BlockDirectory_setIs(BlockDirectory *d, BlockDirectoryBit bit, uint32_t index, bool value)
