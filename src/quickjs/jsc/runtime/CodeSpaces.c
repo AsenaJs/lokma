@@ -43,7 +43,6 @@ static void reconcileExecutables(VM *vm, CollectionScope scope)
 
 static CodeSpaces *spacesOf(VM *vm)
 {
-    static atomic_flag isRegistered = ATOMIC_FLAG_INIT;
     CodeSpaces **at = VM_codeSpaces(vm);
     if (*at)
         return *at;
@@ -59,8 +58,7 @@ static CodeSpaces *spacesOf(VM *vm)
         Heap_addOutputConstraintSpace(VM_heap(vm), &s->spaces[i].base);
     *at = s;
     CodeLife_initialize(vm);
-    if (!atomic_flag_test_and_set(&isRegistered))
-        Heap_registerEndOfCollectionPass(End_executables, reconcileExecutables);
+    Heap_registerEndOfCollectionPass(End_executables, reconcileExecutables);
 #define ONE(name, cell) s->structures[Space_##name] = Structure_create(vm, NULL, ValueNull, name##_typeInfo, &name##_info, 0, 0);
     FOR_EACH_CODE_SPACE(ONE)
 #undef ONE
