@@ -31,6 +31,7 @@ Bun statically links these libraries:
 | [`mimalloc`](https://github.com/microsoft/mimalloc) (not linked: `src/malloc` has its interface, and is derived from parts of it) | MIT |
 | [`picohttpparser`](https://github.com/h2o/picohttpparser) (not linked: `src/http1` is derived from parts of it) | dual-licensed under the Perl License or the MIT License |
 | [`quickjs-ng`](https://github.com/quickjs-ng/quickjs) (`src/quickjs/engine`, at commit `664effea99b` with the changes in `src/quickjs/patches`) | [MIT](src/quickjs/engine/LICENSE) |
+| [`JavaScriptCore`](https://github.com/WebKit/WebKit) (nothing of it is linked or copied as code: `src/quickjs/jsc` follows its algorithms in our own text, with names and lists taken from its files) | [BSD 2-Clause and 3-Clause](src/quickjs/jsc/borders/LICENSE-JavaScriptCore.md) |
 | [`rcedit`](https://github.com/electron/rcedit) (not linked: some Windows code in `src/sys` is derived from it) | MIT |
 | [`zstd`](https://github.com/facebook/zstd) (not linked: `src/zstd` is derived from parts of it) | dual-licensed under the BSD License or GPLv2 license |
 | [`simdutf`](https://github.com/simdutf/simdutf) | Apache 2.0 |
