@@ -12,6 +12,7 @@ and fields of the realm and the runtime that both cores have are none either: on
 It reads the syntax tree with libclang, so a macro that hides a field is found where it is used, and a text in a comment is not. What stands behind an `#if` that is off is not seen:
 the compilers and the plans are off, because they go with the core.
 """
+import argparse
 import collections
 from ctypes import byref, c_uint
 import os
@@ -63,18 +64,15 @@ def usage(stack):
 
 
 def main():
-    arguments = sys.argv[1:]
-    if "-h" in arguments or "--help" in arguments:
-        sys.exit(__doc__)
-    codegen = None
-    if "--codegen" in arguments:
-        at = arguments.index("--codegen")
-        codegen = os.path.abspath(arguments[at + 1])
-        del arguments[at:at + 2]
-    quick, only_count = "--quick" in arguments, "--count" in arguments
-    asked = [os.path.normpath(word) for word in arguments if not word.startswith("--")]
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--codegen", type=os.path.abspath)
+    parser.add_argument("--quick", action="store_true")
+    parser.add_argument("--count", action="store_true")
+    parser.add_argument("files", nargs="*", type=os.path.normpath)
+    args = parser.parse_intermixed_args()
+    codegen, quick, only_count, asked = args.codegen, args.quick, args.count, args.files
     if not quick and not codegen:
-        sys.exit("doors-left: --codegen <folder> is missing, or --quick for the engine alone")
+        parser.error("--codegen <folder> is missing, or --quick for the engine alone")
     shared = {f"engine/{row.split(chr(9))[0]}" for row in open(f"{home}/engine/cut.tsv").read().split("\n")[1:] if "\tshared\t" in row}
     os.chdir(home)
     flags = ["-std=gnu17", "-D_GNU_SOURCE", "-funsigned-char", "-ferror-limit=0", "-w", "-I" + os.popen("clang -print-resource-dir").read().strip() + "/include"]
@@ -83,10 +81,13 @@ def main():
     else:
         flags += ["-DLOKMA_WASM", f"-I{home}", f"-I{codegen}"]
         text = '#define LOKMA_WASM_HOSTED 1\n#include "core.c"\n' + "".join(f'#include "glue/{name}"\n' for name in sorted(os.listdir("glue")) if name.endswith(".c"))
-    unit = c.Index.create().parse("doors-left.c", args=flags, options=c.TranslationUnit.PARSE_DETAILED_PROCESSING_RECORD, unsaved_files=[("doors-left.c", text)])
+    try:
+        unit = c.Index.create().parse("doors-left.c", args=flags, options=c.TranslationUnit.PARSE_DETAILED_PROCESSING_RECORD, unsaved_files=[("doors-left.c", text)])
+    except c.TranslationUnitLoadError as error:
+        parser.error(str(error))
     errors = [str(one) for one in unit.diagnostics if one.severity >= 3]
     if errors:
-        sys.exit("doors-left: it does not compile, so nothing is said:\n" + "\n".join(errors[:5]))
+        parser.error("cannot compile the translation unit:\n" + "\n".join(errors[:5]))
 
     names = {}
     fields = set()
@@ -120,8 +121,7 @@ def main():
         included = {eligible(entry.include) for entry in unit.get_includes()}
         missing = sorted(set(asked) - included)
         if missing:
-            print("doors-left: files outside this scan: " + ", ".join(missing), file=sys.stderr)
-            sys.exit(2)
+            parser.error("files outside this scan: " + ", ".join(missing))
 
     def place_of(cursor):
         return eligible(cursor.location.file)
