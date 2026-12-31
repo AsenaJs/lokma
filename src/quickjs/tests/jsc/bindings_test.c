@@ -9,7 +9,7 @@ static const char *source_of(const char *name)
     if (!strcmp(name, "a"))
         return "export let x = 1; export function f() { x = 2; return x }";
     if (!strcmp(name, "b"))
-        return "export { x as y, f } from 'a'; export * as ns from 'a'";
+        return "export { x as y, f } from 'a'; export * as ns from 'a'; import * as imported from 'a'; export { imported }";
     if (!strcmp(name, "late"))
         return "globalThis.z = 1; throw 1; export let q = 2";
     return NULL;
@@ -103,6 +103,13 @@ static void test_resolve(JSContext *ctx)
     holder = NULL;
     CHECK(!js_resolve_binding(ctx, b, ns, &binding, &holder, &index) && !JS_HasException(ctx));
     CHECK(holder == b);
+    JSAtom imported = JS_NewAtom(ctx, "imported");
+    holder = NULL;
+    index = -1;
+    CHECK(!js_resolve_binding(ctx, b, imported, &binding, &holder, &index));
+    CHECK(js_binding_is_none(binding) && !JS_HasException(ctx));
+    CHECK(holder == b && index >= 0 && index < b->export_entries_count && b->export_entries[index].export_name == imported);
+    JS_FreeAtom(ctx, imported);
 
     JSValue namespace = JS_GetModuleNamespace(ctx, a);
     JSObject *p = JS_VALUE_GET_OBJ(namespace);

@@ -40,7 +40,7 @@
 +    if (js_resolve_export(ctx, holder, &me, m, export_name) != JS_RESOLVE_RES_FOUND)
 +        return false;
 +    *export_index = (int)(me - (*holder)->export_entries);
-+    if (me->export_type == JS_EXPORT_TYPE_LOCAL)
++    if (me->export_type == JS_EXPORT_TYPE_LOCAL && !js_exported_namespace(*holder, me))
 +        binding->environment = me->u.local.var_ref;
 +    return !js_binding_is_none(*binding);
 +}
