@@ -5,27 +5,27 @@
 #include <stdlib.h>
 
 typedef struct SpeculationPrinter { char *to; size_t size, length; } SpeculationPrinter;
-static void print(SpeculationPrinter *out, const char *name)
+static void SpeculatedType_print(SpeculationPrinter *out, const char *name)
 {
     int written = snprintf(out->to + out->length, out->size - out->length, "%s%s", out->length ? "|" : "", name);
     out->length += (size_t)written < out->size - out->length ? (size_t)written : out->size - out->length - 1;
 }
 typedef struct SpeculationName { SpeculatedType bit; const char *name; } SpeculationName;
 /// Prints the names of those that are in the set, and says whether all are.
-static bool printNames(SpeculationPrinter *out, SpeculatedType value, const SpeculationName *names, size_t count)
+static bool SpeculatedType_printNames(SpeculationPrinter *out, SpeculatedType value, const SpeculationName *names, size_t count)
 {
     bool all = true;
     for (size_t i = 0; i < count; i++) {
         if (value & names[i].bit)
-            print(out, names[i].name);
+            SpeculatedType_print(out, names[i].name);
         else
             all = false;
     }
     return all;
 }
-#define PRINT_NAMES(out, value, names) printNames((out), (value), (names), sizeof(names) / sizeof *(names))
+#define PRINT_NAMES(out, value, names) SpeculatedType_printNames((out), (value), (names), sizeof(names) / sizeof *(names))
 
-static const SpeculationName objectNames[] = {
+static const SpeculationName SpeculatedType_objectNames[] = {
     { SpecCellOther, "OtherCell" }, { SpecObjectOther, "OtherObj" }, { SpecFinalObject, "Final" }, { SpecArray, "Array" }, { SpecInt8Array, "Int8Array" }, { SpecInt16Array, "Int16Array" },
     { SpecInt32Array, "Int32Array" }, { SpecUint8Array, "Uint8Array" }, { SpecUint8ClampedArray, "Uint8ClampedArray" }, { SpecUint16Array, "Uint16Array" }, { SpecUint32Array, "Uint32Array" },
     { SpecFloat16Array, "Float16array" }, { SpecFloat32Array, "Float32array" }, { SpecFloat64Array, "Float64Array" }, { SpecBigInt64Array, "BigInt64Array" }, { SpecBigUint64Array, "BigUint64Array" },
@@ -33,27 +33,27 @@ static const SpeculationName objectNames[] = {
     { SpecDateObject, "DateObject" }, { SpecPromiseObject, "PromiseObject" }, { SpecMapObject, "MapObject" }, { SpecSetObject, "SetObject" }, { SpecWeakMapObject, "WeakMapObject" },
     { SpecWeakSetObject, "WeakSetObject" }, { SpecProxyObject, "ProxyObject" }, { SpecGlobalProxy, "GlobalProxy" }, { SpecDerivedArray, "DerivedArray" }, { SpecDataViewObject, "DataView" },
 };
-static const SpeculationName symbolNames[] = { { SpecSymbol, "Symbol" }, { SpecHeapBigInt, "HeapBigInt" } };
-static const SpeculationName int32Names[] = { { SpecBoolInt32, "BoolInt32" }, { SpecNonBoolInt32, "NonBoolInt32" } };
-static const SpeculationName doubleNames[] = { { SpecAnyIntAsDouble, "AnyIntAsDouble" }, { SpecNonIntAsDouble, "NonIntAsDouble" }, { SpecDoublePureNaN, "DoublePureNaN" } };
-static const SpeculationName miscNames[] = { { SpecBoolean, "Bool" }, { SpecOther, "Other" }, { SpecEmpty, "Empty" } };
+static const SpeculationName SpeculatedType_symbolNames[] = { { SpecSymbol, "Symbol" }, { SpecHeapBigInt, "HeapBigInt" } };
+static const SpeculationName SpeculatedType_int32Names[] = { { SpecBoolInt32, "BoolInt32" }, { SpecNonBoolInt32, "NonBoolInt32" } };
+static const SpeculationName SpeculatedType_doubleNames[] = { { SpecAnyIntAsDouble, "AnyIntAsDouble" }, { SpecNonIntAsDouble, "NonIntAsDouble" }, { SpecDoublePureNaN, "DoublePureNaN" } };
+static const SpeculationName SpeculatedType_miscNames[] = { { SpecBoolean, "Bool" }, { SpecOther, "Other" }, { SpecEmpty, "Empty" } };
 
-static bool printStrings(SpeculationPrinter *out, SpeculatedType value)
+static bool SpeculatedType_printStrings(SpeculationPrinter *out, SpeculatedType value)
 {
     static const SpeculationName varNames[] = { { SpecStringResolvedVar, "StringResolvedVar" }, { SpecStringUnresolvedVar, "StringUnresolvedVar" } };
     if ((value & SpecString) == SpecString) {
-        print(out, "String");
+        SpeculatedType_print(out, "String");
         return true;
     }
     if ((value & SpecStringResolved) == SpecStringResolved) {
-        print(out, "StringResolved");
+        SpeculatedType_print(out, "StringResolved");
         return true;
     }
     bool isTop = value & SpecStringIdent;
     if (isTop)
-        print(out, "StringIdent");
+        SpeculatedType_print(out, "StringIdent");
     if ((value & SpecStringVar) == SpecStringVar) {
-        print(out, "StringVar");
+        SpeculatedType_print(out, "StringVar");
         return isTop;
     }
     PRINT_NAMES(out, value, varNames);
@@ -67,37 +67,37 @@ void dumpSpeculation(SpeculatedType value, char *to, size_t size)
     SpeculationPrinter out = { to, size, 0 };
     to[0] = 0;
     if (value == SpecNone) {
-        print(&out, "None");
+        SpeculatedType_print(&out, "None");
         return;
     }
     bool isTop = true;
     if ((value & SpecCell) == SpecCell)
-        print(&out, "Cell");
+        SpeculatedType_print(&out, "Cell");
     else {
         if ((value & SpecObject) == SpecObject)
-            print(&out, "Object");
+            SpeculatedType_print(&out, "Object");
         else
-            isTop &= PRINT_NAMES(&out, value, objectNames);
-        isTop &= printStrings(&out, value);
-        isTop &= PRINT_NAMES(&out, value, symbolNames);
+            isTop &= PRINT_NAMES(&out, value, SpeculatedType_objectNames);
+        isTop &= SpeculatedType_printStrings(&out, value);
+        isTop &= PRINT_NAMES(&out, value, SpeculatedType_symbolNames);
     }
     if (value == SpecInt32Only)
-        print(&out, "Int32");
+        SpeculatedType_print(&out, "Int32");
     else
-        isTop &= PRINT_NAMES(&out, value, int32Names);
+        isTop &= PRINT_NAMES(&out, value, SpeculatedType_int32Names);
     if ((value & SpecBytecodeDouble) == SpecBytecodeDouble)
-        print(&out, "BytecodeDouble");
+        SpeculatedType_print(&out, "BytecodeDouble");
     else
-        isTop &= PRINT_NAMES(&out, value, doubleNames);
+        isTop &= PRINT_NAMES(&out, value, SpeculatedType_doubleNames);
     if (value & SpecDoubleImpureNaN)
-        print(&out, "DoubleImpureNaN");
-    isTop &= PRINT_NAMES(&out, value, miscNames);
+        SpeculatedType_print(&out, "DoubleImpureNaN");
+    isTop &= PRINT_NAMES(&out, value, SpeculatedType_miscNames);
     if ((value & SpecInt52Any) == SpecInt52Any)
-        print(&out, "Int52Any");
+        SpeculatedType_print(&out, "Int52Any");
     else if (value & SpecInt32AsInt52)
-        print(&out, "Int32AsInt52");
+        SpeculatedType_print(&out, "Int32AsInt52");
     else if (value & SpecNonInt32AsInt52)
-        print(&out, "NonInt32AsInt52");
+        SpeculatedType_print(&out, "NonInt32AsInt52");
     else
         isTop = false;
 
@@ -132,7 +132,8 @@ bool speculationFromString(const char *name, SpeculatedType *result)
         FOR_EACH_SPECULATED_TYPE(LOKMA_ONE)
 #undef LOKMA_ONE
         ROW(None) ROW(BigInt) ROW(BytecodeDouble) ROW(BytecodeNumber) ROW(BytecodeRealNumber) ROW(BytecodeTop) ROW(Cell) ROW(CellCheck) ROW(DoubleNaN) ROW(DoubleReal) ROW(FullDouble) ROW(FullNumber)
-        ROW(FullRealNumber) ROW(FullTop) ROW(HeapTop) ROW(Int32Only) ROW(Int52Any) ROW(IntAnyFormat) ROW(Misc) ROW(Object) ROW(Primitive) ROW(String) ROW(StringVar) ROW(TypedArrayView)
+        ROW(FullRealNumber) ROW(FullTop) ROW(HeapTop) ROW(Int32Only) ROW(Int52Any) ROW(IntAnyFormat) ROW(Misc) ROW(Object) ROW(Primitive) ROW(String) ROW(StringResolved) ROW(StringVar)
+        ROW(TypedArrayView) ROW(TypeofMightBeFunction)
     };
 #undef ROW
     for (size_t i = 0; i < sizeof rows / sizeof *rows; i++) {
@@ -145,7 +146,7 @@ bool speculationFromString(const char *name, SpeculatedType *result)
 }
 
 /// By JSType. The numbers of the host, from 0xe0 on, are objects of any kind.
-static const SpeculatedType speculatedTypeMapping[256] = {
+static const SpeculatedType SpeculatedType_speculatedTypeMapping[256] = {
     [CellType ... StructureType] = SpecCellOther,
     [StringType] = SpecString,
     [HeapBigIntType] = SpecHeapBigInt,
@@ -194,10 +195,10 @@ static const SpeculatedType speculatedTypeMapping[256] = {
     [DerivedStringObjectType ... 255] = SpecObjectOther,
 };
 
-SpeculatedType speculationFromStructure(Structure *s) { return speculatedTypeMapping[(uint8_t)(s->typeInfoBlob >> 8)]; }
+SpeculatedType speculationFromStructure(Structure *s) { return SpeculatedType_speculatedTypeMapping[(uint8_t)(s->typeInfoBlob >> 8)]; }
 
-/// Integrity::isSanePointer: an address that the processor accepts and that is not on the first page.
-static bool isSanePointer(const void *pointer, size_t alignment)
+/// Integrity::SpeculatedType_isSanePointer: an address that the processor accepts and that is not on the first page.
+static bool SpeculatedType_isSanePointer(const void *pointer, size_t alignment)
 {
     uintptr_t address = (uintptr_t)pointer;
 #ifdef __aarch64__
@@ -206,7 +207,7 @@ static bool isSanePointer(const void *pointer, size_t alignment)
     return address >= 4096 && !(address >> 48) && !(address & (alignment - 1));
 }
 
-static SpeculatedType speculationFromText(const JSString *string, bool avoidStringDereference)
+static SpeculatedType SpeculatedType_speculationFromText(const JSString *string, bool avoidStringDereference)
 {
     uintptr_t fiber = __atomic_load_n(&string->fiber, __ATOMIC_ACQUIRE);
     if (avoidStringDereference && (__atomic_load_n(&string->cell.flags, __ATOMIC_RELAXED) & TypeInfoPerCellBit))
@@ -216,24 +217,24 @@ static SpeculatedType speculationFromText(const JSString *string, bool avoidStri
     if (avoidStringDereference)
         return SpecStringResolved;
     const StringImpl *impl = (const StringImpl *)fiber;
-    if (!isSanePointer(impl, _Alignof(StringImpl)))
+    if (!SpeculatedType_isSanePointer(impl, _Alignof(StringImpl)))
         return SpecNone;
     return __atomic_load_n(&impl->hashAndFlags, __ATOMIC_RELAXED) & StringImpl_flagIsAtom ? SpecStringIdent : SpecStringResolved;
 }
 
 /// A thread that compiles can see the cell in a bucket before what stands in it: without a structure it is not a sample yet.
-static SpeculatedType speculationFromCellImpl(JSCell *cell, bool avoidStringDereference)
+static SpeculatedType SpeculatedType_speculationFromCellImpl(JSCell *cell, bool avoidStringDereference)
 {
-    if (!isSanePointer(cell, _Alignof(JSString)))
+    if (!SpeculatedType_isSanePointer(cell, _Alignof(JSString)))
         return SpecNone;
     if (avoidStringDereference && !__atomic_load_n(&cell->structureID, __ATOMIC_ACQUIRE))
         return SpecNone;
     uint8_t type = __atomic_load_n(&cell->type, __ATOMIC_RELAXED);
-    return type == StringType ? speculationFromText((const JSString *)(const void *)cell, avoidStringDereference) : speculatedTypeMapping[type];
+    return type == StringType ? SpeculatedType_speculationFromText((const JSString *)(const void *)cell, avoidStringDereference) : SpeculatedType_speculatedTypeMapping[type];
 }
-SpeculatedType speculationFromCell(JSCell *cell) { return speculationFromCellImpl(cell, false); }
+SpeculatedType speculationFromCell(JSCell *cell) { return SpeculatedType_speculationFromCellImpl(cell, false); }
 
-static bool tryConvertToInt52(double number, int64_t *result)
+static bool SpeculatedType_tryConvertToInt52(double number, int64_t *result)
 {
     if (!(number >= -0x1p51 && number < 0x1p51))
         return false;
@@ -243,19 +244,19 @@ static bool tryConvertToInt52(double number, int64_t *result)
 bool JSValue_isAnyInt(JSValue v)
 {
     int64_t unused;
-    return JSValue_isInt32(v) || (JSValue_isDouble(v) && tryConvertToInt52(JSValue_asDouble(v), &unused));
+    return JSValue_isInt32(v) || (JSValue_isDouble(v) && SpeculatedType_tryConvertToInt52(JSValue_asDouble(v), &unused));
 }
 int64_t JSValue_asAnyInt(JSValue v)
 {
     int64_t result;
     if (JSValue_isInt32(v))
         return JSValue_asInt32(v);
-    if (!JSValue_isDouble(v) || !tryConvertToInt52(JSValue_asDouble(v), &result))
+    if (!JSValue_isDouble(v) || !SpeculatedType_tryConvertToInt52(JSValue_asDouble(v), &result))
         abort();
     return result;
 }
 
-static SpeculatedType speculationFromValueImpl(JSValue v, bool avoidStringDereference)
+static SpeculatedType SpeculatedType_speculationFromValueImpl(JSValue v, bool avoidStringDereference)
 {
     if (v == ValueEmpty)
         return SpecEmpty;
@@ -268,15 +269,15 @@ static SpeculatedType speculationFromValueImpl(JSValue v, bool avoidStringDerefe
         return JSValue_isAnyInt(v) ? SpecAnyIntAsDouble : SpecNonIntAsDouble;
     }
     if (JSValue_isCell(v))
-        return speculationFromCellImpl(JSValue_asCell(v), avoidStringDereference);
+        return SpeculatedType_speculationFromCellImpl(JSValue_asCell(v), avoidStringDereference);
     if (JSValue_isBoolean(v))
         return SpecBoolean;
     if (!JSValue_isUndefinedOrNull(v))
         abort();
     return SpecOther;
 }
-SpeculatedType speculationFromValue(JSValue v) { return speculationFromValueImpl(v, false); }
-SpeculatedType speculationFromValueForProfiling(JSValue v) { return speculationFromValueImpl(v, true); }
+SpeculatedType speculationFromValue(JSValue v) { return SpeculatedType_speculationFromValueImpl(v, false); }
+SpeculatedType speculationFromValueForProfiling(JSValue v) { return SpeculatedType_speculationFromValueImpl(v, true); }
 SpeculatedType int52AwareSpeculationFromValue(JSValue v)
 {
     if (!JSValue_isAnyInt(v))
@@ -290,12 +291,12 @@ SpeculatedType speculationFromTypedArrayType(uint8_t type)
 {
     if (type < FirstTypedArrayType || type > LastTypedArrayTypeExcludingDataView)
         abort();
-    return speculatedTypeMapping[type];
+    return SpeculatedType_speculatedTypeMapping[type];
 }
 uint8_t typedArrayTypeFromSpeculation(SpeculatedType value)
 {
     for (uint8_t type = FirstTypedArrayType; type <= LastTypedArrayTypeExcludingDataView; type++) {
-        if (value == speculatedTypeMapping[type])
+        if (value == SpeculatedType_speculatedTypeMapping[type])
             return type;
     }
     return CellType;
@@ -305,7 +306,7 @@ SpeculatedType speculationFromJSType(uint8_t type)
 {
     const SpeculatedType exact = SpecString | SpecSymbol | SpecHeapBigInt | SpecArray | SpecDerivedArray | SpecRegExpObject | SpecDateObject | SpecProxyObject | SpecGlobalProxy | SpecPromiseObject
         | SpecMapObject | SpecSetObject | SpecWeakMapObject | SpecWeakSetObject | SpecDataViewObject | SpecMapIteratorObject | SpecSetIteratorObject | SpecTypedArrayView;
-    return speculatedTypeMapping[type] & exact;
+    return SpeculatedType_speculatedTypeMapping[type] & exact;
 }
 SpeculatedType speculationFromJSTypeRange(uint8_t first, uint8_t last)
 {
@@ -332,7 +333,7 @@ SpeculatedType leastUpperBoundOfStrictlyEquivalentSpeculations(SpeculatedType ty
     return type;
 }
 /// A truth value and a BigInt become numbers for `==`.
-static SpeculatedType leastUpperBoundOfEquivalentSpeculations(SpeculatedType type)
+static SpeculatedType SpeculatedType_leastUpperBoundOfEquivalentSpeculations(SpeculatedType type)
 {
     const SpeculatedType numbers = SpecIntAnyFormat | SpecNonIntAsDouble | SpecBoolean | SpecBigInt;
     type = leastUpperBoundOfStrictlyEquivalentSpeculations(type);
@@ -341,8 +342,8 @@ static SpeculatedType leastUpperBoundOfEquivalentSpeculations(SpeculatedType typ
 /// Anything can equal a text, and an object that is made plain can become anything. Two objects are only equal if they are the same one.
 bool valuesCouldBeEqual(SpeculatedType a, SpeculatedType b)
 {
-    a = leastUpperBoundOfEquivalentSpeculations(a);
-    b = leastUpperBoundOfEquivalentSpeculations(b);
+    a = SpeculatedType_leastUpperBoundOfEquivalentSpeculations(a);
+    b = SpeculatedType_leastUpperBoundOfEquivalentSpeculations(b);
     if ((a | b) & SpecString)
         return true;
     if (isObjectSpeculation(a) && isObjectSpeculation(b))
@@ -353,39 +354,39 @@ bool valuesCouldBeEqual(SpeculatedType a, SpeculatedType b)
 }
 
 /// An impure NaN can lose the bits that make it impure in every operation.
-static SpeculatedType withPureNaN(SpeculatedType value) { return value & SpecDoubleImpureNaN ? value | SpecDoubleNaN : value; }
+static SpeculatedType SpeculatedType_withPureNaN(SpeculatedType value) { return value & SpecDoubleImpureNaN ? value | SpecDoubleNaN : value; }
 /// What grows too large is no whole number any more, and a fraction can become one.
-static SpeculatedType withAnyReal(SpeculatedType value) { return value & SpecDoubleReal ? value | SpecDoubleReal : value; }
+static SpeculatedType SpeculatedType_withAnyReal(SpeculatedType value) { return value & SpecDoubleReal ? value | SpecDoubleReal : value; }
 /// Infinity - Infinity and Infinity * 0 give NaN; only NonIntAsDouble has Infinity in it.
-static SpeculatedType typeOfDoubleSumOrDifferenceOrProduct(SpeculatedType a, SpeculatedType b)
+static SpeculatedType SpeculatedType_typeOfDoubleSumOrDifferenceOrProduct(SpeculatedType a, SpeculatedType b)
 {
     SpeculatedType result = a | b;
     if (result & SpecNonIntAsDouble)
         result |= SpecDoublePureNaN;
-    return withAnyReal(withPureNaN(result));
+    return SpeculatedType_withAnyReal(SpeculatedType_withPureNaN(result));
 }
-static SpeculatedType polluteDouble(SpeculatedType value)
+static SpeculatedType SpeculatedType_polluteDouble(SpeculatedType value)
 {
-    value = withPureNaN(value);
+    value = SpeculatedType_withPureNaN(value);
     return value & SpecDoubleReal ? value | SpecDoubleReal | SpecDoublePureNaN : value;
 }
-SpeculatedType typeOfDoubleSum(SpeculatedType a, SpeculatedType b) { return typeOfDoubleSumOrDifferenceOrProduct(a, b); }
-SpeculatedType typeOfDoubleDifference(SpeculatedType a, SpeculatedType b) { return typeOfDoubleSumOrDifferenceOrProduct(a, b); }
-SpeculatedType typeOfDoubleProduct(SpeculatedType a, SpeculatedType b) { return typeOfDoubleSumOrDifferenceOrProduct(a, b); }
-SpeculatedType typeOfDoubleIncOrDec(SpeculatedType v) { return withAnyReal(withPureNaN(v)); }
-SpeculatedType typeOfDoubleQuotient(SpeculatedType a, SpeculatedType b) { return polluteDouble(a | b); }
-SpeculatedType typeOfDoubleMinMax(SpeculatedType a, SpeculatedType b) { return withPureNaN(a | b); }
-SpeculatedType typeOfDoubleNegation(SpeculatedType v) { return withAnyReal(withPureNaN(v)); }
+SpeculatedType typeOfDoubleSum(SpeculatedType a, SpeculatedType b) { return SpeculatedType_typeOfDoubleSumOrDifferenceOrProduct(a, b); }
+SpeculatedType typeOfDoubleDifference(SpeculatedType a, SpeculatedType b) { return SpeculatedType_typeOfDoubleSumOrDifferenceOrProduct(a, b); }
+SpeculatedType typeOfDoubleProduct(SpeculatedType a, SpeculatedType b) { return SpeculatedType_typeOfDoubleSumOrDifferenceOrProduct(a, b); }
+SpeculatedType typeOfDoubleIncOrDec(SpeculatedType v) { return SpeculatedType_withAnyReal(SpeculatedType_withPureNaN(v)); }
+SpeculatedType typeOfDoubleQuotient(SpeculatedType a, SpeculatedType b) { return SpeculatedType_polluteDouble(a | b); }
+SpeculatedType typeOfDoubleMinMax(SpeculatedType a, SpeculatedType b) { return SpeculatedType_withPureNaN(a | b); }
+SpeculatedType typeOfDoubleNegation(SpeculatedType v) { return SpeculatedType_withAnyReal(SpeculatedType_withPureNaN(v)); }
 SpeculatedType typeOfDoubleAbs(SpeculatedType v) { return typeOfDoubleNegation(v); }
 /// 1, -1, 0 or -0, and -0 is no whole number here.
 SpeculatedType typeOfDoubleSign(SpeculatedType v)
 {
-    SpeculatedType result = withPureNaN(v & SpecDoubleNaN);
+    SpeculatedType result = SpeculatedType_withPureNaN(v & SpecDoubleNaN);
     return v & SpecDoubleReal ? result | SpecDoubleReal : result;
 }
 SpeculatedType typeOfDoubleRounding(SpeculatedType v)
 {
-    v = withPureNaN(v);
+    v = SpeculatedType_withPureNaN(v);
     return v & SpecNonIntAsDouble ? v | SpecAnyIntAsDouble : v;
 }
 /// With NaN as exponent the result is NaN; NaN to the power 0 is 1.
@@ -395,10 +396,10 @@ SpeculatedType typeOfDoublePow(SpeculatedType a, SpeculatedType b)
         a |= SpecDoublePureNaN;
     if (a & SpecDoubleNaN)
         a |= SpecFullDouble;
-    return polluteDouble(a);
+    return SpeculatedType_polluteDouble(a);
 }
-SpeculatedType typeOfDoubleBinaryOp(SpeculatedType a, SpeculatedType b) { return polluteDouble(a | b); }
-SpeculatedType typeOfDoubleUnaryOp(SpeculatedType v) { return polluteDouble(v); }
+SpeculatedType typeOfDoubleBinaryOp(SpeculatedType a, SpeculatedType b) { return SpeculatedType_polluteDouble(a | b); }
+SpeculatedType typeOfDoubleUnaryOp(SpeculatedType v) { return SpeculatedType_polluteDouble(v); }
 
 bool isProvenValidTypeForIndexingShapeStorage(uint8_t indexingType, SpeculatedType type)
 {
