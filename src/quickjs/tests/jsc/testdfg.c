@@ -1382,16 +1382,17 @@ static void testDCEPhase(void *a, void *b)
         "  Vars Before: <empty>\n"
         "  Intersected Vars Before: <empty>\n"
         "  Var Links: arg1:D@1 arg0:D@0\n"
-        "   D@0:<!0:->\tSetArgumentDefinitely(MustGen|IsFlushed, this(A~BytecodeTop/FlushedJSValue), bc#0, ExitValid)\n"
+        "   D@0:<!0:->\tSetArgumentDefinitely(MustGen|IsFlushed, this(A~Object/FlushedCell), bc#0, ExitValid)\n"
         "   D@1:<!0:->\tSetArgumentDefinitely(MustGen|IsFlushed, arg1(B~Int32/FlushedInt32), bc#0, ExitValid)\n"
         "   D@2:< 1:->\tGetLocal(Untyped:D@1, JS|PureInt, Int32, arg1(B~Int32/FlushedInt32), bc#1, ExitValid)\n"
         "   D@3:< 1:->\tJSConstant(JS|PureInt, Int32, Int32: 9, bc#2, ExitValid)\n"
         "   D@4:< 1:->\tArithAdd(Int32:D@2, Int32:D@3, Number|PureInt, Int32, Unchecked, bc#2, ExitValid)\n"
-        "   D@5:<!0:->\tPutGlobalVariable(Untyped:D@2, MustGen, global(0x5000), bc#3, ExitValid)\n"
+        "   D@9:< 1:->\tGetLocal(Untyped:D@0, JS|PureInt, Object, this(A~Object/FlushedCell), bc#3, ExitValid)\n"
+        "   D@5:<!0:->\tPutGlobalVariable(KnownCell:D@9, Untyped:D@2, MustGen, global(0x5000), bc#3, ExitValid)\n"
         "   D@6:<!0:->\tReturn(Untyped:D@2, MustGen, bc#4, ExitValid)\n"
         "  States: InvalidBranchDirection, StructuresAreWatched\n"
         "  Vars After: <empty>\n"
-        "  Var Links: arg1:D@2 arg0:D@0\n"
+        "  Var Links: arg1:D@2 arg0:D@9\n"
         "\n"
         "GC Values:\n";
 
@@ -1425,18 +1426,19 @@ static void testPhantomInsertionPhase(void *a, void *b)
         "  Vars Before: <empty>\n"
         "  Intersected Vars Before: <empty>\n"
         "  Var Links: arg1:D@1 arg0:D@0\n"
-        "   D@0:<!0:->\tSetArgumentDefinitely(MustGen|IsFlushed, this(A~BytecodeTop/FlushedJSValue), bc#0, ExitValid)\n"
+        "   D@0:<!0:->\tSetArgumentDefinitely(MustGen|IsFlushed, this(A~Object/FlushedCell), bc#0, ExitValid)\n"
         "   D@1:<!0:->\tSetArgumentDefinitely(MustGen|IsFlushed, arg1(B~Int32/FlushedInt32), bc#0, ExitValid)\n"
         "   D@2:< 1:->\tGetLocal(Untyped:D@1, JS|PureInt, Int32, arg1(B~Int32/FlushedInt32), bc#1, ExitValid)\n"
         "   D@3:< 1:->\tJSConstant(JS|PureInt, Int32, Int32: 1, bc#1, ExitValid)\n"
         "   D@4:< 1:->\tArithAdd(Int32:D@2, Int32:D@3, Number|PureInt, Int32, Unchecked, bc#2, ExitValid)\n"
         "   D@5:<!0:->\tMovHint(Untyped:D@4, MustGen, loc0, bc#2, ExitValid)\n"
-        "   D@6:<!0:->\tPutGlobalVariable(Untyped:D@4, MustGen, global(0x5000), bc#3, ExitValid)\n"
+        "   D@9:< 1:->\tGetLocal(Untyped:D@0, JS|PureInt, Object, this(A~Object/FlushedCell), bc#3, ExitValid)\n"
+        "   D@6:<!0:->\tPutGlobalVariable(KnownCell:D@9, Untyped:D@4, MustGen, global(0x5000), bc#3, ExitValid)\n"
         "   D@7:< 1:->\tArithAdd(Int32:D@2, Int32:D@2, Number|PureInt, Int32, CheckOverflow, bc#4, ExitValid)\n"
         "   D@8:<!0:->\tReturn(Untyped:D@7, MustGen, bc#5, ExitValid)\n"
         "  States: InvalidBranchDirection, StructuresAreWatched\n"
         "  Vars After: <empty>\n"
-        "  Var Links: arg1:D@2 arg0:D@0\n"
+        "  Var Links: arg1:D@2 arg0:D@9\n"
         "\n"
         "GC Values:\n";
 
@@ -1514,17 +1516,18 @@ static void testLocalCSEPhase(void *a, void *b)
         "  Vars Before: <empty>\n"
         "  Intersected Vars Before: <empty>\n"
         "  Var Links: arg1:D@1 arg0:D@0\n"
-        "   D@0:<!0:->\tSetArgumentDefinitely(IsFlushed, this(A~BytecodeTop/FlushedJSValue), bc#0, ExitValid)\n"
+        "   D@0:<!0:->\tSetArgumentDefinitely(IsFlushed, this(A~Object/FlushedCell), bc#0, ExitValid)\n"
         "   D@1:<!0:->\tSetArgumentDefinitely(IsFlushed, arg1(B~Int32/FlushedInt32), bc#0, ExitValid)\n"
         "   D@2:< 1:->\tGetLocal(Untyped:D@1, JS|PureInt, Int32, arg1(B~Int32/FlushedInt32), bc#1, ExitValid)\n"
         "   D@3:< 1:->\tGetGlobalVar(JS|PureInt, Int32, global(0x5000), bc#2, ExitValid)\n"
-        "   D@4:<!0:->\tPutGlobalVariable(Untyped:D@2, MustGen, global(0x5000), bc#3, ExitValid)\n"
+        "   D@9:< 1:->\tGetLocal(Untyped:D@0, JS|PureInt, Object, this(A~Object/FlushedCell), bc#3, ExitValid)\n"
+        "   D@4:<!0:->\tPutGlobalVariable(KnownCell:D@9, Untyped:D@2, MustGen, global(0x5000), bc#3, ExitValid)\n"
         "   D@5:< 1:->\tGetGlobalVar(JS|PureInt, Int32, global(0x5000), bc#4, ExitValid)\n"
         "   D@6:< 1:->\tArithAdd(Int32:D@3, Int32:D@5, Number|PureInt, Int32, Unchecked, bc#5, ExitValid)\n"
         "   D@7:<!0:->\tReturn(Untyped:D@6, MustGen, bc#6, ExitValid)\n"
         "  States: InvalidBranchDirection, StructuresAreWatched\n"
         "  Vars After: <empty>\n"
-        "  Var Links: arg1:D@2 arg0:D@0\n"
+        "  Var Links: arg1:D@2 arg0:D@9\n"
         "\n"
         "GC Values:\n";
 
@@ -1539,10 +1542,13 @@ static void testLocalCSEPhase(void *a, void *b)
     checkRoundTrip(g, "LocalCSE redundant", false);
 
     DFGGraph *g2 = readGraph(&arena, clobberedGlobal);
-    CHECK(!DFG_performLocalCSE(g2));
-    CHECK_EQ(countOp(g2, DFG_GetGlobalVar), 2u);
+    CHECK(DFG_performLocalCSE(g2));
+    CHECK_EQ(countOp(g2, DFG_GetGlobalVar), 1u);
     DFGNode *sum = findFirstOp(g2, DFG_ArithAdd);
-    CHECK(sum && DFGNode_child(sum, 0) != DFGNode_child(sum, 1));
+    CHECK(sum && DFGNode_child(sum, 0) == findFirstOp(g2, DFG_GetGlobalVar));
+    DFGNode *store = findFirstOp(g2, DFG_PutGlobalVariable);
+    CHECK(store && DFGNode_child(store, 1) == g2->nodes.data[2]);
+    CHECK(DFGNode_child(sum, 1) == g2->nodes.data[2]);
     DFG_validate(g2, true, "LocalCSE clobber");
     checkRoundTrip(g2, "LocalCSE clobber", false);
     Arena_end(&arena);
