@@ -45,7 +45,11 @@ void ExecutableMemoryHandle_shrink(VM *vm, ExecutableMemoryHandle *h, size_t new
 
 /// [start, end) of the pool, NULL without one.
 void *startOfFixedExecutableMemoryPool(void), *endOfFixedExecutableMemoryPool(void);
-static inline bool isJITPC(const void *pc) { return (uintptr_t)startOfFixedExecutableMemoryPool() <= (uintptr_t)pc && (uintptr_t)pc < (uintptr_t)endOfFixedExecutableMemoryPool(); }
+static inline bool isJITPC(const void *pc)
+{
+    const void *start = startOfFixedExecutableMemoryPool();
+    return start && (uintptr_t)start <= (uintptr_t)pc && (uintptr_t)pc < (uintptr_t)endOfFixedExecutableMemoryPool();
+}
 
 /// The only way to write finished code, `dst` is the address where it runs. 1, 2, 4 or 8 bytes that are aligned are written at once, so a thread that runs them meets the old or the new ones. Outside of the pool
 /// it is memcpy(). It does not flush. If the system refuses the right to write (one address), the process ends: whoever patches finished code relies on it.

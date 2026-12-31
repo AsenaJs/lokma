@@ -3,7 +3,8 @@
 /// LinkBuffer_new() gives the code its place in the pool and keeps the bytes in ordinary memory of the compile. All that is linked goes into these bytes. LinkBuffer_finalizeCode() runs the tasks, copies
 /// once and flushes. So nothing may be patched at its final address before that: take LinkBuffer_patch(), where JavaScriptCore calls MacroAssembler::repatchPointer() in a task.
 ///
-/// A compiler thread may call all of it. The address of a place is known as soon as LinkBuffer_new() has returned.
+/// A compiler thread may link new code. In one-address mode only the owning runtime thread may finalize a rewrite on shared runtime pages, while it is outside JIT code.
+/// The address of a place is known as soon as LinkBuffer_new() has returned.
 #ifndef LOKMA_LINK_BUFFER_H
 #define LOKMA_LINK_BUFFER_H
 #include "AssemblerBuffer.h"
