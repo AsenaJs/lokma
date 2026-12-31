@@ -10,7 +10,9 @@ static inline JSValue js_call_array_method(JSContext *ctx, ArrayFunction *method
     if (object == ValueException)
         return object;
     JSValue value = method(ctx, (JSObject *)JSValue_asCell(object), (uint32_t)argc, argv);
-    if (value != ValueException)
+    if (value == object)
+        return object;
+    if (JSValue_isCell(value))
         value = JS_DupValue(ctx, value);
     JS_FreeValue(ctx, object);
     return value;

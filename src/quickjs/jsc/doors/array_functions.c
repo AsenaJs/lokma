@@ -35,17 +35,13 @@ static JSValue js_array_join(JSContext *ctx, JSValueConst receiver, int argc, JS
 {
     if (!locale)
         return js_call_array_method(ctx, ArrayPrototype_join, receiver, argc, argv);
-    JSValue object = JS_ToObject(ctx, receiver);
-    if (object == ValueException)
-        return object;
+    if (!JSValue_isCell(receiver) || JSValue_asCell(receiver)->type < FirstObjectType)
+        return js_array_join_elements(ctx, receiver, argc, argv, locale);
     StringRecursionChecker checker;
-    JSValue result;
-    if (StringRecursionChecker_begin(&checker, (JSObject *)JSValue_asCell(object))) {
-        result = js_array_join_elements(ctx, object, argc, argv, locale);
-        StringRecursionChecker_end(&checker);
-    } else
-        result = JS_NewString(ctx, "");
-    JS_FreeValue(ctx, object);
+    if (!StringRecursionChecker_begin(&checker, (JSObject *)JSValue_asCell(receiver)))
+        return JS_NewString(ctx, "");
+    JSValue result = js_array_join_elements(ctx, receiver, argc, argv, locale);
+    StringRecursionChecker_end(&checker);
     return result;
 }
 

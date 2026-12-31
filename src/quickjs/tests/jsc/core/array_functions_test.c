@@ -2,10 +2,10 @@
 #include <string.h>
 #include "../../../jsc/doors/lists.h"
 
-static JSObject array;
+static JSObject array, other;
 static JSValue receiver, arguments[2], answer;
 static ArrayFunction *called;
-static int references, conversions, validations;
+static int references, conversions, validations, duplicates;
 static const char *diagnostic;
 static StringRecursionChecker *active;
 
@@ -21,14 +21,15 @@ JSValue JS_ToObject(JSContext *ctx, JSValueConst value)
 
 JSValue JS_DupValue(JSContext *ctx, JSValueConst value)
 {
-    assert(!ctx && references && value == receiver);
+    assert(!ctx && references && value == JSValue_fromCell(&other));
+    ++duplicates;
     ++references;
     return value;
 }
 
 void JS_FreeValue(JSContext *ctx, JSValue value)
 {
-    assert(!ctx && value == receiver && references > 0);
+    assert(!ctx && (value == receiver || value == JSValue_fromCell(&other)) && references > 0);
     --references;
 }
 
@@ -96,7 +97,12 @@ static JSValue js_array_join_elements(JSContext *, JSValueConst, int, JSValueCon
 
 static JSValue js_array_join_elements(JSContext *ctx, JSValueConst object, int argc, JSValueConst *argv, int locale)
 {
-    assert(active && locale && object == receiver && argc == 2 && argv == arguments);
+    assert(locale && argc == 2 && argv == arguments);
+    if (object != receiver) {
+        assert(!active && JSValue_isInt32(object));
+        return object;
+    }
+    assert(active && !references);
     if (answer == ValueException)
         return answer;
     return js_array_join(ctx, object, argc, argv, locale);
@@ -129,7 +135,17 @@ int main(void)
     check(js_array_slice(NULL, receiver, 2, arguments, 1), ArrayPrototype_splice);
     check(js_array_reverse(NULL, JSValue_fromInt32(2), 2, arguments), ArrayPrototype_reverse);
     check(js_array_sort(NULL, receiver, 2, arguments), ArrayPrototype_sort);
+    assert(!duplicates);
+    other.cell.type = ArrayType;
+    answer = JSValue_fromCell(&other);
+    assert(js_array_pop(NULL, receiver, 2, arguments, 0) == answer);
+    assert(duplicates == 1 && references == 1);
+    JS_FreeValue(NULL, answer);
+    answer = receiver;
+    conversions = 0;
+    assert(js_array_join(NULL, arguments[1], 2, arguments, 1) == arguments[1]);
     assert(js_array_join(NULL, receiver, 2, arguments, 1) == JSValue_fromInt32(0));
+    assert(!conversions);
     assert(!active && !references);
     answer = ValueException;
     assert(js_array_join(NULL, receiver, 2, arguments, 1) == ValueException);

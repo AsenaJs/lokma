@@ -2,9 +2,9 @@
 
 The driver in Lokma #590 generates a translation unit. Its selection table keeps the declarations of eleven array functions and removes their bodies. It then includes the C files in this directory. The eleven definitions here serve fifteen registrations. The shared implementation retains at. The checked-in engine placeholder is outside this build path.
 
-Fourteen registrations call the corresponding ArrayPrototype functions in #557 through the interface in #680. These functions receive the object after ToObject and the original arguments. The adapter protects the returned value before releasing the receiver, since the method can return the receiver itself. Comparator validation precedes receiver conversion. The three method-specific diagnostics for null and undefined follow the message tests.
+Fourteen registrations call the corresponding ArrayPrototype functions in #557 through the interface in #680. These functions receive the object after ToObject and the original arguments. When the method returns the converted receiver, the existing protection transfers to the caller. A distinct cell gets its own protection before the receiver is released. Comparator validation precedes receiver conversion. The three method-specific diagnostics for null and undefined follow the message tests.
 
-The fifteenth registration, toLocaleString, shares the recursion checker with join. The shared locale formatter already returns an owned value. An unsuccessful recursion check returns an empty string without ending another call's check.
+The fifteenth registration, toLocaleString, shares the recursion checker with join. The checker borrows an object receiver. The shared locale formatter handles primitive conversion and returns an owned value. An unsuccessful recursion check returns an empty string without ending another call's check.
 
 ## Inputs
 
