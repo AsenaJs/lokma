@@ -197,7 +197,7 @@ static const SpeculatedType SpeculatedType_speculatedTypeMapping[256] = {
 
 SpeculatedType speculationFromStructure(Structure *s) { return SpeculatedType_speculatedTypeMapping[(uint8_t)(s->typeInfoBlob >> 8)]; }
 
-/// Integrity::SpeculatedType_isSanePointer: an address that the processor accepts and that is not on the first page.
+/// Integrity::isSanePointer: an address that the processor accepts and that is not on the first page.
 static bool SpeculatedType_isSanePointer(const void *pointer, size_t alignment)
 {
     uintptr_t address = (uintptr_t)pointer;
