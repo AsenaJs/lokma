@@ -4,6 +4,15 @@
 
 #include "../compiled.h"
 #include "../uses.h"
+#ifdef LOKMA_CORE
+#include "uses_registers.h"
+
+bool lk_compiled_uses_plain(JSContext *ctx, const uint8_t *bytes, size_t length, LkUseFunction *use, void *opaque)
+{
+    return register_uses_read(ctx, bytes, length, use, opaque, false);
+}
+#else
+
 
 #define USES_PLAIN_DEEPEST_PATH 4
 
@@ -1861,6 +1870,8 @@ bool lk_compiled_uses_plain(JSContext *ctx, const uint8_t *bytes, size_t length,
     JS_FreeValue(ctx, read);
     return !reader.is_incomplete;
 }
+
+#endif
 
 bool lk_uses_of_compiled_plain(const uint8_t *bytes, size_t length, LkUseFunction *use, void *opaque)
 {

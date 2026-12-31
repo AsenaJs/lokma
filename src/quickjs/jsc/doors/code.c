@@ -92,3 +92,50 @@ bool CodeBlock_sourceText(const CodeBlock *codeBlock, const char **text, size_t 
     *text = js_code_whole_text(codeBlock->ownerExecutable, length);
     return *text;
 }
+
+UnlinkedCodeBlock *js_compiled_listing(JSValue value)
+{
+    if (!JSValue_isCell(value))
+        return NULL;
+    JSCell *cell = JSValue_asCell(value);
+    if (cell->type == ObjectType && JS_VALUE_GET_TAG(value) == JS_TAG_MODULE) {
+        value = WriteBarrier_get(&((JSModuleDef *)(void *)cell)->func_obj);
+        if (!JSValue_isCell(value))
+            return NULL;
+        cell = JSValue_asCell(value);
+    }
+    switch (cell->type) {
+    case ProgramExecutableType:
+    case ModuleProgramExecutableType:
+    case EvalExecutableType:
+    case FunctionExecutableType:
+        return js_code_listing((JSCode *)(void *)cell, false);
+    case UnlinkedFunctionExecutableType:
+        return ((UnlinkedFunctionExecutable *)(void *)cell)->unlinkedCodeBlockForCall;
+    case UnlinkedProgramCodeBlockType:
+    case UnlinkedModuleProgramCodeBlockType:
+    case UnlinkedEvalCodeBlockType:
+    case UnlinkedFunctionCodeBlockType:
+        return (UnlinkedCodeBlock *)(void *)cell;
+    default:
+        return NULL;
+    }
+}
+
+UnlinkedCodeBlock *js_code_listing(const JSCode *code, bool construct)
+{
+    const UnlinkedFunctionExecutable *function = code->unlinkedExecutable;
+    if (!function)
+        return construct ? NULL : code->unlinkedCodeBlock;
+    return construct ? function->unlinkedCodeBlockForConstruct : function->unlinkedCodeBlockForCall;
+}
+
+bool js_listing_expression(UnlinkedCodeBlock *listing, uint32_t offset, ExpressionInfoEntry *entry)
+{
+    if (!listing || offset >= listing->instructionsSize || !listing->expressionInfo)
+        return false;
+    Lock_lock(&listing->lock);
+    *entry = ExpressionInfo_entryForInstPC(listing->expressionInfo, &listing->lock, offset);
+    Lock_unlock(&listing->lock);
+    return entry->line != 0;
+}
