@@ -1,0 +1,17 @@
+jsc/b3/air/AirArg.c
+jsc/b3/air/AirBasicBlock.c
+jsc/b3/air/AirCode.c
+jsc/b3/air/AirDump.c
+jsc/b3/air/AirInsertionSet.c
+jsc/b3/air/AirInst.c
+jsc/b3/air/AirOpcodeGenerated.c
+jsc/b3/air/AirPhaseScope.c
+jsc/b3/air/AirPrologue.c
+jsc/b3/air/AirValidate.c
+tests/jsc/AirReader.c
+tests/jsc/air/standins.c
+jsc/wtf/Arena.c
+jsc/wtf/Vector.c
+jsc/wtf/BitVector.c
+jsc/wtf/HashMap.c
+jsc/wtf/Lock.c
