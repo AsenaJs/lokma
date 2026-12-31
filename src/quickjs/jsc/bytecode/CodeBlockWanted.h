@@ -13,7 +13,7 @@ void JS_FreeAtomRT(VM *vm, JSAtom name);
 /// UnlinkedCode.c: the names and the text that the executable holds.
 void UnlinkedFunctionExecutable_releaseSource(VM *vm, UnlinkedFunctionExecutable *u);
 /// The scopes, the frames: the realm.
-VM *JSGlobalObject_vm(JSGlobalObject *ctx);
+VM *JSGlobalObject_vm(const JSGlobalObject *ctx);
 JSGlobalObject *JSGlobalObject_ofCell(const JSCell *cell);
 JSSymbolTableObject *JSGlobalObject_globalLexicalEnvironment(JSGlobalObject *ctx);
 uint32_t JSGlobalObject_globalLexicalBindingEpoch(JSGlobalObject *ctx);
