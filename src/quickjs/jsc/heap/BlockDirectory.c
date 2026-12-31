@@ -1,5 +1,5 @@
 /// All blocks of one size of one Subspace, and their ten bits. After heap/BlockDirectory.cpp and wtf/VersionedField.h (BSD).
-#include "MarkedSpace.h"
+#include "BlockReservation.h"
 #include <sched.h>
 
 void MutateGrowLock_mutateLockSlow(MutateGrowLock *l)
@@ -64,7 +64,7 @@ BlockDirectory *BlockDirectory_create(size_t cellSize, Subspace *subspace)
 {
     BlockDirectory *d = calloc(1, sizeof *d);
     if (!d)
-        crashBecauseMemoryIsExhausted("a directory of blocks");
+        return NULL;
     d->cellSize = (uint32_t)cellSize;
     d->subspace = subspace;
     d->destruction = subspace->heapCellType->destruction;
@@ -181,6 +181,8 @@ MarkedBlockHandle *BlockDirectory_findBlockForAllocation(BlockDirectory *d, Loca
 MarkedBlockHandle *BlockDirectory_tryAllocateBlock(BlockDirectory *d)
 {
     MarkedSpace *space = d->subspace->space;
+    if (!BlockDirectory_tryReserveBlock(d) || !MarkedBlockSet_tryReserveBlock(&space->blocks))
+        return NULL;
     MarkedBlockHandle *h = MarkedBlock_tryCreate(space->vm, d->subspace->alignedMemoryAllocator);
     if (!h)
         return NULL;
@@ -189,34 +191,50 @@ MarkedBlockHandle *BlockDirectory_tryAllocateBlock(BlockDirectory *d)
     return h;
 }
 
-static void *resized(void *old, size_t count, size_t item)
+static bool reserveBlockLocked(BlockDirectory *d)
 {
-    void *p = realloc(old, count * item);
-    if (!p)
-        crashBecauseMemoryIsExhausted("a directory of blocks");
-    return p;
+    if (d->freeBlockIndexCount || d->blockCount < d->blockCapacity)
+        return true;
+    uint32_t capacity = d->blockCount + d->blockCount / 4 + 1;
+    if (capacity <= d->blockCount || capacity > UINT32_MAX - 31)
+        return false;
+    if (capacity < 16)
+        capacity = 16;
+    uint32_t oldSegments = (d->blockCapacity + 31) / 32, segments = (capacity + 31) / 32;
+    BlockOfDirectory *blocks = realloc(d->blocks, capacity * sizeof *blocks);
+    if (!blocks)
+        return false;
+    d->blocks = blocks;
+    uint32_t *indices = realloc(d->freeBlockIndices, capacity * sizeof *indices);
+    if (!indices)
+        return false;
+    d->freeBlockIndices = indices;
+    d->freeBlockIndexCapacity = capacity;
+    if (segments > oldSegments) {
+        BlockDirectorySegment *bits = realloc(d->segments, segments * sizeof *bits);
+        if (!bits)
+            return false;
+        d->segments = bits;
+        memset(bits + oldSegments, 0, (segments - oldSegments) * sizeof *bits);
+    }
+    d->blockCapacity = capacity;
+    return true;
+}
+
+bool BlockDirectory_tryReserveBlock(BlockDirectory *d)
+{
+    MutateGrowLock_growLock(&d->bitvectorLock);
+    bool result = reserveBlockLocked(d);
+    MutateGrowLock_growUnlock(&d->bitvectorLock);
+    return result;
 }
 
 void BlockDirectory_addBlock(BlockDirectory *d, MarkedBlockHandle *block)
 {
-    uint32_t index;
     MutateGrowLock_growLock(&d->bitvectorLock);
-    if (d->freeBlockIndexCount)
-        index = d->freeBlockIndices[--d->freeBlockIndexCount];
-    else {
-        index = d->blockCount;
-        if (index == d->blockCapacity) {
-            uint32_t capacity = index + index / 4 + 1, oldSegments = (d->blockCapacity + 31) / 32;
-            if (capacity < 16)
-                capacity = 16;
-            uint32_t segments = (capacity + 31) / 32;
-            d->blocks = resized(d->blocks, capacity, sizeof *d->blocks);
-            d->segments = resized(d->segments, segments, sizeof *d->segments);
-            memset(d->segments + oldSegments, 0, (segments - oldSegments) * sizeof *d->segments);
-            d->blockCapacity = capacity;
-        }
-        d->blockCount++;
-    }
+    if (!reserveBlockLocked(d))
+        crashBecauseMemoryIsExhausted("a directory of blocks");
+    uint32_t index = d->freeBlockIndexCount ? d->freeBlockIndices[--d->freeBlockIndexCount] : d->blockCount++;
     d->blocks[index] = (BlockOfDirectory){ block, block->block };
     for (uint32_t bit = 0; bit < numberOfBlockDirectoryBits; bit++)
         ASSERT(!BlockDirectory_is(d, bit, index));
@@ -233,10 +251,7 @@ void BlockDirectory_removeBlock(BlockDirectory *d, MarkedBlockHandle *block, boo
     MutateGrowLock_growLock(&d->bitvectorLock);
     ASSERT(block->directory == d && d->blocks[index].handle == block && BlockDirectory_is(d, Block_inUse, index));
     d->blocks[index] = (BlockOfDirectory){ 0 };
-    if (d->freeBlockIndexCount == d->freeBlockIndexCapacity) {
-        d->freeBlockIndexCapacity = d->freeBlockIndexCapacity ? d->freeBlockIndexCapacity * 2 : 16;
-        d->freeBlockIndices = resized(d->freeBlockIndices, d->freeBlockIndexCapacity, sizeof *d->freeBlockIndices);
-    }
+    ASSERT(d->freeBlockIndexCount < d->freeBlockIndexCapacity);
     d->freeBlockIndices[d->freeBlockIndexCount++] = index;
     for (uint32_t bit = 0; bit < numberOfBlockDirectoryBits; bit++)
         BlockDirectory_setIs(d, bit, index, false);
@@ -321,6 +336,7 @@ void BlockDirectory_endMarking(BlockDirectory *d)
         data[Block_allocated] = 0;
         data[Block_empty] = data[Block_live] & ~data[Block_markingNotEmpty];
         data[Block_canAllocate] = data[Block_live] & ~data[Block_markingRetired];
+        data[Block_unswept] |= d->subspace->space->collectionScope == CollectionScope_Eden ? data[Block_eden] : data[Block_live];
         if (d->destruction == NeedsDestruction)
             data[Block_destructible] = data[Block_live];
     }
@@ -375,7 +391,7 @@ void BlockDirectory_shrink(BlockDirectory *d)
     for (uint32_t index = 0; (index = findNotInUse(d, BitSet_stealable, index)) < d->blockCount; index++) {
         if (!BlockDirectory_claimInUse(d, index))
             continue;
-        if (!isStealable(d, index)) {
+        if (!isStealable(d, index) || BlockDirectory_is(d, Block_unswept, index) || d->blocks[index].handle->weakSet.head) {
             releaseInUse(d, index);
             continue;
         }

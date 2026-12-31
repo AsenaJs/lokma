@@ -1,5 +1,5 @@
 /// Births from the free cells of one block after the other. After heap/LocalAllocator.cpp (BSD).
-#include "MarkedSpace.h"
+#include "BlockReservation.h"
 #include "options.h"
 
 void LocalAllocator_initialize(LocalAllocator *a, BlockDirectory *directory)
@@ -83,6 +83,10 @@ static void *tryAllocateWithoutCollecting(LocalAllocator *a)
     MarkedBlockHandle *block = AlignedMemoryAllocator_findEmptyBlockToSteal(d->subspace->alignedMemoryAllocator);
     if (!block)
         return NULL;
+    if (!BlockDirectory_tryReserveBlock(d)) {
+        BlockDirectory_didFinishUsingBlock(block->directory, block);
+        return NULL;
+    }
     MarkedBlockHandle_sweep(block, NULL);
     RELEASE_ASSERT(!block->weakSet.head);
     ASSERT(!ListNode_isOnList(&block->weakSet.node));

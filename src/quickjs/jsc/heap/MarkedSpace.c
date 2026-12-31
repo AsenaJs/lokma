@@ -1,6 +1,6 @@
 /// All blocks, directories and large cells of a runtime, and the steps of a collection that concern them. MarkedSpace is written from our own description; the subspaces follow
 /// heap/Subspace.cpp, CompleteSubspace.cpp, IsoSubspace.cpp, HeapCellType.cpp and MarkedBlockSet.h (BSD).
-#include "MarkedSpace.h"
+#include "BlockReservation.h"
 #include "options.h"
 
 static uint16_t sizeClassForSizeStep[numSizeClasses];
@@ -17,11 +17,11 @@ static void initializeSizeClasses(void)
         bool isClass[numSizeClasses] = { [256 / atomSize] = true };
         for (uint32_t size = atomSize; size <= preciseCutoff; size += atomSize)
             isClass[size / atomSize] = true;
-        for (double size = preciseCutoff;; size *= Options.sizeClassProgression) {
+        for (double size = preciseCutoff; size < largeCutoff + 1.0;) {
             uint32_t rounded = sizeClassToIndex((size_t)size) * atomSize;
-            if (rounded > largeCutoff)
-                break;
             isClass[payloadSize / (payloadSize / rounded) / atomSize] = true;
+            double nextSize = size * Options.sizeClassProgression;
+            size = nextSize > size + 1 ? nextSize : size + 1;
         }
         uint32_t next = 0;
         for (uint32_t i = numSizeClasses; i--;) {
@@ -50,11 +50,11 @@ bool MarkedBlockSet_contains(const MarkedBlockSet *s, const void *block)
             return true;
     return false;
 }
-static void rehash(MarkedBlockSet *s, uint32_t capacity)
+static bool rehash(MarkedBlockSet *s, uint32_t capacity)
 {
     MarkedBlockHeader **old = s->table, **table = calloc(capacity, sizeof *table);
     if (!table)
-        crashBecauseMemoryIsExhausted("the set of blocks");
+        return false;
     s->filter = 0;
     for (uint32_t i = 0; i < s->capacity; i++) {
         if (!old[i] || old[i] == removedBlock)
@@ -69,11 +69,22 @@ static void rehash(MarkedBlockSet *s, uint32_t capacity)
     s->table = table;
     s->capacity = capacity;
     s->removed = 0;
+    return true;
+}
+bool MarkedBlockSet_tryReserveBlock(MarkedBlockSet *s)
+{
+    if (s->size + s->removed < s->capacity / 2)
+        return true;
+    if (s->capacity < 16)
+        return rehash(s, 16);
+    if (s->size <= s->capacity / 4)
+        return rehash(s, s->capacity);
+    return s->capacity <= UINT32_MAX / 2 && rehash(s, s->capacity * 2);
 }
 void MarkedBlockSet_add(MarkedBlockSet *s, MarkedBlockHeader *block)
 {
-    if ((s->size + s->removed + 1) * 2 > s->capacity)
-        rehash(s, s->capacity < 16 ? 16 : s->size * 4 > s->capacity ? s->capacity * 2 : s->capacity);
+    if (!MarkedBlockSet_tryReserveBlock(s))
+        crashBecauseMemoryIsExhausted("the set of blocks");
     uint32_t at = hashBlock((uintptr_t)block, s->capacity);
     while (s->table[at] && s->table[at] != removedBlock)
         at = (at + 1) & (s->capacity - 1);
@@ -163,6 +174,8 @@ void IsoSubspace_initialize(IsoSubspace *s, MarkedSpace *space, const char *name
     RELEASE_ASSERT(cellSize && cellSize <= largeCutoff);
     initializeSubspace(&s->base, space, name, SubspaceKind_IsoSubspace, type, allocator);
     s->directory = BlockDirectory_create(sizeClassToIndex(cellSize) * atomSize, &s->base);
+    if (!s->directory)
+        crashBecauseMemoryIsExhausted("an iso directory");
     LocalAllocator_initialize(&s->localAllocator, s->directory);
     Lock_lock(&space->directoryLock);
     MarkedSpace_addBlockDirectory(space, s->directory);
@@ -170,7 +183,7 @@ void IsoSubspace_initialize(IsoSubspace *s, MarkedSpace *space, const char *name
     Lock_unlock(&space->directoryLock);
 }
 
-LocalAllocator *CompleteSubspace_allocatorFor(CompleteSubspace *s, size_t size, bool mayCreate)
+static LocalAllocator *allocatorFor(CompleteSubspace *s, size_t size, bool mayCreate, AllocationFailureMode mode)
 {
     size_t sizeClass = MarkedSpace_sizeClassFor(size);
     if (!sizeClass)
@@ -184,9 +197,14 @@ LocalAllocator *CompleteSubspace_allocatorFor(CompleteSubspace *s, size_t size, 
     allocator = s->allocatorForSizeStep[index];
     if (!allocator) {
         BlockDirectory *directory = BlockDirectory_create(sizeClass, &s->base);
-        allocator = malloc(sizeof *allocator);
-        if (!allocator)
-            crashBecauseMemoryIsExhausted("an allocator");
+        allocator = directory ? malloc(sizeof *allocator) : NULL;
+        if (!allocator) {
+            free(directory);
+            Lock_unlock(&space->directoryLock);
+            if (mode == AllocationFailureMode_Assert)
+                crashBecauseMemoryIsExhausted("an allocator");
+            return NULL;
+        }
         LocalAllocator_initialize(allocator, directory);
         MarkedSpace_addBlockDirectory(space, directory);
         for (uint32_t i = sizeClassToIndex(sizeClass); sizeClassForSizeStep[i] == sizeClass; i--) {
@@ -199,6 +217,11 @@ LocalAllocator *CompleteSubspace_allocatorFor(CompleteSubspace *s, size_t size, 
     }
     Lock_unlock(&space->directoryLock);
     return allocator;
+}
+
+LocalAllocator *CompleteSubspace_allocatorFor(CompleteSubspace *s, size_t size, bool mayCreate)
+{
+    return allocatorFor(s, size, mayCreate, AllocationFailureMode_Assert);
 }
 
 static void *preciseAllocationFailed(AllocationFailureMode mode)
@@ -216,6 +239,21 @@ static bool mayGrowBy(VM *vm, size_t bytes, AllocationFailureMode mode)
     return growth == HeapGrowth_Yes;
 }
 enum { mostBytesOfACell = PTRDIFF_MAX - blockSize };
+static bool reservePreciseAllocation(MarkedSpace *s)
+{
+    if (s->preciseAllocationCount < s->preciseAllocationCapacity)
+        return true;
+    if (s->preciseAllocationCapacity > UINT32_MAX / 2)
+        return false;
+    uint32_t capacity = s->preciseAllocationCapacity ? s->preciseAllocationCapacity * 2 : 16;
+    PreciseAllocation **entries = realloc(s->preciseAllocations, capacity * sizeof *entries);
+    if (!entries)
+        return false;
+    s->preciseAllocations = entries;
+    s->preciseAllocationCapacity = capacity;
+    return true;
+}
+
 static void *allocatePrecise(CompleteSubspace *s, size_t size, AllocationFailureMode mode)
 {
     MarkedSpace *space = s->base.space;
@@ -227,6 +265,8 @@ static void *allocatePrecise(CompleteSubspace *s, size_t size, AllocationFailure
     size = (size + atomSize - 1) / atomSize * atomSize;
     if (!mayGrowBy(space->vm, size, mode))
         return NULL;
+    if (!reservePreciseAllocation(space))
+        return preciseAllocationFailed(mode);
     PreciseAllocation *p = PreciseAllocation_tryCreate(&s->base, size, space->preciseAllocationCount);
     if (!p)
         return preciseAllocationFailed(mode);
@@ -236,9 +276,11 @@ static void *allocatePrecise(CompleteSubspace *s, size_t size, AllocationFailure
 }
 void *CompleteSubspace_allocateSlow(CompleteSubspace *s, size_t size, AllocationFailureMode mode)
 {
-    LocalAllocator *allocator = CompleteSubspace_allocatorFor(s, size, true);
+    LocalAllocator *allocator = allocatorFor(s, size, true, mode);
     if (allocator)
         return LocalAllocator_allocate(s->base.space->vm, allocator, allocator->freeList.cellSize, mode);
+    if (MarkedSpace_sizeClassFor(size))
+        return NULL;
     return allocatePrecise(s, size, mode);
 }
 void *CompleteSubspace_reallocatePreciseAllocation(CompleteSubspace *s, void *oldCell, size_t size, AllocationFailureMode mode)
@@ -252,7 +294,9 @@ void *CompleteSubspace_reallocatePreciseAllocation(CompleteSubspace *s, void *ol
     Heap_collectIfNecessaryOrDefer(space->vm);
     size = (size + atomSize - 1) / atomSize * atomSize;
     size_t difference = size - old->cellSize;
-    if (!mayGrowBy(space->vm, difference, mode))
+    bool canGrow = mayGrowBy(space->vm, difference, mode);
+    ensureStillAlive(oldCell);
+    if (!canGrow)
         return NULL;
     ListNode_remove(&old->node);
     PreciseAllocation *p = PreciseAllocation_tryReallocate(old, size);
@@ -269,12 +313,8 @@ void *CompleteSubspace_reallocatePreciseAllocation(CompleteSubspace *s, void *ol
 
 void MarkedSpace_registerPreciseAllocation(MarkedSpace *s, PreciseAllocation *p)
 {
-    if (s->preciseAllocationCount == s->preciseAllocationCapacity) {
-        s->preciseAllocationCapacity = s->preciseAllocationCapacity ? s->preciseAllocationCapacity * 2 : 16;
-        s->preciseAllocations = realloc(s->preciseAllocations, s->preciseAllocationCapacity * sizeof *s->preciseAllocations);
-        if (!s->preciseAllocations)
-            crashBecauseMemoryIsExhausted("the list of large cells");
-    }
+    if (!reservePreciseAllocation(s))
+        crashBecauseMemoryIsExhausted("the list of large cells");
     p->indexInSpace = s->preciseAllocationCount;
     s->preciseAllocations[s->preciseAllocationCount++] = p;
     s->capacity += p->cellSize;

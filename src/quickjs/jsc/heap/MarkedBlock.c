@@ -275,7 +275,6 @@ static bool isLiveByBits(MarkedSpace *space, MarkedBlockHeader *block, const voi
     return Bits_get(block->marks, atom);
 }
 
-/// First without the lock; the counter of the lock says whether that was right.
 bool MarkedBlockHandle_isLive(MarkedBlockHandle *h, const void *cell)
 {
     if (BlockDirectory_is(h->directory, Block_allocated, h->index))
@@ -284,13 +283,6 @@ bool MarkedBlockHandle_isLive(MarkedBlockHandle *h, const void *cell)
     ASSERT(!h->isFreeListed);
     if (!space->isMarking)
         return isLiveByBits(space, h->block, cell);
-    uint32_t count = atomic_load_explicit(&h->block->lock.word, memory_order_acquire);
-    if (!(count & 1)) {
-        bool answer = isLiveByBits(space, h->block, cell);
-        atomic_thread_fence(memory_order_acquire);
-        if (atomic_load_explicit(&h->block->lock.word, memory_order_relaxed) == count)
-            return answer;
-    }
     CountingLock_lock(&h->block->lock);
     bool result = isLiveByBits(space, h->block, cell);
     CountingLock_unlock(&h->block->lock);
@@ -480,10 +472,12 @@ bool HeapCell_isLive(const void *cell)
 /// A block with a FreeList has been swept: what is not on the list lives.
 bool HeapCell_isPendingDestruction(const void *cell)
 {
-    if (HeapCell_isPreciseAllocation(cell))
-        return !PreciseAllocation_isLive(PreciseAllocation_fromCell(cell));
+    if (HeapCell_isPreciseAllocation(cell)) {
+        PreciseAllocation *p = PreciseAllocation_fromCell(cell);
+        return p->hasValidCell && !PreciseAllocation_isLive(p);
+    }
     MarkedBlockHandle *h = MarkedBlock_blockFor(cell)->handle;
-    return !h->isFreeListed && !MarkedBlockHandle_isLive(h, cell);
+    return !h->isFreeListed && BlockDirectory_is(h->directory, Block_unswept, h->index) && !MarkedBlockHandle_isLive(h, cell);
 }
 size_t HeapCell_cellSize(const void *cell)
 {
