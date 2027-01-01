@@ -250,6 +250,32 @@ static void paths(void)
     Arena_end(&arena);
 }
 
+static void preHeaders(bool root)
+{
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    B3BasicBlock *entry = B3Procedure_addBlock(p, 7);
+    B3BasicBlock *head = root ? entry : B3Procedure_addBlock(p, 10);
+    B3BasicBlock *done = B3Procedure_addBlock(p, 7);
+    B3Value *x = argument(p, entry);
+    if (!root)
+        branch(p, entry, x, head, done);
+    branch(p, head, x, head, done);
+    put(p, done, B3_Return, B3_Void, x, NULL);
+    B3Procedure_resetReachability(p);
+    B3_ensureLoopPreHeaders(p);
+    B3BasicBlock *pre = root ? p->blocks.data[0] : entry->successors.data[0].block;
+    B3_check(pre != head && pre->frequency == 7 && pre->successors.size == 1 && pre->successors.data[0].block == head, "dedicated preheader");
+    B3_check(pre->predecessors.size == !root && head->predecessors.size == 2 && head->successors.data[0].block == head, "preserved backedge");
+    B3_check(root || entry->successors.data[1].block == done, "loop bypass");
+    B3_ensureLoopPreHeaders(p);
+    B3_check(p->blocks.size == 4u - root, "redundant preheader");
+    B3_validate(p, NULL);
+    result(p, 0, 0);
+    Arena_end(&arena);
+}
+
 static void entryLoop(bool repair)
 {
     Arena arena;
@@ -351,6 +377,8 @@ int main(int argc, char **argv)
     diamond(true);
     loop();
     paths();
+    preHeaders(true);
+    preHeaders(false);
     entryLoop(true);
     entryLoop(false);
     wideSwitch();

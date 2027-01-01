@@ -1,36 +1,72 @@
 /// JavaScriptCore: b3/B3EnsureLoopPreHeaders.cpp (BSD, two clauses). One block in front of every loop, written anew in C.
 #include "B3Phases.h"
 
+static bool dedicatedPreHeader(B3BasicBlock *block, B3BasicBlock *header)
+{
+    if (Vector_last(&block->values)->kind.opcode == B3_Patchpoint)
+        return false;
+    Vector_for(&block->successors, i) {
+        if (block->successors.data[i].block != header)
+            return false;
+    }
+    return true;
+}
+
 void B3_ensureLoopPreHeaders(B3Procedure *p)
 {
     const NaturalLoops *loops = B3Procedure_naturalLoops(p);
     B3BlockInsertionSet insertionSet = { .proc = p };
-    for (uint32_t loopIndex = loops->loops.size; loopIndex--;) {
-        const NaturalLoop *loop = &loops->loops.data[loopIndex];
-        B3BasicBlock *header = p->blocks.data[loop->header];
-        Vector(B3BasicBlock *) outOfBodyPredecessors = { 0 };
-        double totalFrequency = 0;
+    Arena scratch;
+    Arena_begin(&scratch);
+    B3BasicBlock **redirect = NULL;
+    Vector_for(&p->blocks, b) {
+        B3BasicBlock *header = p->blocks.data[b];
+        const NaturalLoop *loop = header ? NaturalLoops_headerOf(loops, b) : NULL;
+        if (!loop)
+            continue;
+        B3BasicBlock *outside = NULL;
+        uint32_t count = 0;
+        double totalFrequency = b ? 0 : header->frequency;
         Vector_for(&header->predecessors, i) {
             B3BasicBlock *predecessor = header->predecessors.data[i];
             if (NaturalLoops_belongsTo(loops, predecessor->index, loop))
                 continue;
-            Vector_append(p->arena, &outOfBodyPredecessors, predecessor);
+            outside = predecessor;
+            count++;
             totalFrequency += predecessor->frequency;
         }
-        bool endsInPatchpoint = outOfBodyPredecessors.size == 1 && Vector_last(&outOfBodyPredecessors.data[0]->values)->kind.opcode == B3_Patchpoint;
-        if (outOfBodyPredecessors.size <= 1 && !endsInPatchpoint)
+        if (b && (!count || (count == 1 && dedicatedPreHeader(outside, header))))
             continue;
         B3BasicBlock *preHeader = B3BlockInsertionSet_insertBefore(&insertionSet, header, totalFrequency);
         B3BasicBlock_append(p, preHeader, B3Procedure_add(p, B3Kind_make(B3_Jump), B3_Void, header->values.data[0]->origin, 0, NULL));
         B3BasicBlock_setSuccessor(preHeader, (B3FrequentedBlock){ header, FrequencyClass_Normal });
-        Vector_for(&outOfBodyPredecessors, i) {
-            B3BasicBlock *predecessor = outOfBodyPredecessors.data[i];
-            B3BasicBlock_replaceSuccessor(predecessor, header, preHeader);
-            B3BasicBlock_addPredecessor(preHeader, predecessor);
-            B3BasicBlock_removePredecessor(header, predecessor);
+        if (!redirect)
+            redirect = Arena_allocate(&scratch, p->blocks.size * sizeof *redirect);
+        redirect[b] = preHeader;
+        uint32_t kept = 0;
+        Vector_for(&header->predecessors, i) {
+            B3BasicBlock *predecessor = header->predecessors.data[i];
+            if (NaturalLoops_belongsTo(loops, predecessor->index, loop))
+                header->predecessors.data[kept++] = predecessor;
+            else
+                Vector_append(p->arena, &preHeader->predecessors, predecessor);
         }
-        B3BasicBlock_addPredecessor(header, preHeader);
+        header->predecessors.size = kept;
+        Vector_append(p->arena, &header->predecessors, preHeader);
     }
-    if (B3BlockInsertionSet_execute(&insertionSet))
-        B3Procedure_invalidateCFG(p);
+    if (redirect) {
+        Vector_for(&p->blocks, b) {
+            B3BasicBlock *block = p->blocks.data[b];
+            if (!block)
+                continue;
+            Vector_for(&block->successors, i) {
+                B3FrequentedBlock *edge = &block->successors.data[i];
+                uint32_t target = edge->block->index;
+                if (redirect[target] && !NaturalLoops_belongsTo(loops, b, NaturalLoops_headerOf(loops, target)))
+                    edge->block = redirect[target];
+            }
+        }
+        B3BlockInsertionSet_execute(&insertionSet);
+    }
+    Arena_end(&scratch);
 }
