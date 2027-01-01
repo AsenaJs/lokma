@@ -359,9 +359,10 @@ void Heap_collectIfNecessaryOrDefer(VM *vm)
     bool wantsFull = h->deferredFullCollection || h->shouldDoFullCollection || !Options.useGenerationalGC;
     h->deferredCollectNow = false;
     h->deferredFullCollection = false;
-    Heap_collect(h, wantsFull ? CollectionScope_Full : CollectionScope_Eden);
     if (explicitRequest)
-        Heap_sweepSynchronously(h);
+        Heap_collectAndSweep(h, wantsFull ? CollectionScope_Full : CollectionScope_Eden);
+    else
+        Heap_collect(h, wantsFull ? CollectionScope_Full : CollectionScope_Eden);
 }
 void Heap_incrementDeferralDepth(VM *vm) { VM_heap(vm)->deferralDepth++; }
 void Heap_decrementDeferralDepth(VM *vm)
@@ -418,11 +419,14 @@ double Heap_sweepStep(VM *vm)
     Heap *h = VM_heap(vm);
     if (!h->wantsSweep)
         return -1;
+    RELEASE_ASSERT(!h->isCollecting && !h->objectSpace.isSweeping && !h->objectSpace.isIterating && !h->isShuttingDown);
     double deadline = milliseconds() + sweepTimeSliceInMilliseconds;
     h->deferralDepth++;
+    Heap_suspendCompilerThreads(h);
     bool isLeft;
     while ((isLeft = MarkedSpace_sweepNextBlock(&h->objectSpace, true)) && milliseconds() < deadline) { }
     h->wantsSweep = isLeft;
+    Heap_resumeCompilerThreads(h);
     Heap_decrementDeferralDepthAndGCIfNeeded(vm);
     return h->wantsSweep ? sweepTimeSliceInMilliseconds * sweepTimeMultiplier / 1e3 : -1;
 }

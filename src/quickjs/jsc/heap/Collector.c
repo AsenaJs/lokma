@@ -7,6 +7,9 @@ static void visitConservativeRoots(void *opaque, SlotVisitor *v)
     Heap *h = opaque;
     ConservativeRoots *r = &h->conservativeRoots;
     if (!v->verifier) {
+        if (h->hasScannedConservativeRoots)
+            return;
+        h->hasScannedConservativeRoots = true;
         r->size = 0;
         if (h->stackOrigin)
             ConservativeRoots_addCurrentThread(r, h->stackOrigin == endOfThreadStack ? Thread_stackOrigin() : h->stackOrigin, h->wordHook, h->wordHookOpaque);
@@ -107,6 +110,18 @@ static bool verifyMarkedCell(void *opaque, void *cell, uint8_t kind)
 /// For a program without compilers: JITWorklist.c supplies both when linked.
 __attribute__((weak)) void JITWorklist_suspendAllThreads(void);
 __attribute__((weak)) void JITWorklist_resumeAllThreads(void);
+void Heap_suspendCompilerThreads(Heap *h)
+{
+    if (JITWorklist_suspendAllThreads)
+        JITWorklist_suspendAllThreads();
+    __atomic_store_n(&h->worldIsStopped, true, __ATOMIC_RELEASE);
+}
+void Heap_resumeCompilerThreads(Heap *h)
+{
+    __atomic_store_n(&h->worldIsStopped, false, __ATOMIC_RELEASE);
+    if (JITWorklist_resumeAllThreads)
+        JITWorklist_resumeAllThreads();
+}
 
 static Lock endPassesLock;
 static EndPassFunction *_Atomic endPasses[numberOfEndPasses][mostFunctionsOfAPass];
@@ -156,7 +171,7 @@ static bool scribbleDeadCell(void *opaque, void *cell, uint8_t kind)
         ((uint64_t *)cell)[i] = UINT64_C(0xbadbeef0badbeef0);
     return false;
 }
-void Heap_sweepSynchronously(Heap *h)
+static void sweepSynchronously(Heap *h)
 {
     if (!h->wantsSweep)
         return;
@@ -165,15 +180,15 @@ void Heap_sweepSynchronously(Heap *h)
     h->wantsSweep = false;
 }
 
-void Heap_collect(Heap *h, CollectionScope scope)
+static void collect(Heap *h, CollectionScope scope, bool sweepNow)
 {
     MarkedSpace *space = &h->objectSpace;
     SlotVisitor *v = &h->visitor;
     RELEASE_ASSERT(!h->isCollecting && !space->isSweeping && !space->isIterating && !h->isShuttingDown);
-    if (JITWorklist_suspendAllThreads)
-        JITWorklist_suspendAllThreads();
+    Heap_suspendCompilerThreads(h);
     h->isCollecting = true;
     h->didDeferGCWork = false;
+    h->hasScannedConservativeRoots = false;
 
     MarkedSpace_stopAllocating(space);
     MarkedSpace_prepareForConservativeScan(space, scope);
@@ -191,24 +206,26 @@ void Heap_collect(Heap *h, CollectionScope scope)
     h->totalBytesVisited += v->bytesMarked;
     SlotVisitor_reset(v);
     h->conservativeRoots.size = 0;
+    h->hasScannedConservativeRoots = false;
     MarkedSpace_endMarking(space);
     *(scope == CollectionScope_Full ? &h->fullCollections : &h->edenCollections) += 1;
 
     Heap_finalizeUnconditionally(h->vm, scope);
     h->wantsSweep = true;
     MarkedSpace_sweepPreciseAllocations(space);
-    if (Options.sweepSynchronously || Options.useZombieMode)
-        Heap_sweepSynchronously(h);
+    if (sweepNow || Options.sweepSynchronously || Options.useZombieMode)
+        sweepSynchronously(h);
     if (Options.useZombieMode) {
         MarkedSpace_willStartIterating(space);
         MarkedSpace_forEachDeadCell(space, scribbleDeadCell, h);
         MarkedSpace_didFinishIterating(space);
     }
     h->isCollecting = false;
-    if (JITWorklist_resumeAllThreads)
-        JITWorklist_resumeAllThreads();
+    Heap_resumeCompilerThreads(h);
 }
-bool Heap_worldIsStopped(VM *vm) { return VM_heap(vm)->isCollecting; }
+void Heap_collect(Heap *h, CollectionScope scope) { collect(h, scope, false); }
+void Heap_collectAndSweep(Heap *h, CollectionScope scope) { collect(h, scope, true); }
+bool Heap_worldIsStopped(VM *vm) { return __atomic_load_n(&VM_heap(vm)->worldIsStopped, __ATOMIC_ACQUIRE); }
 void Heap_collectNow(VM *vm, CollectionScope scope)
 {
     Heap *h = VM_heap(vm);
@@ -225,6 +242,5 @@ void Heap_collectNow(VM *vm, CollectionScope scope)
         scope = CollectionScope_Full;
     h->deferredCollectNow = false;
     h->deferredFullCollection = false;
-    Heap_collect(h, scope);
-    Heap_sweepSynchronously(h);
+    Heap_collectAndSweep(h, scope);
 }

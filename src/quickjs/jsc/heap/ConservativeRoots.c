@@ -32,6 +32,10 @@ static void addLarge(ConservativeRoots *r, const char *pointer)
 {
     uint32_t first = r->space->preciseAllocationsOffsetForThisCollection, low = first, high = r->space->preciseAllocationCount;
     PreciseAllocation **all = r->space->preciseAllocations;
+    if (Options.verifyGC) {
+        for (uint32_t i = 0; i < first; i++)
+            tryLarge(r, all[i], pointer);
+    }
     if (low == high || !PreciseAllocation_aboveLowerBound(all[low], pointer) || !PreciseAllocation_belowUpperBound(all[high - 1], pointer))
         return;
     while (high - low > 1) {
@@ -55,7 +59,7 @@ static bool tryPointer(ConservativeRoots *r, MarkedBlockHandle *h, void *pointer
 }
 static inline __attribute__((always_inline)) void addPointer(ConservativeRoots *r, char *pointer, uintptr_t filter)
 {
-    if (r->space->preciseAllocationCount != r->space->preciseAllocationsOffsetForThisCollection)
+    if (r->space->preciseAllocationCount != r->space->preciseAllocationsOffsetForThisCollection || (Options.verifyGC && r->space->preciseAllocationsOffsetForThisCollection))
         addLarge(r, pointer);
     MarkedBlockHeader *candidate = MarkedBlock_blockFor(pointer);
     if ((uintptr_t)pointer <= (uintptr_t)candidate + sizeOfIndexingHeader) {
