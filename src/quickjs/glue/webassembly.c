@@ -98,7 +98,7 @@ static _Atomic(const WebAssemblySharing *) volatile web_assembly_shares;
 
 bool Lokma__isWasmModule(LkValue value)
 {
-    return lk_is_heap(value) && (value & LK_KIND_MASK) == LK_KIND_OBJECT && JS_VALUE_GET_OBJ(lk_decode(value))->class_id == JS_CLASS_WASM_MODULE;
+    return lk_is_heap(value) && (value & LK_KIND_MASK) == LK_KIND_OBJECT && js_class_of(JS_VALUE_GET_OBJ(lk_decode(value))) == JS_CLASS_WASM_MODULE;
 }
 
 /// NULL if `value` is no module or there is no memory.
@@ -161,17 +161,17 @@ static bool web_assembly_chunk(JSContext *ctx, JSValueConst chunk, const uint8_t
     JSObject *object = JS_VALUE_GET_TAG(chunk) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(chunk) : NULL;
     *bytes = NULL;
     *length = 0;
-    if (object && (object->class_id == JS_CLASS_ARRAY_BUFFER || object->class_id == JS_CLASS_SHARED_ARRAY_BUFFER)) {
-        *bytes = object->u.array_buffer->data;
-        *length = object->u.array_buffer->byte_length;
-    } else if (object && is_typed_array(object->class_id)) {
+    if (object && (js_class_of(object) == JS_CLASS_ARRAY_BUFFER || js_class_of(object) == JS_CLASS_SHARED_ARRAY_BUFFER)) {
+        *bytes = js_fields(object, array_buffer)->data;
+        *length = js_fields(object, array_buffer)->byte_length;
+    } else if (object && is_typed_array(js_class_of(object))) {
         if (!typed_array_is_oob(object)) {
-            *bytes = object->u.typed_array->buffer->u.array_buffer->data + object->u.typed_array->offset;
-            *length = (size_t)object->u.array.count << typed_array_size_log2(object->class_id);
+            *bytes = js_fields(js_fields(object, typed_array)->buffer, array_buffer)->data + js_fields(object, typed_array)->offset;
+            *length = (size_t)js_elements_length(object) << typed_array_size_log2(js_class_of(object));
         }
-    } else if (object && object->class_id == JS_CLASS_DATAVIEW) {
-        const JSTypedArray *view = object->u.typed_array;
-        const JSArrayBuffer *buffer = view->buffer->u.array_buffer;
+    } else if (object && js_class_of(object) == JS_CLASS_DATAVIEW) {
+        const JSTypedArray *view = js_fields(object, typed_array);
+        const JSArrayBuffer *buffer = js_fields(view->buffer, array_buffer);
         if (!dataview_is_oob(object)) {
             *bytes = buffer->data + view->offset;
             *length = view->track_rab ? (size_t)buffer->byte_length - view->offset : view->length;
@@ -220,17 +220,17 @@ static JSValue web_assembly_finish_job(JSContext *ctx, int argc, JSValueConst *a
 static JSValue web_assembly_finalize(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *state)
 {
     JSObject *chunks = JS_VALUE_GET_OBJ(state[WEB_ASSEMBLY_CHUNKS]);
-    uint32_t count = chunks->u.array.count;
+    uint32_t count = js_elements_length(chunks);
     size_t total = 0;
     for (uint32_t i = 0; i < count; i++)
-        total += JS_VALUE_GET_OBJ(chunks->u.array.u.values[i])->u.array_buffer->byte_length;
+        total += js_fields(JS_VALUE_GET_OBJ(js_elements_as_values(chunks)[i]), array_buffer)->byte_length;
     JSValue buffer = JS_NewArrayBufferCopy(ctx, NULL, total);
     if (JS_IsException(buffer))
         return web_assembly_reject(ctx, state[WEB_ASSEMBLY_REJECT]);
-    uint8_t *joined = JS_VALUE_GET_OBJ(buffer)->u.array_buffer->data;
+    uint8_t *joined = js_fields(JS_VALUE_GET_OBJ(buffer), array_buffer)->data;
     size_t at = 0;
     for (uint32_t i = 0; i < count; i++) {
-        const JSArrayBuffer *chunk = JS_VALUE_GET_OBJ(chunks->u.array.u.values[i])->u.array_buffer;
+        const JSArrayBuffer *chunk = js_fields(JS_VALUE_GET_OBJ(js_elements_as_values(chunks)[i]), array_buffer);
         if (chunk->byte_length)
             memcpy(joined + at, chunk->data, chunk->byte_length);
         at += chunk->byte_length;
@@ -516,10 +516,10 @@ static bool web_assembly_refuses_names(JSContext *ctx, JSValueConst module, int 
     JSValue list = js_wasm_module_list(ctx, JS_UNDEFINED, 1, &module, magic);
     if (JS_IsException(list))
         return true;
-    uint32_t count = JS_VALUE_GET_OBJ(list)->u.array.count;
+    uint32_t count = js_elements_length(JS_VALUE_GET_OBJ(list));
     bool is_refused = false;
     for (uint32_t i = 0; !is_refused && i < count; i++) {
-        JSValueConst item = JS_VALUE_GET_OBJ(list)->u.array.u.values[i];
+        JSValueConst item = js_elements_as_values(JS_VALUE_GET_OBJ(list))[i];
         JSValue names[2] = {
             magic == WASM_ASKS_IMPORTS ? JS_GetPropertyStr(ctx, item, "module") : JS_UNDEFINED,
             JS_GetPropertyStr(ctx, item, "name"),
@@ -604,6 +604,6 @@ LkValue JSC__JSValue__findWasmMemory(LkValue value, size_t *out_offset)
         return LK_EMPTY;
     }
     JSObject *view = JS_VALUE_GET_OBJ(lk_decode(value));
-    *out_offset = view == buffer ? 0 : view->u.typed_array->offset;
+    *out_offset = view == buffer ? 0 : js_fields(view, typed_array)->offset;
     return lk_own(ctx, memory);
 }

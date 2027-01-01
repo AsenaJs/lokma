@@ -173,7 +173,7 @@ static JSObject *buffer_object(LkValue value)
 
 static bool buffer_is_view(const JSObject *object)
 {
-    return is_typed_array(object->class_id) || object->class_id == JS_CLASS_DATAVIEW;
+    return is_typed_array(js_class_of(object)) || js_class_of(object) == JS_CLASS_DATAVIEW;
 }
 
 static JSObject *buffer_view_of(LkValue value)
@@ -185,7 +185,7 @@ static JSObject *buffer_view_of(LkValue value)
 static JSObject *buffer_array_buffer_of(LkValue value)
 {
     JSObject *object = buffer_object(value);
-    if (!object || (object->class_id != JS_CLASS_ARRAY_BUFFER && object->class_id != JS_CLASS_SHARED_ARRAY_BUFFER))
+    if (!object || (js_class_of(object) != JS_CLASS_ARRAY_BUFFER && js_class_of(object) != JS_CLASS_SHARED_ARRAY_BUFFER))
         return NULL;
     return object;
 }
@@ -193,32 +193,32 @@ static JSObject *buffer_array_buffer_of(LkValue value)
 static JSArrayBuffer *buffer_storage(LkValue value)
 {
     JSObject *object = buffer_array_buffer_of(value);
-    return object ? object->u.array_buffer : NULL;
+    return object ? js_fields(object, array_buffer) : NULL;
 }
 
 static JSArrayBuffer *buffer_view_storage(const JSObject *view)
 {
-    return view->u.typed_array->buffer->u.array_buffer;
+    return js_fields(js_fields(view, typed_array)->buffer, array_buffer);
 }
 
 static BufferRange buffer_view_range(JSObject *view)
 {
-    JSTypedArray *array = view->u.typed_array;
-    JSArrayBuffer *storage = array->buffer->u.array_buffer;
+    JSTypedArray *array = js_fields(view, typed_array);
+    JSArrayBuffer *storage = js_fields(array->buffer, array_buffer);
     if (storage->detached)
         return (BufferRange){ NULL, 0, true };
     size_t available = storage->byte_length;
     size_t offset = array->offset;
     size_t length = 0;
     bool out_of_bounds;
-    if (view->class_id == JS_CLASS_DATAVIEW) {
+    if (js_class_of(view) == JS_CLASS_DATAVIEW) {
         out_of_bounds = offset > available || (!array->track_rab && offset + array->length > available);
         if (!out_of_bounds)
             length = array->track_rab ? available - offset : array->length;
     } else {
         out_of_bounds = typed_array_is_oob(view);
         if (!out_of_bounds)
-            length = array->track_rab ? (size_t)view->u.array.count << typed_array_size_log2(view->class_id) : array->length;
+            length = array->track_rab ? (size_t)js_elements_length(view) << typed_array_size_log2(js_class_of(view)) : array->length;
     }
     return (BufferRange){ storage->data + (offset < available ? offset : available), length, out_of_bounds };
 }
@@ -489,7 +489,7 @@ static JSValue buffer_new_view(JSContext *ctx, JSClassID class_id, JSValue buffe
         return JS_EXCEPTION;
     }
     JSObject *view = JS_VALUE_GET_OBJ(object);
-    JSArrayBuffer *storage = JS_VALUE_GET_OBJ(buffer)->u.array_buffer;
+    JSArrayBuffer *storage = js_fields(JS_VALUE_GET_OBJ(buffer), array_buffer);
     size_t available = storage->byte_length;
     size_t bytes = length * buffer_element_size(class_id);
     array->obj = view;
@@ -565,13 +565,13 @@ bool JSC__JSArrayBuffer__isResizableOrGrowableShared(LkValue buffer)
 uint64_t JSC__JSArrayBufferView__byteOffsetRaw(LkValue view)
 {
     JSObject *object = buffer_view_of(view);
-    return buffer_view_storage(object)->detached ? 0 : object->u.typed_array->offset;
+    return buffer_view_storage(object)->detached ? 0 : js_fields(object, typed_array)->offset;
 }
 
 uint64_t JSC__JSArrayBufferView__byteLengthRaw(LkValue view)
 {
     JSObject *object = buffer_view_of(view);
-    JSTypedArray *array = object->u.typed_array;
+    JSTypedArray *array = js_fields(object, typed_array);
     return buffer_view_storage(object)->detached || array->track_rab ? 0 : array->length;
 }
 
@@ -769,7 +769,7 @@ LkValue JSC__JSArrayBuffer__tryCreateResizable(JSContext *ctx, const BufferSpan 
         return LK_EMPTY;
     JSValue buffer = js_array_buffer_constructor2(ctx, JS_UNDEFINED, contents->len, &max, JS_CLASS_ARRAY_BUFFER);
     if (!JS_IsException(buffer) && contents->len)
-        memcpy(JS_VALUE_GET_OBJ(buffer)->u.array_buffer->data, contents->ptr, contents->len);
+        memcpy(js_fields(JS_VALUE_GET_OBJ(buffer), array_buffer)->data, contents->ptr, contents->len);
     return buffer_try_result(ctx, buffer);
 }
 
@@ -792,7 +792,7 @@ LkValue JSC__JSArrayBuffer__adoptAsShared(JSContext *ctx, const BufferSpan *byte
 static JSValue buffer_create_view(JSContext *ctx, uint8_t type, JSValueConst buffer, uint64_t offset, const uint64_t *length)
 {
     JSClassID class_id = buffer_class(type);
-    JSArrayBuffer *storage = JS_VALUE_GET_OBJ(buffer)->u.array_buffer;
+    JSArrayBuffer *storage = js_fields(JS_VALUE_GET_OBJ(buffer), array_buffer);
     bool resizable = array_buffer_is_resizable(storage);
     if (!length && !resizable)
         abort();
@@ -843,7 +843,7 @@ LkValue JSC__JSTypedArray__copy(LkValue source, JSContext *ctx)
     if (array_buffer_is_resizable(buffer_view_storage(view)))
         abort();
     BufferRange range = buffer_view_range(view);
-    return lk_own(ctx, buffer_create_typed_array(ctx, view->class_id, range.data, range.length));
+    return lk_own(ctx, buffer_create_typed_array(ctx, js_class_of(view), range.data, range.length));
 }
 
 BufferNative *JSC__ArrayBuffer__createUndetachable(JSContext *ctx, size_t length)
@@ -957,9 +957,9 @@ bool JSC__JSValue__asArrayBuffer(LkValue value, JSContext *ctx, BufferDescriptio
         storage = buffer_view_storage(view);
         BufferRange range = buffer_view_range(view);
         out->ptr = (char *)range.data;
-        out->len = range.length / buffer_element_size(view->class_id);
+        out->len = range.length / buffer_element_size(js_class_of(view));
         out->byte_len = range.length;
-        out->cell_type = buffer_type_of_class[view->class_id - JS_CLASS_UINT8C_ARRAY];
+        out->cell_type = buffer_type_of_class[js_class_of(view) - JS_CLASS_UINT8C_ARRAY];
     } else {
         storage = buffer_storage(value);
         if (!storage)
@@ -979,7 +979,7 @@ bool JSC__JSValue__asArrayBuffer(LkValue value, JSContext *ctx, BufferDescriptio
 static JSObject *buffer_underlying(LkValue value)
 {
     JSObject *view = buffer_view_of(value);
-    return view ? view->u.typed_array->buffer : buffer_array_buffer_of(value);
+    return view ? js_fields(view, typed_array)->buffer : buffer_array_buffer_of(value);
 }
 
 static size_t buffer_pin_home(LkValue value, size_t capacity)
@@ -1061,9 +1061,9 @@ static BufferGuard *buffer_guard_install(BufferState *state, JSArrayBuffer *stor
 bool JSC__JSValue__pinArrayBuffer(LkValue value)
 {
     JSObject *buffer = buffer_underlying(value);
-    if (!buffer || buffer->u.array_buffer->detached)
+    if (!buffer || js_fields(buffer, array_buffer)->detached)
         return false;
-    JSArrayBuffer *storage = buffer->u.array_buffer;
+    JSArrayBuffer *storage = js_fields(buffer, array_buffer);
     BufferState *state = buffer_state(lk_thread_runtime->rt);
     BufferPin *pin = buffer_find_pin(state, value);
     if (!pin) {
@@ -1131,7 +1131,7 @@ void JSC__JSValue__arrayBufferExtent(LkValue value, uint8_t **out_bytes, size_t 
 int32_t JSC__JSValue__borrowBytesForOffThread(LkValue value, const uint8_t **out_bytes, size_t *out_length)
 {
     JSObject *buffer = buffer_underlying(value);
-    if (!buffer || buffer->u.array_buffer->detached)
+    if (!buffer || js_fields(buffer, array_buffer)->detached)
         return 0;
     BufferSpan contents = buffer_contents_of(value);
     *out_bytes = contents.ptr;
@@ -1161,7 +1161,7 @@ size_t Bun__JSValue__getArrayBufferViewByteOffset(LkValue value)
     JSObject *view = buffer_view_of(value);
     if (!view || buffer_view_range(view).out_of_bounds)
         return 0;
-    return view->u.typed_array->offset;
+    return js_fields(view, typed_array)->offset;
 }
 
 LkValue ArrayBuffer__fromSharedMemfd(int64_t fd, JSContext *ctx, size_t offset, size_t length, size_t total_length, uint8_t type)

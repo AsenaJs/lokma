@@ -59,7 +59,7 @@ static void give_each_shape_a_slot(const char *const *names, size_t count)
             JSAtom atom = JS_NewAtom(ctx, names[placed]);
             hash = shape_hash(rt, hash, atom, JS_PROP_C_W_E);
             JS_FreeAtom(ctx, atom);
-            taken[placed] = hash % JS_KEPT_SHAPES;
+            taken[placed] = hash % (JS_KEPT_SHAPES / 2);
             size_t other = 0;
             while (other < placed && taken[other] != taken[placed])
                 other++;
