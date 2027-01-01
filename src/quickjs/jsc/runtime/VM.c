@@ -13,12 +13,7 @@
 
 _Static_assert(offsetof(struct JSRuntime, fields) == 0 && offsetof(struct JSRuntime, barrierState) == sizeof(VMFields), "the interpreter reaches both with these offsets");
 
-VMFields *VM_fields(VM *vm) { return &vm->fields; }
-Heap *VM_heap(VM *vm) { return vm->heap; }
 HeapBarrierState *Heap_barrierState(VM *vm) { return &vm->barrierState; }
-VMStructures *VM_structures(VM *vm) { return &vm->structures; }
-VMBigInts *VM_bigInts(VM *vm) { return &vm->bigInts; }
-VMTexts *VM_texts(VM *vm) { return &vm->texts; }
 void ModuleSpaces_end(VM *vm);
 ScopeSpaces **VM_scopeSpaces(VM *vm) { return &vm->scopeSpaces; }
 StructureCache **VM_structureCache(VM *vm) { return &vm->structureCache; }
