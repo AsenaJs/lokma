@@ -48,7 +48,7 @@ typedef struct B3CheckSpecial_HiddenArgs { AirArgCallback *f; void *data; const 
 static void B3CheckSpecial_visitHiddenArg(void *data, AirArg *arg, AirArgRole role, Bank bank, Width width)
 {
     B3CheckSpecial_HiddenArgs *h = data;
-    if (AirArg_isAnyDef(role) && role != AirArg_Scratch) {
+    if (AirArg_isTmp(arg) && AirArg_isAnyDef(role) && role != AirArg_Scratch) {
         B3_check(h->defArgWidth == B3StackmapSpecial_none, "a branch with two results");
         h->defArgWidth = (int)width;
     }

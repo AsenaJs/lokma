@@ -85,6 +85,29 @@ static void testAddressRecovery(AirCode *code, AirOpcode opcode, bool fourArgs, 
     assert(!memcmp(jit->buffer.data, expected->buffer.data, jit->buffer.size));
 }
 
+static void visitCAS(void *data, AirArg *arg, AirArgRole role, Bank bank, Width width)
+{
+    if (role == AirArg_UseDef) {
+        assert(bank == GP && width == Width32);
+        *(unsigned *)data |= AirArg_isTmp(arg) ? 1u : AirArg_isMemory(arg) ? 2u : 0u;
+    }
+}
+
+static void testCAS(AirCode *code)
+{
+    B3Procedure *p = code->proc;
+    B3Value *x = B3Procedure_addIntConstant(p, NULL, B3_Int32, 7);
+    B3Value *check = B3Procedure_add(p, B3Kind_make(B3_Check), B3_Void, NULL, 1, &x);
+    AirArg mem = AirArg_addr(AirTmp_fromReg(regT2), 8);
+    AirInst branch = AirInst_of(code, Air_BranchAtomicStrongCAS32, check, AirArg_statusCond(Failure), reg(X86_eax), reg(regT1), mem);
+    AirSpecial *s = AirCode_checkSpecialForBranch(code, &branch);
+    AirInst inst = AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_statusCond(Failure), reg(X86_eax), reg(regT1), mem);
+    assert(s->type->isValid(s, &inst));
+    unsigned defs = 0;
+    s->type->forEachArg(s, &inst, visitCAS, &defs);
+    assert(defs == 3);
+}
+
 static void testCall(AirCode *code)
 {
     AirSpecial *s = AirCode_cCallSpecial(code);
@@ -132,6 +155,7 @@ int main(void)
     testAddressRecovery(code, Air_BranchAdd64, false, regT1);
     testAddressRecovery(code, Air_BranchAdd64, true, regT0);
     testAddressRecovery(code, Air_BranchSub32, false, regT0);
+    testCAS(code);
     testCall(code);
     Arena_end(&arena);
     return 0;
