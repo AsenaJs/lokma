@@ -1169,7 +1169,7 @@ Structure *Structure_nonPropertyTransition(VM *vm, Structure *s, TransitionKind 
     }
     if (Structure_isDictionary(s))
         pinLocked(vm, transition, ensurePropertyTable(vm, transition));
-    else
+    else if (!Structure_hasAnyOfBitFieldFlags(s, Structure_hasBeenDictionary))
         addTransitionLocked(vm, s, transition);
     storeStoreFence();
     checkOffsetConsistency(transition);
@@ -1222,7 +1222,7 @@ Structure *Structure_setBrandTransition(VM *vm, Structure *s, JSAtom brand, Defe
     Structure_setMaxOffset(vm, transition, Structure_maxOffset(s));
     if (Structure_isDictionary(s))
         pinLocked(vm, transition, ensurePropertyTable(vm, transition));
-    else
+    else if (!Structure_hasAnyOfBitFieldFlags(s, Structure_hasBeenDictionary))
         addTransitionLocked(vm, s, transition);
     storeStoreFence();
     checkOffsetConsistency(transition);
@@ -1559,7 +1559,7 @@ StructureChain *Structure_prototypeChain(VM *vm, Structure *s, JSObject *base)
     setCell(vm, &s->cachedPrototypeChain, &s->cell, NULL);
     StructureRareData *rareData = Structure_tryRareData(s);
     if (rareData)
-        rareData->cachedPropertyNameEnumeratorAndFlag = 0;
+        __atomic_store_n(&rareData->cachedPropertyNameEnumeratorAndFlag, 0, __ATOMIC_RELEASE);
     size_t size = 1;
     for (JSObject *o = storedPrototypeObject(s, base); o; o = storedPrototypeObject(JSCell_structure(&o->cell), o))
         size++;
@@ -1640,7 +1640,7 @@ static void visitRareData(JSCell *cell, SlotVisitor *v)
         if (value != (JSValue)(uintptr_t)1)
             SlotVisitor_append(v, value);
     }
-    uintptr_t enumerator = rareData->cachedPropertyNameEnumeratorAndFlag & ~(uintptr_t)1;
+    uintptr_t enumerator = __atomic_load_n(&rareData->cachedPropertyNameEnumeratorAndFlag, __ATOMIC_ACQUIRE) & ~(uintptr_t)1;
     if (enumerator)
         SlotVisitor_appendCell(v, (void *)enumerator);
     for (uint32_t i = 0; i < numberOfCachedPropertyNames; i++) {

@@ -16,12 +16,11 @@ bool HeapCell_isPendingDestruction(const void *cell);
 typedef struct CachedSpecialPropertyAdaptiveStructureWatchpoint { Watchpoint base; StructureRareData *structureRareData; ObjectPropertyCondition key; } CachedSpecialPropertyAdaptiveStructureWatchpoint;
 typedef struct CachedSpecialPropertyAdaptiveInferredPropertyValueWatchpoint { AdaptiveInferredPropertyValueWatchpointBase base; StructureRareData *structureRareData; } CachedSpecialPropertyAdaptiveInferredPropertyValueWatchpoint;
 typedef struct MissWatchpoints { uint32_t count; CachedSpecialPropertyAdaptiveStructureWatchpoint watchpoints[]; } MissWatchpoints;
-typedef struct NameKey { JSAtom name; CachedSpecialPropertyKey key; } NameKey;
 
-static const JSValue gaveUp = (JSValue)(uintptr_t)1;
-static JSCellButterfly *const askedOnce = (JSCellButterfly *)(uintptr_t)1;
+static const JSValue StructureRareDataCaches_gaveUp = (JSValue)(uintptr_t)1;
+static JSCellButterfly *const StructureRareDataCaches_askedOnce = (JSCellButterfly *)(uintptr_t)1;
 
-static JSAtom nameOfKey(VM *vm, CachedSpecialPropertyKey key)
+static JSAtom StructureRareDataCaches_nameOfKey(VM *vm, CachedSpecialPropertyKey key)
 {
     const CommonIdentifiers *names = VM_propertyNames(vm);
     switch (key) {
@@ -37,7 +36,7 @@ static JSAtom nameOfKey(VM *vm, CachedSpecialPropertyKey key)
 CachedSpecialPropertyKey CachedSpecialPropertyKey_of(VM *vm, JSAtom name)
 {
     CachedSpecialPropertyKey key = ToStringTag;
-    while (key < numberOfCachedSpecialPropertyKeys && nameOfKey(vm, key) != name)
+    while (key < numberOfCachedSpecialPropertyKeys && StructureRareDataCaches_nameOfKey(vm, key) != name)
         key++;
     return key;
 }
@@ -46,9 +45,9 @@ JSValue Structure_cachedSpecialProperty(const Structure *s, CachedSpecialPropert
 {
     const StructureRareData *r = Structure_tryRareData(s);
     const SpecialPropertyCache *cache = r ? r->specialPropertyCache : NULL;
-    return cache && cache->cache[key].value != gaveUp ? cache->cache[key].value : ValueEmpty;
+    return cache && cache->cache[key].value != StructureRareDataCaches_gaveUp ? cache->cache[key].value : ValueEmpty;
 }
-static SpecialPropertyCacheEntry *ensureEntry(StructureRareData *r, CachedSpecialPropertyKey key)
+static SpecialPropertyCacheEntry *StructureRareDataCaches_ensureEntry(StructureRareData *r, CachedSpecialPropertyKey key)
 {
     if (!r->specialPropertyCache) {
         SpecialPropertyCache *cache = fastZeroedMalloc(sizeof *cache);
@@ -58,13 +57,13 @@ static SpecialPropertyCacheEntry *ensureEntry(StructureRareData *r, CachedSpecia
     }
     return &r->specialPropertyCache->cache[key];
 }
-static void giveUp(StructureRareData *r, CachedSpecialPropertyKey key)
+static void StructureRareDataCaches_giveUp(StructureRareData *r, CachedSpecialPropertyKey key)
 {
     r->cachedHasDefaultToPrimitiveFastAndNonObservable = TriState_Indeterminate;
-    __atomic_store_n(&ensureEntry(r, key)->value, gaveUp, __ATOMIC_RELAXED);
+    __atomic_store_n(&StructureRareDataCaches_ensureEntry(r, key)->value, StructureRareDataCaches_gaveUp, __ATOMIC_RELAXED);
 }
 
-static void destroyWatchpoints(SpecialPropertyCacheEntry *e)
+static void StructureRareDataCaches_destroyWatchpoints(SpecialPropertyCacheEntry *e)
 {
     MissWatchpoints *misses = e->missWatchpoints;
     CachedSpecialPropertyAdaptiveInferredPropertyValueWatchpoint *equivalence = e->equivalenceWatchpoint;
@@ -76,21 +75,21 @@ static void destroyWatchpoints(SpecialPropertyCacheEntry *e)
         AdaptiveInferredPropertyValueWatchpointBase_destroy(&equivalence->base);
     free(equivalence);
 }
-static void clearCachedSpecialProperty(StructureRareData *r, CachedSpecialPropertyKey key)
+static void StructureRareDataCaches_clearCachedSpecialProperty(StructureRareData *r, CachedSpecialPropertyKey key)
 {
     if (key != ToJSON)
         r->cachedHasDefaultToPrimitiveFastAndNonObservable = TriState_Indeterminate;
     if (!r->specialPropertyCache)
         return;
     SpecialPropertyCacheEntry *e = &r->specialPropertyCache->cache[key];
-    destroyWatchpoints(e);
-    if (e->value != gaveUp)
+    StructureRareDataCaches_destroyWatchpoints(e);
+    if (e->value != StructureRareDataCaches_gaveUp)
         __atomic_store_n(&e->value, ValueEmpty, __ATOMIC_RELAXED);
 }
 void StructureRareData_destroySpecialPropertyCache(StructureRareData *r)
 {
     for (uint32_t i = 0; r->specialPropertyCache && i < numberOfCachedSpecialPropertyKeys; i++)
-        destroyWatchpoints(&r->specialPropertyCache->cache[i]);
+        StructureRareDataCaches_destroyWatchpoints(&r->specialPropertyCache->cache[i]);
     free(r->specialPropertyCache);
     r->specialPropertyCache = NULL;
 }
@@ -104,18 +103,18 @@ void CachedSpecialPropertyAdaptiveStructureWatchpoint_fireInternal(VM *vm, Cache
         ObjectPropertyCondition_installTransitionWatchpoint(vm, &w->key, &w->base);
         return;
     }
-    clearCachedSpecialProperty(w->structureRareData, CachedSpecialPropertyKey_of(vm, w->key.uid));
+    StructureRareDataCaches_clearCachedSpecialProperty(w->structureRareData, CachedSpecialPropertyKey_of(vm, w->key.uid));
 }
-static bool ownerLives(const AdaptiveInferredPropertyValueWatchpointBase *w) { return !HeapCell_isPendingDestruction(((const CachedSpecialPropertyAdaptiveInferredPropertyValueWatchpoint *)w)->structureRareData); }
-static void valueChanged(VM *vm, AdaptiveInferredPropertyValueWatchpointBase *w, const FireDetail *detail)
+static bool StructureRareDataCaches_ownerLives(const AdaptiveInferredPropertyValueWatchpointBase *w) { return !HeapCell_isPendingDestruction(((const CachedSpecialPropertyAdaptiveInferredPropertyValueWatchpoint *)w)->structureRareData); }
+static void StructureRareDataCaches_valueChanged(VM *vm, AdaptiveInferredPropertyValueWatchpointBase *w, const FireDetail *detail)
 {
     (void)detail;
-    clearCachedSpecialProperty(((CachedSpecialPropertyAdaptiveInferredPropertyValueWatchpoint *)w)->structureRareData, CachedSpecialPropertyKey_of(vm, w->key.uid));
+    StructureRareDataCaches_clearCachedSpecialProperty(((CachedSpecialPropertyAdaptiveInferredPropertyValueWatchpoint *)w)->structureRareData, CachedSpecialPropertyKey_of(vm, w->key.uid));
 }
-static const AdaptiveInferredPropertyValueWatchpointMethods valueMethods = { .handleFire = valueChanged, .isValid = ownerLives };
+static const AdaptiveInferredPropertyValueWatchpointMethods StructureRareDataCaches_valueMethods = { .handleFire = StructureRareDataCaches_valueChanged, .isValid = StructureRareDataCaches_ownerLives };
 
 /// Each condition as something that can be watched, the Presence as an Equivalence. False: not all can.
-static bool makeWatchable(VM *vm, ObjectPropertyConditionSet *set, ObjectPropertyCondition *equivalence)
+static bool StructureRareDataCaches_makeWatchable(VM *vm, ObjectPropertyConditionSet *set, ObjectPropertyCondition *equivalence)
 {
     for (uint32_t i = 0; i < ObjectPropertyConditionSet_size(set); i++) {
         const ObjectPropertyCondition *c = &set->conditions[i];
@@ -129,10 +128,10 @@ static bool makeWatchable(VM *vm, ObjectPropertyConditionSet *set, ObjectPropert
     }
     return true;
 }
-static void install(VM *vm, StructureRareData *r, SpecialPropertyCacheEntry *e, const ObjectPropertyConditionSet *set, const ObjectPropertyCondition *equivalence)
+static void StructureRareDataCaches_install(VM *vm, StructureRareData *r, SpecialPropertyCacheEntry *e, const ObjectPropertyConditionSet *set, const ObjectPropertyCondition *equivalence)
 {
     const uint32_t size = ObjectPropertyConditionSet_size(set);
-    destroyWatchpoints(e);
+    StructureRareDataCaches_destroyWatchpoints(e);
     MissWatchpoints *misses = size ? fastZeroedMalloc(sizeof *misses + size * sizeof *misses->watchpoints) : NULL;
     e->missWatchpoints = misses;
     for (uint32_t i = 0; i < size; i++) {
@@ -140,7 +139,7 @@ static void install(VM *vm, StructureRareData *r, SpecialPropertyCacheEntry *e, 
         if (c->kind == PropertyCondition_Presence) {
             CachedSpecialPropertyAdaptiveInferredPropertyValueWatchpoint *w = fastZeroedMalloc(sizeof *w);
             w->structureRareData = r;
-            AdaptiveInferredPropertyValueWatchpointBase_initialize(&w->base, equivalence, &valueMethods);
+            AdaptiveInferredPropertyValueWatchpointBase_initialize(&w->base, equivalence, &StructureRareDataCaches_valueMethods);
             e->equivalenceWatchpoint = w;
             AdaptiveInferredPropertyValueWatchpointBase_install(vm, &w->base);
         } else {
@@ -156,28 +155,28 @@ static void install(VM *vm, StructureRareData *r, SpecialPropertyCacheEntry *e, 
 void Structure_cacheSpecialProperty(VM *vm, JSGlobalObject *ctx, Structure *own, JSValue value, CachedSpecialPropertyKey key, const PropertySlot *slot)
 {
     const StructureRareData *before = Structure_tryRareData(own);
-    if (before && before->specialPropertyCache && before->specialPropertyCache->cache[key].value == gaveUp)
+    if (before && before->specialPropertyCache && before->specialPropertyCache->cache[key].value == StructureRareDataCaches_gaveUp)
         return;
     const bool isValue = slot->propertyType == PropertySlot_Value, isUnset = PropertySlot_isCacheableUnset(slot);
     if (isValue ? !slot->isCacheable || !slot->slotBase || JSCell_structure((const JSCell *)slot->slotBase) == own : !isUnset || slot->isTaintedByOpaqueObject)
         return;
-    const JSAtom uid = nameOfKey(vm, key);
+    const JSAtom uid = StructureRareDataCaches_nameOfKey(vm, key);
     JSObject *base = isValue ? (JSObject *)slot->slotBase : NULL;
     StructureRareData *r = Structure_ensureRareData(vm, own);
     PrototypeChainCachingStatus status;
     if (!Structure_propertyAccessesAreCacheable(own) || (Structure_typeInfo(own).flags & GetOwnPropertySlotIsImpure) || Structure_type(own) == ProxyObjectType || (isUnset && !Structure_propertyAccessesAreCacheableForAbsence(own))
         || !prepareChainForCachingWithStructure(vm, ctx, own, uid, base, &status)) {
-        giveUp(r, key);
+        StructureRareDataCaches_giveUp(r, key);
         return;
     }
     Heap_protectCell(vm, &r->cell);
     ObjectPropertyConditionSet *set = isValue ? generateConditionsForPrototypePropertyHit(vm, &r->cell, ctx, own, base, uid) : generateConditionsForPropertyMiss(vm, &r->cell, ctx, own, uid);
     ObjectPropertyCondition equivalence = { 0 };
-    if (!ObjectPropertyConditionSet_isValid(set) || (isValue && !ObjectPropertyConditionSet_hasOneSlotBaseCondition(set)) || !makeWatchable(vm, set, &equivalence))
-        giveUp(r, key);
+    if (!ObjectPropertyConditionSet_isValid(set) || (isValue && !ObjectPropertyConditionSet_hasOneSlotBaseCondition(set)) || !StructureRareDataCaches_makeWatchable(vm, set, &equivalence))
+        StructureRareDataCaches_giveUp(r, key);
     else {
-        SpecialPropertyCacheEntry *e = ensureEntry(r, key);
-        install(vm, r, e, set, &equivalence);
+        SpecialPropertyCacheEntry *e = StructureRareDataCaches_ensureEntry(r, key);
+        StructureRareDataCaches_install(vm, r, e, set, &equivalence);
         __atomic_store_n(&e->value, value, __ATOMIC_RELAXED);
         Heap_writeBarrier(vm, &r->cell, value);
     }
@@ -193,7 +192,7 @@ JSValue JSObject_getSpecialProperty(JSGlobalObject *ctx, JSObject *o, CachedSpec
     PropertySlot slot;
     PropertySlot_init(&slot);
     slot.thisValue = JSValue_fromCell(o);
-    const JSAtom uid = nameOfKey(vm, key);
+    const JSAtom uid = StructureRareDataCaches_nameOfKey(vm, key);
     JSObject_getPropertySlot(ctx, o, uid, &slot);
     if (VM_fields(vm)->exception)
         return ValueException;
@@ -205,7 +204,7 @@ JSValue JSObject_getSpecialProperty(JSGlobalObject *ctx, JSObject *o, CachedSpec
     return value;
 }
 
-static void clearDeadConditions(VM *vm, StructureRareData *r)
+static void StructureRareDataCaches_clearDeadConditions(VM *vm, StructureRareData *r)
 {
     (void)vm;
     for (uint32_t key = 0; r->specialPropertyCache && key < numberOfCachedSpecialPropertyKeys; key++) {
@@ -216,13 +215,13 @@ static void clearDeadConditions(VM *vm, StructureRareData *r)
         for (uint32_t i = 0; lives && misses && i < misses->count; i++)
             lives = ObjectPropertyCondition_isStillLive(&misses->watchpoints[i].key);
         if (!lives)
-            clearCachedSpecialProperty(r, (CachedSpecialPropertyKey)key);
+            StructureRareDataCaches_clearCachedSpecialProperty(r, (CachedSpecialPropertyKey)key);
     }
 }
 void StructureRareData_reconcileWeakReferencesAtGCEnd(VM *vm, CollectionScope scope)
 {
     (void)scope;
-    VMStructures_forEachMarkedRareData(vm, clearDeadConditions);
+    VMStructures_forEachMarkedRareData(vm, StructureRareDataCaches_clearDeadConditions);
 }
 
 JSCell *Structure_defaultToPrimitiveFastAndNonObservable(VM *vm, Structure *s)
@@ -249,7 +248,7 @@ JSCell *Structure_defaultToPrimitiveFastAndNonObservable(VM *vm, Structure *s)
         return JSValue_asCell(text);
     }
     for (CachedSpecialPropertyKey key = ToStringTag; key < ToJSON; key++) {
-        if (Structure_get(vm, s, nameOfKey(vm, key), NULL) != invalidOffset)
+        if (Structure_get(vm, s, StructureRareDataCaches_nameOfKey(vm, key), NULL) != invalidOffset)
             r->cachedHasDefaultToPrimitiveFastAndNonObservable = TriState_False;
     }
     return NULL;
@@ -259,7 +258,7 @@ JSCellButterfly *Structure_cachedPropertyNames(const Structure *s, CachedPropert
 {
     const StructureRareData *r = Structure_tryRareData(s);
     JSCellButterfly *names = r ? __atomic_load_n(&r->cachedPropertyNames[kind], __ATOMIC_ACQUIRE) : NULL;
-    return names == askedOnce ? NULL : names;
+    return names == StructureRareDataCaches_askedOnce ? NULL : names;
 }
 void JSObject_noteOwnPropertyNames(VM *vm, JSObject *o, CachedPropertyNamesKind kind, const JSValue *names, uint32_t count)
 {
@@ -269,10 +268,10 @@ void JSObject_noteOwnPropertyNames(VM *vm, JSObject *o, CachedPropertyNamesKind 
     StructureRareData *r = Structure_ensureRareData(vm, s);
     JSCellButterfly *existing = __atomic_load_n(&r->cachedPropertyNames[kind], __ATOMIC_ACQUIRE);
     if (!existing) {
-        __atomic_store_n(&r->cachedPropertyNames[kind], askedOnce, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->cachedPropertyNames[kind], StructureRareDataCaches_askedOnce, __ATOMIC_RELEASE);
         return;
     }
-    if (existing != askedOnce)
+    if (existing != StructureRareDataCaches_askedOnce)
         return;
     JSCellButterfly *kept = JSCellButterfly_tryCreate(vm, names, count);
     if (!kept)

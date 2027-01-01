@@ -165,10 +165,10 @@ Structure *StructureCache_emptyObjectStructureConcurrently(JSGlobalObject *ctx, 
 Structure *StructureCache_emptyStructureForPrototypeFromBaseStructure(JSGlobalObject *ctx, JSObject *prototype, Structure *base, bool shouldCacheStructure)
 {
     VM *vm = HeapCell_vm(base);
-    uint8_t indexingType = Structure_indexingType(base);
+    uint8_t indexingMode = Structure_indexingModeIncludingHistory(base);
     if (!shouldCacheStructure)
-        return Structure_create(vm, ctx, prototype ? JSValue_fromCell(prototype) : ValueNull, Structure_typeInfo(base), base->classInfo, indexingType, base->inlineCapacity);
-    return StructureCache_structureFor(vm, ctx, prototype, Structure_typeInfo(base), base->classInfo, indexingType, base->inlineCapacity, NULL);
+        return Structure_create(vm, ctx, prototype ? JSValue_fromCell(prototype) : ValueNull, Structure_typeInfo(base), base->classInfo, indexingMode, base->inlineCapacity);
+    return StructureCache_structureFor(vm, ctx, prototype, Structure_typeInfo(base), base->classInfo, indexingMode, base->inlineCapacity, NULL);
 }
 void JSGlobalObject_clearStructureCache(VM *vm, JSGlobalObject *ctx)
 {

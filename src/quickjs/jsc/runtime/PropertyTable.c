@@ -1,7 +1,9 @@
 /// PropertyTable: the names of a structure, with offset and attributes. After runtime/PropertyTable.cpp (two-clause BSD); the table itself is written from the description in layout.h.
 #include "StructureInternals.h"
 
-enum { minimumIndexSize = 16 };
+enum { minimumIndexSize = 16, PropertyTable_lockStripeCount = 64 };
+static Lock PropertyTable_metadataLocks[PropertyTable_lockStripeCount];
+static inline Lock *PropertyTable_metadataLockFor(const PropertyTable *t) { return &PropertyTable_metadataLocks[((uintptr_t)t >> 6) & (PropertyTable_lockStripeCount - 1)]; }
 
 static uint32_t sizeForCapacity(uint32_t capacity)
 {
@@ -144,22 +146,31 @@ PropertyTable *PropertyTable_copy(VM *vm, const PropertyTable *other, uint32_t n
     PropertyTable *t = allocateTable(vm);
     allocateIndexVector(t, PropertyTable_isCompact(other), newCapacity);
     PropertyTableEntry entry;
-    for (uint32_t cursor = 0; PropertyTable_next(other, &cursor, &entry);)
+    for (uint32_t cursor = 0; PropertyTable_next(other, &cursor, &entry);) {
+        JS_DupAtomRT(vm, entry.key);
         reinsert(t, entry);
-    refKeys(vm, t);
+    }
     copyDeletedOffsets(t, other);
     return finishCreation(vm, t);
 }
 
 static void PropertyTable_rehash(VM *vm, PropertyTable *t, uint32_t newCapacity, bool compact)
 {
-    PropertyTable old = *t;
-    allocateIndexVector(t, compact, newCapacity);
+    PropertyTable old = *t, fresh = { 0 };
+    allocateIndexVector(&fresh, compact, newCapacity);
     PropertyTableEntry entry;
     for (uint32_t cursor = 0; PropertyTable_next(&old, &cursor, &entry);)
-        reinsert(t, entry);
+        reinsert(&fresh, entry);
+    Lock *lock = PropertyTable_metadataLockFor(t);
+    Lock_lock(lock);
+    t->indexSize = fresh.indexSize;
+    t->indexMask = fresh.indexMask;
+    t->indexVector = fresh.indexVector;
+    t->keyCount = fresh.keyCount;
+    t->deletedCount = fresh.deletedCount;
+    Lock_unlock(lock);
     free(indexOf(&old));
-    size_t before = dataSize(PropertyTable_isCompact(&old), old.indexSize), now = dataSize(PropertyTable_isCompact(t), t->indexSize);
+    size_t before = dataSize(PropertyTable_isCompact(&old), old.indexSize), now = dataSize(PropertyTable_isCompact(&fresh), fresh.indexSize);
     if (now > before)
         Heap_reportExtraMemoryAllocated(vm, &t->cell, now - before);
 }
@@ -299,7 +310,11 @@ PropertyOffset PropertyTable_renumberPropertyOffsets(PropertyTable *t, JSObject 
 static void PropertyTable_visitChildren(JSCell *cell, SlotVisitor *v)
 {
     PropertyTable *t = (PropertyTable *)cell;
-    SlotVisitor_reportExtraMemoryVisited(v, dataSize(PropertyTable_isCompact(t), t->indexSize));
+    Lock *lock = PropertyTable_metadataLockFor(t);
+    Lock_lock(lock);
+    size_t bytes = dataSize(PropertyTable_isCompact(t), t->indexSize);
+    Lock_unlock(lock);
+    SlotVisitor_reportExtraMemoryVisited(v, bytes);
 }
 
 void PropertyTable_destroy(VM *vm, JSCell *cell)
