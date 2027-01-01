@@ -1,13 +1,38 @@
 """tiers.py, after Baseline's core's judge.py. tiers.py <engine> <folder for the results> <programs with kind and tab>...: every program in the interpreter and with every function in Baseline at its first call. The two have to say the same.
 A program that stops at a door in the interpreter is left out. TIERUP=1: the thresholds of JavaScriptCore and threads of their own instead of the first call. EVERY=n collects in front of every n-th birth, REFERENCE=<folder of another run of this engine>: its answers of the interpreter count, they are not asked for again. PROFILING=1 lets Baseline write profiles. table.tsv: the instructions that kept a text in the interpreter."""
 import collections, os, subprocess, sys
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 engine, out = sys.argv[1], Path(sys.argv[2])
 out.mkdir(parents=True, exist_ok=True)
-programs = [line.split("\t")[1] for each in sys.argv[3:] for line in Path(each).read_text().split("\n") if "\t" in line and not line.split("\t")[1].startswith("@")]
+programs = [line.split("\t", 1)[1] for each in sys.argv[3:] for line in Path(each).read_text().split("\n") if "\t" in line and not line.split("\t", 1)[1].startswith("@")]
+if not programs:
+    sys.exit("no programs to compare")
+if os.environ.get("REFERENCE") and Path(os.environ["REFERENCE"]).resolve() == out.resolve():
+    sys.exit("the reference must be a different directory")
 (out / "list").write_text("\n".join(programs) + "\n")
+
+
+def answers(name, output, total):
+    rows = {}
+    for line in output.split("\n"):
+        if not line:
+            continue
+        parts = line.split("\t", 2)
+        if len(parts) != 3 or not parts[0].isdecimal():
+            sys.exit(f"{name}: malformed result {line!r}")
+        index = int(parts[0])
+        if index == 0 and parts[1] == "counted":
+            print(name + ":", parts[2])
+            continue
+        if not 1 <= index <= total or index in rows:
+            sys.exit(f"{name}: unexpected row {index}")
+        if parts[1] not in ("ran", "door"):
+            sys.exit(f"{name}: row {index} ended with {parts[1]} {parts[2]}")
+        rows[index] = tuple(parts[1:])
+    if len(rows) != total:
+        sys.exit(f"{name}: got {len(rows)} of {total} results")
+    return rows
 
 
 def run(name, more):
@@ -18,21 +43,18 @@ def run(name, more):
     done = subprocess.run(["limited", "run", engine, "batch", "whole", str(out / "list")], capture_output=True, text=True, env=env)
     (out / (name + ".raw")).write_text(done.stdout + "\n--\n" + done.stderr)
     if done.returncode:
-        print(name, "ended with", done.returncode, done.stderr[-300:])
-    answers = {}
-    for line in done.stdout.split("\n"):
-        parts = line.split("\t", 2)
-        if len(parts) == 3 and parts[0].isdigit() and parts[0] != "0":
-            answers[int(parts[0])] = (parts[1], parts[2])
-        elif parts[0] == "0":
-            print(name + ":", parts[2])
-    return answers
+        sys.exit(f"{name} ended with {done.returncode}: {done.stderr[-300:]}")
+    return answers(name, done.stdout, len(programs))
 
 
 def remembered(folder):
-    old = {p: i for i, p in enumerate((folder / "list").read_text().split("\n"), 1)}
-    rows = dict((int(n), (kind, text)) for n, kind, text in (l.split("\t", 2) for l in (folder / "interpreter.raw").read_text().split("\n--\n")[0].split("\n") if l.count("\t") > 1 and l.split("\t")[0].isdigit()))
-    return {i: rows[old[p]] for i, p in enumerate(programs, 1) if old.get(p) in rows}
+    old = (folder / "list").read_text().splitlines()
+    output = (folder / "interpreter.raw").read_text().partition("\n--\n")[0]
+    rows = answers("reference", output, len(old))
+    by_program = {p: rows[i] for i, p in enumerate(old, 1)}
+    if any(p not in by_program for p in programs):
+        sys.exit("missing program in reference")
+    return {i: by_program[p] for i, p in enumerate(programs, 1)}
 
 
 reference = os.environ.get("REFERENCE")
@@ -42,8 +64,8 @@ interpreter = remembered(Path(reference)) if reference else run("interpreter", {
 baseline = run("baseline", {} if os.environ.get("TIERUP") else {"BASELINE": os.environ.get("BASELINE", "0")})
 count = collections.Counter()
 for i, program in enumerate(programs, 1):
-    a, b = interpreter.get(i), baseline.get(i)
-    if a is None or a[0] == "door":
+    a, b = interpreter[i], baseline[i]
+    if a[0] == "door":
         count["no answer in the interpreter"] += 1
     elif a == b:
         count["the same"] += 1
@@ -60,4 +82,4 @@ for line in (out / "baseline.say").read_text().split("\n"):
         missing[words[1]] += int(words[2])
 (out / "table.tsv").write_text("".join(f"{name}\t{n}\n" for name, n in missing.most_common()))
 print(", ".join(f"{n} {what}" for what, n in count.most_common()), f"| {compiled} texts compiled, {size} bytes, {refused} refused:", " ".join(f"{name} {n}" for name, n in missing.most_common(12)))
-sys.exit(1 if count["DIFFERENT"] else 0)
+sys.exit(1 if count["DIFFERENT"] or not count["the same"] else 0)

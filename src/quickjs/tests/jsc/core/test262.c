@@ -66,13 +66,11 @@ static bool Test262_include(JSContext *ctx, const char *name)
     JS_FreeValue(ctx, v);
     return v != JS_EXCEPTION;
 }
-static void Test262_begin(JSContext *ctx)
+static void Test262_begin(JSContext *ctx, bool raw)
 {
-    Test262_suite = getenv("SUITE");
-    CHECK(Test262_suite);
-    JS_SetModuleLoaderFunc2(JS_GetRuntime(ctx), NULL, Test262_load, NULL, NULL);
     JS_FreeValue(ctx, Test262_make(ctx));
-    CHECK(Test262_include(ctx, "assert.js") && Test262_include(ctx, "sta.js"));
+    if (!raw)
+        CHECK(Test262_include(ctx, "assert.js") && Test262_include(ctx, "sta.js"));
 }
 /// The name of what was thrown, and in `whole` the sentence.
 static void Test262_thrown(JSContext *ctx, char *name, size_t size, char *whole, size_t wholeSize)
@@ -98,6 +96,10 @@ static void Test262_run(JSContext *ctx, const char *file, char *line, FILE *to)
 {
     char *letters = strsep(&line, "\t"), *wanted = strsep(&line, "\t"), *includes = strsep(&line, "\t"), *path = line, name[200], whole[300];
     CHECK(path);
+    JS_SetModuleLoaderFunc2(JS_GetRuntime(ctx), NULL, Test262_load, NULL, NULL);
+    Test262_suite = getenv("SUITE");
+    CHECK(Test262_suite);
+    Test262_begin(ctx, strchr(letters, 'r') != NULL);
     for (char *each; (each = strsep(&includes, ","));)
         if (*each && !Test262_include(ctx, each)) {
             Test262_thrown(ctx, name, sizeof name, whole, sizeof whole);
@@ -108,6 +110,7 @@ static void Test262_run(JSContext *ctx, const char *file, char *line, FILE *to)
     static const char strict[] = "\"use strict\";\n";
     size_t length, before = strchr(letters, 's') ? sizeof strict - 1 : 0;
     char *text = readFile(path, &length), *source = malloc(before + length + 1);
+    CHECK(source);
     memcpy(source, strict, before);
     memcpy(source + before, text, length);
     source[before + length] = 0;
@@ -118,9 +121,16 @@ static void Test262_run(JSContext *ctx, const char *file, char *line, FILE *to)
     if (isThrown)
         Test262_thrown(ctx, name, sizeof name, whole, sizeof whole);
     JSContext *whose;
-    while (JS_ExecutePendingJob(JS_GetRuntime(ctx), &whose))
+    int pending;
+    while ((pending = JS_ExecutePendingJob(JS_GetRuntime(ctx), &whose)) > 0)
         ;
     Host_end();
+    if (pending < 0) {
+        Test262_thrown(whose ? whose : ctx, name, sizeof name, whole, sizeof whole);
+        JS_FreeValue(ctx, v);
+        fprintf(to, "job threw %s", whole);
+        return;
+    }
     if (!isThrown && strchr(letters, 'm') && JS_PromiseState(ctx, v) == JS_PROMISE_REJECTED) {
         JS_Throw(ctx, JS_PromiseResult(ctx, v));
         Test262_thrown(ctx, name, sizeof name, whole, sizeof whole);

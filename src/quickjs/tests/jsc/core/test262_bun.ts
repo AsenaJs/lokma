@@ -17,7 +17,8 @@ for (const row of readFileSync(rows, "utf8").split("\n").filter(Boolean)) {
   const { global } = make();
   let answer = "ok";
   try {
-    for (const name of ["assert.js", "sta.js", ...includes.split(",").filter(Boolean)]) global.$262.evalScript(harness(name));
+    const defaults = letters.includes("r") ? [] : ["assert.js", "sta.js"];
+    for (const name of [...defaults, ...includes.split(",").filter(Boolean)]) global.$262.evalScript(harness(name));
     global.$262.evalScript((letters.includes("s") ? '"use strict";\n' : "") + readFileSync(path, "utf8"));
     if (wanted !== "-") answer = `no ${wanted}`;
   } catch (error: any) {

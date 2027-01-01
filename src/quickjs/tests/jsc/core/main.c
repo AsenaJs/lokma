@@ -144,16 +144,23 @@ static JSContext *newRealm(JSRuntime *rt, const char *kind)
 static void runProgram(JSContext *ctx, const char *source, size_t length, FILE *to)
 {
     JSValue v = JS_Eval(ctx, source, length, "first.js", JS_EVAL_TYPE_GLOBAL);
-    const bool isThrown = v == JS_EXCEPTION;
+    bool isThrown = v == JS_EXCEPTION;
     JSValue thrown = isThrown ? JS_GetException(ctx) : JS_UNDEFINED;
     JSContext *whose;
-    if (JS_IsJobPending(JS_GetRuntime(ctx)))
-        while (JS_ExecutePendingJob(JS_GetRuntime(ctx), &whose))
-            ;
+    int pending;
+    while ((pending = JS_ExecutePendingJob(JS_GetRuntime(ctx), &whose)) > 0)
+        ;
+    if (pending < 0) {
+        JS_FreeValue(ctx, v);
+        JS_FreeValue(ctx, thrown);
+        thrown = JS_GetException(whose ? whose : ctx);
+        v = JS_EXCEPTION;
+        isThrown = true;
+    }
     if (!isThrown) {
         JSValue global = JS_GetGlobalObject(ctx), out = JS_GetPropertyStr(ctx, global, "out");
         JS_FreeValue(ctx, global);
-        if (out != JS_UNDEFINED && out != JS_EXCEPTION) {
+        if (out != JS_UNDEFINED) {
             JS_FreeValue(ctx, v);
             v = out;
         }
@@ -162,9 +169,16 @@ static void runProgram(JSContext *ctx, const char *source, size_t length, FILE *
         fputs("throws ", to);
         v = isThrown ? thrown : JS_GetException(ctx);
     }
-    const char *text = JS_ToCString(ctx, v);
-    for (const char *c = text ? text : "no text"; *c; c++)
-        fputs(*c == '\n' ? "\\n" : *c == '\t' ? "\\t" : (char[2]) { *c }, to);
+    size_t size;
+    const char *text = JS_ToCStringLen(ctx, &size, v);
+    CHECK(text);
+    for (size_t i = 0; i < size; i++) {
+        if (to == stdout && (text[i] == '\n' || text[i] == '\t'))
+            fputs(text[i] == '\n' ? "\\n" : "\\t", to);
+        else
+            fputc(text[i], to);
+    }
+    CHECK(!ferror(to));
     JS_FreeCString(ctx, text);
     JS_FreeValue(ctx, v);
 }
@@ -176,60 +190,15 @@ static void sayCollections(void)
     CacheJudge_say();
     if (getenv("SAY")) {
         FILE *say = fopen(getenv("SAY"), "a");
+        CHECK(say);
         Baseline_say(say);
-        fclose(say);
+        CHECK(!ferror(say) && !fclose(say));
     }
     if (getenv("EVERY"))
         fprintf(stderr, "%u births, %u collections in front of them, %u births in a deferral\n", births, collections, deferred);
 }
 
-typedef struct Child { pid_t pid; int number; FILE *answer, *errors; } Child;
-static uint32_t birthsBefore, collectionsBefore;
-static uint64_t birthsOfAll, collectionsOfAll;
-static void judge(Child *c, int status)
-{
-    char line[4096], answer[65536];
-    size_t length = pread(fileno(c->answer), answer, sizeof answer - 1, 0);
-    answer[length] = 0;
-    char first[400] = "", *door = NULL;
-    uint32_t born, collected;
-    rewind(c->errors);
-    while (fgets(line, sizeof line, c->errors)) {
-        line[strcspn(line, "\n")] = 0;
-        if (sscanf(line, "%u births, %u collections", &born, &collected) == 2)
-            birthsOfAll += born - birthsBefore, collectionsOfAll += collected - collectionsBefore;
-        if ((door = strstr(line, "no body yet: "))) {
-            snprintf(first, sizeof first, "%s", door + strlen("no body yet: "));
-            break;
-        }
-        if (!*first && (strstr(line, "ERROR") || strstr(line, "ssert") || strstr(line, "ASSERT") || strstr(line, "error:") || strstr(line, "heap:")))
-            snprintf(first, sizeof first, "%s", line);
-    }
-    if (WIFEXITED(status) && !WEXITSTATUS(status))
-        printf("%d\tran\t%s\n", c->number, answer);
-    else if (WIFEXITED(status) && WEXITSTATUS(status) == 70)
-        printf("%d\tdoor\t%s\n", c->number, first);
-    else if (WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM)
-        printf("%d\tslow\tno end\n", c->number);
-    else
-        printf("%d\tcrash\t%s %d %s\n", c->number, WIFSIGNALED(status) ? "signal" : "exit", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status), first);
-    fclose(c->answer);
-    fclose(c->errors);
-    c->pid = 0;
-}
-static char *readFile(const char *path, size_t *length)
-{
-    FILE *f = fopen(path, "r");
-    char *text = NULL;
-    size_t room = 0;
-    CHECK(f);
-    ssize_t read = getdelim(&text, &room, -1, f);
-    fclose(f);
-    *length = read < 0 ? 0 : (size_t)read;
-    if (read < 0 && text)
-        *text = 0;
-    return text;
-}
+#include "batch_io.h"
 typedef void RunLine(JSContext *ctx, const char *file, char *line, FILE *to);
 /// A program; one that begins with '@' names a file beside the list.
 static void runProgramLine(JSContext *ctx, const char *file, char *line, FILE *to)
@@ -240,7 +209,8 @@ static void runProgramLine(JSContext *ctx, const char *file, char *line, FILE *t
     }
     char path[4096];
     const char *slash = strrchr(file, '/');
-    snprintf(path, sizeof path, "%.*s%s", slash ? (int)(slash + 1 - file) : 0, file, line + 1);
+    int n = snprintf(path, sizeof path, "%.*s%s", slash ? (int)(slash + 1 - file) : 0, file, line + 1);
+    CHECK(n >= 0 && (size_t)n < sizeof path);
     size_t length;
     char *source = readFile(path, &length);
     runProgram(ctx, source, length, to);
@@ -262,17 +232,26 @@ static int runBatch(JSContext *ctx, const char *file, RunLine *run)
         if (!more || living == beside) {
             if (!living)
                 break;
-            pid_t ended = wait(&status);
+            pid_t ended;
+            do {
+                ended = wait(&status);
+            } while (ended < 0 && errno == EINTR);
+            CHECK(ended > 0);
+            bool found = false;
             for (int i = 0; i < beside; i++)
                 if (children[i].pid == ended)
-                    judge(&children[i], status);
+                    found = true, judge(&children[i], status);
+            CHECK(found);
             living--;
             continue;
         }
-        if (getline(&line, &size, list) < 0) {
+        ssize_t length = getline(&line, &size, list);
+        if (length < 0) {
+            CHECK(feof(list) && !ferror(list));
             more = false;
             continue;
         }
+        CHECK(!memchr(line, 0, length));
         Child *c = children[0].pid ? &children[1] : &children[0];
         *c = (Child){ .number = ++number, .answer = tmpfile(), .errors = tmpfile() };
         CHECK(c->answer && c->errors);
@@ -288,10 +267,13 @@ static int runBatch(JSContext *ctx, const char *file, RunLine *run)
         char text[12];
         snprintf(text, sizeof text, "%u", (unsigned)number);
         setenv("PROGRAM", text, 1);
-        dup2(fileno(c->errors), 2);
-        line[strcspn(line, "\n")] = 0;
+        CHECK(dup2(fileno(c->errors), 2) >= 0);
+        if (length && line[length - 1] == '\n')
+            line[--length] = 0;
+        if (length && line[length - 1] == '\r')
+            line[--length] = 0;
         run(ctx, file, line, c->answer);
-        fflush(c->answer);
+        CHECK(!fflush(c->answer) && !ferror(c->answer));
         free(line);
         fclose(list);
         JSRuntime *rt = JS_GetRuntime(ctx);
@@ -399,9 +381,7 @@ int main(int argc, char **argv)
     JSContext *ctx = newRealm(rt, isNamed ? what : "whole");
     if (isNamed)
         what = argc > 2 ? argv[2] : "context";
-    if (isSuite)
-        Test262_begin(ctx);
-    else if (isBatch && !strcmp(argv[1], "whole")) {
+    if (!isSuite && isBatch && !strcmp(argv[1], "whole")) {
         JSValue global = JS_GetGlobalObject(ctx);
         JSValue runScript = JS_NewCFunction(ctx, Test262_evalScript, "runScript", 1);
         CHECK(!JS_IsException(runScript));
@@ -423,14 +403,10 @@ int main(int argc, char **argv)
     }
     else {
         char *fromFile = NULL;
-        size_t room = 0;
-        FILE *f = *what == '@' ? fopen(what + 1, "r") : NULL;
-        if (f) {
-            CHECK(getdelim(&fromFile, &room, -1, f) > 0);
-            fclose(f);
-            what = fromFile;
-        }
-        runProgram(ctx, what, strlen(what), stdout);
+        size_t length = strlen(what);
+        if (*what == '@')
+            what = fromFile = readFile(what + 1, &length);
+        runProgram(ctx, what, length, stdout);
         free(fromFile);
         putchar('\n');
     }
