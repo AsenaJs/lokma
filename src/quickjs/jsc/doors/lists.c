@@ -10,19 +10,19 @@ bool js_array_length_is(const JSObject *p, uint32_t length) { return JSArray_len
 bool js_array_length_is_writable(const JSObject *p) { return JSArray_isLengthWritable(p); }
 JSClassID JS_GetClassID(JSValueConst v) { return js_is_object(v) ? JSObject_classInfoAlsoInSweep(JSValue_asCell(v))->classID : JS_INVALID_CLASS_ID; }
 
-static JSGlobalObject *js_realm_of_list(const JSObject *p)
+static JSGlobalObject *lists_realm_of(const JSObject *p)
 {
     return p->cell.type == GlobalObjectType ? (JSGlobalObject *)(uintptr_t)p : JSCell_structure(&p->cell)->realm;
 }
-static bool js_is_typed_array_object(const JSObject *p)
+static bool lists_is_typed_array(const JSObject *p)
 {
     return p->cell.type >= FirstTypedArrayType && p->cell.type <= LastTypedArrayTypeExcludingDataView;
 }
-static bool js_intercepts_elements(const JSObject *p)
+static bool lists_intercepts_elements(const JSObject *p)
 {
     return (Structure_typeInfo(JSCell_structure(&p->cell)).flags & InterceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero) != 0;
 }
-static JSValue js_element_from_slot(JSGlobalObject *ctx, const JSObject *p, uint32_t index, const PropertySlot *slot)
+static JSValue lists_element_from_slot(JSGlobalObject *ctx, const JSObject *p, uint32_t index, const PropertySlot *slot)
 {
     JSAtom name = 0;
     if (slot->propertyType == PropertySlot_CustomValue || slot->propertyType == PropertySlot_CustomAccessor) {
@@ -35,7 +35,7 @@ static JSValue js_element_from_slot(JSGlobalObject *ctx, const JSObject *p, uint
         JS_FreeAtom(ctx, name);
     return value;
 }
-static JSValue js_double_slot_of(JSValue value)
+static JSValue lists_double_slot_of(JSValue value)
 {
     double number = JSValue_isInt32(value) ? JSValue_asInt32(value) : JSValue_asDouble(value);
     JSValue bits;
@@ -45,13 +45,13 @@ static JSValue js_double_slot_of(JSValue value)
 void js_array_note_length(JSObject *p, uint32_t length)
 {
     if (JSArray_length(p) != length)
-        JSArray_setLength(js_realm_of_list(p), p, length);
+        JSArray_setLength(lists_realm_of(p), p, length);
 }
 
 uint32_t js_elements_length(const JSObject *p) { return isTypedView(p->cell.type) ? js_view_length(p) : JSArray_length(p); }
 const JSValue *js_elements_as_values(const JSObject *p)
 {
-    if (!p || isTypedView(p->cell.type) || js_intercepts_elements(p) || !p->butterfly)
+    if (!p || isTypedView(p->cell.type) || lists_intercepts_elements(p) || !p->butterfly)
         return NULL;
     uint8_t shape = JSObject_indexingShape(p);
     const IndexingHeader *header = Butterfly_indexingHeader(p->butterfly);
@@ -87,17 +87,17 @@ JSValue js_element_get(const JSObject *p, uint32_t index)
 {
     if (!p || index > MAX_ARRAY_INDEX)
         return ValueEmpty;
-    if (js_is_typed_array_object(p)) {
+    if (lists_is_typed_array(p)) {
         const JSArrayBufferView *view = (const JSArrayBufferView *)(const void *)p;
         if (!JSArrayBufferView_inBounds(view, index))
             return ValueEmpty;
-        JSGlobalObject *ctx = js_realm_of_list(p);
+        JSGlobalObject *ctx = lists_realm_of(p);
         if (isBigIntTypedArrayType(p->cell.type) && !ctx)
             return ValueEmpty;
         return JSArrayBufferView_getIndex(ctx, view, index);
     }
-    if (js_intercepts_elements(p)) {
-        JSGlobalObject *ctx = js_realm_of_list(p);
+    if (lists_intercepts_elements(p)) {
+        JSGlobalObject *ctx = lists_realm_of(p);
         if (!ctx)
             return ValueEmpty;
         PropertySlot slot;
@@ -106,7 +106,7 @@ JSValue js_element_get(const JSObject *p, uint32_t index)
         slot.internalMethodType = InternalMethodType_GetOwnProperty;
         if (!JSObject_getOwnPropertySlotByIndex(ctx, (JSObject *)(uintptr_t)p, index, &slot))
             return JS_HasException(ctx) ? ValueException : ValueEmpty;
-        return js_element_from_slot(ctx, p, index, &slot);
+        return lists_element_from_slot(ctx, p, index, &slot);
     }
     if (!p->butterfly)
         return ValueEmpty;
@@ -134,19 +134,19 @@ JSValue js_element_get(const JSObject *p, uint32_t index)
     JSValue value = __atomic_load_n(&entry->value, __ATOMIC_RELAXED);
     if (!(attributes & (Accessor | CustomAccessor | CustomValue)))
         return value;
-    JSGlobalObject *ctx = js_realm_of_list(p);
+    JSGlobalObject *ctx = lists_realm_of(p);
     if (!ctx)
         return ValueEmpty;
     PropertySlot slot;
     PropertySlot_init(&slot);
     PropertySlot_setSlot(&slot, (JSObject *)(uintptr_t)p, attributes, value, invalidOffset);
-    return js_element_from_slot(ctx, p, index, &slot);
+    return lists_element_from_slot(ctx, p, index, &slot);
 }
 bool js_element_set(JSGlobalObject *ctx, JSObject *p, uint32_t index, JSValue owned)
 {
     if (!ctx || !p || index > MAX_ARRAY_INDEX || owned == ValueEmpty || owned == ValueException)
         return false;
-    if (js_is_typed_array_object(p)) {
+    if (lists_is_typed_array(p)) {
         JSArrayBufferView *view = (JSArrayBufferView *)(void *)p;
         if (!JSArrayBufferView_inBounds(view, index))
             return false;
@@ -155,7 +155,7 @@ bool js_element_set(JSGlobalObject *ctx, JSObject *p, uint32_t index, JSValue ow
         JS_FreeValue(ctx, owned);
         return true;
     }
-    if (js_intercepts_elements(p)) {
+    if (lists_intercepts_elements(p)) {
         PropertySlot own;
         PropertySlot_init(&own);
         own.thisValue = JSValue_fromCell(p);
@@ -183,7 +183,7 @@ bool js_element_set(JSGlobalObject *ctx, JSObject *p, uint32_t index, JSValue ow
             }
         } else if (shape == DoubleShape && (JSValue_isInt32(owned) || (JSValue_isDouble(owned) && JSValue_asDouble(owned) == JSValue_asDouble(owned)))) {
             if (Butterfly_valueOfSlot(DoubleShape, __atomic_load_n(&p->butterfly->contiguous[index], __ATOMIC_RELAXED)) != ValueEmpty) {
-                __atomic_store_n(&p->butterfly->contiguous[index], js_double_slot_of(owned), __ATOMIC_RELAXED);
+                __atomic_store_n(&p->butterfly->contiguous[index], lists_double_slot_of(owned), __ATOMIC_RELAXED);
                 return true;
             }
         } else if (shape == ContiguousShape) {
@@ -232,7 +232,7 @@ static bool js_can_append(JSValueConst list, int64_t index, int flags) { (void)l
 
 void js_elements_fill(JSObject *p, uint32_t index, JSValue owned)
 {
-    JSGlobalObject *ctx = js_realm_of_list(p);
+    JSGlobalObject *ctx = lists_realm_of(p);
     JSObject_putDirectIndex(ctx, p, index, owned, 0);
     JS_FreeValue(ctx, owned);
 }
@@ -270,7 +270,7 @@ JSValue *js_elements_birth(JSObject *p)
 /// One value into that room, over to the list. mend.py asks for it in library/array.c, until the doors has a door for both cores.
 static void js_elements_place(JSObject *p, JSValue *place, JSValue owned)
 {
-    VM *vm = js_realm_of_list(p)->rt;
+    VM *vm = lists_realm_of(p)->rt;
     *place = owned;
     Heap_writeBarrierOwner(vm, &p->cell);
     Heap_unprotect(vm, owned);
@@ -278,24 +278,30 @@ static void js_elements_place(JSObject *p, JSValue *place, JSValue owned)
 
 JSValue js_elements_take_first(JSObject *p)
 {
-    JSGlobalObject *ctx = js_realm_of_list(p);
+    JSGlobalObject *ctx = lists_realm_of(p);
     JSValue first = js_dup(JSObject_getIndex(ctx, p, 0));
     RELEASE_ASSERT(JSArray_shiftCount(ctx, p, 0, 1, true) == 1);
     return first;
 }
 JSValue js_elements_take_last(JSObject *p)
 {
-    JSValue last = js_dup(JSArray_tryFastPop(js_realm_of_list(p), p));
+    JSValue last = js_dup(JSArray_tryFastPop(lists_realm_of(p), p));
     RELEASE_ASSERT(last != ValueEmpty);
     return last;
 }
 void js_elements_reverse(JSObject *p)
 {
-    JSValue *values = (JSValue *)(void *)p->butterfly;
-    for (uint32_t low = 0, high = JSArray_length(p); low + 1 < high; low++) {
-        JSValue held = values[low];
-        values[low] = values[--high];
-        values[high] = held;
+    uint32_t length = JSArray_length(p);
+    if (length <= 1)
+        return;
+    JSGlobalObject *ctx = lists_realm_of(p);
+    if ((p->cell.indexingTypeAndMisc & CopyOnWrite) && !JSObject_convertFromCopyOnWrite(ctx, p))
+        return;
+    JSValue *values = JSObject_indexingShape(p) >= ArrayStorageShape ? Butterfly_arrayStorage(p->butterfly)->vector : p->butterfly->contiguous;
+    for (uint32_t low = 0, high = length; low + 1 < high; low++) {
+        JSValue held = __atomic_load_n(&values[low], __ATOMIC_RELAXED);
+        __atomic_store_n(&values[low], __atomic_load_n(&values[--high], __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+        __atomic_store_n(&values[high], held, __ATOMIC_RELAXED);
     }
-    Heap_writeBarrierOwner(js_realm_of_list(p)->rt, &p->cell);
+    Heap_writeBarrierOwner(ctx->rt, &p->cell);
 }

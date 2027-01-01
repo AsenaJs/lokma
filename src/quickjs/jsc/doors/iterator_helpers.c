@@ -66,9 +66,9 @@ int js_state_reserve(JSContext *ctx, JSObject *owner, WriteBarrier **row, int *s
     return 0;
 }
 void js_state_move(WriteBarrier *to, const WriteBarrier *from, size_t count) { gcSafeMemmove(to, from, count * sizeof *to); }
-void js_state_forget(JSContext *ctx, WriteBarrier **row) { (void)ctx, *row = NULL; }
+void js_state_forget(JSContext *ctx, WriteBarrier **row) { (void)ctx, __atomic_store_n(row, NULL, __ATOMIC_RELEASE); }
 
-static void visitRow(const WriteBarrier *row, uint32_t from, uint32_t to, SlotVisitor *v)
+static void iterator_helpers_visitRow(const WriteBarrier *row, uint32_t from, uint32_t to, SlotVisitor *v)
 {
     for (uint32_t i = from; i < to; i++)
         SlotVisitor_append(v, WriteBarrier_get(&row[i]));
@@ -78,12 +78,15 @@ void JSIteratorHelper_visitChildren(JSCell *cell, SlotVisitor *v)
     JSIteratorHelperData *it = ((JSIteratorHelper *)(void *)cell)->state;
     JSObject_visitChildren(cell, v);
     SlotVisitor_markAuxiliary(v, it);
-    visitRow((WriteBarrier[]){ it->obj, it->next, it->func, it->inner }, 0, 4, v);
+    SlotVisitor_append(v, WriteBarrier_get(&it->obj));
+    SlotVisitor_append(v, WriteBarrier_get(&it->next));
+    SlotVisitor_append(v, WriteBarrier_get(&it->func));
+    SlotVisitor_append(v, WriteBarrier_get(&it->inner));
     const int count = __atomic_load_n(&it->buf_count, __ATOMIC_RELAXED);
     WriteBarrier *row = __atomic_load_n(&it->buf, __ATOMIC_ACQUIRE);
     if (row) {
         SlotVisitor_markAuxiliary(v, row);
-        visitRow(row, 0, (uint32_t)count, v);
+        iterator_helpers_visitRow(row, 0, (uint32_t)count, v);
     }
 }
 void JSIteratorConcat_visitChildren(JSCell *cell, SlotVisitor *v)
@@ -91,6 +94,7 @@ void JSIteratorConcat_visitChildren(JSCell *cell, SlotVisitor *v)
     JSIteratorConcatData *it = ((JSIteratorHelper *)(void *)cell)->state;
     JSObject_visitChildren(cell, v);
     SlotVisitor_markAuxiliary(v, it);
-    visitRow((WriteBarrier[]){ it->iter, it->next }, 0, 2, v);
-    visitRow(it->values, it->index, it->count, v);
+    SlotVisitor_append(v, WriteBarrier_get(&it->iter));
+    SlotVisitor_append(v, WriteBarrier_get(&it->next));
+    iterator_helpers_visitRow(it->values, it->index, it->count, v);
 }

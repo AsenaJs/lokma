@@ -50,7 +50,7 @@ static JSValue js_array_iterator_next(JSContext *ctx, JSValueConst this_val, int
         return value;
     return JS_NewArrayFrom(ctx, 2, (JSValue[]){ js_uint32((uint32_t)index), value });
 }
-static uint16_t unitAt(JSString *s, uint32_t index) { return (uint16_t)string_get(s, (int)index); }
+static uint16_t iterators_unitAt(JSString *s, uint32_t index) { return (uint16_t)string_get(s, (int)index); }
 static JSValue js_string_iterator_next(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int *pdone, int magic)
 {
     (void)argc, (void)argv, (void)magic;
@@ -63,7 +63,7 @@ static JSValue js_string_iterator_next(JSContext *ctx, JSValueConst this_val, in
     uint32_t first, units;
     if (!js_text_letters(ctx, s))
         return JS_EXCEPTION;
-    if (!JSStringIterator_step(ctx->rt, it, js_text_length(s), unitAt, &first, &units)) {
+    if (!JSStringIterator_step(ctx->rt, it, js_text_length(s), iterators_unitAt, &first, &units)) {
         *pdone = true;
         return JS_UNDEFINED;
     }
