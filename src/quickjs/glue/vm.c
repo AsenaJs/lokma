@@ -573,7 +573,7 @@ static int vm_slot_read(JSContext *ctx, VmHolder *holder, JSValueConst object, V
 /// For who lists an object: its names and flags, without making a value.
 static int vm_lazy_flags(JSContext *ctx, int *flags, JSValueConst object, JSAtom name)
 {
-    VmSlot *slot = vm_slot(JS_VALUE_GET_OBJ(object)->u.opaque, name);
+    VmSlot *slot = vm_slot(js_fields(JS_VALUE_GET_OBJ(object), opaque), name);
     if (!slot)
         return false;
     *flags = slot->flags;
@@ -583,7 +583,7 @@ static int vm_lazy_flags(JSContext *ctx, int *flags, JSValueConst object, JSAtom
 static JSValue *vm_lazy_value_slot(JSContext *ctx, JSValueConst object, JSAtom name)
 {
     (void)ctx;
-    VmHolder *holder = JS_VALUE_GET_OBJ(object)->u.opaque;
+    VmHolder *holder = js_fields(JS_VALUE_GET_OBJ(object), opaque);
     if (!holder)
         return NULL;
     VmSlot *slot = vm_slot(holder, name);
@@ -619,7 +619,7 @@ static bool vm_slot_make_accessor(VmHolder *holder, VmSlot *slot)
 
 static int vm_lazy_get_own(JSContext *ctx, JSPropertyDescriptor *descriptor, JSValueConst object, JSAtom name)
 {
-    VmHolder *holder = JS_VALUE_GET_OBJ(object)->u.opaque;
+    VmHolder *holder = js_fields(JS_VALUE_GET_OBJ(object), opaque);
     VmSlot *slot = vm_slot(holder, name);
     if (!slot)
         return false;
@@ -645,7 +645,7 @@ static int vm_lazy_get_own(JSContext *ctx, JSPropertyDescriptor *descriptor, JSV
 
 static int vm_lazy_names(JSContext *ctx, JSPropertyEnum **names, uint32_t *length, JSValueConst object)
 {
-    VmHolder *holder = JS_VALUE_GET_OBJ(object)->u.opaque;
+    VmHolder *holder = js_fields(JS_VALUE_GET_OBJ(object), opaque);
     JSPropertyEnum *list = js_mallocz(ctx, sizeof(JSPropertyEnum) * max_int(holder->count, 1));
     if (!list)
         return -1;
@@ -670,7 +670,7 @@ static void vm_slot_remove(JSContext *ctx, VmSlot *slot)
 
 static int vm_lazy_delete(JSContext *ctx, JSValueConst object, JSAtom name)
 {
-    VmSlot *slot = vm_slot(JS_VALUE_GET_OBJ(object)->u.opaque, name);
+    VmSlot *slot = vm_slot(js_fields(JS_VALUE_GET_OBJ(object), opaque), name);
     if (!slot)
         return true;
     if (!(slot->flags & JS_PROP_CONFIGURABLE))
@@ -765,7 +765,7 @@ static int vm_slot_settle(JSContext *ctx, VmHolder *holder, JSValueConst object,
 
 static int vm_lazy_define(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst getter, JSValueConst setter, int flags)
 {
-    VmHolder *holder = JS_VALUE_GET_OBJ(object)->u.opaque;
+    VmHolder *holder = js_fields(JS_VALUE_GET_OBJ(object), opaque);
     VmSlot *slot = vm_slot(holder, name);
     if (slot) {
         if ((slot->flags & (JS_PROP_GETSET | JS_PROP_CONFIGURABLE)) == JS_PROP_GETSET)
@@ -817,7 +817,7 @@ static int vm_set_on_receiver(JSContext *ctx, JSValueConst receiver, JSAtom name
 
 static int vm_lazy_set(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst receiver, int flags)
 {
-    VmHolder *holder = JS_VALUE_GET_OBJ(object)->u.opaque;
+    VmHolder *holder = js_fields(JS_VALUE_GET_OBJ(object), opaque);
     VmSlot *slot = vm_slot(holder, name);
     if (!slot) {
         JSObject *parent = JS_VALUE_GET_OBJ(object)->shape->proto;
@@ -845,7 +845,7 @@ static int vm_lazy_set(JSContext *ctx, JSValueConst object, JSAtom name, JSValue
 
 static void vm_holder_finalizer(JSRuntime *rt, JSValueConst object)
 {
-    VmHolder *holder = JS_VALUE_GET_OBJ(object)->u.opaque;
+    VmHolder *holder = js_fields(JS_VALUE_GET_OBJ(object), opaque);
     if (!holder)
         return;
     JS_InvalidatePropertyCaches(rt);
@@ -862,7 +862,7 @@ static void vm_holder_finalizer(JSRuntime *rt, JSValueConst object)
 
 static void vm_holder_mark(JSRuntime *rt, JSValueConst object, JS_MarkFunc *mark)
 {
-    VmHolder *holder = JS_VALUE_GET_OBJ(object)->u.opaque;
+    VmHolder *holder = js_fields(JS_VALUE_GET_OBJ(object), opaque);
     if (!holder)
         return;
     for (uint32_t i = 0; i < holder->count; i++) {
@@ -976,8 +976,8 @@ int lk_lazy_define(JSContext *ctx, JSValueConst object, const LkLazyProperty *pr
 {
     JSObject *target = JS_VALUE_GET_OBJ(object);
     VmRuntime *vm = vm_runtime(ctx->rt);
-    if (target->class_id != vm->holder_class) {
-        assert(target->class_id == JS_CLASS_OBJECT && !target->is_exotic);
+    if (js_class_of(target) != vm->holder_class) {
+        assert(js_class_of(target) == JS_CLASS_OBJECT && !js_is_exotic(target));
         if (js_shape_prepare_update(ctx, target, NULL))
             return -1;
         target->shape->answers_names = 1;
@@ -994,7 +994,7 @@ int lk_lazy_define(JSContext *ctx, JSValueConst object, const LkLazyProperty *pr
         target->is_exotic = true;
         target->u.opaque = made;
     }
-    VmHolder *holder = target->u.opaque;
+    VmHolder *holder = js_fields(target, opaque);
     if (vm_holder_reserve(ctx, holder, count) < 0)
         return -1;
     for (uint32_t i = 0; i < count; i++) {
@@ -1352,7 +1352,7 @@ static bool vm_replace_engine_function(JSContext *ctx, JSValueConst holder, JSAt
     JSValue object = JS_GetProperty(ctx, holder, name);
     if (JS_IsException(object))
         return false;
-    assert(JS_VALUE_GET_OBJ(object)->class_id == JS_CLASS_C_FUNCTION);
+    assert(js_class_of(JS_VALUE_GET_OBJ(object)) == JS_CLASS_C_FUNCTION);
     js_replace_c_function(ctx->rt, object, function);
     JS_FreeValue(ctx, object);
     return true;
@@ -1474,11 +1474,11 @@ bool JSC__JSValue__canBeFreedWhilePinned(LkValue value)
     if (!lk_is_heap(value) || (value & LK_KIND_MASK) != LK_KIND_OBJECT)
         return false;
     JSObject *object = JS_VALUE_GET_OBJ(lk_decode(value));
-    if (is_typed_array(object->class_id) || object->class_id == JS_CLASS_DATAVIEW)
-        object = object->u.typed_array->buffer;
-    if (object->class_id != JS_CLASS_ARRAY_BUFFER)
+    if (is_typed_array(js_class_of(object)) || js_class_of(object) == JS_CLASS_DATAVIEW)
+        object = js_fields(object, typed_array)->buffer;
+    if (js_class_of(object) != JS_CLASS_ARRAY_BUFFER)
         return false;
-    JSArrayBuffer *buffer = object->u.array_buffer;
+    JSArrayBuffer *buffer = js_fields(object, array_buffer);
     return buffer && !buffer->shared && array_buffer_is_resizable(buffer);
 }
 
@@ -1902,7 +1902,7 @@ static LkValue vm_console_message(JSContext *ctx, uint32_t type, uint32_t level,
 {
     if (type == VM_MESSAGE_TABLE && count >= 2 && values[1] != LK_UNDEFINED) {
         JSValue properties = lk_decode(values[1]);
-        if (!JS_IsObject(properties) || JS_VALUE_GET_OBJ(properties)->class_id != JS_CLASS_ARRAY) {
+        if (!JS_IsObject(properties) || js_class_of(JS_VALUE_GET_OBJ(properties)) != JS_CLASS_ARRAY) {
             JS_ThrowTypeError(ctx, "The \"properties\" argument must be an instance of Array.");
             return LK_EMPTY;
         }
@@ -2385,9 +2385,9 @@ static bool vm_repl_completion(JSContext *ctx, JSValueConst completions, uint32_
 static bool vm_repl_own_completions(JSContext *ctx, JSValueConst completions, uint32_t *count, JSValueConst seen, JSValueConst object, const uint8_t *prefix, size_t prefix_length)
 {
     JSObject *native = JS_VALUE_GET_OBJ(object);
-    const JSClassExoticMethods *exotic = ctx->rt->class_array[native->class_id].exotic;
+    const JSClassExoticMethods *exotic = ctx->rt->class_array[js_class_of(native)].exotic;
     bool succeeded = true;
-    if (native->is_exotic && exotic && exotic->get_own_property_names) {
+    if (js_is_exotic(native) && exotic && exotic->get_own_property_names) {
         JSPropertyEnum *names = NULL;
         uint32_t length = 0;
         if (JS_GetOwnPropertyNames(ctx, &names, &length, object, JS_GPN_STRING_MASK) < 0)
@@ -2936,8 +2936,8 @@ void Zig__GlobalObject__forbidExecution(JSContext *ctx)
 static bool vm_has_native_part(const LkRuntime *runtime, const JSObject *object)
 {
     for (const LkClass *class_info = runtime->classes; class_info; class_info = class_info->next)
-        if (class_info->id == object->class_id)
-            return object->u.opaque;
+        if (class_info->id == js_class_of(object))
+            return js_fields(object, opaque);
     return false;
 }
 
@@ -2954,7 +2954,7 @@ static JSValue *vm_list_natives(LkRuntime *runtime, bool realms, size_t *length)
         if (JS_GC_TYPE(header) != JS_GC_OBJ_TYPE_JS_OBJECT)
             continue;
         JSObject *object = (JSObject *)header;
-        if (realms ? object->class_id != runtime->realm_class || !object->u.opaque : !vm_has_native_part(runtime, object))
+        if (realms ? js_class_of(object) != runtime->realm_class || !js_fields(object, opaque) : !vm_has_native_part(runtime, object))
             continue;
         if (*length == capacity) {
             capacity = capacity ? capacity * 2 : 64;
