@@ -1558,10 +1558,18 @@ static void testMathAndToInt32(TestVM *vm)
 
     double minBuf[3] = { 0.0, -0.0, 2.0 };
     CHECK(doubleBits(operationArithMinMultipleDouble(minBuf, 3)) == doubleBits(-0.0));
-    CHECK(doubleBits(operationArithMaxMultipleDouble(minBuf, 3)) == doubleBits(2.0));
-    double nanBuf[2] = { 1.0, NAN };
-    CHECK(isnan(operationArithMinMultipleDouble(nanBuf, 2)));
-    CHECK(isnan(operationArithMaxMultipleDouble(nanBuf, 2)));
+    double maxBuf[3] = { -1.0, 2.0, 0.5 };
+    CHECK(doubleBits(operationArithMaxMultipleDouble(maxBuf, 3)) == doubleBits(2.0));
+    double zeroBuf[2] = { -0.0, 0.0 };
+    CHECK(doubleBits(operationArithMaxMultipleDouble(zeroBuf, 2)) == doubleBits(0.0));
+    double zeroBufRev[2] = { 0.0, -0.0 };
+    CHECK(doubleBits(operationArithMaxMultipleDouble(zeroBufRev, 2)) == doubleBits(0.0));
+    double nanLastBuf[2] = { 1.0, NAN };
+    double nanFirstBuf[2] = { NAN, 1.0 };
+    CHECK(isnan(operationArithMinMultipleDouble(nanLastBuf, 2)));
+    CHECK(isnan(operationArithMinMultipleDouble(nanFirstBuf, 2)));
+    CHECK(isnan(operationArithMaxMultipleDouble(nanLastBuf, 2)));
+    CHECK(isnan(operationArithMaxMultipleDouble(nanFirstBuf, 2)));
 
     CHECK(isnan(operationMathPow(1.0, NAN)));
     CHECK(isnan(operationMathPow(-1.0, INFINITY)));
