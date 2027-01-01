@@ -100,5 +100,8 @@ void PreciseAllocation_destroy(PreciseAllocation *p)
         ListNode_remove(&p->weakSet.node);
     if (ListNode_isOnList(&p->node))
         ListNode_remove(&p->node);
+#ifdef HEAP_POISON
+    Poison_open(PreciseAllocation_cell(p), p->cellSize);
+#endif
     p->subspace->alignedMemoryAllocator->freeMemory(basePointer(p));
 }

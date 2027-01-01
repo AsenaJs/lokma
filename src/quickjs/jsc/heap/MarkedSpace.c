@@ -517,6 +517,9 @@ void MarkedSpace_freeMemory(MarkedSpace *s)
     }
     for (uint32_t i = 0; i < s->preciseAllocationCount; i++)
         PreciseAllocation_destroy(s->preciseAllocations[i]);
+#ifdef HEAP_POISON
+    Poison_destroySpace(s);
+#endif
     for (Subspace *subspace = s->firstSubspace; subspace; subspace = subspace->nextSubspace) {
         if (subspace->kind != SubspaceKind_CompleteSubspace)
             continue;

@@ -488,6 +488,10 @@ bool HeapCell_isLive(const void *cell)
 /// A block with a FreeList has been swept: what is not on the list lives.
 bool HeapCell_isPendingDestruction(const void *cell)
 {
+#ifdef HEAP_POISON
+    if (Poison_seed && __asan_address_is_poisoned(cell))
+        return false;
+#endif
     if (HeapCell_isPreciseAllocation(cell)) {
         PreciseAllocation *p = PreciseAllocation_fromCell(cell);
         return p->hasValidCell && !PreciseAllocation_isLive(p);

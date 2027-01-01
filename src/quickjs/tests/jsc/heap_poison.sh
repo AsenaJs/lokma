@@ -14,6 +14,11 @@ for seed in 0 1 2 3; do
 done
 POISON=3 "$LOKMA/tools/limited" run "$out/test" | cmp "$out/order-3" -
 grep -Fx $'TestCell\t24\t*\tnamed\t1' "$out/marks-1"
+ASAN_OPTIONS=allow_user_poisoning=0 POISON=0 "$LOKMA/tools/limited" run "$out/test" > /dev/null
+if ASAN_OPTIONS=allow_user_poisoning=0:symbolize=0 POISON=1 "$LOKMA/tools/limited" run "$out/test" > "$out/disabled" 2>&1; then
+    exit 1
+fi
+grep -F 'POISON: AddressSanitizer user poisoning is disabled' "$out/disabled"
 if ASAN_OPTIONS=symbolize=0 POISON=1 PLANT=1 "$LOKMA/tools/limited" run "$out/test" > "$out/planted" 2>&1; then
     exit 1
 fi

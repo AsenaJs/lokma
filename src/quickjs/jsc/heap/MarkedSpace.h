@@ -175,6 +175,9 @@ struct MarkedSpace {
     AlignedMemoryAllocator defaultAllocator;
     HeapCellType cellTypes[5];
     CompleteSubspace subspaces[5];
+#ifdef HEAP_POISON
+    PoisonState *poison;
+#endif
 };
 
 enum { noBlockIndex = UINT32_MAX, endAtom = atomsPerBlock };
