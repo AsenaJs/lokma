@@ -275,12 +275,11 @@ static void newValue(Generator *g)
         newVariableAccess(g);
     else if (which < 85)
         newPointer(g);
-    else if (which < 92 && !oneIn(g, g->fewCalls ? 8 : 2))
-        return;
-    else if (which < 96)
+    else if (which < 92) {
+        if (oneIn(g, g->fewCalls ? 8 : 2))
+            newCall(g);
+    } else if (which < 99)
         newCheck(g);
-    else if (which < 99)
-        newCall(g);
     else
         add(g, B3Kind_make(B3_Fence), B3_Void, 0, NULL);
 }
