@@ -247,7 +247,7 @@ static void checker_members(const JSObject *p)
         const JSMapRecord *record = list_entry(el, JSMapRecord, link);
         checker_area(record, offsetof(JSMapRecord, key), p, CHECKER_COUNT);
         checker_area(&record->key, sizeof(JSValue), p, CHECKER_ENTRIES);
-        checker_value(record->key, CHECKER_FIXED);
+        checker_value(WriteBarrier_get(&record->key), CHECKER_FIXED);
     }
 }
 static void checker_object(const JSObject *p)

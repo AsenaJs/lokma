@@ -138,9 +138,9 @@ static bool foreach_property_ends_walk(JSContext *ctx, JSValueConst prototype)
 static bool foreach_property_is_quick(JSContext *ctx, JSValueConst object)
 {
     JSObject *p = JS_VALUE_GET_OBJ(object);
-    if (p->is_exotic || p->fast_array || JS_IsFunction(ctx, object))
+    if (js_is_exotic(p) || js_has_fast_elements(p) || JS_IsFunction(ctx, object))
         return false;
-    switch (p->class_id) {
+    switch (js_class_of(p)) {
     case JS_CLASS_ARRAY:
     case JS_CLASS_ERROR:
     case JS_CLASS_STRING:
@@ -182,14 +182,14 @@ static int foreach_property_find(JSContext *ctx, JSValueConst object, JSAtom ato
     int result;
     for (;;) {
         JSObject *p = JS_VALUE_GET_OBJ(holder);
-        if (p->class_id == JS_CLASS_PROXY) {
+        if (js_class_of(p) == JS_CLASS_PROXY) {
             JSValue value = JS_GetPropertyInternal(ctx, holder, atom, object, false);
             *found = (JSPropertyDescriptor){ .flags = JS_PROP_C_W_E, .value = value, .getter = JS_UNDEFINED, .setter = JS_UNDEFINED };
             result = JS_IsException(value) ? -1 : 1;
             break;
         }
         result = JS_GetOwnPropertyInternal(ctx, found, p, atom);
-        if (!result && is_typed_array(p->class_id)) {
+        if (!result && is_typed_array(js_class_of(p))) {
             int is_numeric = atom == JS_ATOM_NaN ? 1 : JS_AtomIsNumericIndex(ctx, atom);
             if (is_numeric) {
                 result = is_numeric < 0 ? -1 : 0;
@@ -209,9 +209,9 @@ static int foreach_property_find(JSContext *ctx, JSValueConst object, JSAtom ato
 /// Whether it is the getter of `Symbol.prototype.description`, the one of the language that JavaScriptCore makes a custom accessor.
 static bool foreach_property_is_description(JSValueConst getter)
 {
-    if (!JS_IsObject(getter) || JS_VALUE_GET_OBJ(getter)->class_id != JS_CLASS_C_FUNCTION)
+    if (!JS_IsObject(getter) || js_class_of(JS_VALUE_GET_OBJ(getter)) != JS_CLASS_C_FUNCTION)
         return false;
-    return JS_VALUE_GET_OBJ(getter)->u.cfunc.c_function.getter == js_symbol_get_description;
+    return js_fields(JS_VALUE_GET_OBJ(getter), cfunc).c_function.getter == js_symbol_get_description;
 }
 
 /// What is shown for a property that was found. A getter of a native class counts as a value: JavaScriptCore calls it
@@ -274,7 +274,7 @@ static bool foreach_property_give(JSContext *ctx, JSAtom atom, JSValue value, vo
 static bool foreach_property_list(JSContext *ctx, ForeachPropertyAtoms *list, JSValueConst object, bool only_enumerable, bool skips_indices)
 {
     JSObject *p = JS_VALUE_GET_OBJ(object);
-    if (skips_indices && (p->fast_array || p->class_id == JS_CLASS_ARRAY || p->class_id == JS_CLASS_STRING || is_typed_array(p->class_id))) {
+    if (skips_indices && (js_has_fast_elements(p) || js_class_of(p) == JS_CLASS_ARRAY || js_class_of(p) == JS_CLASS_STRING || is_typed_array(js_class_of(p)))) {
         for (int kind = JS_ATOM_KIND_STRING; kind <= JS_ATOM_KIND_SYMBOL; kind++) {
             JSShapeProperty *prs = get_shape_prop(p->shape);
             for (uint32_t i = 0; i < p->shape->prop_count; i++, prs++) {
@@ -511,7 +511,7 @@ static int foreach_property_compare(const void *left, const void *right)
 static bool foreach_property_is_of_class(JSContext *ctx, JSValueConst object, JSAtom atom)
 {
     const JSObject *p = JS_VALUE_GET_OBJ(object);
-    switch (p->class_id) {
+    switch (js_class_of(p)) {
     case JS_CLASS_ARRAY:
     case JS_CLASS_STRING:
         return atom == JS_ATOM_length;
@@ -534,7 +534,7 @@ static void foreach_property_run_sorted(JSContext *ctx, LkValue value, void *con
     JSValueConst object = lk_decode(value);
     if (!JS_IsObject(object))
         return;
-    JSClassID class_id = JS_VALUE_GET_OBJ(object)->class_id;
+    JSClassID class_id = js_class_of(JS_VALUE_GET_OBJ(object));
     if (with_hidden && (class_id == JS_CLASS_PROXY || class_id == JS_CLASS_MODULE_NS || class_id == JS_CLASS_DEFERRED_MODULE_NS || lk_module_live_is(object)))
         return;
     bool skips_indices = with_hidden && (class_id == JS_CLASS_STRING || is_typed_array(class_id));
