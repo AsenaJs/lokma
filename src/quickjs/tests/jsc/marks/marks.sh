@@ -2,11 +2,12 @@
 set -eu
 : "${LOKMA:?source tools/env.sh first}"
 here=$(cd "$(dirname "$0")" && pwd)
-sources=$here/../../..
+sources=$(cd "$here/../../.." && pwd)
 out=${MARKS_OUT:-${OUT:+$OUT/marks}}
 out=${out:-${TMPDIR:-$LOKMA/.cache/tmp}/marks}
 mkdir -p "$out/parser"
-rm -f "$out/check" "$out/check-asan"
+out=$(cd "$out" && pwd)
+rm -f "$out/check" "$out/check-asan" "$out/listing-default" "$out/listing-marks"
 cp "$sources/engine/quickjs.c" "$out/quickjs.c"
 awk '/^static JSValue js_create_function\(/ { print "static void Marks_beside(JSContext *ctx, JSFunctionDef *fd);" } { print } /^    if \(resolve_variables\(ctx, fd\)\)/ { inside = 1 } inside && /goto fail;/ { inside = 0; print "    Marks_beside(ctx, fd);" }' "$sources/engine/parser/code.c" > "$out/parser/code.c"
 grep -q 'Marks_beside(ctx, fd);' "$out/parser/code.c"
@@ -16,9 +17,17 @@ p1=$!
 "$LOKMA/tools/limited" free clang -w -DLOKMA_REGISTERS -O2 -o "$out/check" -std=gnu17 -D_GNU_SOURCE -funsigned-char -DCHECK_ENGINE="\"$out/quickjs.c\"" -I"$sources" -I"$sources/engine" \
   "$here/check.c" "$sources"/engine/libregexp.c "$sources"/engine/libunicode.c "$sources"/engine/dtoa.c -lm -lpthread &
 p2=$!
+"$LOKMA/tools/limited" free clang -w -O2 -o "$out/listing-default" -std=gnu17 -D_GNU_SOURCE -funsigned-char -DLISTING_ENGINE="\"$sources/engine/quickjs.c\"" -I"$sources" -I"$sources/engine" \
+  "$here/listing.c" "$sources"/engine/libregexp.c "$sources"/engine/libunicode.c "$sources"/engine/dtoa.c -lm -lpthread &
+p3=$!
+"$LOKMA/tools/limited" free clang -w -DLOKMA_REGISTERS -O1 -g1 -fsanitize=address,undefined -fno-sanitize-recover=all -o "$out/listing-marks" -std=gnu17 -D_GNU_SOURCE -funsigned-char -DLISTING_ENGINE="\"$sources/engine/quickjs.c\"" -I"$sources" -I"$sources/engine" \
+  "$here/listing.c" "$sources"/engine/libregexp.c "$sources"/engine/libunicode.c "$sources"/engine/dtoa.c -lm -lpthread &
+p4=$!
 status=0
 wait "$p1" || status=1
 wait "$p2" || status=1
+wait "$p3" || status=1
+wait "$p4" || status=1
 [ "$status" = 0 ]
 "$LOKMA/tools/limited" run "$out/check-asan" cases "$here/cases.txt"
 python3 - "$out/long-case.txt" <<'PY'
@@ -56,10 +65,24 @@ printf '%s\n' "$out/valid.js" > "$out/valid.list"
 "$LOKMA/tools/limited" run "$out/check-asan" nest < "$out/valid.list"
 printf 'var = ;\n' > "$out/invalid.js"
 printf '%s\n' "$out/invalid.js" > "$out/invalid.list"
-if "$LOKMA/tools/limited" run "$out/check-asan" nest < "$out/invalid.list" > /dev/null 2>&1; then
-  echo "error: nest accepted an unparseable file" >&2
-  exit 1
-fi
+printf '%s\n%s\n' "$out/valid.js" "$out/invalid.js" > "$out/mixed.list"
+rc=0
+"$LOKMA/tools/limited" run "$out/check-asan" nest < "$out/mixed.list" > "$out/mixed-strict.out" 2>&1 || rc=$?
+[ "$rc" -eq 1 ]
+grep -Fq "refused $out/invalid.js" "$out/mixed-strict.out"
+grep -Fq "files 2, accepted 1, rejected 1," "$out/mixed-strict.out"
+"$LOKMA/tools/limited" run "$out/check-asan" nest --allow-refused < "$out/mixed.list" > "$out/mixed-allow.out"
+grep -Fq "files 2, accepted 1, rejected 1," "$out/mixed-allow.out"
+rc=0
+"$LOKMA/tools/limited" run "$out/check-asan" nest --allow-refused < "$out/invalid.list" > "$out/invalid-allow.out" 2>&1 || rc=$?
+[ "$rc" -eq 1 ]
+grep -Fq "files 1, accepted 0, rejected 1," "$out/invalid-allow.out"
+"$LOKMA/tools/limited" run "$out/listing-default" < "$out/valid.list" > "$out/listing-default.out" 2> "$out/listing-default.err"
+"$LOKMA/tools/limited" run "$out/listing-marks" < "$out/valid.list" > "$out/listing-marks.out" 2> "$out/listing-marks.err"
+test -s "$out/listing-default.out"
+cmp "$out/listing-default.out" "$out/listing-marks.out"
+grep -Fq "files 1, refused 0 of 2" "$out/listing-default.err"
+cmp "$out/listing-default.err" "$out/listing-marks.err"
 if [ $# -gt 0 ]; then
   if [ "$1" = "--allow-refused" ]; then
     shift

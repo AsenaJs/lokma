@@ -29,7 +29,7 @@ int main(int argc, char **argv)
 #ifdef ENABLE_DUMPS
     bool dumps = argc > 1 && !strcmp(argv[1], "dump");
 #endif
-    size_t files = 0, refused = 0, unreadable = 0;
+    size_t files = 0, refused = 0, unreadable = 0, write_errors = 0;
     ssize_t read_len;
 
     while ((read_len = getline(&path, &capacity, stdin)) >= 0) {
@@ -78,11 +78,31 @@ int main(int argc, char **argv)
             } else if (!quiet) {
                 size_t bytes = 0;
                 uint8_t *image = JS_WriteObject(ctx, &bytes, code, JS_WRITE_OBJ_BYTECODE);
-                printf("%s %d %zu %016llx", path, module, bytes, (unsigned long long)hash_bytes(image, bytes));
-                js_free(ctx, image);
-                image = JS_WriteObject(ctx, &bytes, code, JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_STRIP_SOURCE | JS_WRITE_OBJ_SOURCE_PLACES | JS_WRITE_OBJ_IMAGE);
-                printf(" image %zu %016llx\n", image ? bytes : 0, image ? (unsigned long long)hash_bytes(image, bytes) : 0);
-                js_free(ctx, image);
+                if (!image) {
+                    JSValue error = JS_GetException(ctx);
+                    const char *said = JS_ToCString(ctx, error);
+                    fprintf(stderr, "write failed for %s %d: %s\n", path, module, said ? said : "(exception)");
+                    JS_FreeCString(ctx, said);
+                    JS_FreeValue(ctx, error);
+                    write_errors++;
+                } else {
+                    size_t code_bytes = bytes;
+                    uint64_t code_hash = hash_bytes(image, bytes);
+                    js_free(ctx, image);
+                    bytes = 0;
+                    image = JS_WriteObject(ctx, &bytes, code, JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_STRIP_SOURCE | JS_WRITE_OBJ_SOURCE_PLACES | JS_WRITE_OBJ_IMAGE);
+                    if (!image) {
+                        JSValue error = JS_GetException(ctx);
+                        const char *said = JS_ToCString(ctx, error);
+                        fprintf(stderr, "image write failed for %s %d: %s\n", path, module, said ? said : "(exception)");
+                        JS_FreeCString(ctx, said);
+                        JS_FreeValue(ctx, error);
+                        write_errors++;
+                    } else {
+                        printf("%s %d %zu %016llx image %zu %016llx\n", path, module, code_bytes, (unsigned long long)code_hash, bytes, (unsigned long long)hash_bytes(image, bytes));
+                        js_free(ctx, image);
+                    }
+                }
             }
             JS_FreeValue(ctx, code);
             JS_FreeContext(ctx);
@@ -93,5 +113,5 @@ int main(int argc, char **argv)
     int io_error = ferror(stdin);
     free(path);
     fprintf(stderr, "files %zu, refused %zu of %zu\n", files, refused, files * 2);
-    return io_error || unreadable != 0;
+    return io_error || unreadable != 0 || write_errors != 0;
 }

@@ -56,7 +56,7 @@ static JSMark mark_begin(JSMark mark)
     return JS_MARK_PATTERN;
 }
 
-typedef struct Open { JSMark begin, last; uint32_t value; } Open;
+typedef struct Open { JSMark begin, last; uint32_t value; bool has_test, has_body, has_step; } Open;
 
 /// May `next` follow `last` inside of the same construct?
 static bool mark_follows(const Open *open, JSMark next)
@@ -73,11 +73,15 @@ static bool mark_follows(const Open *open, JSMark next)
         case JS_LOOP_FOR:
             if (last == JS_MARK_LOOP)
                 return next == JS_MARK_LOOP_TEST || next == JS_MARK_LOOP_STEP || next == JS_MARK_LOOP_BODY;
-            if (last == JS_MARK_LOOP_BODY)
-                return next == JS_MARK_LOOP_STEP || next == JS_MARK_LOOP_END;
+            if (last == JS_MARK_LOOP_TEST)
+                return next == JS_MARK_LOOP_TEST_END;
+            if (last == JS_MARK_LOOP_TEST_END)
+                return next == JS_MARK_LOOP_BODY;
             if (last == JS_MARK_LOOP_STEP)
-                return next == JS_MARK_LOOP_BODY || next == JS_MARK_LOOP_END;
-            return next == last + 1;
+                return open->has_body ? next == JS_MARK_LOOP_END : next == JS_MARK_LOOP_BODY;
+            if (last == JS_MARK_LOOP_BODY)
+                return next == JS_MARK_LOOP_END || (next == JS_MARK_LOOP_STEP && !open->has_step && open->has_test);
+            return false;
         case JS_LOOP_FOR_IN: case JS_LOOP_FOR_OF: case JS_LOOP_FOR_AWAIT:
             return (last == JS_MARK_LOOP && next == JS_MARK_LOOP_TARGET) || (last == JS_MARK_LOOP_TARGET && next == JS_MARK_LOOP_BODY) ||
                    (last == JS_MARK_LOOP_BODY && next == JS_MARK_LOOP_STEP) || (last == JS_MARK_LOOP_STEP && next == JS_MARK_LOOP_CLOSE) ||
@@ -145,7 +149,7 @@ static void check_marks(JSFunctionDef *fd)
             continue;
         }
         if (mark_side(mark) == '<') {
-            open[depth++] = (Open){ mark, mark, value };
+            open[depth++] = (Open){ mark, mark, value, false, false, false };
             continue;
         }
         if (!depth || open[depth - 1].begin != mark_begin(mark)) {
@@ -156,6 +160,12 @@ static void check_marks(JSFunctionDef *fd)
             fault(fd, at, "wrong order");
         if (mark == JS_MARK_SCOPE_LEAVE && open[depth - 1].value != value)
             fault(fd, at, "leaves another scope");
+        if (mark == JS_MARK_LOOP_TEST)
+            open[depth - 1].has_test = true;
+        else if (mark == JS_MARK_LOOP_BODY)
+            open[depth - 1].has_body = true;
+        else if (mark == JS_MARK_LOOP_STEP)
+            open[depth - 1].has_step = true;
         open[depth - 1].last = mark;
         if (mark_side(mark) == '>')
             depth--;
@@ -171,18 +181,20 @@ static void check_places(JSFunctionDef *fd)
 {
     const uint8_t *code = fd->byte_code.buf;
     uint8_t *starts = calloc(1, fd->byte_code.size + 1);
-    int last_call_pos = -1;
-    int call_ops = 0;
-    int call_marks = 0;
+    int mark_at = 0;
+    int pending_calls = 0;
     for (size_t pos = 0; pos < fd->byte_code.size; pos += opcode_info[code[pos]].size) {
         int op = code[pos];
         starts[pos] = 1;
+        while (mark_at < fd->mark_count && fd->marks[mark_at].pos <= pos) {
+            if (js_source_mark(fd->marks[mark_at].operand) == JS_MARK_CALL)
+                pending_calls++;
+            mark_at++;
+        }
         if (op == OP_mark || (op >= OP_enter_scope && op <= OP_leave_scope_fresh))
             fault(fd, (int)pos, "a mark in the code");
-        if (is_call_opcode(op)) {
-            last_call_pos = (int)pos;
-            call_ops++;
-        }
+        if (is_call_opcode(op) && pending_calls > 0)
+            pending_calls--;
         if (op == OP_get_var_ref || op == OP_put_var_ref || op == OP_set_var_ref || op == OP_get_var_ref_check || op == OP_put_var_ref_check) {
             int index = get_u16(code + pos + 1);
             names++;
@@ -190,6 +202,13 @@ static void check_places(JSFunctionDef *fd)
                 fault(fd, (int)pos, "a variable of a closure without a name");
         }
     }
+    while (mark_at < fd->mark_count) {
+        if (js_source_mark(fd->marks[mark_at].operand) == JS_MARK_CALL)
+            pending_calls++;
+        mark_at++;
+    }
+    if (pending_calls > 0)
+        fault(fd, fd->mark_count, "call mark without a matching call instruction");
     starts[fd->byte_code.size] = 1;
     for (int at = 0; at < fd->mark_count; at++) {
         uint32_t pos = fd->marks[at].pos;
@@ -198,11 +217,8 @@ static void check_places(JSFunctionDef *fd)
             continue;
         }
         JSMark mark = js_source_mark(fd->marks[at].operand);
-        if (mark == JS_MARK_CALL) {
-            call_marks++;
-            if (pos >= fd->byte_code.size || (int)pos > last_call_pos)
-                fault(fd, at, "call mark without a call instruction");
-        }
+        if (mark == JS_MARK_CALL && pos >= fd->byte_code.size)
+            fault(fd, at, "call mark at end of code");
         if (at && mark == js_source_mark(fd->marks[at - 1].operand) && pos == fd->marks[at - 1].pos)
             continue;
         if (at + 1 < fd->mark_count && fd->marks[at + 1].pos == pos)
@@ -221,8 +237,6 @@ static void check_places(JSFunctionDef *fd)
         if (mark == JS_MARK_PATTERN_INITIALIZER_BEHIND && op != OP_dup && op != OP_goto)
             fault(fd, at, "no jump to the initializer");
     }
-    if (call_marks > call_ops)
-        fault(fd, fd->mark_count, "more call marks than call instructions");
     free(starts);
 }
 
