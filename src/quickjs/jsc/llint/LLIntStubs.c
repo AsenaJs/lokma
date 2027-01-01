@@ -232,12 +232,14 @@ HANDLER(llint_call_loop_osr)
         __asm__("pushq %%rbp\n movq %%rsp, %%rbp\n movq $0, %c[codeBlock](%%rbp)\n movq %c[callee](%%rbp), %%rax\n" UNTAG_EXECUTABLE("rax") VM_FROM_FRAME "movq %%rbp, %c[topCallFrame](%%r10)\n" \
                 "movq %c[scope](%%rax), %%rdi\n movq %c[thisArgument](%%rbp), %%rsi\n" hide \
                 "movl %c[argc](%%rbp), %%edx\n decl %%edx\n leaq %c[arguments](%%rbp), %%rcx\n movzbl %c[reads](%%r11), %%r8d\n cmpl %%r8d, %%edx\n jae 3f\n" \
-                "leal 1(%%r8), %%r9d\n andl $-2, %%r9d\n shlq $3, %%r9\n subq %%r9, %%rsp\n" \
+                "leal 1(%%r8), %%r9d\n andl $-2, %%r9d\n shlq $3, %%r9\n movq %%rsp, %%rax\n subq %%r9, %%rax\n cmpq %c[softLimit](%%r10), %%rax\n jb 7f\n movq %%rax, %%rsp\n" \
                 "1: decl %%r8d\n movq $%c[undefined], %%rax\n cmpl %%edx, %%r8d\n jae 2f\n movq (%%rcx,%%r8,8), %%rax\n 2: movq %%rax, (%%rsp,%%r8,8)\n testl %%r8d, %%r8d\n jnz 1b\n movq %%rsp, %%rcx\n" \
-                "3: callq *%c[" #function "](%%r11)\n" VM_FROM_FRAME "cmpq $0, %c[exception](%%r10)\n jne 4f\n" \
-                "movabsq $%c[numberTagTop]<<48, %%r11\n orq $3, %%r11\n testq %%r11, %%rax\n jz 6f\n 5: movq %%rbp, %%rsp\n popq %%rbp\n retq\n" \
-                "6: pushq %%rax\n pushq %%rax\n movq %%r10, %%rdi\n movq %%rax, %%rsi\n callq " SYMBOL(Heap_unprotectCell) "\n popq %%rax\n jmp 5b\n" \
-                "4: movq %%rbp, %c[topCallFrame](%%r10)\n jmp " SYMBOL(llint_throw_from_slow_path_trampoline) "\n" ::CALL_NUMBERS); \
+                "3: callq *%c[" #function "](%%r11)\n movq %%rbp, %%rsp\n" VM_FROM_FRAME \
+                "movabsq $%c[numberTagTop]<<48, %%r11\n orq $3, %%r11\n testq %%r11, %%rax\n jnz 5f\n cmpq $%c[deleted], %%rax\n jbe 5f\n" \
+                "pushq %%r10\n pushq %%rax\n movq %%r10, %%rdi\n movq %%rax, %%rsi\n callq " SYMBOL(Heap_unprotectCell) "\n popq %%rax\n popq %%r10\n" \
+                "5: cmpq $0, %c[exception](%%r10)\n jne 4f\n popq %%rbp\n retq\n" \
+                "7: movq %%r10, %%rdi\n xorl %%esi, %%esi\n callq " SYMBOL(llint_throw_stack_overflow_error) "\n" VM_FROM_FRAME \
+                "4: movq %%rbp, %c[topCallFrame](%%r10)\n jmp " SYMBOL(llint_throw_from_slow_path_trampoline) "\n" ::CALL_NUMBERS, [deleted] "i"(ValueDeleted)); \
     }
 
 /// linkFor has run a callee that is no JSFunction and left the result in the VM.
@@ -428,12 +430,14 @@ HANDLER(llint_call_loop_osr)
         __asm__("stp x29, x30, [sp, #-16]!\n mov x29, sp\n str xzr, [x29, #%c[codeBlock]]\n ldr x12, [x29, #%c[callee]]\n" UNTAG_EXECUTABLE("x12") VM_FROM_FRAME "str x29, [x10, #%c[topCallFrame]]\n" \
                 "ldr x0, [x12, #%c[scope]]\n ldr x1, [x29, #%c[thisArgument]]\n" hide \
                 "ldr w2, [x29, #%c[argc]]\n sub w2, w2, #1\n add x3, x29, #%c[arguments]\n ldrb w9, [x11, #%c[reads]]\n cmp w2, w9\n b.hs 3f\n" \
-                "add w10, w9, #1\n and w10, w10, #0xfffffffe\n sub sp, sp, x10, lsl #3\n mov x13, sp\n" \
+                "add w13, w9, #1\n and w13, w13, #0xfffffffe\n sub x13, sp, x13, lsl #3\n ldr x12, [x10, #%c[softLimit]]\n cmp x13, x12\n b.lo 7f\n mov sp, x13\n" \
                 "1: sub w9, w9, #1\n mov x12, #%c[undefined]\n cmp w9, w2\n b.hs 2f\n ldr x12, [x3, x9, lsl #3]\n 2: str x12, [x13, x9, lsl #3]\n cbnz w9, 1b\n mov x3, sp\n" \
-                "3: ldr x9, [x11, #%c[" #function "]]\n blr x9\n" VM_FROM_FRAME "ldr x9, [x10, #%c[exception]]\n cbnz x9, 4f\n" \
-                "mov x9, #%c[numberTagTop]<<48\n add x9, x9, #3\n tst x0, x9\n b.eq 6f\n 5: mov sp, x29\n ldp x29, x30, [sp], #16\n ret\n" \
-                "6: str x0, [sp, #-16]!\n mov x1, x0\n mov x0, x10\n bl " SYMBOL(Heap_unprotectCell) "\n ldr x0, [sp], #16\n b 5b\n" \
-                "4: str x29, [x10, #%c[topCallFrame]]\n b " SYMBOL(llint_throw_from_slow_path_trampoline) "\n" ::CALL_NUMBERS); \
+                "3: ldr x9, [x11, #%c[" #function "]]\n blr x9\n mov sp, x29\n" VM_FROM_FRAME \
+                "mov x9, #%c[numberTagTop]<<48\n add x9, x9, #3\n tst x0, x9\n b.ne 5f\n cmp x0, #%c[deleted]\n b.ls 5f\n" \
+                "stp x0, x10, [sp, #-16]!\n mov x1, x0\n mov x0, x10\n bl " SYMBOL(Heap_unprotectCell) "\n ldp x0, x10, [sp], #16\n" \
+                "5: ldr x9, [x10, #%c[exception]]\n cbnz x9, 4f\n ldp x29, x30, [sp], #16\n ret\n" \
+                "7: mov x0, x10\n mov x1, xzr\n bl " SYMBOL(llint_throw_stack_overflow_error) "\n" VM_FROM_FRAME \
+                "4: str x29, [x10, #%c[topCallFrame]]\n b " SYMBOL(llint_throw_from_slow_path_trampoline) "\n" ::CALL_NUMBERS, [deleted] "i"(ValueDeleted)); \
     }
 
 PIECE(llint_get_host_call_return_value)
