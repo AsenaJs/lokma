@@ -1072,4 +1072,6 @@ static JSValue js_waiting_generator_function(JSValueConst generator)
     return s->func_state.frame.cur_func;
 }
 
+#ifndef LOKMA_CORE
 #include "../doors_promise_today.h"
+#endif

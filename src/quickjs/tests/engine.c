@@ -21,6 +21,19 @@ static void prepare(void)
        "undefined");
 }
 
+static void tagged_template_arrays_are_frozen(void)
+{
+    CHECK(holds("(() => {"
+                "const tag = strings => strings, site = () => tag`a\\n${1}b`;"
+                "const cooked = site(), raw = cooked.raw;"
+                "return site() === cooked && cooked[0] === 'a\\n' && raw[0] === 'a\\\\n' &&"
+                "!Reflect.set(cooked, 'raw', []) && !Object.keys(cooked).includes('raw') &&"
+                "[cooked, raw].every(a => Object.isFrozen(a) && a.length === 2 &&"
+                "!Reflect.set(a, 'length', 0) && !Reflect.set(a, 0, 'x') &&"
+                "!Reflect.deleteProperty(a, 1) && !Reflect.defineProperty(a, 2, {value: 'x'}));"
+                "})()"));
+}
+
 static void rules_of_a_class_end_with_the_class(void)
 {
     CHECK(holds("/a-b/v.exec('xa-b').index === 1 && new RegExp('a-b', 'vi').test('A-B')"));
@@ -352,6 +365,40 @@ static void an_instance_has_a_field_named_prototype(void)
 {
     CHECK(holds("new class { prototype = 1 }().prototype === 1 && new class { 'prototype' = 2 }().prototype === 2"));
     CHECK(holds("['static prototype', 'constructor', 'static constructor', `'constructor'`].every(field => { try { eval(`(class { ${field} })`); return false } catch (error) { return error instanceof SyntaxError } })"));
+}
+
+static int parser_error_column;
+
+static void capture_parser_backtrace(JSContext *ctx, JSValueConst error, const char *filename,
+                                     int line, int column, bool skip_first_level)
+{
+    if (!filename || strcmp(filename, "parse.js"))
+        return;
+    CHECK(line == 2);
+    CHECK(JS_HasException(ctx) && JS_IsStrictEqual(ctx, error, js_exception_get(ctx->rt)));
+    parser_error_column = column;
+}
+
+static void parser_errors_keep_their_backtrace(void)
+{
+    static const char *const programs[] = { "\n  const =", "\n  /(/" };
+    JSHostBacktraceFunc *saved = rt->host_backtrace;
+    JS_SetHostBacktrace(rt, capture_parser_backtrace);
+    for (size_t i = 0; i < countof(programs); i++) {
+        parser_error_column = 0;
+        JSValue result = JS_Eval(ctx, programs[i], strlen(programs[i]), "parse.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_IsException(result) && JS_HasException(ctx));
+        CHECK(parser_error_column == (i == 0 ? 9 : 3));
+        JSValue error = JS_GetException(ctx);
+        CHECK(!JS_HasException(ctx));
+        JSValue name = JS_GetPropertyStr(ctx, error, "name");
+        const char *kind = JS_ToCString(ctx, name);
+        CHECK(kind && !strcmp(kind, "SyntaxError"));
+        JS_FreeCString(ctx, kind);
+        JS_FreeValue(ctx, name);
+        JS_FreeValue(ctx, error);
+    }
+    JS_SetHostBacktrace(rt, saved);
 }
 
 static void syntax_errors_speak_as_in_bun(void)
@@ -3328,6 +3375,7 @@ static void a_weak_ref_that_dies_with_its_target(void)
 RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "the sum of the buffers is right", the_sum_of_the_buffers_is_right },
     { "prepare", prepare },
+    { "tagged template arrays are frozen", tagged_template_arrays_are_frozen },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "a registry does not hold its tokens", a_registry_does_not_hold_its_tokens },
     { "a weak ref that dies with its target", a_weak_ref_that_dies_with_its_target },
@@ -3355,6 +3403,7 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "a look ahead leaves no error behind", a_look_ahead_leaves_no_error_behind },
     { "an instance has a field named prototype", an_instance_has_a_field_named_prototype },
     { "an import that is exported is found in a cycle", an_import_that_is_exported_is_found_in_a_cycle },
+    { "parser errors keep their backtrace", parser_errors_keep_their_backtrace },
     { "syntax errors speak as in Bun", syntax_errors_speak_as_in_bun },
     { "a call takes many arguments", a_call_takes_many_arguments },
     { "a text that nests too deep is a range error", a_text_that_nests_too_deep_is_a_range_error },

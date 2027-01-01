@@ -169,6 +169,10 @@ typedef uint32_t JSAtom;
    - string contents is either pure ASCII or is UTF-8 encoded.
  */
 
+#if defined(LOKMA_CORE) && !defined(LOKMA_REGISTERS)
+#define LOKMA_REGISTERS 1
+#endif
+
 #ifdef LOKMA_JSVALUE64
 #define JS_NAN_BOXING 0
 #endif

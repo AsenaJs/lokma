@@ -45,12 +45,10 @@ glue/json.c	json_member	1	reads
 glue/json.c	json_put_key	1	reads
 glue/json.c	json_is_plain_shape	1	reads
 glue/json.c	json_put_shape	1	reads
-glue/module.c	module_drop_old_metas	1	reads
 glue/native_modules.c	native_modules_is_mark	1	reads
 glue/node_sqlite.c	node_sqlite_limit_of	1	reads
 glue/profiler.c	profiler_put_atom	1	reads
 glue/profiler.c	profiler_property_edges	2	reads
-glue/test_runner.c	test_runner_compare_nodes	1	reads
 glue/value.c	value_is_napi_external	1	reads
 glue/value.c	JSC__JSValue__getClassInfoName	1	reads
 jit2/answers.h	j2_count_listed	1	reads

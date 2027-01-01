@@ -14,6 +14,7 @@ import { locations, pins } from "./ci-images/spec.ts";
 import { NODEJS_ABI_VERSION, NODEJS_V8_VERSION, NODEJS_VERSION } from "./deps/nodejs-headers.ts";
 import { previewCommit, WEBKIT_PREVIEW_COMMIT, WEBKIT_VERSION } from "./deps/webkit.ts";
 import { assert, BuildError } from "./error.ts";
+import { defaultCore, folderSuffixOf, isCore, type Core } from "./lokma/core.ts";
 import { MACOS_SDK_VERSION, macosSdkVersion, resolveMacosSdkPath, resolveNativeMacosSdkPath } from "./macos-sdk.ts";
 import { clangTargetArch, toolchainOverride } from "./tools.ts";
 import { cyan, dim, green } from "./tty.ts";
@@ -294,6 +295,8 @@ export interface Config {
 
   // ─── Dependency modes ───
   engine: Engine;
+  /** The core of quickjs-ng or the port of JavaScriptCore's: lokma/core.ts. */
+  core: Core;
   webkit: WebKitMode;
   /**
    * Deps built from a local checkout instead of the pinned tarball, keyed by
@@ -514,6 +517,7 @@ export interface PartialConfig {
   ci?: boolean;
   buildkite?: boolean;
   engine?: Engine;
+  core?: Core;
   webkit?: WebKitMode;
   /**
    * `name=path[,name=path...]` — build these deps from a local checkout
@@ -933,6 +937,11 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
   const assertions = partial.assertions ?? (debug || asan);
 
   // ─── Paths ───
+  const core = partial.core ?? defaultCore;
+  if (!isCore(core) || (core !== defaultCore && engine !== "quickjs")) {
+    throw new BuildError(`No such core: ${core}`, { hint: "Use today or jsc, with engine=quickjs" });
+  }
+
   const cwd = findRepoRoot();
   // Windows cross-compiles get their own default build dir — the native
   // build of the same profile (build/debug, build/release) already holds
@@ -944,6 +953,7 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
   const defaultBuildDirName =
     computeBuildDirName({ debug, release, asan, assertions }) +
     (engine === "quickjs" ? "-quickjs" : "") +
+    folderSuffixOf(core) +
     crossWindowsSuffix +
     codegenSuffix;
   const buildDir =
@@ -994,6 +1004,7 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
 
   return {
     engine,
+    core,
     bun: js.bun,
     npm: packageManager === "npm" ? js.npm : undefined,
     jsRuntime: js.jsRuntime,
@@ -1121,6 +1132,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     jsRuntime,
     esbuild,
     engine,
+    core,
   } = resolveBase(partial, host, os, arch, toolchain);
 
   const unix = linux || darwin || freebsd;
@@ -1604,6 +1616,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     ci,
     buildkite,
     engine,
+    core,
     webkit,
     localDeps,
     packageManager,
@@ -1956,6 +1969,7 @@ export function formatConfig(cfg: Config, exe: string): string {
   ];
   const features: string[] = [];
   if (cfg.engine !== "jsc") features.push(`engine:${cfg.engine}`);
+  if (cfg.core !== defaultCore) features.push(`core:${cfg.core}`);
   if (cfg.lto) features.push("lto");
   if (cfg.trimmable) features.push("trimmable");
   if (cfg.engine === "jsc" && !cfg.jit) features.push("no-jit");

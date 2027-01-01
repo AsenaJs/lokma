@@ -35,14 +35,16 @@ void JSFunction_setFunctionName(JSGlobalObject *ctx, JSFunction *f, JSValue name
 JSFunction *JSFunction_createGeneratorBody(VM *vm, JSGlobalObject *ctx, FunctionExecutable *executable, JSScope *scope, JSFunction *generator);
 /// "bound " and this text. NULL: an exception.
 JSString *JSBoundFunction_withPrefix(JSGlobalObject *ctx, JSString *name);
-/// 0: go on as with an ordinary object. -1: an exception. For JSObject_exotic... and its siblings. `delete` and `defineOwnProperty` call it before they do the ordinary thing.
+/// 0: go on as with an ordinary object. -1: an exception. For JSObject_exotic... and its siblings. `defineOwnProperty` calls it before the ordinary operation.
 int JSFunction_getOwnPropertySlot(JSGlobalObject *ctx, JSFunction *f, JSAtom name), JSFunction_put(JSGlobalObject *ctx, JSFunction *f, JSAtom name);
-int JSFunction_defineOwnProperty(JSGlobalObject *ctx, JSFunction *f, JSAtom name), JSFunction_deleteProperty(JSGlobalObject *ctx, JSFunction *f, JSAtom name);
+int JSFunction_defineOwnProperty(JSGlobalObject *ctx, JSFunction *f, JSAtom name);
+void JSFunction_didDeleteProperty(JSFunction *f, JSAtom name);
 typedef void OwnNameFunctor(void *opaque, JSAtom name, uint32_t attributes);
 /// Names that are no index, in the order of today's engine: length, name, prototype first, but for one that was deleted once. False: an exception.
 bool JSFunction_forEachOwnName(JSGlobalObject *ctx, JSFunction *f, OwnNameFunctor *functor, void *opaque_);
 
 FunctionRareData *FunctionRareData_create(VM *vm, JSCell *executable);
+void FunctionRareData_destroy(VM *vm, JSCell *cell);
 void FunctionRareData_clear(VM *vm, FunctionRareData *r, const char *reason);
 /// For `new` of a built-in class with this function as new.target: starts the watching, then FunctionRareData_createInternalFunctionAllocationStructureFromBase() of profile.h. Call this one.
 Structure *FunctionRareData_internalFunctionAllocationStructure(VM *vm, JSGlobalObject *baseRealm, FunctionRareData *r, JSObject *prototype, Structure *base);
@@ -72,6 +74,7 @@ void JSLexicalEnvironment_forEachName(JSLexicalEnvironment *e, OwnNameFunctor *f
 
 /// ScopedArgumentsTable. Locked by whoever asks a SymbolTable for it; a change then makes a copy. NULL: no memory.
 ScopedArgumentsTable *ScopedArgumentsTable_tryCreate(VM *vm, uint32_t length);
+void ScopedArgumentsTable_destroy(VM *vm, JSCell *cell);
 ScopedArgumentsTable *ScopedArgumentsTable_trySetLength(VM *vm, ScopedArgumentsTable *t, uint32_t length);
 ScopedArgumentsTable *ScopedArgumentsTable_trySet(VM *vm, ScopedArgumentsTable *t, uint32_t index, ScopeOffset offset);
 void ScopedArgumentsTable_trySetWatchpointSet(ScopedArgumentsTable *t, uint32_t index, InlineWatchpointSet *set);
@@ -116,7 +119,6 @@ JSValue JSObject_getIndex(JSGlobalObject *ctx, JSObject *o, uint32_t index);
 JSValue JSString_fromAtom(JSGlobalObject *ctx, JSAtom name);
 /// The executables: a parameter list with a default, a pattern or a rest; private and public fields of the class whose constructor this text is, and whether it is one.
 bool FunctionExecutable_usesNonSimpleParameterList(const FunctionExecutable *e), FunctionExecutable_isClassConstructorFunction(const FunctionExecutable *e);
-uint32_t FunctionExecutable_numberOfClassElementDefinitions(const FunctionExecutable *e);
 /// The structures or the realm: StructureCache.
 Structure *StructureCache_emptyObjectStructureForPrototype(JSGlobalObject *ctx, JSObject *prototype, uint32_t inlineCapacity, bool makePolyProto, FunctionExecutable *executable);
 Structure *StructureCache_emptyStructureForPrototypeFromBaseStructure(JSGlobalObject *ctx, JSObject *prototype, Structure *base, bool shouldCacheStructure);

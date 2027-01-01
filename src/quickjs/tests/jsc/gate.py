@@ -62,6 +62,11 @@ def registry(changed):
         if name in suites:
             raise ValueError(f"duplicate suite {name}")
         files = {runner, name + ".c"}
+        if name == "lifetimes_test":
+            files.update(("lifetimes_destroy.c", "lifetimes_osr.c", "lifetimes_test.js", "lifetimes_ctor.js", "lifetimes_scoped.js"))
+        if name == "b3/check_special":
+            files.add("b3/check_special_arm64.c")
+            triggers += " tests/jsc/b3/check_special_arm64.c"
         if name == "marks/marks":
             files = {runner}
         if name == "yarr/run":
@@ -92,6 +97,9 @@ def registry(changed):
     covered.add("test_gate.py")
     add("options_defaults", "tests/jsc/GATE.md tests/jsc/gate.py tests/jsc/test_gate.py runtime/OptionsDefaults borders/options* tests/jsc/options_override.c")
     add("baseline_alternative", "bytecode/CodeBlockBaselineAlternative borders/code_block borders/baseline")
+    add("native_calls", "runtime/NativeExecutable")
+    add("heap_cell_type", "runtime/JSCell runtime/ClassTable runtime/ClassID runtime/classes runtime/JSHostObject runtime/VM heap/MarkedSpace borders/heap borders/layout")
+    add("static_property_order", "runtime/JSObjectProperties runtime/PropertyTable runtime/Structure runtime/StructureInternals runtime/PropertySlot runtime/PropertyMethods borders/layout borders/inline_cache wtf/Lock")
     add("register_set", "jit/RegisterSet borders/assembler")
     add("select_scratch_gpr", "jit/SelectScratchGPR borders/assembler")
     add("concurrent_ptr_hash_set", "wtf/ConcurrentPtrHashSet")
@@ -103,6 +111,13 @@ def registry(changed):
 
     add("heap_poison", "heap/* borders/heap")
     add("parallel_marking", "heap/* borders/heap runtime/HelperThreadPool")
+    add("runtime/megamorphic", "runtime/MegamorphicCache borders/inline_cache")
+    add("runtime/JSCJSValue", "runtime/JSCJSValue runtime/JSCell runtime/ClassTable runtime/classes runtime/Structure borders/value borders/doors")
+    add("class_table", "runtime/ClassID runtime/ClassTable runtime/JSCell runtime/classes runtime/InternalFunction heap/MarkedSpace borders/value borders/layout borders/heap")
+    add("vm_layout", "runtime/VM runtime/VMAccessors llint/LowLevelInterpreter borders/frame borders/heap")
+    add("vm_trap_tiers", "runtime/VMTraps runtime/VMTrapsSignals")
+    add("realm_layout", "runtime/JSGlobalObject runtime/JSSegmentedVariableObject runtime/VM")
+    add("random_state", "doors/random borders/doors borders/layout runtime/JSGlobalObject")
     add("value_recovery", "bytecode/ValueRecovery jit/CallFrameShuffler")
 
     shell = {
@@ -187,6 +202,7 @@ def registry(changed):
             delegated.add(script)
     engines = dict.fromkeys(("bindings_test", "code_doors", "host_doors", "library_fields",
                              "map_fields", "operator_values", "promise_fields"), "")
+    engines["lifetimes_test"] = "runtime/JSFunction* runtime/JSLexicalEnvironment runtime/Arguments runtime/FunctionPropertyMethods runtime/ScopeInternals tests/jsc/lifetimes_*"
     if (HERE / "marks").exists() or "marks/marks.sh" in delegated:
         engines["marks/marks"] = "tests/jsc/marks/*"
         for file in ("marks/check.c", "marks/listing.c", "marks/cases.txt"):
@@ -197,7 +213,8 @@ def registry(changed):
     )) or "host_fields.sh" in delegated:
         engines["host_fields"] = " ".join(HOST_INPUTS)
     for name, triggers in engines.items():
-        add(name, triggers)
+        args = ["--focused"] if name == "lifetimes_test" else []
+        add(name, triggers, None, *args)
         if name + ".sh" in delegated:
             suites[name] = (suites[name][0], None)
             delegated.remove(name + ".sh")
@@ -244,12 +261,7 @@ def select(paths):
     return {name: suites[name][1] for name in sorted(selected)}
 
 
-def main(paths):
-    selected = select(paths)
-    if not os.environ.get("OUT"):
-        raise ValueError("set a unique OUT directory")
-    out = Path(os.environ["OUT"]).resolve()
-    out.mkdir(parents=True, exist_ok=True)
+def test_environment(out):
     env = dict(os.environ, OUT=str(out), TMPDIR=str(out))
     for key in (
         "MODES", "BORDERS", "WTF", "WTF_SOURCES", "GRAPH_SOURCES", "AIR_SOURCES", "JIT_SOURCES",
@@ -257,6 +269,16 @@ def main(paths):
         "NO_VALIDATION", "QUICKJS", "PARTS", "FLAGS", "MARKS_OUT",
     ):
         env.pop(key, None)
+    return env
+
+
+def main(paths):
+    selected = select(paths)
+    if not os.environ.get("OUT"):
+        raise ValueError("set a unique OUT directory")
+    out = Path(os.environ["OUT"]).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    env = test_environment(out)
     failed = 0
     for name, command in selected.items():
         log = out / (name.replace("/", "-") + ".log")

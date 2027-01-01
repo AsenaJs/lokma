@@ -1189,7 +1189,7 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
         return;
     }
     dbuf_putstr(out, JS_AtomGetStr(ctx, buf, sizeof(buf),
-                                   ctx->rt->class_array[js_class_of(p)].class_name));
+                                   js_class_name(ctx->rt, js_class_of(p))));
 }
 
 /// A stop that comes meanwhile stays pending, and js_throw_type_error_text() leaves it at that.
@@ -1692,7 +1692,7 @@ int JS_PRINTF_FORMAT_ATTR(2, 3) js_parse_error(JSParseState *s, JS_PRINTF_FORMAT
     if (s->token.ptr && s->token.ptr >= s->token.line_start)
         err_col_num = (int)(s->token.ptr - s->token.line_start) + 1 -
                       js_utf8_surplus(s->token.line_start, s->token.ptr);
-    build_backtrace(ctx, ctx->rt->current_exception, JS_UNDEFINED, s->filename,
+    build_backtrace(ctx, js_exception_get(ctx->rt), JS_UNDEFINED, s->filename,
                     s->token.line_num, err_col_num, backtrace_flags);
     return -1;
 }
@@ -4356,6 +4356,9 @@ static JSExportEntry *add_export_entry(JSParseState *s, JSModuleDef *m,
 /* Note: all the fields are already sealed except length */
 static int seal_template_obj(JSContext *ctx, JSValue obj)
 {
+#ifdef LOKMA_CORE
+    return JS_FreezeObject(ctx, obj) < 0 ? -1 : 0;
+#else
     JSObject *p;
     JSShapeProperty *prs;
 
@@ -4368,6 +4371,7 @@ static int seal_template_obj(JSContext *ctx, JSValue obj)
     }
     p->extensible = false;
     return 0;
+#endif
 }
 
 static __exception int js_parse_template(JSParseState *s, int call, int *argc)
@@ -7026,7 +7030,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 backtrace_flags = 0;
                 if (s->cur_func && s->cur_func->backtrace_barrier)
                     backtrace_flags = JS_BACKTRACE_FLAG_SINGLE_LEVEL;
-                build_backtrace(s->ctx, s->ctx->rt->current_exception, JS_UNDEFINED,
+                build_backtrace(s->ctx, js_exception_get(s->ctx->rt), JS_UNDEFINED,
                                 s->filename,
                                 s->token.line_num,
                                 s->token.col_num,

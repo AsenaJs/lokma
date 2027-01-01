@@ -1,0 +1,355 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -16959,7 +16959,9 @@
+ }
+ /* bigint support */
+
++#ifndef LOKMA_CORE
+ #include "doors_operators_today.h"
++#endif
+
+ #define ADDC(res, carry_out, op1, op2, carry_in)        \
+ do {                                                    \
+@@ -27656,7 +27658,9 @@
+     return s->func_state.frame.cur_func;
+ }
+
++#ifndef LOKMA_CORE
+ #include "doors_promise_today.h"
++#endif
+ /* JS parser */
+
+ enum {
+@@ -28848,7 +28852,7 @@
+         return;
+     }
+     dbuf_putstr(out, JS_AtomGetStr(ctx, buf, sizeof(buf),
+-                                   ctx->rt->class_array[js_class_of(p)].class_name));
++                                   js_class_name(ctx->rt, js_class_of(p))));
+ }
+
+ /// A stop that comes meanwhile stays pending, and js_throw_type_error_text() leaves it at that.
+@@ -41231,7 +41235,9 @@
+     goto done;
+ }
+
++#ifndef LOKMA_CORE
+ #include "bindings_today.h"
++#endif
+ #ifndef QJS_DISABLE_PARSER
+
+ /* Parse 'with { key: "value", ... }' clause for import attributes.
+@@ -48411,12 +48417,12 @@
+     bc_put_u8(s, b->is_strict_mode);
+     bc_put_atom(s, b->func_name);
+
+-    bc_put_leb128(s, b->arg_count);
+-    bc_put_leb128(s, b->var_count);
++    bc_put_leb128(s, js_code_argument_count(b));
++    bc_put_leb128(s, js_code_variable_count(b));
+     bc_put_leb128(s, b->defined_arg_count);
+     bc_put_leb128(s, b->stack_size);
+     bc_put_leb128(s, b->var_ref_count);
+-    bc_put_leb128(s, b->closure_var_count);
++    bc_put_leb128(s, js_code_captured_count(b));
+     if (s->allow_debug) {
+         bc_put_atom(s, b->filename);
+         bc_put_leb128(s, b->line_num);
+@@ -61323,7 +61329,7 @@
+ /// writes it before the first match and not at each one. What an `exec` of the script has written stays.
+ static void js_regexp_rewind(JSContext *ctx, JSValueConst rx)
+ {
+-    if (!JS_IsUncatchableError(ctx->rt->current_exception) || !js_get_regexp(ctx, rx, false) ||
++    if (!JS_IsUncatchableError(js_exception_get(ctx->rt)) || !js_get_regexp(ctx, rx, false) ||
+         !js_regexp_has_own_matches(ctx, rx))
+         return;
+     JSValue error = JS_GetException(ctx);
+@@ -61659,7 +61665,7 @@
+ static bool js_regexp_has_own_matches(JSContext *ctx, JSValueConst rx)
+ {
+     JSObject *p = JS_VALUE_GET_OBJ(rx);
+-    JSObject *proto = p->shape->proto;
++    JSObject *proto = js_proto_of(p);
+     JSProperty *pr;
+     JSShapeProperty *prs;
+
+@@ -61722,7 +61728,7 @@
+ static bool js_regexp_has_plain_match(JSObject *p)
+ {
+     JSProperty *pr;
+-    JSShapeProperty *prs = js_class_of(p) == JS_CLASS_REGEXP && p->shape->proto ? find_own_property(&pr, p->shape->proto, JS_ATOM_Symbol_match) : NULL;
++    JSShapeProperty *prs = js_class_of(p) == JS_CLASS_REGEXP && js_proto_of(p) ? find_own_property(&pr, js_proto_of(p), JS_ATOM_Symbol_match) : NULL;
+     return prs && (prs->flags & JS_PROP_TMASK) != JS_PROP_GETSET;
+ }
+
+@@ -61756,7 +61762,7 @@
+ {
+     if (js_class_of(p) != JS_CLASS_REGEXP || p->shape != ctx->regexp_shape)
+         return false;
+-    JSObject *proto = p->shape->proto;
++    JSObject *proto = js_proto_of(p);
+     if (unlikely(proto->shape != ctx->regexp_proto_shape) && !js_regexp_find_places(ctx, proto))
+         return false;
+     const JSProperty *at = proto->prop;
+@@ -61780,7 +61786,7 @@
+     if (!js_regexp_matches_plainly(ctx, p))
+         return false;
+     int place = ctx->regexp_places[REGEXP_REPLACE];
+-    return place != REGEXP_MISSING && js_is_own_method(ctx, p->shape->proto->prop[place].u.value, js_regexp_Symbol_replace);
++    return place != REGEXP_MISSING && js_is_own_method(ctx, js_proto_of(p)->prop[place].u.value, js_regexp_Symbol_replace);
+ }
+
+ /// Whether there is a `$` in a replacement. Most are a few letters long.
+@@ -61815,9 +61821,9 @@
+             copied = end;
+         }
+         int64_t from = end > start ? end : string_advance_index(string, end, by_code_points);
+-        p->prop[0].u.value = js_int32(from);
++        js_regexp_set_int_index(p, from);
+         if (js_poll_interrupts(ctx)) {
+-            p->prop[0].u.value = js_int32(0);
++            js_regexp_set_int_index(p, 0);
+             string_buffer_free(b);
+             return JS_EXCEPTION;
+         }
+@@ -61826,11 +61832,11 @@
+     if (rc < 0) {
+         string_buffer_free(b);
+         if (rc == LRE_RET_TIMEOUT)
+-            p->prop[0].u.value = js_int32(0);
++            js_regexp_set_int_index(p, 0);
+         js_regexp_throw(ctx, rc);
+         return JS_EXCEPTION;
+     }
+-    p->prop[0].u.value = js_int32(0);
++    js_regexp_set_int_index(p, 0);
+     string_buffer_concat(b, string, copied, js_text_length(string));
+     return string_buffer_end(b);
+ }
+@@ -61846,9 +61852,9 @@
+     const uint8_t *code = str8(js_fields(p, regexp).bytecode);
+     JSString *string = JS_VALUE_GET_STRING(text), *with = JS_VALUE_GET_STRING(by);
+     if ((lre_get_flags(code) & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) != LRE_FLAG_GLOBAL || lre_get_alloc_count(code) > countof(capture)
+-        || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT || js_has_dollar(with))
++        || JS_VALUE_GET_TAG(js_regexp_last_index(p)) != JS_TAG_INT || js_has_dollar(with))
+         return JS_UNINITIALIZED;
+-    p->prop[0].u.value = js_int32(0);
++    js_regexp_set_int_index(p, 0);
+     int rc = js_lre_exec(ctx, capture, code, str8(string), 0, js_text_length(string), js_text_is_wide(string));
+     if (rc == 1)
+         return js_regexp_replace_found(ctx, text, p, with, capture);
+@@ -61868,9 +61874,9 @@
+     uint8_t *capture[16];
+     JSProperty *exec;
+     if (js_class_of(p) != JS_CLASS_REGEXP || p->shape != ctx->regexp_shape || JS_VALUE_GET_TAG(text) != JS_TAG_STRING
+-        || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT)
++        || JS_VALUE_GET_TAG(js_regexp_last_index(p)) != JS_TAG_INT)
+         return REGEXP_ASK;
+-    const JSShapeProperty *prs = find_own_property(&exec, p->shape->proto, JS_ATOM_exec);
++    const JSShapeProperty *prs = find_own_property(&exec, js_proto_of(p), JS_ATOM_exec);
+     if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || !js_is_own_method(ctx, exec->u.value, js_regexp_exec))
+         return REGEXP_ASK;
+     const uint8_t *code = str8(js_fields(p, regexp).bytecode);
+@@ -61881,16 +61887,16 @@
+     int shift = js_text_is_wide(string), from = 0, rc;
+     bool moves = !from_start && (lre_get_flags(code) & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY));
+     if (moves)
+-        from = max_int(JS_VALUE_GET_INT(p->prop[0].u.value), 0);
++        from = max_int(JS_VALUE_GET_INT(js_regexp_last_index(p)), 0);
+     rc = from > js_text_length(string) ? 0 : js_lre_exec(ctx, capture, code, characters, from, js_text_length(string), shift);
+     if (unlikely(rc < 0)) {
+         if (from_start)
+-            p->prop[0].u.value = js_int32(0);
++            js_regexp_set_int_index(p, 0);
+         js_regexp_throw(ctx, rc);
+         return REGEXP_THROWN;
+     }
+     if (moves)
+-        p->prop[0].u.value = js_int32(rc == 1 ? (capture[1] - characters) >> shift : 0);
++        js_regexp_set_int_index(p, rc == 1 ? (capture[1] - characters) >> shift : 0);
+     if (rc != 1)
+         return REGEXP_NOWHERE;
+     int start = (capture[0] - characters) >> shift;
+@@ -62207,14 +62213,14 @@
+     const uint8_t *code = str8(js_fields(p, regexp).bytecode);
+     int flags = lre_get_flags(code);
+     if (!(flags & LRE_FLAG_GLOBAL) || lre_get_alloc_count(code) > countof(capture) || !js_regexp_matches_plainly(ctx, p)
+-        || JS_VALUE_GET_TAG(text) != JS_TAG_STRING || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT)
++        || JS_VALUE_GET_TAG(text) != JS_TAG_STRING || JS_VALUE_GET_TAG(js_regexp_last_index(p)) != JS_TAG_INT)
+         return JS_UNINITIALIZED;
+     bool by_code_points = flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS), found = false;
+     JSString *string = JS_VALUE_GET_STRING(text);
+     uint8_t *characters = str8(string);
+     int shift = js_text_is_wide(string), rc;
+     int64_t from = 0;
+-    p->prop[0].u.value = js_int32(0);
++    js_regexp_set_int_index(p, 0);
+     JSValue list = JS_NewArray(ctx);
+     if (JS_IsException(list))
+         return list;
+@@ -62225,17 +62231,17 @@
+         found = true;
+         int start = (capture[0] - characters) >> shift, end = (capture[1] - characters) >> shift;
+         js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, js_fields(p, regexp).bytecode), start);
+-        p->prop[0].u.value = js_int32(end);
++        js_regexp_set_int_index(p, end);
+         if (js_poll_interrupts(ctx) || js_regexp_add_piece(ctx, list, string, start, end) < 0)
+             goto fail;
+         from = end > start ? end : string_advance_index(string, end, by_code_points);
+-        p->prop[0].u.value = js_int32(from);
++        js_regexp_set_int_index(p, from);
+     }
+     if (unlikely(rc < 0)) {
+         js_regexp_throw(ctx, rc);
+         goto fail;
+     }
+-    p->prop[0].u.value = js_int32(0);
++    js_regexp_set_int_index(p, 0);
+     if (found)
+         return list;
+     JS_FreeValue(ctx, list);
+@@ -62252,7 +62258,7 @@
+     JSProperty *pr;
+     if (!js_regexp_matches_plainly(ctx, p) || !js_regexp_has_plain_match(p))
+         return false;
+-    JSShapeProperty *prs = find_own_property(&pr, p->shape->proto, JS_ATOM_constructor);
++    JSShapeProperty *prs = find_own_property(&pr, js_proto_of(p), JS_ATOM_constructor);
+     if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || JS_VALUE_GET_TAG(pr->u.value) != JS_TAG_OBJECT
+         || JS_VALUE_GET_PTR(pr->u.value) != JS_VALUE_GET_PTR(ctx->regexp_ctor))
+         return false;
+--- a/doors.h
++++ b/doors.h
+@@ -24,7 +24,9 @@
+ /// `tools/doors-left.py` lists every place that is not behind a door yet.
+ #ifndef LOKMA_ENGINE_DOORS_H
+ #define LOKMA_ENGINE_DOORS_H
++#ifndef LOKMA_CORE
+ #include "doors_today.h"
+ #include "doors_code_today.h"
+ #include "doors_host_today.h"
+ #endif
++#endif
+--- a/doors_today.h
++++ b/doors_today.h
+@@ -9,6 +9,8 @@
+
+ JS_DOOR int js_class_of(const JSObject *p) { return p->class_id; }
+ JS_DOOR JSObject *js_proto_of(const JSObject *p) { return p->shape->proto; }
++JS_DOOR JSValue js_regexp_last_index(const JSObject *p) { return p->prop[0].u.value; }
++JS_DOOR void js_regexp_set_int_index(JSObject *p, int32_t index) { p->prop[0].u.value = js_int32(index); }
+ JS_DOOR bool js_is_extensible(const JSObject *p) { return p->extensible; }
+ JS_DOOR bool js_is_exotic(const JSObject *p) { return p->is_exotic; }
+
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -168,6 +168,10 @@
+    - unless a length is passed separately, the string has a null terminator
+    - string contents is either pure ASCII or is UTF-8 encoded.
+  */
++
++#if defined(LOKMA_CORE) && !defined(LOKMA_REGISTERS)
++#define LOKMA_REGISTERS 1
++#endif
+
+ #ifdef LOKMA_JSVALUE64
+ #define JS_NAN_BOXING 0
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -28,50 +28,50 @@
+ core/convert.c	core	16746
+ shared/convert.c	shared	16831
+ operators/bigint.c	shared	16960
+-operators/numbers.c	shared	18795
+-operators/operators.c	shared	19624
+-arguments/arguments.c	core	21194
+-shared/arguments.c	shared	22636
+-interpreter/interpreter.c	core	22831
+-shared/interpreter.c	shared	26367
+-calls/calls.c	core	26373
+-shared/calls.c	shared	26534
+-calls/coroutines.c	core	26585
+-parser/parser.c	shared	27660
+-parser/modules.c	shared	38297
+-parser/functions.c	shared	41235
+-parser/code.c	shared	42471
+-image/eval.c	shared	47512
+-image/image.c	shared	47895
+-library/lists.c	shared	50720
+-library/object.c	shared	51188
+-library/function.c	shared	52706
+-library/error.c	shared	53194
+-library/array.c	shared	53504
+-library/iterator.c	shared	55696
+-library/number.c	shared	57291
+-library/string.c	shared	57654
+-library/math.c	shared	59615
+-library/regexp.c	shared	60287
+-library/json.c	shared	62669
+-library/reflect.c	shared	63732
+-library/proxy.c	shared	63911
+-library/symbol.c	shared	65006
+-core/weak_keys.c	core	65137
+-library/map.c	shared	65312
+-library/generator.c	shared	66938
+-library/promise.c	shared	67630
+-library/async.c	shared	69283
+-library/uri.c	shared	69640
+-library/date.c	shared	69931
+-library/bigint_object.c	shared	71182
+-library/base_objects.c	shared	71443
+-library/typed_array.c	shared	71841
+-library/atomics.c	shared	75211
+-library/performance.c	shared	75765
+-library/weak.c	shared	75915
+-core/weak_dead.c	core	76335
+-library/callsite.c	shared	76645
+-library/domexception.c	shared	76841
+-library/base64.c	shared	77073
+-library/end.c	shared	78121
++operators/numbers.c	shared	18797
++operators/operators.c	shared	19626
++arguments/arguments.c	core	21196
++shared/arguments.c	shared	22638
++interpreter/interpreter.c	core	22833
++shared/interpreter.c	shared	26369
++calls/calls.c	core	26375
++shared/calls.c	shared	26536
++calls/coroutines.c	core	26587
++parser/parser.c	shared	27664
++parser/modules.c	shared	38301
++parser/functions.c	shared	41241
++parser/code.c	shared	42477
++image/eval.c	shared	47518
++image/image.c	shared	47901
++library/lists.c	shared	50726
++library/object.c	shared	51194
++library/function.c	shared	52712
++library/error.c	shared	53200
++library/array.c	shared	53510
++library/iterator.c	shared	55702
++library/number.c	shared	57297
++library/string.c	shared	57660
++library/math.c	shared	59621
++library/regexp.c	shared	60293
++library/json.c	shared	62675
++library/reflect.c	shared	63738
++library/proxy.c	shared	63917
++library/symbol.c	shared	65012
++core/weak_keys.c	core	65143
++library/map.c	shared	65318
++library/generator.c	shared	66944
++library/promise.c	shared	67636
++library/async.c	shared	69289
++library/uri.c	shared	69646
++library/date.c	shared	69937
++library/bigint_object.c	shared	71188
++library/base_objects.c	shared	71449
++library/typed_array.c	shared	71847
++library/atomics.c	shared	75217
++library/performance.c	shared	75771
++library/weak.c	shared	75921
++core/weak_dead.c	core	76341
++library/callsite.c	shared	76651
++library/domexception.c	shared	76847
++library/base64.c	shared	77079
++library/end.c	shared	78127
