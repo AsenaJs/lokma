@@ -59,9 +59,11 @@ typedef struct StaticPropertyBits { uint8_t attributes, attributesExcludingProto
 StaticPropertyBits Structure_staticPropertyBits(const Structure *s);
 
 PropertyTable *PropertyTable_create(VM *vm, uint32_t initialCapacity);
+PropertyTable *PropertyTable_createWithMaxOffset(VM *vm, uint32_t initialCapacity, PropertyOffset maxOffset);
 PropertyTable *PropertyTable_clone(VM *vm, const PropertyTable *other);
 /// The same with room for `newCapacity` names.
 PropertyTable *PropertyTable_copy(VM *vm, const PropertyTable *other, uint32_t newCapacity);
+PropertyTable *PropertyTable_copyWithMaxOffset(VM *vm, const PropertyTable *other, uint32_t newCapacity, PropertyOffset maxOffset);
 static inline bool PropertyTable_isCompact(const PropertyTable *t) { return t->indexVector & 1; }
 static inline uint32_t PropertyTable_size(const PropertyTable *t) { return t->keyCount; }
 static inline bool PropertyTable_isEmpty(const PropertyTable *t) { return !t->keyCount; }

@@ -12,6 +12,11 @@ static uint32_t PropertyTable_sizeForCapacity(uint32_t capacity)
 }
 
 static inline uint32_t PropertyTable_tableCapacity(const PropertyTable *t) { return t->indexSize / 2; }
+static inline uint32_t PropertyTable_usableCapacity(const PropertyTable *t)
+{
+    uint32_t capacity = PropertyTable_tableCapacity(t);
+    return PropertyTable_isCompact(t) && capacity > UINT8_MAX ? UINT8_MAX : capacity;
+}
 static inline uint32_t PropertyTable_usedCount(const PropertyTable *t) { return t->keyCount + t->deletedCount; }
 static inline void *PropertyTable_indexOf(const PropertyTable *t) { return (void *)(t->indexVector & ~(uintptr_t)1); }
 
@@ -106,12 +111,14 @@ static PropertyTable *PropertyTable_finishCreation(VM *vm, PropertyTable *t)
     return JSCell_finishCreation(vm, t);
 }
 
-PropertyTable *PropertyTable_create(VM *vm, uint32_t initialCapacity)
+PropertyTable *PropertyTable_createWithMaxOffset(VM *vm, uint32_t initialCapacity, PropertyOffset maxOffset)
 {
     PropertyTable *t = PropertyTable_allocateTable(vm);
-    PropertyTable_allocateIndexVector(t, initialCapacity <= UINT8_MAX, initialCapacity);
+    PropertyTable_allocateIndexVector(t, initialCapacity <= UINT8_MAX && maxOffset <= UINT8_MAX, initialCapacity);
     return PropertyTable_finishCreation(vm, t);
 }
+
+PropertyTable *PropertyTable_create(VM *vm, uint32_t initialCapacity) { return PropertyTable_createWithMaxOffset(vm, initialCapacity, 0); }
 
 static void PropertyTable_copyDeletedOffsets(PropertyTable *t, const PropertyTable *other)
 {
@@ -145,14 +152,15 @@ PropertyTable *PropertyTable_clone(VM *vm, const PropertyTable *other)
     return PropertyTable_finishCreation(vm, t);
 }
 
-PropertyTable *PropertyTable_copy(VM *vm, const PropertyTable *other, uint32_t newCapacity)
+PropertyTable *PropertyTable_copyWithMaxOffset(VM *vm, const PropertyTable *other, uint32_t newCapacity, PropertyOffset maxOffset)
 {
     ASSERT(newCapacity >= other->keyCount);
-    uint32_t capacity = PropertyTable_tableCapacity(other);
-    if (newCapacity <= capacity && other->deletedCount <= capacity - newCapacity)
+    bool allowCompact = PropertyTable_isCompact(other) && newCapacity <= UINT8_MAX && maxOffset <= UINT8_MAX;
+    uint32_t usable = PropertyTable_usableCapacity(other);
+    if ((!PropertyTable_isCompact(other) || allowCompact) && newCapacity <= usable && other->deletedCount <= usable - newCapacity)
         return PropertyTable_clone(vm, other);
     PropertyTable *t = PropertyTable_allocateTable(vm);
-    PropertyTable_allocateIndexVector(t, PropertyTable_isCompact(other) && newCapacity <= UINT8_MAX, newCapacity);
+    PropertyTable_allocateIndexVector(t, allowCompact, newCapacity);
     PropertyTableEntry entry;
     for (uint32_t cursor = 0; PropertyTable_next(other, &cursor, &entry);) {
         JS_DupAtomRT(vm, entry.key);
@@ -161,6 +169,8 @@ PropertyTable *PropertyTable_copy(VM *vm, const PropertyTable *other, uint32_t n
     PropertyTable_copyDeletedOffsets(t, other);
     return PropertyTable_finishCreation(vm, t);
 }
+
+PropertyTable *PropertyTable_copy(VM *vm, const PropertyTable *other, uint32_t newCapacity) { return PropertyTable_copyWithMaxOffset(vm, other, newCapacity, 0); }
 
 static void PropertyTable_rehash(VM *vm, PropertyTable *t, uint32_t newCapacity, bool compact)
 {
@@ -210,7 +220,7 @@ void PropertyTable_add(VM *vm, PropertyTable *t, PropertyTableEntry entry)
     }
     uint32_t capacity = PropertyTable_tableCapacity(t);
     bool compact = PropertyTable_isCompact(t);
-    uint32_t limit = compact && capacity > UINT8_MAX ? UINT8_MAX : capacity;
+    uint32_t limit = PropertyTable_usableCapacity(t);
     bool canStayCompact = compact && entry.offset <= UINT8_MAX && t->keyCount < UINT8_MAX;
     if (PropertyTable_usedCount(t) == limit) {
         uint32_t nextCapacity = t->deletedCount >= limit / 4 ? t->keyCount + 1 : capacity * 2;

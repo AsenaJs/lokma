@@ -563,12 +563,13 @@ static PropertyTable *Structure_materializePropertyTable(VM *vm, Structure *s, b
     TransitionSnapshots transitions;
     PropertyTable *table = NULL;
     Structure *tableStructure = Structure_findStructuresAndMapForMaterialization(s, &transitions, &table);
-    uint32_t capacity = numberOfSlotsForMaxOffset(Structure_maxOffset(s), s->inlineCapacity);
+    PropertyOffset maxOffset = Structure_maxOffset(s);
+    uint32_t capacity = numberOfSlotsForMaxOffset(maxOffset, s->inlineCapacity);
     if (tableStructure) {
-        table = PropertyTable_copy(vm, table, capacity > PropertyTable_size(table) ? capacity : PropertyTable_size(table));
+        table = PropertyTable_copyWithMaxOffset(vm, table, capacity > PropertyTable_size(table) ? capacity : PropertyTable_size(table), maxOffset);
         Lock_unlock(&tableStructure->lock);
     } else
-        table = PropertyTable_create(vm, capacity);
+        table = PropertyTable_createWithMaxOffset(vm, capacity, maxOffset);
 
     Lock_lock(&s->lock);
     if (setTable)
@@ -626,18 +627,24 @@ static PropertyTable *Structure_ensurePropertyTableIfNotEmpty(VM *vm, Structure 
     return table || !Structure_previousID(s) ? table : Structure_materializePropertyTable(vm, s, true);
 }
 
-static PropertyTable *Structure_takePropertyTableOrCloneIfPinned(VM *vm, Structure *s)
+static PropertyTable *Structure_takePropertyTableOrCloneIfPinned(VM *vm, Structure *s, bool willAdd)
 {
+    PropertyOffset targetMaxOffset = Structure_maxOffset(s);
     Lock_lock(&s->lock);
     PropertyTable *table = Structure_propertyTableOrNull(s);
     bool pinned = Structure_hasAnyOfBitFieldFlags(s, Structure_isPinnedPropertyTable);
     if (table && !pinned)
         Structure_setPropertyTable(vm, s, NULL);
+    else if (table && willAdd) {
+        PropertyOffset next = PropertyTable_nextOffset(table, s->inlineCapacity);
+        if (next > targetMaxOffset)
+            targetMaxOffset = next;
+    }
     Lock_unlock(&s->lock);
     if (!table)
         return Structure_materializePropertyTable(vm, s, false);
     if (pinned)
-        return PropertyTable_copy(vm, table, PropertyTable_size(table) + 1);
+        return PropertyTable_copyWithMaxOffset(vm, table, PropertyTable_size(table) + (willAdd ? 1 : 0), targetMaxOffset);
     return table;
 }
 
@@ -763,9 +770,15 @@ Structure *Structure_withClass(VM *vm, Structure *old, TypeInfo typeInfo, const 
 }
 const PropertyTable *Structure_propertyTableForWalk(VM *vm, Structure *s) { return Structure_maxOffset(s) == invalidOffset ? NULL : Structure_ensurePropertyTableIfNotEmpty(vm, s); }
 
+static inline uint64_t Structure_seenPropertyMask(JSAtom name)
+{
+    uint32_t hash = JSAtom_hash(name);
+    return UINT64_C(1) << (hash & 63) | UINT64_C(1) << (hash >> 6 & 63);
+}
+
 PropertyOffset Structure_get(VM *vm, Structure *s, JSAtom name, uint32_t *attributes)
 {
-    uint64_t bits = JSAtom_hash(name);
+    uint64_t bits = Structure_seenPropertyMask(name);
     if ((bits & s->seenProperties) != bits)
         return invalidOffset;
     PropertyTable *table = Structure_ensurePropertyTableIfNotEmpty(vm, s);
@@ -1032,7 +1045,7 @@ static PropertyOffset Structure_add(VM *vm, Structure *s, JSAtom name, uint32_t 
         Structure_setBits(s, Structure_didWatchInternalProperties, false);
     PropertyOffset offset = PropertyTable_nextOffset(table, s->inlineCapacity), maxOffset = Structure_maxOffset(s);
     s->propertyHash ^= JSAtom_hash(name);
-    s->seenProperties |= JSAtom_hash(name);
+    s->seenProperties |= Structure_seenPropertyMask(name);
     PropertyTable_add(vm, table, (PropertyTableEntry){ name, offset, (uint8_t)attributes });
     Structure_endChange(vm, s, offset, offset > maxOffset ? offset : maxOffset, func, opaque_);
     return offset;
@@ -1183,7 +1196,7 @@ static Structure *Structure_beginPropertyTransition(VM *vm, Structure *s, JSAtom
     Structure_setTransitionPropertyName(vm, transition, name);
     transition->transitionPropertyAttributes = (uint8_t)attributes;
     Structure_setTransitionKind(transition, kind);
-    Structure_setPropertyTable(vm, transition, Structure_takePropertyTableOrCloneIfPinned(vm, s));
+    Structure_setPropertyTable(vm, transition, Structure_takePropertyTableOrCloneIfPinned(vm, s, kind == PropertyAddition));
     Structure_setMaxOffset(vm, transition, Structure_maxOffset(s));
     return transition;
 }
@@ -1402,7 +1415,7 @@ Structure *Structure_nonPropertyTransition(VM *vm, Structure *s, TransitionKind 
         if (kind == Freeze && !PropertyTable_isEmpty(table))
             Structure_setBits(transition, Structure_hasReadOnlyOrGetterSetterPropertiesExcludingProto, true);
     } else {
-        Structure_setPropertyTable(vm, transition, Structure_takePropertyTableOrCloneIfPinned(vm, s));
+        Structure_setPropertyTable(vm, transition, Structure_takePropertyTableOrCloneIfPinned(vm, s, false));
         Structure_setMaxOffset(vm, transition, Structure_maxOffset(s));
     }
     if (Structure_hasAnyOfBitFieldFlags(s, Structure_hasBeenDictionary))
@@ -1456,7 +1469,7 @@ Structure *Structure_setBrandTransition(VM *vm, Structure *s, JSAtom brand, Defe
     Structure_setTransitionKind(transition, SetBrand);
     Structure_setCell(vm, &transition->cachedPrototypeChain, &transition->cell, __atomic_load_n(&s->cachedPrototypeChain, __ATOMIC_ACQUIRE));
     Structure_setTransitionPropertyName(vm, transition, brand);
-    Structure_setPropertyTable(vm, transition, Structure_takePropertyTableOrCloneIfPinned(vm, s));
+    Structure_setPropertyTable(vm, transition, Structure_takePropertyTableOrCloneIfPinned(vm, s, false));
     Structure_setMaxOffset(vm, transition, Structure_maxOffset(s));
     if (Structure_hasAnyOfBitFieldFlags(s, Structure_hasBeenDictionary))
         Structure_detachNewTransitionFromDictionary(vm, transition);
@@ -1763,7 +1776,10 @@ static bool Structure_haveSameLayout(const Structure *a, const Structure *b)
         return true;
     if (a->propertyHash != b->propertyHash || a->typeInfoBlob != b->typeInfoBlob || a->outOfLineTypeFlags != b->outOfLineTypeFlags
         || a->inlineCapacity != b->inlineCapacity || Structure_maxOffset(a) != Structure_maxOffset(b) || a->classInfo != b->classInfo
-        || Structure_dictionaryKind(a) != Structure_dictionaryKind(b) || Structure_isStructureExtensible(a) != Structure_isStructureExtensible(b)
+        || a->realm != b->realm || Structure_dictionaryKind(a) != Structure_dictionaryKind(b)
+        || Structure_isStructureExtensible(a) != Structure_isStructureExtensible(b)
+        || Structure_hasAnyOfBitFieldFlags(a, Structure_mayBePrototype) != Structure_hasAnyOfBitFieldFlags(b, Structure_mayBePrototype)
+        || Structure_hasAnyOfBitFieldFlags(a, Structure_staticPropertiesReified) != Structure_hasAnyOfBitFieldFlags(b, Structure_staticPropertiesReified)
         || Structure_hasPolyProto(a) != Structure_hasPolyProto(b) || !Structure_haveSameBrands(a, b))
         return false;
     return Structure_haveSameProperties(a, b);
