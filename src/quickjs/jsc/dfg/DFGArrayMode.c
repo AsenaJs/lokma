@@ -339,11 +339,11 @@ uint32_t DFGArrayMode_originalArrayStructures(DFGArrayMode m, DFGGraph *g, CodeO
     bool copied = false, writable = false;
     switch ((DFGArrayClass)m.arrayClass) {
     case Array_OriginalArray:
-        copied = m.conversion == Array_AsIs;
+        copied = m.conversion == Array_AsIs && m.action == Array_Read;
         writable = true;
         break;
     case Array_OriginalCopyOnWriteArray:
-        copied = m.conversion == Array_AsIs;
+        copied = m.conversion == Array_AsIs && m.action == Array_Read;
         writable = !copied;
         break;
     case Array_OriginalNonCopyOnWriteArray:
@@ -498,6 +498,17 @@ static bool alreadyCheckedSlowPut(DFGArrayMode m, const DFGAbstractValue *v)
     return true;
 }
 
+static bool isNeverResizable(const DFGAbstractValue *v)
+{
+    if (!DFGStructureAbstractValue_isFinite(&v->structure) || DFGStructureAbstractValue_isClear(&v->structure))
+        return false;
+    for (uint32_t i = DFGStructureAbstractValue_size(&v->structure); i--;) {
+        if (isResizableOrGrowableSharedTypedArrayIncludingDataView(DFGStructureAbstractValue_at(&v->structure, i)->classInfo))
+            return false;
+    }
+    return true;
+}
+
 bool DFGArrayMode_alreadyChecked(DFGArrayMode m, DFGGraph *g, const DFGNode *node, const DFGAbstractValue *v)
 {
     switch ((DFGArrayType)m.type) {
@@ -520,9 +531,9 @@ bool DFGArrayMode_alreadyChecked(DFGArrayMode m, DFGGraph *g, const DFGNode *nod
     case Array_ScopedArguments:
         return speculationChecked(v->type, SpecScopedArguments);
     case PLAIN_TYPED_ARRAYS:
-        return speculationChecked(v->type, speculationFromTypedArrayType(DFG_toTypedArrayType(m.type)));
+        return speculationChecked(v->type, speculationFromTypedArrayType(DFG_toTypedArrayType(m.type))) && (m.mayBeResizable || isNeverResizable(v));
     case Array_AnyTypedArray:
-        return speculationChecked(v->type, SpecTypedArrayView);
+        return speculationChecked(v->type, SpecTypedArrayView) && (m.mayBeResizable || isNeverResizable(v));
     case UNDECIDED_MODES:
         break;
     }

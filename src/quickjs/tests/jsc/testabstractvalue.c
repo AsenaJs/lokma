@@ -378,6 +378,13 @@ static void byHand(void *x, void *y)
     looks(&v, expected);
     CHECK(DFGAbstractValue_changeStructure(&v, &w.g, &(StructureSet){ 1, 1, (Structure *[]){ S(5) } }) == DFG_FiltrationOK && DFGAbstractValue_contains(&v, S(5)) && v.arrayModes == 1u << 5);
     CHECK(DFGAbstractValue_changeStructure(&v, &w.g, &(StructureSet){ 1, 1, (Structure *[]){ S(0) } }) == DFG_Contradiction && nothing(&v));
+    CHECK(DFGAbstractValue_changeStructure(&v, &w.g, &(StructureSet){ 1, 1, (Structure *[]){ S(5) } }) == DFG_FiltrationOK && nothing(&v));
+    v.effectEpoch = 3;
+    CHECK(DFGAbstractValue_fastForwardToAndFilterUnproven(&v, &w.g, 6, SpecArray) == DFG_FiltrationOK && nothing(&v) && v.effectEpoch == 6);
+    DFGAbstractValue_setStructure(&v, &w.g, S(5));
+    v.effectEpoch = 3;
+    CHECK(DFGAbstractValue_fastForwardToAndFilterUnproven(&v, &w.g, 6, SpecArray) == DFG_FiltrationOK && v.effectEpoch == 6 && DFGStructureAbstractValue_isClobbered(&v.structure));
+    CHECK(DFGAbstractValue_fastForwardToAndFilterUnproven(&v, &w.g, 7, SpecInt32Only) == DFG_Contradiction && nothing(&v) && v.effectEpoch == 7);
     DFGAbstractValue_setType(&v, &w.g, SpecStringIdent | SpecOther);
     CHECK(DFGStructureAbstractValue_onlyStructure(&v.structure) == S(22) && v.arrayModes == ALL_ARRAY_MODES);
     DFGAbstractValue_setType(&v, &w.g, SpecSymbol);
@@ -395,6 +402,18 @@ static void byHand(void *x, void *y)
     CHECK(v.type == B(39) && v.value == number.value);
     DFGAbstractValue_fixTypeForRepresentation(&v, &w.g, NodeResultJS, NULL);
     CHECK_EQ(v.type, B(37) | B(38));
+    DFGFrozenValue doubleInt = { bitsOf(7), NULL, false };
+    DFGAbstractValue_setConstant(&v, &w.g, &doubleInt, DFG_StructuresAreWatched);
+    DFGAbstractValue_fixTypeForRepresentation(&v, &w.g, NodeResultInt52, NULL);
+    CHECK(v.type == B(39));
+    DFGAbstractValue_fixTypeForRepresentation(&v, &w.g, NodeResultJS, NULL);
+    CHECK(v.type == (B(37) | B(38)) && v.value == number.value && validateSpeculation(v.type, v.value));
+    DFGFrozenValue largeInt52 = { bitsOf(4294967296.0), NULL, false };
+    DFGAbstractValue_setConstant(&v, &w.g, &largeInt52, DFG_StructuresAreWatched);
+    DFGAbstractValue_fixTypeForRepresentation(&v, &w.g, NodeResultInt52, NULL);
+    CHECK(v.type == B(40));
+    DFGAbstractValue_fixTypeForRepresentation(&v, &w.g, NodeResultJS, NULL);
+    CHECK(v.type == B(41) && v.value == largeInt52.value && validateSpeculation(v.type, v.value));
     DFGAbstractValue_setNonCellType(&v, B(37) | B(42));
     DFGAbstractValue_fixTypeForRepresentation(&v, &w.g, NodeResultInt52, NULL);
     CHECK_EQ(v.type, B(39) | B(40));
@@ -420,7 +439,12 @@ static void entries(void *x, void *y)
     DFGAbstractValue_clear(&v);
     format = FlushedDouble;
     CHECK(DFGAbstractValue_mergeOSREntryValue(&v, &w.g, seven, NULL, NULL) && v.value == bitsOf(7) && v.type == B(41));
+    CHECK(DFGAbstractValue_validateOSREntryValue(&v, seven, FlushedDouble) && DFGAbstractValue_validateOSREntryValue(&v, bitsOf(7), FlushedDouble) && !DFGAbstractValue_validateOSREntryValue(&v, seven + 1, FlushedDouble));
     CHECK(DFGAbstractValue_mergeOSREntryValue(&v, &w.g, bitsOf(0.5), NULL, NULL) && !v.value && v.type == (B(41) | B(42)));
+    CHECK(DFGAbstractValue_validateOSREntryValue(&v, seven, FlushedDouble) && DFGAbstractValue_validateOSREntryValue(&v, bitsOf(0.5), FlushedDouble) && !DFGAbstractValue_validateOSREntryValue(&v, 0, FlushedDouble));
+    DFGAbstractValue_clear(&v);
+    CHECK(DFGAbstractValue_mergeOSREntryValue(&v, &w.g, bitsOf(0.5), NULL, NULL) && v.type == B(42));
+    CHECK(!DFGAbstractValue_validateOSREntryValue(&v, seven, FlushedDouble));
 
     DFGAbstractValue_clear(&v);
     format = FlushedInt52;

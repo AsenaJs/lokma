@@ -212,6 +212,8 @@ void DFGAbstractValue_fixTypeForRepresentation(DFGAbstractValue *v, DFGGraph *g,
             v->type = int52AwareSpeculationFromValue(v->value);
         }
     } else {
+        if ((v->type & SpecInt32AsInt52) && v->value != ValueEmpty && JSValue_isDouble(v->value) && int52AwareSpeculationFromValue(v->value) == SpecInt32AsInt52)
+            v->value = JSValue_fromInt32((int32_t)JSValue_asAnyInt(v->value));
         replaceKinds(v, SpecInt32AsInt52, SpecInt32Only);
         replaceKinds(v, SpecNonInt32AsInt52, SpecAnyIntAsDouble);
         requireRepresentation(v, node, DFGAbstractValue_isType(v, SpecBytecodeTop), "a value");
@@ -330,6 +332,8 @@ DFGFiltrationResult DFGAbstractValue_filterStructures(DFGAbstractValue *v, DFGGr
 }
 DFGFiltrationResult DFGAbstractValue_changeStructure(DFGAbstractValue *v, DFGGraph *g, const StructureSet *set)
 {
+    if (DFGAbstractValue_isClear(v))
+        return DFG_FiltrationOK;
     v->type &= StructureSet_speculationFromStructures(set);
     v->arrayModes = StructureSet_arrayModesFromStructures(set);
     v->structure = DFGStructureAbstractValue_fromSet(g, set);
@@ -359,6 +363,8 @@ DFGFiltrationResult DFGAbstractValue_filterType(DFGAbstractValue *v, DFGGraph *g
 DFGFiltrationResult DFGAbstractValue_fastForwardToAndFilterUnproven(DFGAbstractValue *v, DFGGraph *g, DFGAbstractValueClobberEpoch to, SpeculatedType type)
 {
     DFGAbstractValue_fastForwardTo(v, g, to);
+    if (DFGAbstractValue_isClear(v))
+        return DFG_FiltrationOK;
     v->type &= type;
     return filterByNewType(v, g);
 }
@@ -406,6 +412,8 @@ bool DFGAbstractValue_validateOSREntryValue(const DFGAbstractValue *v, JSValue v
 {
     if (DFGAbstractValue_isBytecodeTop(v))
         return true;
+    if (format == FlushedDouble && JSValue_isInt32(value))
+        value = JSValue_fromDouble(JSValue_asInt32(value));
     if (format == FlushedInt52) {
         if (!DFGAbstractValue_isInt52Any(v) || !validateTypeAcceptingBoxedInt52(v, value))
             return false;

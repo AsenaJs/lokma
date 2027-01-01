@@ -211,8 +211,10 @@ static void passing(void *x, void *y)
     Structure *two[2];
 #define ORIGINALS(type, arrayClass, conversion) DFGArrayMode_originalArrayStructures(mode(Array_##type, arrayClass, In, conversion, R), &w.g, (CodeOrigin){ NULL, 0 }, two)
     CHECK(ORIGINALS(Int32, OA, AsIs) == 2 && two[0] == S(10) && two[1] == S(5));
+    CHECK(DFGArrayMode_originalArrayStructures(mode(Array_Int32, OA, In, AsIs, W), &w.g, (CodeOrigin){ NULL, 0 }, two) == 1 && two[0] == S(5));
     CHECK(ORIGINALS(Int32, OA, Conv) == 1 && two[0] == S(5));
     CHECK(ORIGINALS(Double, OC, AsIs) == 1 && two[0] == S(11));
+    CHECK(DFGArrayMode_originalArrayStructures(mode(Array_Double, OC, In, AsIs, W), &w.g, (CodeOrigin){ NULL, 0 }, two) == 1 && two[0] == S(6));
     CHECK(ORIGINALS(Contiguous, OC, Conv) == 1 && two[0] == S(7));
     CHECK(ORIGINALS(Contiguous, ONC, AsIs) == 1 && two[0] == S(7));
     CHECK(ORIGINALS(Undecided, OA, AsIs) == 1 && two[0] == S(4));
@@ -225,12 +227,16 @@ static void passing(void *x, void *y)
 /// What a check asks of one structure.
 static bool wouldPass(World *w, DFGArrayMode m, int i)
 {
+    (void)w;
+    if (!DFGArrayMode_structureWouldPassArrayModeFiltering(m, S(i)))
+        return false;
     if (DFGArrayMode_isJSArrayWithOriginalStructure(m)) {
-        Structure *two[2];
-        uint32_t count = DFGArrayMode_originalArrayStructures(m, &w->g, (CodeOrigin){ NULL, 0 }, two);
-        return (count > 0 && two[0] == S(i)) || (count > 1 && two[1] == S(i));
+        if (i < 4 || i > 12)
+            return false;
+        if (m.arrayClass == Array_OriginalCopyOnWriteArray && m.action == Array_Read)
+            return (structureRows[i].mode & CopyOnWrite) != 0;
     }
-    return arrayModesFromStructure(S(i)) & DFGArrayMode_arrayModesThatPassFiltering(m);
+    return true;
 }
 /// If a value has passed already, each structure that it may have now passes the check, for a set that an effect has clobbered too.
 /// JavaScriptCore let a clobbered set pass for SlowPutArrayStorage; that is repaired here (our own description).
@@ -269,10 +275,24 @@ static void checkedAlready(void *x, void *y)
     DFGAbstractValue v = { .type = B(33), .effectEpoch = 3 };
 #define CHECKED(type) DFGArrayMode_alreadyChecked(mode(Array_##type, NA, In, AsIs, R), &w.g, &node, &v)
     CHECK(CHECKED(String) && CHECKED(Generic) && !CHECKED(ForceExit) && !CHECKED(Int8Array));
-    v.type = B(4);
+    DFGAbstractValue_setStructure(&v, &w.g, S(10));
+    CHECK(DFGArrayMode_alreadyChecked(mode(Array_Int32, OA, In, AsIs, R), &w.g, &node, &v) && !DFGArrayMode_alreadyChecked(mode(Array_Int32, OA, In, AsIs, W), &w.g, &node, &v));
+    DFGAbstractValue_setStructure(&v, &w.g, S(5));
+    CHECK(DFGArrayMode_alreadyChecked(mode(Array_Int32, OA, In, AsIs, W), &w.g, &node, &v));
+    DFGAbstractValue_setStructure(&v, &w.g, S(16));
     CHECK(CHECKED(Int8Array) && CHECKED(AnyTypedArray) && !CHECKED(Uint8Array) && !CHECKED(DirectArguments));
-    v.type = B(4) | B(7);
-    CHECK(!CHECKED(Int8Array) && CHECKED(AnyTypedArray));
+    DFGArrayMode resizableInt8 = mode(Array_Int8Array, NA, In, AsIs, R), resizableAny = mode(Array_AnyTypedArray, NA, In, AsIs, R);
+    resizableInt8.mayBeResizable = 1;
+    resizableAny.mayBeResizable = 1;
+    DFGAbstractValue_setStructure(&v, &w.g, S(17));
+    CHECK(!CHECKED(Int8Array) && !CHECKED(AnyTypedArray) && DFGArrayMode_alreadyChecked(resizableInt8, &w.g, &node, &v) && DFGArrayMode_alreadyChecked(resizableAny, &w.g, &node, &v));
+    DFGAbstractValue_setStructures(&v, &w.g, &(StructureSet){ 2, 2, (Structure *[]){ S(16), S(17) } });
+    CHECK(!CHECKED(Int8Array) && !CHECKED(AnyTypedArray) && DFGArrayMode_alreadyChecked(resizableInt8, &w.g, &node, &v) && DFGArrayMode_alreadyChecked(resizableAny, &w.g, &node, &v));
+    DFGAbstractValue_setStructure(&v, &w.g, S(16));
+    DFGAbstractValue_clobberStructures(&v, &w.g);
+    CHECK(!CHECKED(Int8Array) && !CHECKED(AnyTypedArray) && DFGArrayMode_alreadyChecked(resizableInt8, &w.g, &node, &v) && DFGArrayMode_alreadyChecked(resizableAny, &w.g, &node, &v));
+    DFGAbstractValue_setType(&v, &w.g, B(4) | B(7));
+    CHECK(!CHECKED(Int8Array) && !CHECKED(AnyTypedArray) && !DFGArrayMode_alreadyChecked(resizableInt8, &w.g, &node, &v) && DFGArrayMode_alreadyChecked(resizableAny, &w.g, &node, &v));
     v.type = B(17);
     CHECK(CHECKED(ScopedArguments) && !CHECKED(DirectArguments));
     end(&w);
