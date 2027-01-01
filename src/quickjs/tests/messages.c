@@ -30,9 +30,33 @@ static void errors_say_what_they_say_in_bun(void)
     js("delete globalThis.messageOf");
 }
 
+static void thrown_errors_keep_their_kind_and_class_name(void)
+{
+    CHECK(JS_IsException(JS_ThrowInternalError(ctx, "stopped")));
+    CHECK(JS_HasException(ctx));
+    JSValue error = JS_GetException(ctx);
+    CHECK(JS_IsUncatchableError(error));
+    JS_FreeValue(ctx, error);
+
+    JSClassID id = 0;
+    JS_NewClassID(JS_GetRuntime(ctx), &id);
+    CHECK(JS_NewClass(JS_GetRuntime(ctx), id, &(JSClassDef){ .class_name = "Widget" }) == 0);
+    CHECK(!JS_GetOpaque2(ctx, JS_NULL, id));
+    error = JS_GetException(ctx);
+    CHECK(!JS_IsUncatchableError(error));
+    const char *text = JS_ToCString(ctx, error);
+    CHECK(text && !strcmp(text, "TypeError: Widget object expected"));
+    JS_FreeCString(ctx, text);
+    JS_FreeValue(ctx, error);
+}
+
 static void a_builtin_is_named_without_running_script(void)
 {
     CHECK(holds("var ran = 0; Object.defineProperty(Array.prototype.map, 'name', { get() { ran++ }, configurable: true });"
+                "try { [1].map() } catch (error) { ran === 0 && error.message === 'Array.prototype. callback must be a function' }"));
+    CHECK(holds("Object.defineProperty(Array.prototype.map, 'name', { value: 'get renamed', configurable: true });"
+                "try { [1].map() } catch (error) { error.message === 'Array.prototype.renamed callback must be a function' }"));
+    CHECK(holds("Object.defineProperty(Array.prototype.map, 'name', { value: { toString() { ran++ } }, configurable: true });"
                 "try { [1].map() } catch (error) { ran === 0 && error.message === 'Array.prototype. callback must be a function' }"));
     js("Object.defineProperty(Array.prototype.map, 'name', { value: 'map', configurable: true }); delete globalThis.ran");
 }
@@ -128,6 +152,7 @@ static void a_private_setter_is_found_with_in(void)
 }
 
 RUN_TESTS({ "errors say what they say in Bun", errors_say_what_they_say_in_bun },
+    { "thrown errors keep their kind and class name", thrown_errors_keep_their_kind_and_class_name },
     { "a builtin is named without running script", a_builtin_is_named_without_running_script },
     { "a program without text names what it can", a_program_without_text_names_what_it_can },
     { "bytecode with its text quotes it", bytecode_with_its_text_quotes_it },
