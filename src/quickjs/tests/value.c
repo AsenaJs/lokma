@@ -1006,6 +1006,7 @@ static void tests_numbers(void)
     CHECK(number_is(JSC__JSValue__jsNumberFromDouble(-0.0), -0.0));
     CHECK(number_is(JSC__JSValue__jsNumberFromDouble(NAN), NAN));
     CHECK(number_is(JSC__JSValue__jsNumberFromDouble(-NAN), NAN));
+    CHECK(number_is(JSC__JSValue__jsNumberFromDouble((union { uint64_t bits; double d; }){ .bits = UINT64_C(0xfffc000000000007) }.d), NAN));
 }
 
 static void tests_values(void)
