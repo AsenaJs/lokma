@@ -56,6 +56,11 @@ static Code codes[8];
 static int codeCount;
 static int lastSkippedFrames, osrAsked, stackAsked, arityAsked, thrown, checkpointExits, inlinedCheckpointExits;
 static CallFrame *caughtIn;
+static const CodeBlock *checkedCode;
+static uint32_t checkedArgc;
+static EncodedJSValue checkedThis;
+static const EncodedJSValue *checkedArgs;
+static int checkedHits;
 
 static void (*onTrip)(void);
 static int replaceAsked;
@@ -132,6 +137,7 @@ static void begin(const char *name)
     executableCount = linksAsked = trapsServed = 0, entryOverride = returnOverride = NULL;
     structureIDBase = (uintptr_t)&structure & ~UINT64_C(0xffffffff), structure.realm = (JSGlobalObject *)(uintptr_t)0x4ea10;
     onTrip = NULL, lastSkippedFrames = replaceAsked = osrAsked = stackAsked = arityAsked = thrown = checkpointExits = inlinedCheckpointExits = 0;
+    checkedCode = NULL, checkedArgs = NULL, checkedArgc = 0, checkedThis = 0, checkedHits = 0;
 }
 
 typedef struct Registers { uint64_t fixed[4], copies[4], cfr, PC, framePointer, stackPointer; } Registers;
@@ -168,6 +174,18 @@ void probe_check(const Registers *r)
             : op == op_call_ignore_result ? PLACE(call_ignore_result) : op == op_get_by_id ? PLACE(get_by_id) : NULL;
         if (returnOverride) wanted = returnOverride;
         check("return address", (uintptr_t)frame->returnPC, (uintptr_t)wanted);
+    }
+    if (checkedCode && code == checkedCode) {
+        checkedHits++;
+        check("frame argumentCountIncludingThis", frame->argumentCountIncludingThis, checkedArgc);
+        check("frame thisArgument", frame->thisArgument, checkedThis);
+        uint32_t actual = checkedArgc - 1;
+        uint32_t formals = code->numParameters - 1;
+        uint32_t total = actual > formals ? actual : formals;
+        for (uint32_t i = 0; i < total; i++) {
+            EncodedJSValue expected = i < actual ? checkedArgs[i] : UNDEFINED;
+            check("frame argument", frame->arguments[i], expected);
+        }
     }
 }
 #if defined(__x86_64__)
@@ -613,6 +631,7 @@ static void ordinaryCalls(void)
 }
 static void missingArguments(void)
 {
+    static const EncodedJSValue expectedArgs[8] = { INT(20), INT(30), INT(40), INT(50), INT(60), INT(70), INT(80), INT(90) };
     for (int parameters = 1; parameters <= 8; parameters++)
         for (int argc = 0; argc <= 8; argc++) {
             begin("missing arguments");
@@ -622,10 +641,13 @@ static void missingArguments(void)
             for (int i = 1; i < parameters; i++) EMIT(c, op_mov, LOCAL(5 + i), ARG(i));
             EMIT(c, op_ret, parameters > 1 ? ARG(parameters - 1) : ARG(0));
             Function *f = caller(newFunction(c, NULL), op_call, argc, NULL);
+            checkedCode = &c->block, checkedArgc = (uint32_t)(argc + 1), checkedThis = INT(10), checkedArgs = expectedArgs;
             EncodedJSValue wanted = parameters == 1 ? INT(10) : parameters - 1 <= argc ? INT(10 * parameters) : UNDEFINED;
             for (int i = 0; i < 3; i++) {
+                int beforeHits = checkedHits;
                 __builtin_memset(c->profiles, 0, sizeof(c->profiles));
                 check("the last argument", ENTER(f, INT(1)), wanted);
+                check("callee probe ran", (uint64_t)(checkedHits - beforeHits), 1);
                 check("profiled this", c->profiles[0].buckets[0], INT(10));
                 for (int p = 1; p < parameters; p++) {
                     EncodedJSValue expected = p <= argc ? INT(10 * (p + 1)) : UNDEFINED;
@@ -701,6 +723,7 @@ static Code *tailCaller;
 static void endTail(void) { tailCaller->constants[0] = lastOfTail; }
 static void tailCalls(void)
 {
+    static const EncodedJSValue expectedArgs[9] = { INT(2), INT(3), INT(4), INT(5), INT(6), INT(7), INT(8), INT(9), INT(10) };
     for (int from = 1; from <= 9; from++)
         for (int to = 0; to <= 9; to++) {
             begin("tail call");
@@ -716,10 +739,13 @@ static void tailCalls(void)
             PROBE(middle);
             emitCall(middle, op_tail_call, to);
             Function *f = caller(newFunction(middle, NULL), op_call, from, NULL);
+            checkedCode = &last->block, checkedArgc = (uint32_t)(to + 1), checkedThis = INT(1), checkedArgs = expectedArgs;
             EncodedJSValue wanted = to >= 3 ? INT(4) : UNDEFINED;
             for (int i = 0; i < 3; i++) {
+                int beforeHits = checkedHits;
                 __builtin_memset(last->profiles, 0, sizeof(last->profiles));
                 check("result", ENTER(f, INT(1)), wanted);
+                check("tail callee probe ran", (uint64_t)(checkedHits - beforeHits), 1);
                 check("tail call this", last->profiles[0].buckets[0], INT(1));
                 for (int p = 1; p < 4; p++) {
                     EncodedJSValue expected = p <= to ? INT(p + 1) : UNDEFINED;
@@ -999,10 +1025,13 @@ static void wantNativeCalls(Function *f, uint64_t wanted, uint64_t expectedUnpro
 {
     linksAsked = 0;
     for (int i = 0; i < 3; i++) {
-        int beforeUnprotected = unprotected, beforeRuns = nativeRuns;
+        uint64_t beforeProbes = probes;
+        int beforeUnprotected = unprotected, beforeRuns = nativeRuns, beforeSkipped = lastSkippedFrames;
         EncodedJSValue v = ENTER(f, INT(1));
-        if (wanted == ValueException) check("what was thrown", ((Exception *)(void *)vm.fields.exception)->value, INT(88)), vm.fields.exception = NULL;
+        if (wanted == ValueException) check("exception result", v, ValueException), check("what was thrown", ((Exception *)(void *)vm.fields.exception)->value, INT(88)), vm.fields.exception = NULL;
         else check("result", v, wanted);
+        check("native caller probe count", probes - beforeProbes, wanted == ValueException ? 1 : 2);
+        check("native throw skipped frames", (uint64_t)(lastSkippedFrames - beforeSkipped), wanted == ValueException ? 1 : 0);
         check("native callback count per call", (uint64_t)(nativeRuns - beforeRuns), 1);
         check("cell unprotect count per call", (uint64_t)(unprotected - beforeUnprotected), expectedUnprotects);
     }
@@ -1114,13 +1143,16 @@ static void prologues(void)
         check("no room", ENTER(f, INT(3), INT(4)), ValueException);
     }
     begin("missing arguments of new");
-    Code *c = newCode(4);
-    emit(c, op_enter, 0, NULL);
-    PROBE(c);
-    EMIT(c, op_ret, ARG(3));
-    Function *f = caller(newFunction(c, NULL), op_construct, 1, &c);
+    static const EncodedJSValue expectedNewArgs[1] = { INT(20) };
+    Code *callee = newCode(4), *c;
+    emit(callee, op_enter, 0, NULL);
+    PROBE(callee);
+    EMIT(callee, op_ret, ARG(3));
+    Function *f = caller(newFunction(callee, NULL), op_construct, 1, &c);
     linkBy(c, op_construct, (const void *)llint_virtual_construct_trampoline, CallLinkInfo_Virtual);
+    checkedCode = &callee->block, checkedArgc = 2, checkedThis = INT(10), checkedArgs = expectedNewArgs;
     wantCalls(f, UNDEFINED, 0);
+    check("construct arity probe ran", (uint64_t)checkedHits, 3);
 }
 static EncodedJSValue nativeTrap(CallFrame *f) { (void)f; vm.fields.trapBits = NeedTermination; return INT(1); }
 static void loopsAndTraps(void)
