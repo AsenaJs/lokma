@@ -34,7 +34,9 @@ static char *Memory_read(const char *path, size_t *length)
 }
 static JSValue Memory_loadFile(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = JS_ToCString(ctx, argc ? argv[0] : JS_UNDEFINED);
+    if (!path)
+        return JS_EXCEPTION;
     size_t length;
     char *text = Memory_read(path, &length);
     JS_FreeCString(ctx, path);
@@ -51,7 +53,9 @@ static JSValue Memory_gc(JSContext *ctx, JSValueConst this_val, int argc, JSValu
 }
 static JSValue Memory_stat(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = JS_ToCString(ctx, argc ? argv[0] : JS_UNDEFINED);
+    if (!path)
+        return JS_EXCEPTION;
     struct stat found;
     int error = stat(path, &found) ? errno : 0;
     JS_FreeCString(ctx, path);
@@ -63,22 +67,84 @@ static JSValue Memory_stat(JSContext *ctx, JSValueConst this_val, int argc, JSVa
 }
 static JSValue Memory_readdir(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
-    const char *path = JS_ToCString(ctx, argv[0]);
+    const char *path = JS_ToCString(ctx, argc ? argv[0] : JS_UNDEFINED);
+    if (!path)
+        return JS_EXCEPTION;
     DIR *d = opendir(path);
+    int error = d ? 0 : errno;
     JS_FreeCString(ctx, path);
     JSValue pair = JS_NewArray(ctx), names = JS_NewArray(ctx);
     uint32_t count = 0;
-    for (struct dirent *e; d && (e = readdir(d));)
-        JS_SetPropertyUint32(ctx, names, count++, JS_NewString(ctx, e->d_name));
+    while (d) {
+        errno = 0;
+        struct dirent *entry = readdir(d);
+        if (!entry) {
+            error = errno;
+            break;
+        }
+        JS_SetPropertyUint32(ctx, names, count++, JS_NewString(ctx, entry->d_name));
+    }
     if (d)
         closedir(d);
     JS_SetPropertyUint32(ctx, pair, 0, names);
-    JS_SetPropertyUint32(ctx, pair, 1, JS_NewInt32(ctx, 0));
+    JS_SetPropertyUint32(ctx, pair, 1, JS_NewInt32(ctx, error));
     return pair;
 }
+typedef struct MemoryTimer {
+    struct MemoryTimer *next;
+    int64_t due;
+    JSValue callback;
+} MemoryTimer;
+static MemoryTimer *timers;
+
+static int64_t Memory_now(void)
+{
+    struct timespec now;
+    CHECK(!clock_gettime(CLOCK_MONOTONIC, &now));
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
 static JSValue Memory_setTimeout(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
-    return JS_ThrowTypeError(ctx, "memory.c has no timers");
+    int32_t delay = 0;
+    if (!argc || !JS_IsFunction(ctx, argv[0]))
+        return JS_ThrowTypeError(ctx, "expected a callback");
+    if (argc > 1 && JS_ToInt32(ctx, &delay, argv[1]))
+        return JS_EXCEPTION;
+    MemoryTimer *timer = malloc(sizeof *timer);
+    CHECK(timer);
+    timer->callback = JS_DupValue(ctx, argv[0]);
+    timer->due = Memory_now() + (delay > 0 ? delay : 0);
+    MemoryTimer **at = &timers;
+    while (*at && (*at)->due <= timer->due)
+        at = &(*at)->next;
+    timer->next = *at;
+    *at = timer;
+    return JS_UNDEFINED;
+}
+
+static int Memory_drain(JSContext *ctx, JSContext **other)
+{
+    for (;;) {
+        int left;
+        while ((left = JS_ExecutePendingJob(JS_GetRuntime(ctx), other)) > 0)
+            ;
+        if (left < 0 || !timers)
+            return left;
+        MemoryTimer *timer = timers;
+        timers = timer->next;
+        int64_t wait;
+        while ((wait = timer->due - Memory_now()) > 0)
+            CHECK(poll(NULL, 0, (int)wait) >= 0 || errno == EINTR);
+        JSValue value = JS_Call(ctx, timer->callback, JS_UNDEFINED, 0, NULL);
+        JS_FreeValue(ctx, timer->callback);
+        free(timer);
+        if (JS_IsException(value)) {
+            *other = ctx;
+            return -1;
+        }
+        JS_FreeValue(ctx, value);
+    }
 }
 
 /// What the texts hold beside their cells, by field; `unused`: the texts that no CodeBlock was made for, all fields together.
@@ -185,18 +251,17 @@ static int Memory_run(JSContext *ctx, int argc, char **argv)
     size_t length;
     char *front = Memory_read("front.js", &length);
     CHECK(front);
-    JS_FreeValue(ctx, JS_Eval(ctx, front, length, "front.js", JS_EVAL_TYPE_GLOBAL));
+    JSValue bootstrap = JS_Eval(ctx, front, length, "front.js", JS_EVAL_TYPE_GLOBAL);
     free(front);
+    CHECK(!JS_IsException(bootstrap));
+    JS_FreeValue(ctx, bootstrap);
     char *text = Memory_read(argv[0], &length);
     CHECK(text);
     JSValue done = JS_Eval(ctx, text, length, argv[0], JS_EVAL_TYPE_MODULE);
     free(text);
-    JSContext *other;
-    int left;
-    while (!JS_IsException(done) && (left = JS_ExecutePendingJob(JS_GetRuntime(ctx), &other)) > 0)
-        ;
-    bool isThrown = JS_IsException(done);
-    JSValue reason = isThrown ? JS_GetException(ctx) : JS_UNDEFINED;
+    JSContext *other = NULL;
+    bool isThrown = JS_IsException(done) || Memory_drain(ctx, &other) < 0;
+    JSValue reason = isThrown ? JS_GetException(other ? other : ctx) : JS_UNDEFINED;
     if (!isThrown && JS_IsObject(done) && JS_PromiseState(ctx, done) == JS_PROMISE_REJECTED)
         isThrown = true, reason = JS_PromiseResult(ctx, done);
     if (isThrown) {

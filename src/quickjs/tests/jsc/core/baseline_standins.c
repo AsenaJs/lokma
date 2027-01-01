@@ -16,7 +16,7 @@ __attribute__((weak)) CapabilityLevel DFG_capabilityLevel(CodeBlock *codeBlock)
 }
 
 /// Every machine code of Baseline that was made: link.py puts this in front of the function of the same name.
-uint32_t Baseline_compiled, Baseline_refused, Baseline_bytes;
+_Atomic uint32_t Baseline_compiled, Baseline_refused, Baseline_bytes;
 CompilationResult __real_JIT_finalizeOnMainThread(CodeBlock *codeBlock, BaselineJITCode *jitCode);
 CompilationResult __wrap_JIT_finalizeOnMainThread(CodeBlock *codeBlock, BaselineJITCode *jitCode)
 {
@@ -30,7 +30,7 @@ CompilationResult __wrap_JIT_finalizeOnMainThread(CodeBlock *codeBlock, Baseline
     return result;
 }
 /// How often a running loop went on in machine code.
-uint32_t Baseline_enteredLoops;
+_Atomic uint32_t Baseline_enteredLoops;
 UGPRPair __real_llint_loop_osr(CallFrame *callFrame, const uint8_t *pc), __wrap_llint_loop_osr(CallFrame *callFrame, const uint8_t *pc);
 UGPRPair __wrap_llint_loop_osr(CallFrame *callFrame, const uint8_t *pc)
 {

@@ -29,26 +29,29 @@ def rows(suite, conf, folders):
             flags = names("flags")
             wanted = re.search(r"^negative:.*?type:\s*(\w+)", meta, re.S | re.M)
             letters = ("s" if "onlyStrict" in flags else "") + ("m" if "module" in flags else "") + ("a" if "async" in flags else "") + ("r" if "raw" in flags else "") + ("n" if "CanBlockIsFalse" in flags else "")
+            phase = re.search(r"^negative:.*?phase:\s*(\w+)", meta, re.S | re.M)
+            if phase:
+                letters += {"parse": "p", "early": "p", "runtime": "t", "resolution": "l"}.get(phase[1], "u")
             includes = names("includes") + (["doneprintHandle.js"] if "async" in flags else [])
             print(letters or ".", wanted[1] if wanted else "-", ",".join(includes), f, sep="\t")
 
 
 def folder_of(name):
     parts = name.split("/")
-    return "/".join(parts[:3] if parts[1] in ("expressions", "statements") and len(parts) > 3 else parts[:2])
+    return "/".join(parts[:3] if len(parts) > 1 and parts[1] in ("expressions", "statements") and len(parts) > 3 else parts[:2])
 
 
 def table(rows_file, said_file, errors_file, doors, programs):
-    argv, sys.argv = sys.argv, ["table.py", "--none"]
-    from table import judge, owner_of
-    sys.argv = argv
+    owners = {row[0]: row[3] for line in Path(doors).read_text().splitlines()[1:] if len(row := line.split("\t")) >= 4}
     tests = [l.split("\t") for l in Path(rows_file).read_text().split("\n") if l]
     said = {int(r[0]): (r[1], "\t".join(r[2:])) for r in (l.split("\t") for l in Path(said_file).read_text().split("\n") if l)}
     known = set(re.findall(r"^test262/test/([^:]+):", Path(errors_file).read_text(), re.M))
     by_folder, causes, kept = collections.defaultdict(collections.Counter), collections.defaultdict(list), []
     for i, (_, _, _, path) in enumerate(tests, 1):
-        name = path.split("/test262/test/", 1)[1]
-        how, text = judge("ok", said.get(i))
+        name = path.rsplit("/test/", 1)[-1]
+        how, text = said.get(i, ("not run", ""))
+        if how == "ran":
+            how = "right" if text == "ok" else "WRONG"
         kind = {"right": "right", "WRONG": "wrong", "door": "stops", "crash": "crashes", "slow": "slow"}.get(how, "not run")
         by_folder[folder_of(name)][kind] += 1
         if kind != "right":
@@ -62,12 +65,11 @@ def table(rows_file, said_file, errors_file, doors, programs):
         print(name, sum(count.values()), *(count[k] for k in kinds), sep="\t")
     print("\ntests\tkind\tcause\twhose\tone of them")
     for (kind, text), names in sorted(causes.items(), key=lambda c: -len(c[1])):
-        print(len(names), kind, text, owner_of(text, doors) if kind == "stops" else "", names[0], sep="\t")
+        print(len(names), kind, text, owners.get(re.split(r"[: ]", text)[0], "") if kind == "stops" else "", names[0], sep="\t")
     Path(said_file).with_name("tests.tsv").write_text("".join("\t".join(k) + "\n" for k in kept))
 
 
 if sys.argv[1] == "rows":
     rows(Path(sys.argv[2]).resolve(), sys.argv[3], sys.argv[4:])
 else:
-    sys.path.insert(0, str(Path(__file__).parent))
     table(*sys.argv[2:7])

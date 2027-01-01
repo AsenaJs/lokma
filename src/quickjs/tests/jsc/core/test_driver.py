@@ -1,4 +1,6 @@
+import ast
 import os
+import re
 from pathlib import Path
 import runpy
 import subprocess
@@ -16,7 +18,7 @@ class DriverTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
-    def compare(self, first, second, status=0, program="value\t1 +\t2\n"):
+    def compare(self, first, second, status=0, program="value\t1 +\t2\n", compiled=1):
         source = self.root / "input"
         source.write_text(program)
         out = self.root / "results"
@@ -24,7 +26,7 @@ class DriverTests(unittest.TestCase):
 
         def run(args, **kwargs):
             if "SAY" in kwargs["env"]:
-                Path(kwargs["env"]["SAY"]).write_text("BASELINE compiled 1 refused 0 bytes 1 loops 0\n")
+                Path(kwargs["env"]["SAY"]).write_text(f"BASELINE compiled {compiled} refused 0 bytes 1 loops 0\n")
             return subprocess.CompletedProcess(args, status, next(responses), "")
 
         args = ["tiers.py", "first", str(out), str(source)]
@@ -48,6 +50,9 @@ class DriverTests(unittest.TestCase):
             with self.subTest(row=row):
                 self.assertNotEqual(self.compare(row, row), 0)
         self.assertNotEqual(self.compare(ok, ok, status=1), 0)
+        self.assertFalse((self.root / "results/interpreter.raw").exists())
+        self.assertNotEqual(self.compare(ok, ok, compiled=0), 0)
+        self.assertNotEqual(self.compare(ok, "1\tthrew\t3\n"), 0)
         self.assertNotEqual(self.compare(ok, "1\tran\t4\n"), 0)
         self.assertNotEqual(self.compare(ok, ok, program=""), 0)
 
@@ -72,6 +77,7 @@ int main(int argc, char **argv)
     c.pid = fork();
     CHECK(c.pid >= 0);
     if (!c.pid) {
+        fputc(argc > 2, c.answer);
         CHECK(fwrite(data, 1, length, c.answer) == length);
         CHECK(!fflush(c.answer));
         _Exit(0);
@@ -90,11 +96,38 @@ int main(int argc, char **argv)
             path.write_bytes(prefix + b"\xff\x00\t\r\n\\n")
             result = subprocess.run(["limited", "run", binary, path], capture_output=True, check=True)
             self.assertEqual(result.stdout, b"1\tran\t" + prefix + b"\xff\\0\\t\\r\\n\\\\n\n")
+        path.write_bytes(b"1")
+        self.assertEqual(subprocess.check_output(["limited", "run", binary, path, "throw"]), b"1\tthrew\t1\n")
         path.write_bytes(b"")
         self.assertEqual(subprocess.check_output(["limited", "run", binary, path]), b"1\tran\t\n")
 
+    def test_compiler_failure(self):
+        build = HERE.parents[2] / "tools/jsc/build.py"
+        tree = ast.parse(build.read_text())
+        tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "errors"]
+        scope = dict(re=re, sys=sys, FLAGS=[], out=self.root)
+        exec(compile(tree, str(build), "exec"), scope)
+        for status, stderr in ((1, "clang unavailable"), (-9, ""), (137, "")):
+            scope["run"] = lambda *args: subprocess.CompletedProcess(args, status, "", stderr)
+            with self.assertRaises(SystemExit):
+                scope["errors"]()
+
+    def test_table(self):
+        rows = self.root / "rows"
+        rows.write_text(".\t-\t\t/suite/test/language/a.js\n.\t-\t\t/suite/test/language/b.js\n")
+        said = self.root / "said"
+        said.write_text("1\tran\tok\n2\tdoor\toperation\n")
+        errors = self.root / "errors"
+        errors.write_text("")
+        doors = self.root / "doors"
+        doors.write_text("name\tfile\tstatus\towner\noperation\ta\tb\t1.N4\n")
+        result = subprocess.check_output([sys.executable, "-I", HERE / "test262.py", "table",
+                                          rows, said, errors, doors, self.root / "programs"], text=True)
+        self.assertIn("ALL\t2\t1\t0\t1", result)
+        self.assertIn("operation\t1.N4\tlanguage/b.js", result)
+
     def test_raw(self):
-        suite = self.root / "test262"
+        suite = self.root / "suite"
         harness = suite / "harness"
         harness.mkdir(parents=True)
         (harness / "assert.js").write_text("globalThis.loaded = true")
@@ -106,6 +139,15 @@ int main(int argc, char **argv)
         rows.write_text(f"r\t-\t\t{test}\n")
         result = subprocess.check_output(["limited", "run", "bun", HERE / "test262_bun.ts", rows, suite])
         self.assertEqual(result, b"raw.js\tok\n")
+        (harness / "bad.js").write_text("throw new TypeError()")
+        test.write_text("print('ok')")
+        rows.write_text(f"a\t-\t\t{test}\nm\t-\t\t{test}\n.\tTypeError\tbad.js\t{test}\n")
+        result = subprocess.check_output(["limited", "run", "bun", HERE / "test262_bun.ts", rows, suite], text=True)
+        self.assertEqual(result.splitlines(), ["raw.js\tasync failure: ok", "raw.js\tnot run: module", "raw.js\tharness failed"])
+        test.write_text("throw new SyntaxError()")
+        rows.write_text(f"p\tSyntaxError\t\t{test}\nt\tSyntaxError\t\t{test}\n")
+        result = subprocess.check_output(["limited", "run", "bun", HERE / "test262_bun.ts", rows, suite], text=True)
+        self.assertEqual(result.splitlines(), ["raw.js\tno SyntaxError", "raw.js\tok"])
 
 
 if __name__ == "__main__":

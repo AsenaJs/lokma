@@ -10,6 +10,7 @@ if not programs:
     sys.exit("no programs to compare")
 if os.environ.get("REFERENCE") and Path(os.environ["REFERENCE"]).resolve() == out.resolve():
     sys.exit("the reference must be a different directory")
+(out / "interpreter.raw").unlink(missing_ok=True)
 (out / "list").write_text("\n".join(programs) + "\n")
 
 
@@ -27,7 +28,7 @@ def answers(name, output, total):
             continue
         if not 1 <= index <= total or index in rows:
             sys.exit(f"{name}: unexpected row {index}")
-        if parts[1] not in ("ran", "door"):
+        if parts[1] not in ("ran", "threw", "door"):
             sys.exit(f"{name}: row {index} ended with {parts[1]} {parts[2]}")
         rows[index] = tuple(parts[1:])
     if len(rows) != total:
@@ -41,10 +42,13 @@ def run(name, more):
         env.pop("BASELINE", None), env.pop("TIERUP", None), env.pop("SAY")
     (out / (name + ".say")).unlink(missing_ok=True)
     done = subprocess.run(["limited", "run", engine, "batch", "whole", str(out / "list")], capture_output=True, text=True, env=env)
-    (out / (name + ".raw")).write_text(done.stdout + "\n--\n" + done.stderr)
+    raw = out / (name + ".raw")
+    raw.unlink(missing_ok=True)
     if done.returncode:
         sys.exit(f"{name} ended with {done.returncode}: {done.stderr[-300:]}")
-    return answers(name, done.stdout, len(programs))
+    rows = answers(name, done.stdout, len(programs))
+    raw.write_text(done.stdout + "\n--\n" + done.stderr)
+    return rows
 
 
 def remembered(folder):
@@ -82,4 +86,4 @@ for line in (out / "baseline.say").read_text().split("\n"):
         missing[words[1]] += int(words[2])
 (out / "table.tsv").write_text("".join(f"{name}\t{n}\n" for name, n in missing.most_common()))
 print(", ".join(f"{n} {what}" for what, n in count.most_common()), f"| {compiled} texts compiled, {size} bytes, {refused} refused:", " ".join(f"{name} {n}" for name, n in missing.most_common(12)))
-sys.exit(1 if count["DIFFERENT"] or not count["the same"] else 0)
+sys.exit(1 if count["DIFFERENT"] or not count["the same"] or not compiled else 0)

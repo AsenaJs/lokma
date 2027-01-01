@@ -165,8 +165,11 @@ static void runProgram(JSContext *ctx, const char *source, size_t length, FILE *
             v = out;
         }
     }
+    if (to != stdout)
+        fputc(v == JS_EXCEPTION, to);
     if (v == JS_EXCEPTION) {
-        fputs("throws ", to);
+        if (to == stdout)
+            fputs("throws ", to);
         v = isThrown ? thrown : JS_GetException(ctx);
     }
     size_t size;
@@ -194,8 +197,10 @@ static void sayCollections(void)
         Baseline_say(say);
         CHECK(!ferror(say) && !fclose(say));
     }
-    if (getenv("EVERY"))
+    if (getenv("EVERY")) {
+        CHECK(births && collections);
         fprintf(stderr, "%u births, %u collections in front of them, %u births in a deferral\n", births, collections, deferred);
+    }
 }
 
 #include "batch_io.h"
@@ -336,7 +341,10 @@ static int runRealms(int count)
     for (int i = 0; i < count; i++) {
         JSContext *other = JS_NewContext(rt);
         CHECK(other);
-        JS_FreeValue(other, JS_Eval(other, "[1,2].map(x=>x+1).join()+/a/.test('a')", 38, "realm.js", JS_EVAL_TYPE_GLOBAL));
+        static const char script[] = "[1,2].map(x=>x+1).join()+/a/.test('a')";
+        JSValue result = JS_Eval(other, script, sizeof script - 1, "realm.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(!JS_IsException(result));
+        JS_FreeValue(other, result);
         JS_FreeContext(other);
     }
     printf("%u structures with one realm, %u when %d others have gone\n", before, structuresNow(rt), count);

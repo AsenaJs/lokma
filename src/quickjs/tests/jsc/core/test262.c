@@ -8,7 +8,7 @@ static const char *Test262_suite;
 static JSValue Test262_print(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
 {
     const char *text = argc ? JS_ToCString(ctx, argv[0]) : NULL;
-    if (text)
+    if (text && !Host_self)
         snprintf(Test262_said, sizeof Test262_said, "%s", text);
     JS_FreeCString(ctx, text);
     return JS_UNDEFINED;
@@ -96,6 +96,7 @@ static void Test262_run(JSContext *ctx, const char *file, char *line, FILE *to)
 {
     char *letters = strsep(&line, "\t"), *wanted = strsep(&line, "\t"), *includes = strsep(&line, "\t"), *path = line, name[200], whole[300];
     CHECK(path);
+    fputc(0, to);
     JS_SetModuleLoaderFunc2(JS_GetRuntime(ctx), NULL, Test262_load, NULL, NULL);
     Test262_suite = getenv("SUITE");
     CHECK(Test262_suite);
@@ -115,8 +116,23 @@ static void Test262_run(JSContext *ctx, const char *file, char *line, FILE *to)
     memcpy(source + before, text, length);
     source[before + length] = 0;
     free(text);
-    JSValue v = JS_Eval(ctx, source, before + length, path, strchr(letters, 'm') ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL);
+    int type = strchr(letters, 'm') ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
+    bool checkPhase = strpbrk(letters, "ptlu") != NULL;
+    if (checkPhase && (type == JS_EVAL_TYPE_MODULE || strpbrk(letters, "lu"))) {
+        free(source);
+        fputs("unsupported negative phase", to);
+        return;
+    }
+    JSValue v = JS_Eval(ctx, source, before + length, path, type | (checkPhase ? JS_EVAL_FLAG_COMPILE_ONLY : 0));
     free(source);
+    if (checkPhase && strchr(letters, 't')) {
+        if (JS_IsException(v)) {
+            Test262_thrown(ctx, name, sizeof name, whole, sizeof whole);
+            fprintf(to, "compile failed before runtime: %s", whole);
+            return;
+        }
+        v = JS_EvalFunction(ctx, v);
+    }
     bool isThrown = v == JS_EXCEPTION;
     if (isThrown)
         Test262_thrown(ctx, name, sizeof name, whole, sizeof whole);
@@ -124,7 +140,11 @@ static void Test262_run(JSContext *ctx, const char *file, char *line, FILE *to)
     int pending;
     while ((pending = JS_ExecutePendingJob(JS_GetRuntime(ctx), &whose)) > 0)
         ;
-    Host_end();
+    if (!Host_end()) {
+        JS_FreeValue(ctx, v);
+        fputs("agent failed", to);
+        return;
+    }
     if (pending < 0) {
         Test262_thrown(whose ? whose : ctx, name, sizeof name, whole, sizeof whole);
         JS_FreeValue(ctx, v);
@@ -142,7 +162,7 @@ static void Test262_run(JSContext *ctx, const char *file, char *line, FILE *to)
     else if (isThrown)
         fprintf(to, "throws %s", whole);
     else if (strchr(letters, 'a') && strcmp(Test262_said, "Test262:AsyncTestComplete"))
-        fprintf(to, "%s", *Test262_said ? Test262_said : "$DONE was not called");
+        fprintf(to, "async failure: %s", *Test262_said ? Test262_said : "$DONE was not called");
     else
         fputs("ok", to);
 }

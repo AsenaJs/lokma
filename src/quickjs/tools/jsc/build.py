@@ -42,7 +42,7 @@ def headers_of_arm64():
 
 
 target = headers_of_arm64() if arch == "arm64" else []
-FLAGS = [*target, "-std=gnu23", "-DLOKMA_CORE=1", "-DLOKMA_REGISTERS", "-DLOKMA_JIT_TESTS", "-D_GNU_SOURCE", "-funsigned-char", "-mno-implicit-float" if kind == "fast" else "-w", "-w", f"-I{out}", "-Ijsc/borders", f"-I{out}/engine", *(f"-I{f}" for f in FOLDERS)]
+FLAGS = [*target, "-std=gnu23", "-DLOKMA_CORE=1", "-DLOKMA_JSVALUE64", "-DLOKMA_REGISTERS", "-DLOKMA_JIT_TESTS", "-D_GNU_SOURCE", "-funsigned-char", "-mno-implicit-float" if kind == "fast" else "-w", "-w", f"-I{out}", "-Ijsc/borders", f"-I{out}/engine", *(f"-I{f}" for f in FOLDERS)]
 
 
 def as_core(source):
@@ -200,7 +200,10 @@ def write():
 
 def errors():
     done = run("clang", *FLAGS, "-fsyntax-only", "-ferror-limit=0", "-fno-caret-diagnostics", out / "engine.c")
-    return re.findall(rf"^(?:{re.escape(str(out))}/)?(?:engine/)?(\S+?):(\d+):\d+: (?:fatal )?error: (.*)$", done.stderr, re.M)
+    diagnostics = re.findall(rf"^(?:{re.escape(str(out))}/)?(?:engine/)?(\S+?):(\d+):\d+: (?:fatal )?error: (.*)$", done.stderr, re.M)
+    if done.returncode and (not diagnostics or done.returncode < 0):
+        sys.exit(done.stderr or f"clang failed with status {done.returncode}")
+    return diagnostics
 
 
 def renew():
@@ -250,6 +253,7 @@ def renew():
                 leave_out(f, a, b)
     else:
         sys.exit("still refused")
+    run("clang", *FLAGS, "-fsyntax-only", out / "engine.c", check=True)
     order = ["open", "given", "stops", "out"]
     rows.write_text("what\tfile\tname\twhy\n" + "".join("\t".join(r) + "\n" for r in sorted(set(list_), key=lambda r: (order.index(r[0]), r[1:]))))
 

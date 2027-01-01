@@ -27,8 +27,8 @@ static const char *const names[] = {
     FOR_EACH_KIND(ONE)
 #undef ONE
 };
-static uint32_t dying[numberOfKinds], full[numberOfKinds];
-static bool isBehind;
+static _Atomic uint32_t dying[numberOfKinds], full[numberOfKinds];
+static _Thread_local bool isBehind;
 
 static void look(Kind kind, const CodeBlock *code, const void *cell)
 {
@@ -102,6 +102,7 @@ static bool lookAtCode(void *opaque, void *cell, uint8_t cellKind)
 #undef ARRAY
     EACH(new_array, ArrayAllocationProfile) look(Kind_last_array, code, ArrayAllocationProfile_lastArray(each.at));
     EACH(new_array_with_size, ArrayAllocationProfile) look(Kind_last_array, code, ArrayAllocationProfile_lastArray(each.at));
+    EACH(new_array_with_species, OpNewArrayWithSpecies_Metadata) look(Kind_last_array, code, ArrayAllocationProfile_lastArray(&each.at->arrayAllocationProfile));
     EACH(new_array_buffer, ArrayAllocationProfile) look(Kind_last_array, code, ArrayAllocationProfile_lastArray(each.at));
     MetadataTable_forEachCallLinkInfo(code->metadata, lookAtLink, &(OneLink){ code });
     return false;

@@ -2,7 +2,7 @@
 #include <pthread.h>
 #include <time.h>
 
-typedef struct Agent { struct Agent *next; pthread_t thread; char *script; JSValue receiver; bool isPending; } Agent;
+typedef struct Agent { struct Agent *next; pthread_t thread; char *script; JSValue receiver; bool isPending, finished, failed; } Agent;
 typedef struct Report { struct Report *next; char *text; } Report;
 /// One of these for a process: a test has a process of its own. All fields under the lock.
 static struct {
@@ -28,10 +28,17 @@ static void *Host_agent(void *opaque)
     CHECK(ctx);
     JS_FreeValue(ctx, Test262_make(ctx));
     self->receiver = JS_UNDEFINED;
-    JS_FreeValue(ctx, JS_Eval(ctx, self->script, strlen(self->script), "<agent>", JS_EVAL_TYPE_GLOBAL));
-    for (;;) {
-        while (JS_ExecutePendingJob(rt, &whose))
+    JSValue result = JS_Eval(ctx, self->script, strlen(self->script), "<agent>", JS_EVAL_TYPE_GLOBAL);
+    self->failed = JS_IsException(result);
+    JS_FreeValue(ctx, result);
+    while (!self->failed) {
+        int pending;
+        while ((pending = JS_ExecutePendingJob(rt, &whose)) > 0)
             ;
+        if (pending < 0) {
+            self->failed = true;
+            break;
+        }
         if (JS_IsUndefined(self->receiver))
             break;
         pthread_mutex_lock(&Host.lock);
@@ -45,16 +52,26 @@ static void *Host_agent(void *opaque)
         pthread_mutex_unlock(&Host.lock);
         JSValue receiver = self->receiver, args[2] = { JS_NewArrayBuffer(ctx, memory, length, 0, NULL, NULL, true), JS_NewInt32(ctx, value) };
         self->receiver = JS_UNDEFINED;
-        JS_FreeValue(ctx, JS_Call(ctx, receiver, JS_UNDEFINED, 2, args));
+        result = JS_Call(ctx, receiver, JS_UNDEFINED, 2, args);
+        self->failed = JS_IsException(result);
+        JS_FreeValue(ctx, result);
         JS_FreeValue(ctx, args[0]);
         JS_FreeValue(ctx, receiver);
     }
+    pthread_mutex_lock(&Host.lock);
+    self->finished = true;
+    self->isPending = false;
+    pthread_cond_broadcast(&Host.changed);
+    pthread_mutex_unlock(&Host.lock);
+    JS_FreeValue(ctx, self->receiver);
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
     return NULL;
 }
 static JSValue Agent_start(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
 {
+    if (Host_self || !argc)
+        return JS_ThrowTypeError(ctx, "start requires a script on the main thread");
     const char *script = JS_ToCString(ctx, argv[0]);
     if (!script)
         return JS_EXCEPTION;
@@ -82,6 +99,8 @@ static bool Host_isPending(void)
 /// Ends when every agent has taken it.
 static JSValue Agent_broadcast(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
 {
+    if (Host_self || !argc)
+        return JS_ThrowTypeError(ctx, "broadcast requires a buffer on the main thread");
     size_t length;
     int32_t value = 0;
     uint8_t *memory = JS_GetArrayBuffer(ctx, &length, argv[0]);
@@ -91,7 +110,7 @@ static JSValue Agent_broadcast(JSContext *ctx, JSValueConst self, int argc, JSVa
     pthread_mutex_lock(&Host.lock);
     Host.memory = memory, Host.length = length, Host.value = value;
     for (Agent *a = Host.agents; a; a = a->next)
-        a->isPending = true;
+        a->isPending = !a->finished;
     pthread_cond_broadcast(&Host.changed);
     while (Host_isPending())
         pthread_cond_wait(&Host.changed, &Host.lock);
@@ -100,7 +119,7 @@ static JSValue Agent_broadcast(JSContext *ctx, JSValueConst self, int argc, JSVa
 }
 static JSValue Agent_receiveBroadcast(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
 {
-    if (!Host_self || !JS_IsFunction(ctx, argv[0]))
+    if (!Host_self || !argc || !JS_IsFunction(ctx, argv[0]))
         return JS_ThrowTypeError(ctx, "receiveBroadcast wants an agent and a function");
     JS_FreeValue(ctx, Host_self->receiver);
     Host_self->receiver = JS_DupValue(ctx, argv[0]);
@@ -151,7 +170,14 @@ static JSValue Agent_monotonicNow(JSContext *ctx, JSValueConst self, int argc, J
     clock_gettime(CLOCK_MONOTONIC, &t);
     return JS_NewFloat64(ctx, t.tv_sec * 1e3 + t.tv_nsec / 1e6);
 }
-static JSValue Agent_leaving(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) { return JS_UNDEFINED; }
+static JSValue Agent_leaving(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
+{
+    if (Host_self) {
+        JS_FreeValue(ctx, Host_self->receiver);
+        Host_self->receiver = JS_UNDEFINED;
+    }
+    return JS_UNDEFINED;
+}
 static JSValue Host_makeAgent(JSContext *ctx)
 {
     static const struct { const char *name; JSCFunction *function; int length; } all[] = {
@@ -164,11 +190,13 @@ static JSValue Host_makeAgent(JSContext *ctx)
     return agent;
 }
 /// Behind the test, before its runtime ends: the memory that the agents see is its.
-static void Host_end(void)
+static bool Host_end(void)
 {
+    bool ok = true;
     while (Host.agents) {
         Agent *a = Host.agents;
         CHECK(!pthread_join(a->thread, NULL));
+        ok &= !a->failed;
         Host.agents = a->next;
         free(a->script);
         free(a);
@@ -179,6 +207,7 @@ static void Host_end(void)
         free(r->text);
         free(r);
     }
+    return ok;
 }
 
 typedef enum ModuleKind { Module_Script, Module_JSON, Module_Text, Module_Bytes, Module_Unknown } ModuleKind;
