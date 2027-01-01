@@ -28,7 +28,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 what=${what:-comments forms headers files units}
-OUT=${OUT:-$TMPDIR/jsc-both}
+OUT=${OUT:-$(mktemp -d "${TMPDIR:-/tmp}/jsc-both.XXXXXXXX")}
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 export OUT
@@ -124,7 +124,7 @@ done
 python3 -I - "$list" "$share" "${JOBS-4}" <<'END'
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import os, re, shlex, subprocess, sys, time
+import os, re, runpy, shlex, subprocess, sys, time
 
 listing, share, workers = sys.argv[1:]
 if not re.fullmatch(r"[1-9]\d*/[1-9]\d*", share) or not re.fullmatch(r"[1-9]\d*", workers):
@@ -156,11 +156,16 @@ for name in selected:
 if missing:
     sys.exit("\n".join(missing))
 
+unit_env = runpy.run_path(str(Path(os.environ["here"]) / "gate.py"))["test_environment"](out)
+for key in ("BINDINGS_FLAGS", "BINDINGS_SYMBOLS", "CODEGEN", "LOKMA_JSVALUE64", "MAP_FLAGS", "OPTIMIZE", "STRESS_SLICES"):
+    unit_env.pop(key, None)
+
+
 def run(name):
     start = time.monotonic()
     log = out / f"{name}.log"
     with log.open("wb") as output:
-        result = subprocess.run(["sh", "-c", jobs[name][1]], cwd=top, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
+        result = subprocess.run(["sh", "-c", jobs[name][1]], cwd=top, env=unit_env if jobs[name][2] == "unit" else None, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
     print(f"FAIL  {name}: {log}" if result.returncode else f"ok    {name}, {time.monotonic()-start:.0f} s", flush=True)
     return result.returncode
 

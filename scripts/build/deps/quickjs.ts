@@ -79,7 +79,7 @@ function definesOf(cfg: Config): Record<string, string | number | true> {
     ...versionsOfDependencies(cfg),
     ...(cfg.debug ? { BUN_DEBUG: 1 } : {}),
     ...(cfg.ffi ? {} : { BUN_DISABLE_FFI: 1 }),
-    ...(cfg.core === "jsc" ? { LOKMA_CORE: 1 } : {}),
+    ...(cfg.core === "jsc" ? { LOKMA_CORE: 1, LOKMA_JSVALUE64: true } : {}),
     ...(cfg.core === "today" && hasJit(cfg) ? { LOKMA_JIT: true, T2_IS_ON: jitIsOnBySwitch(cfg) ? 0 : 1, J2_IS_ON: hasSecondCompiler(cfg) ? 1 : 0 } : {}),
     ...(cfg.core === "today" && hasPlans(cfg) ? { LOKMA_PLANS: true, P_IS_ON: 1 } : {}),
     ...(cfg.windows ? { WIN32_LEAN_AND_MEAN: true, _WIN32_WINNT: 0x0601 } : {}),

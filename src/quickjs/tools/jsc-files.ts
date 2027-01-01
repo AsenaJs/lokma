@@ -66,7 +66,7 @@ export function jscFiles(quickjs: string, processor: Processor, forTests: boolea
     .filter(path => processors.every(([name, only]) => only === processor || !name.test(basename(path))))
     .filter(path => forTests || !onlyInTests.test(path))
     .sort()
-    .map(path => ({ path, tier: tiers.find(([folder]) => path.startsWith(folder))?.[1] ?? "", cflags: ["-mno-implicit-float", ...flagsOf(path, processor)] }));
+    .map(path => ({ path, tier: tiers.find(([folder]) => path.startsWith(folder))?.[1] ?? "", cflags: ["-DLOKMA_JSVALUE64", "-mno-implicit-float", ...flagsOf(path, processor)] }));
 }
 
 if (import.meta.main) {

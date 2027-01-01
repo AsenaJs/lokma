@@ -9,8 +9,9 @@ case "$processor" in
 esac
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../.." && pwd)
-out=${OUT:-$TMPDIR/jsc-both}/objects-$processor
-mkdir -p "$out"
+root=${OUT:-${TMPDIR:-/tmp}/jsc-both}
+mkdir -p "$root"
+out=$(mktemp -d "$root/objects-$processor.XXXXXXXX")
 out=$(cd "$out" && pwd)
 cd "$top"
 headers=
@@ -34,7 +35,6 @@ done
 comm -13 "$out/tests.tsv" "$out/program.tsv" > "$out/missing"
 [ ! -s "$out/missing" ] || { echo "error: program entries absent from tests" >&2; cat "$out/missing" >&2; exit 1; }
 mkdir -p "$out/tests"
-rm -f "$out"/*.o "$out/tests"/*.o "$out/failed"
 export out headers arch family
 awk -F '\t' '{ print "program", $1, $3 }' "$out/program.tsv" > "$out/commands"
 awk -F '\t' '{ print "tests", $1, $3 }' "$out/tests.tsv" >> "$out/commands"

@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 class UnitManifest(unittest.TestCase):
@@ -48,6 +49,14 @@ class UnitManifest(unittest.TestCase):
                     self.assertIn("host_doors", result.stderr)
                     self.assertFalse(list(self.out.glob("*.log")))
 
+    def test_unit_overrides(self):
+        keys = "ENGINE QUICK QUICKJS PARTS FLAGS MARKS_OUT STRESS_SLICES BINDINGS_FLAGS BINDINGS_SYMBOLS CODEGEN MAP_FLAGS OPTIMIZE LOKMA_JSVALUE64".split()
+        checks = ['test "$TMPDIR" = "$OUT"'] + [f'test -z "${{{key}+x}}"' for key in keys]
+        (self.runner.parent / "host_doors.sh").write_text(" && ".join(checks) + "\n")
+        with patch.dict(os.environ, dict.fromkeys(keys, "foreign")):
+            result = self.invoke(self.rows, "--only", "host_doors")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_complete_and_filtered_manifest(self):
         rows = []
         for name in self.required + ["extra"]:
@@ -90,6 +99,8 @@ class Files(unittest.TestCase):
 
     def check(self, target="x64", error=None):
         env = dict(os.environ, OUT=str(self.out), PATH=f"{self.bin}:{os.environ['PATH']}")
+        pattern = f"objects-{target}.*"
+        existing = set(self.out.glob(pattern))
         run = subprocess.run(["sh", self.script, target], env=env, capture_output=True, text=True)
         log = run.stdout + run.stderr
         if error:
@@ -98,7 +109,20 @@ class Files(unittest.TestCase):
         else:
             self.assertEqual(run.returncode, 0, log)
             self.assertIn(f"{target}: 1 files, 1 of them for a program", log)
-        return self.out / f"objects-{target}"
+        directory, = set(self.out.glob(pattern)) - existing
+        return directory
+
+    def test_concurrent_output(self):
+        env = dict(os.environ, OUT=str(self.out))
+        with subprocess.Popen(["sh", self.script, "x64"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as first:
+            with subprocess.Popen(["sh", self.script, "x64"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as second:
+                for process in (first, second):
+                    log, _ = process.communicate()
+                    self.assertEqual(process.returncode, 0, log)
+        runs = list(self.out.glob("objects-x64.*"))
+        self.assertEqual(len(runs), 2)
+        for run in runs:
+            self.assertEqual((run / "here").read_text(), "example\n")
 
     def test_empty_core(self):
         tier = self.jsc / "dfg"
@@ -145,6 +169,9 @@ class Files(unittest.TestCase):
                 with self.subTest(host=host, target=target):
                     out = self.check(target)
                     flags = (self.out / "flags").read_text()
+                    self.assertIn("-DLOKMA_JSVALUE64", flags)
+                    for kind in ("program", "tests"):
+                        self.assertIn("-DLOKMA_JSVALUE64", (out / f"{kind}.tsv").read_text())
                     self.assertIn("-mno-implicit-float", flags)
                     self.assertIn("-mno-implicit-float", (out / "program.tsv").read_text())
                     if native == target and os.uname().sysname == "Linux":
