@@ -617,8 +617,13 @@ void BaselineJITData_destroy(BaselineJITData *data)
 void DFGJITData_destroy(VM *vm, void *data) { (void)vm; free(data); dfgDataDestroyed++; }
 const void *JITCodeMap_find(const JITCodeMap *m, const uint8_t *codeStart, BytecodeIndex index)
 {
-    (void)m;
-    return codeStart + BytecodeIndex_offset(index);
+    assert(m && m->size > 0 && m->bytecodeIndices && m->codeOffsets);
+    for (uint32_t i = 0; i < m->size; i++) {
+        if (m->bytecodeIndices[i] == index)
+            return codeStart + m->codeOffsets[i];
+    }
+    assert(0);
+    return NULL;
 }
 void HandlerPropertyInlineCache_initializeFromUnlinked(HandlerPropertyInlineCache *cache, VM *vm, CodeBlock *code, const BaselineUnlinkedPropertyInlineCache *unlinked)
 {
@@ -1086,11 +1091,15 @@ static void testCodeBlockAndLifecycle(void)
     assert(!CodeBlock_hasOptimizedReplacement(cb));
 
     uint8_t fakeCodeBytes[256] = { 0 };
-    assert(catchOffset < sizeof fakeCodeBytes);
+    uint32_t catchMachineOffset = catchOffset + 77;
+    assert(catchMachineOffset < sizeof fakeCodeBytes);
+    BytecodeIndex mapIndices[1] = { BytecodeIndex_make(catchOffset, 0) };
+    uint32_t mapCodeOffsets[1] = { catchMachineOffset };
     struct ExecutableMemoryHandle { uint8_t *start; } fakeMem = { fakeCodeBytes };
     BaselineUnlinkedPropertyInlineCache unlinkedIC = { .slowOperation = (const void *)0x1234 };
     BaselineJITCode baselineJIT = {
         .base = { .vtable = &fakeBaselineMethods, .refCount = 1, .jitType = JITType_BaselineJIT, .code = (void *)&fakeMem },
+        .jitCodeMap = { .size = 1, .bytecodeIndices = mapIndices, .codeOffsets = mapCodeOffsets },
         .unlinkedPropertyInlineCaches = &unlinkedIC,
         .unlinkedPropertyInlineCacheCount = 1,
         .isShareable = true,
@@ -1099,7 +1108,7 @@ static void testCodeBlockAndLifecycle(void)
     assert(CodeBlock_jitType(cb) == JITType_BaselineJIT);
     assert(jitDataCreated == 1 && icInitCount == 1);
     assert(u->unlinkedBaselineCode == &baselineJIT);
-    assert(cb->exceptionHandlers[0].nativeCode == fakeCodeBytes + catchOffset);
+    assert(cb->exceptionHandlers[0].nativeCode == fakeCodeBytes + catchMachineOffset);
 
     assert(CodeBlock_optimizationThresholdScalingFactor(cb) > 0.8);
     assert(CodeBlock_adjustedCounterValue(cb, 100) >= 80);
@@ -1110,6 +1119,14 @@ static void testCodeBlockAndLifecycle(void)
     CodeBlock_jitSoon(cb);
     CodeBlock_didInstallDFGCode(cb);
     assert(u->quickDFGTierUp == TriState_True && u->metadata->didOptimize == TriState_True);
+    Options.testTheFTL = true;
+    assert(CodeBlock_numberOfDFGCompiles(cb) == 0);
+    CodeBlock_didInstallFTLCode(cb);
+    assert(u->quickFTLTierUp == 1 && cb->hasBeenCompiledWithFTL && CodeBlock_numberOfDFGCompiles(cb) == 1);
+    CodeBlock_didFailFTLCompilation(cb);
+    assert(u->quickFTLTierUp == 0 && cb->didFailFTLCompilation && CodeBlock_numberOfDFGCompiles(cb) == 1000000);
+    Options.testTheFTL = false;
+    cb->didFailFTLCompilation = false;
     CodeBlock_didInstallFTLCode(cb);
     assert(u->quickFTLTierUp == 1);
 

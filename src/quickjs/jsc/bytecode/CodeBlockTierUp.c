@@ -153,9 +153,21 @@ void CodeBlock_didInstallDFGCode(CodeBlock *code)
 #endif
     code->unlinkedCode->quickDFGTierUp = TriState_True;
 }
-void CodeBlock_didFailDFGCompilation(CodeBlock *code) { code->unlinkedCode->quickDFGTierUp = TriState_False; }
-void CodeBlock_didInstallFTLCode(CodeBlock *code) { code->unlinkedCode->quickFTLTierUp = true; }
-void CodeBlock_didFailFTLCompilation(CodeBlock *code) { code->unlinkedCode->quickFTLTierUp = false; }
+void CodeBlock_didFailDFGCompilation(CodeBlock *code)
+{
+    CodeBlock_baselineVersion(code)->didFailDFGCompilation = true;
+    code->unlinkedCode->quickDFGTierUp = TriState_False;
+}
+void CodeBlock_didInstallFTLCode(CodeBlock *code)
+{
+    CodeBlock_baselineVersion(code)->hasBeenCompiledWithFTL = true;
+    code->unlinkedCode->quickFTLTierUp = true;
+}
+void CodeBlock_didFailFTLCompilation(CodeBlock *code)
+{
+    CodeBlock_baselineVersion(code)->didFailFTLCompilation = true;
+    code->unlinkedCode->quickFTLTierUp = false;
+}
 
 /// Have the profiles seen enough? A large function also goes when they saw nothing new at the last check; in front of its first instruction it needs more such checks, in a loop waiting helps nobody.
 bool CodeBlock_shouldOptimizeNowFromBaseline(CodeBlock *code, BytecodeIndex index)
