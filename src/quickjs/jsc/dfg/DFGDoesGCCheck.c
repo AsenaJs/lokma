@@ -6,7 +6,7 @@
 
 uint64_t DFG_doesGCWordFor(DFGGraph *g, DFGNode *node) { return DoesGCCheck_encodeNode(DFG_doesGC(g, node), node->index, node->op); }
 
-static const char *nameOfSpecial(DoesGCCheckSpecial special)
+static const char *DoesGCCheck_nameOfSpecial(DoesGCCheckSpecial special)
 {
     switch (special) {
     case DoesGCCheck_Uninitialized:
@@ -28,18 +28,18 @@ void DoesGCCheck_verifyCanGC(DoesGCCheck c)
     if (!Options.validateDoesGC || DoesGCCheck_expectDoesGC(c))
         return;
     if (DoesGCCheck_isSpecial(c))
-        fprintf(stderr, "Error: DoesGC failed%s\n", nameOfSpecial(DoesGCCheck_special(c)));
+        fprintf(stderr, "Error: DoesGC failed%s\n", DoesGCCheck_nameOfSpecial(DoesGCCheck_special(c)));
     else
         fprintf(stderr, "Error: DoesGC failed @ D@%u %s\n", c.nodeIndex, DoesGCCheck_nodeOp(c) < DFG_NODE_TYPE_COUNT ? DFG_nodeNames[DoesGCCheck_nodeOp(c)] : "?");
     abort();
 }
 
-static void noteTop(void *data) { *(bool *)data = true; }
+static void DoesGCCheck_noteTop(void *data) { *(bool *)data = true; }
 
 bool DFG_clobbersTop(DFGGraph *g, DFGNode *node)
 {
     bool result = false;
-    const DFGClobberizeVisitor visitor = { .data = &result, .clobberTop = noteTop };
+    const DFGClobberizeVisitor visitor = { .data = &result, .clobberTop = DoesGCCheck_noteTop };
     DFG_clobberize(g, node, &visitor);
     return result;
 }
@@ -50,9 +50,9 @@ bool DFG_mayHaveEnteredVMAtHead(DFGGraph *g, const DFGBasicBlock *block)
         return true;
     Vector_for(&block->predecessors, i) {
         DFGNode *terminal = DFGBasicBlock_terminal(block->predecessors.data[i], NULL);
-        if (terminal->op == DFG_Branch)
+        if (terminal && terminal->op == DFG_Branch)
             terminal = DFGEdge_node(terminal->children.child[0]);
-        if (DFG_clobbersTop(g, terminal))
+        if (!terminal || DFG_clobbersTop(g, terminal))
             return true;
     }
     return false;
