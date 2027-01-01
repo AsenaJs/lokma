@@ -333,7 +333,8 @@ StringImpl *JSString_tryResolve(VM *vm, JSString *s)
         impl = StringImpl_createSubstringSharingImpl(JSString_valueInternal(JSRopeString_substringBase(r)), JSRopeString_substringOffset(r), r->length);
     } else {
         void *buffer;
-        impl = StringImpl_tryCreateUninitialized(r->length, JSString_is8Bit(s), &buffer);
+        bool is8Bit = JSString_is8Bit(s);
+        impl = is8Bit ? StringImpl_tryCreateTerminated(r->length, true, &buffer) : StringImpl_tryCreateUninitialized(r->length, false, &buffer);
         if (impl && !resolveToBuffer(vm, r, buffer)) {
             StringImpl_deref(vm, impl);
             return NULL;
@@ -409,6 +410,8 @@ JSString *jsSubstring(JSGlobalObject *ctx, JSString *s, uint32_t offset, uint32_
         JSString *f0 = JSRopeString_fiber0(r);
         uint32_t len0 = JSString_length(f0);
         if (offset < len0 && length <= len0 - offset) {
+            if (!offset && length == len0)
+                return f0;
             if (!JSString_isNonSubstringRope(f0))
                 return jsSubstringOfResolved(JS_GetRuntime(ctx), f0, offset, length);
         } else if (offset >= len0) {
@@ -416,12 +419,19 @@ JSString *jsSubstring(JSGlobalObject *ctx, JSString *s, uint32_t offset, uint32_
             JSString *f1 = JSRopeString_fiber1(r);
             uint32_t len1 = JSString_length(f1);
             if (offset1 < len1 && length <= len1 - offset1) {
+                if (!offset1 && length == len1)
+                    return f1;
                 if (!JSString_isNonSubstringRope(f1))
                     return jsSubstringOfResolved(JS_GetRuntime(ctx), f1, offset1, length);
             } else if (offset1 >= len1) {
                 JSString *f2 = JSRopeString_fiber2(r);
-                if (f2 && !JSString_isNonSubstringRope(f2))
-                    return jsSubstringOfResolved(JS_GetRuntime(ctx), f2, offset1 - len1, length);
+                if (f2) {
+                    uint32_t offset2 = offset1 - len1;
+                    if (!offset2 && length == JSString_length(f2))
+                        return f2;
+                    if (!JSString_isNonSubstringRope(f2))
+                        return jsSubstringOfResolved(JS_GetRuntime(ctx), f2, offset2, length);
+                }
             }
         }
         if (!JSString_resolveRope(ctx, s))

@@ -194,12 +194,26 @@ static int string_buffer_write16(StringBuffer *s, const uint16_t *p, int len)
 }
 static int string_buffer_puts8(StringBuffer *s, const char *str) { return string_buffer_write8(s, (const uint8_t *)str, strlen(str)); }
 
+extern bool JSString_resolveToBuffer(JSGlobalObject *ctx, const JSString *s, void *buffer, bool is8Bit);
+
 static int string_buffer_concat(StringBuffer *s, JSString *p, uint32_t from, uint32_t to)
 {
     if (s->error_status)
         return -1;
     if (to <= from)
         return 0;
+    if (p->cell.type == StringType && JSString_isNonSubstringRope(p) && !from && to == JSString_length(p)) {
+        uint32_t len = to;
+        bool wide = !JSString_is8Bit(p);
+        if (((int64_t)s->len + len > s->size || (!s->is_wide_char && wide)) && string_buffer_realloc(s, (int64_t)s->len + len, wide ? 0x100 : 0))
+            return -1;
+        void *dst = s->is_wide_char ? (void *)((uint16_t *)s->letters + s->len) : (void *)((uint8_t *)s->letters + s->len);
+        if (!JSString_resolveToBuffer(s->ctx, p, dst, !s->is_wide_char))
+            return string_buffer_set_error(s);
+        s->len += (int)len;
+        ensureStillAlive(p);
+        return 0;
+    }
     if (!js_text_letters(s->ctx, p))
         return string_buffer_set_error(s);
     StringView v = StringView_substring(js_view_of_text(p), from, to - from);
@@ -454,8 +468,6 @@ const char *JS_ToCStringLen2(JSContext *ctx, size_t *plen, JSValueConst val1, bo
 }
 
 static void copy_str16(uint16_t *dst, JSString *p, int offset, int len) { StringView_getCharacters16(StringView_substring(js_view_of_text(p), offset, len), dst); }
-
-extern bool JSString_resolveToBuffer(JSGlobalObject *ctx, const JSString *s, void *buffer, bool is8Bit);
 
 /// The letters of a wide text are its own, held by a count.
 const uint16_t *JS_ToCStringLenUTF16(JSContext *ctx, size_t *plen, JSValueConst val1)

@@ -41,6 +41,7 @@ enum {
 static uint64_t testCountedSteps;
 static uint64_t testDupCalls;
 static int failNextUninitialized;
+static int failNextTerminated;
 static int failNextCreate8;
 
 StringImpl *__real_StringImpl_tryCreateUninitialized(uint32_t length, bool is8Bit, void **letters);
@@ -51,6 +52,16 @@ StringImpl *__wrap_StringImpl_tryCreateUninitialized(uint32_t length, bool is8Bi
         return NULL;
     }
     return __real_StringImpl_tryCreateUninitialized(length, is8Bit, letters);
+}
+
+StringImpl *__real_StringImpl_tryCreateTerminated(uint32_t length, bool is8Bit, void **letters);
+StringImpl *__wrap_StringImpl_tryCreateTerminated(uint32_t length, bool is8Bit, void **letters)
+{
+    if (failNextTerminated > 0) {
+        failNextTerminated--;
+        return NULL;
+    }
+    return __real_StringImpl_tryCreateTerminated(length, is8Bit, letters);
 }
 
 StringImpl *__real_StringImpl_create8(const Latin1Character *letters, uint32_t length);
@@ -660,13 +671,38 @@ static void checkHeapTexts(void)
 
     JSValue asciiVal = JS_NewStringLen(&ctx, "hello-ascii", 11);
     assert(!JS_IsException(asciiVal));
+    StringImpl *asciiImpl = JSString_valueInternal(JS_VALUE_GET_STRING(asciiVal));
+    uint32_t asciiRefsBefore = asciiImpl->refCount;
     const char *rawAscii = (const char *)str8(JS_VALUE_GET_STRING(asciiVal));
     size_t cLen = 0;
     const char *cStr = JS_ToCStringLen2(&ctx, &cLen, asciiVal, false);
     assert(cStr == rawAscii && cLen == 11 && cStr[11] == '\0' && !memcmp(cStr, "hello-ascii", 11));
-    JS_FreeValue(&ctx, asciiVal);
-    assert(cStr[11] == '\0' && !memcmp(cStr, "hello-ascii", 11));
+    assert(asciiImpl->refCount == asciiRefsBefore + StringImpl_refCountIncrement);
     JS_FreeCString(&ctx, cStr);
+    assert(asciiImpl->refCount == asciiRefsBefore);
+    JS_FreeValue(&ctx, asciiVal);
+
+    JSValue asciiRopeVal = JS_ConcatString(&ctx, JS_NewStringLen(&ctx, "rope-", 5), JS_NewStringLen(&ctx, "ascii", 5));
+    assert(!JS_IsException(asciiRopeVal) && JSString_isNonSubstringRope(JS_VALUE_GET_STRING(asciiRopeVal)));
+    const char *cRope1 = JS_ToCStringLen2(&ctx, &cLen, asciiRopeVal, false);
+    assert(cRope1 && cLen == 10 && cRope1[10] == '\0' && !memcmp(cRope1, "rope-ascii", 10));
+    StringImpl *ropeResolvedImpl = JSString_valueInternal(JS_VALUE_GET_STRING(asciiRopeVal));
+    assert(cRope1 == (const char *)ropeResolvedImpl->data);
+    uint32_t ropeRefsAfter1 = ropeResolvedImpl->refCount;
+    const char *cRope2 = JS_ToCStringLen2(&ctx, &cLen, asciiRopeVal, false);
+    assert(cRope2 == cRope1 && ropeResolvedImpl->refCount == ropeRefsAfter1 + StringImpl_refCountIncrement);
+    JS_FreeCString(&ctx, cRope2);
+    JS_FreeCString(&ctx, cRope1);
+    JS_FreeValue(&ctx, asciiRopeVal);
+
+    JSString *sbRope = jsString2(&ctx, make8(&vm, "buf-"), make8(&vm, "rope"));
+    StringBuffer ropeSb;
+    assert(!string_buffer_init(&ctx, &ropeSb, 0));
+    assert(!string_buffer_concat_value(&ropeSb, JSValue_fromCell(sbRope)));
+    assert(JSString_isNonSubstringRope(sbRope));
+    JSValue ropeSbOut = string_buffer_end(&ropeSb);
+    assert(!JS_IsException(ropeSbOut) && StringView_equal(js_view_of_text(JS_VALUE_GET_STRING(ropeSbOut)), view("buf-rope")));
+    JS_FreeValue(&ctx, ropeSbOut);
 
     JSString *nonTerm = make8(&vm, "not-terminated");
     JSValue nonTermVal = js_text_value(&ctx, nonTerm);
@@ -696,36 +732,40 @@ static void checkHeapTexts(void)
     assert(js_rope_hash_stream(&vm, deepA) == StringView_hash((StringView){ deepExpected, 81, true }));
     assert(!js_rope_has_wide_from(deepA, 0));
 
-    failNextUninitialized = 1;
+    failNextTerminated = 1;
     assert(js_string_hash(&vm, deepA) == StringView_hash((StringView){ deepExpected, 81, true }));
-    assert(!failNextUninitialized && JSString_isNonSubstringRope(deepA));
+    assert(!failNextTerminated && JSString_isNonSubstringRope(deepA));
 
-    failNextUninitialized = 2;
+    failNextTerminated = 2;
     assert(JSCell_sameText(&deepA->cell, &deepB->cell));
     assert(JSString_isNonSubstringRope(deepA) && JSString_isNonSubstringRope(deepB));
-    failNextUninitialized = 0;
+    failNextTerminated = 0;
 
     JSString *diffRopeA = jsString2(&ctx, make8(&vm, "ab"), make8(&vm, "cd"));
     JSString *diffRopeB = jsString2(&ctx, make8(&vm, "ab"), make8(&vm, "ce"));
     JSString *eqRopeA = jsString2(&ctx, make8(&vm, "a"), make8(&vm, "bcd"));
-    failNextUninitialized = 2;
+    failNextTerminated = 2;
     assert(JSCell_sameText(&diffRopeA->cell, &eqRopeA->cell));
     assert(JSString_isNonSubstringRope(diffRopeA) && JSString_isNonSubstringRope(eqRopeA));
-    failNextUninitialized = 2;
+    failNextTerminated = 2;
     assert(!JSCell_sameText(&diffRopeA->cell, &diffRopeB->cell));
     assert(JSString_isNonSubstringRope(diffRopeA) && JSString_isNonSubstringRope(diffRopeB));
-    failNextUninitialized = 2;
+    failNextTerminated = 2;
     assert(js_string_memcmp(diffRopeA, eqRopeA, 4) == 0);
-    failNextUninitialized = 2;
+    failNextTerminated = 2;
     assert(js_string_memcmp(diffRopeA, diffRopeB, 4) < 0);
-    failNextUninitialized = 2;
+    failNextTerminated = 2;
     assert(js_string_compare(diffRopeA, diffRopeB) < 0);
-    failNextUninitialized = 2;
+    failNextTerminated = 2;
     assert(js_string_compare(diffRopeB, diffRopeA) > 0);
-    failNextUninitialized = 2;
+    failNextTerminated = 2;
     assert(js_string_compare(diffRopeA, eqRopeA) == 0);
     assert(JSString_isNonSubstringRope(diffRopeA) && JSString_isNonSubstringRope(diffRopeB) && JSString_isNonSubstringRope(eqRopeA));
-    failNextUninitialized = 0;
+    failNextTerminated = 0;
+
+    JSString *nestedParent = jsString2(&ctx, diffRopeA, make8(&vm, "TAIL"));
+    assert(jsSubstring(&ctx, nestedParent, 0, 4) == diffRopeA);
+    assert(JSString_isNonSubstringRope(nestedParent) && JSString_isNonSubstringRope(diffRopeA));
 
     JSString *prefix2 = make8(&vm, "xy");
     JSString *payload = make8(&vm, "0123456789abcdef");
