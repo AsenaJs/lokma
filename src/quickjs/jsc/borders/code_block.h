@@ -71,7 +71,7 @@ typedef struct UnlinkedCodeBlock {
     BitVector *bitVectors;
     uint32_t bitVectorCount;
     BytecodeIndex *opProfileControlFlowBytecodeOffsets, *loopHints;
-    uint32_t loopHintCount;
+    uint32_t opProfileControlFlowBytecodeOffsetCount, loopHintCount;
     struct ExpressionInfo *expressionInfo;
     /// The file of a program, module or eval; a function has it in its UnlinkedFunctionExecutable.
     JSAtom sourceURL;
