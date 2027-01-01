@@ -1,0 +1,27 @@
+#include "../../../jsc/b3/B3Internal.h"
+#include <assert.h>
+
+static AirArg reg(Reg r) { return AirArg_tmp(AirTmp_fromReg(r)); }
+
+int main(void)
+{
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    AirCode *code = AirCode_new(p);
+    B3Value *x = B3Procedure_addIntConstant(p, NULL, B3_Int64, 7);
+    B3Value *check = B3Procedure_add(p, B3Kind_make(B3_CheckMul), B3_Int64, NULL, 2, (B3Value *[]){ x, x });
+    B3StackmapValue_append(p, (B3StackmapValue *)check, x, B3ValueRep_make(B3ValueRep_WarmAny));
+    AirSpecial *s = AirCode_checkSpecial(code, Air_BranchMul64, false, 5, RoleMode_SameAsRep);
+    AirInst inst = AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_resCond(Overflow),
+        reg(regT0), reg(regT1), reg(regT2), reg(regT3), reg(regT4));
+    assert(s->type->isValid(s, &inst));
+    AirInst_args(&inst)[6] = reg(regT2);
+    assert(!s->type->isValid(s, &inst));
+    AirInst_args(&inst)[6] = reg(regT3);
+    assert(!s->type->isValid(s, &inst));
+    AirInst_args(&inst)[6] = reg(regT1);
+    assert(s->type->isValid(s, &inst));
+    Arena_end(&arena);
+    return 0;
+}

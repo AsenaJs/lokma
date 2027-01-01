@@ -6,13 +6,17 @@
 #if defined(__x86_64__) || defined(_M_X64)
 #include "X86Assembler.h"
 /// assembler.h has these for arm64 only.
-static void pushToSave_r(MacroAssembler *jit, GPRReg reg) { push_r(jit, reg); }
-static void popToRestore_r(MacroAssembler *jit, GPRReg reg) { pop_r(jit, reg); }
-static void setCarry_r(MacroAssembler *jit, GPRReg dest)
+static void B3CheckSpecial_pushToSave_r(MacroAssembler *jit, GPRReg reg) { push_r(jit, reg); }
+static void B3CheckSpecial_popToRestore_r(MacroAssembler *jit, GPRReg reg) { pop_r(jit, reg); }
+static void B3CheckSpecial_setCarry_r(MacroAssembler *jit, GPRReg dest)
 {
     X86Assembler_setCC_r(jit, ConditionC, dest);
     X86Assembler_movzbl_rr(jit, dest, dest);
 }
+#else
+#define B3CheckSpecial_pushToSave_r pushToSave_r
+#define B3CheckSpecial_popToRestore_r popToRestore_r
+#define B3CheckSpecial_setCarry_r setCarry_r
 #endif
 
 typedef struct B3CheckSpecial { AirSpecial base; uint32_t numCheckArgs; uint16_t opcode; bool effects; uint8_t role; } B3CheckSpecial;
@@ -87,9 +91,11 @@ static bool B3CheckSpecial_isValid(AirSpecial *base, AirInst *i)
         return false;
     if (B3CheckSpecial_hasUnrecoverableResult((AirOpcode)s->opcode)) {
         uint32_t resultIndex = airOpcodeRules[s->opcode] == AirRule_BranchAtomicStrongCAS ? 1 : hidden.numArgs - 1;
-        const AirArg *result = &AirInst_args(&hidden)[resultIndex];
+        const AirArg *args = AirInst_args(&hidden);
+        const AirArg *scratch = s->opcode == Air_BranchMul64 && hidden.numArgs == 5 ? &args[3] : NULL;
         for (uint32_t n = ignored.numIgnoredAirArgs; n < i->numArgs; ++n) {
-            if (AirArg_equals(result, &AirInst_args(i)[n]))
+            const AirArg *input = &AirInst_args(i)[n];
+            if (AirArg_equals(&args[resultIndex], input) || (scratch && AirArg_equals(scratch, input)))
                 return false;
         }
     }
@@ -141,8 +147,8 @@ static void B3CheckSpecial_undoAddToSelf(MacroAssembler *jit, const AirArg *arg,
 {
     B3_check(AirArg_isReg(arg) && AirArg_isGPTmp(arg), "an addition to itself outside of a register");
     GPRReg value = AirTmp_reg(arg->base), scratch = selectScratchGPR((RegisterSet){ RegisterSet_bit(value), 0 });
-    pushToSave_r(jit, scratch);
-    setCarry_r(jit, scratch);
+    B3CheckSpecial_pushToSave_r(jit, scratch);
+    B3CheckSpecial_setCarry_r(jit, scratch);
     if (is64) {
         lshift64_ir(jit, TrustedImm(63), scratch);
         urshift64_ir(jit, TrustedImm(1), value);
@@ -152,7 +158,7 @@ static void B3CheckSpecial_undoAddToSelf(MacroAssembler *jit, const AirArg *arg,
         urshift32_ir(jit, TrustedImm(1), value);
         or32_rr(jit, scratch, value);
     }
-    popToRestore_r(jit, scratch);
+    B3CheckSpecial_popToRestore_r(jit, scratch);
 }
 
 static void B3CheckSpecial_undoAdd(MacroAssembler *jit, AirGenerationContext *context, const AirArg *args, uint32_t count, bool is64)
@@ -205,7 +211,7 @@ static void B3CheckSpecial_runLatePath(MacroAssembler *jit, AirGenerationContext
     const B3CheckSpecial_LatePath *path = data;
     Jump_link(jit, path->fail);
     if (path->savedDestination)
-        popToRestore_r(jit, AirTmp_reg(path->savedDestination));
+        B3CheckSpecial_popToRestore_r(jit, AirTmp_reg(path->savedDestination));
     else
         B3CheckSpecial_undoOperation(jit, context, path);
     B3StackmapGenerationParams params = { path->value, path->reps, path->numReps, NULL, NULL, context, context->code->proc };
@@ -222,7 +228,7 @@ static Jump B3CheckSpecial_generate(AirSpecial *base, AirInst *i, MacroAssembler
     B3CheckSpecial_LatePath *path = Arena_allocate(arena, sizeof *path + s->numCheckArgs * sizeof *path->args);
     path->savedDestination = B3CheckSpecial_destinationToSave(&hidden);
     if (path->savedDestination)
-        pushToSave_r(jit, AirTmp_reg(path->savedDestination));
+        B3CheckSpecial_pushToSave_r(jit, AirTmp_reg(path->savedDestination));
     path->fail = AirInst_generate(&hidden, jit, context);
     if (path->savedDestination)
         add64_ir(jit, TrustedImm(sizeof(uint64_t)), stackPointerRegister);
