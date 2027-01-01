@@ -9,7 +9,18 @@
 /// False: the plan was cancelled, or nothing can be made of this code.
 bool DFG_parse(DFGGraph *g);
 /// Parts of the parser that a graph as text goes through as well: LiveCatchVariablePreservation, BackwardsPropagation, and what lies behind a ForceOSRExit.
-void DFG_performLiveCatchVariablePreservation(DFGGraph *g), DFGGraph_pruneUnreachableNodes(DFGGraph *g);
+/// The first one is asked in LoadStore, in front of everything else; false: the function has no handlers.
+bool DFG_performLiveCatchVariablePreservation(DFGGraph *g);
+void DFGGraph_pruneUnreachableNodes(DFGGraph *g);
+
+/// DFG::ArgumentPosition: one argument of one merged call, with all variables that carry it. The parser makes it (DFGGraph.argumentPositions), PredictionPropagation unites what they know,
+/// StackLayout asks the first variable where the argument lies.
+typedef struct DFGArgumentPosition { SpeculatedType prediction; uint8_t doubleFormatState; bool isProfitableToUnbox, shouldNeverUnbox; Vector(DFGVariableAccessData *) variables; } DFGArgumentPosition;
+/// ArgumentPosition::someVariable: the root of the first one, NULL if there is none.
+static inline DFGVariableAccessData *DFGArgumentPosition_someVariable(const DFGArgumentPosition *p) { return p->variables.size ? DFGVariableAccessData_find(p->variables.data[0]) : NULL; }
+/// createPreHeader of DFGLoopPreHeaderCreationPhase.h, the SSA phases: a block with only a Jump in front of a loop header, for all predecessors that are not in the loop. Not in SSA. Asks
+/// DFGGraph.cpsDominators, so DFGGraph_ensureCPSDominators() comes first. OSREntrypointCreation calls it too.
+DFGBasicBlock *DFG_createPreHeader(DFGGraph *g, DFGBlockInsertionSet *s, DFGBasicBlock *block);
 
 /// X(function, form that it wants, form that it leaves). In the order of the files, not of their use: that stands in DFGPlan_compileInThreadImpl() and in the document, section 5.
 #define DFG_PHASES(X) \
@@ -17,7 +28,7 @@ void DFG_performLiveCatchVariablePreservation(DFGGraph *g), DFGGraph_pruneUnreac
     X(StaticExecutionCountEstimation, "ThreadedCPS", "same") X(OSREntrypointCreation, "ThreadedCPS, FTL for one loop", "LoadStore") X(PredictionPropagation, "ThreadedCPS", "same") \
     X(Fixup, "ThreadedCPS", "same") X(InvalidationPointInjection, "not SSA", "same") X(TypeCheckHoisting, "ThreadedCPS", "same") X(BackwardsPropagation, "ThreadedCPS or behind the parser", "same") \
     X(StrengthReduction, "every form", "same") X(CFA, "ThreadedCPS, SSA", "same") X(ConstantFolding, "behind CFA", "LoadStore if a block changed") X(CFGSimplification, "LoadStore, ThreadedCPS", "LoadStore if something changed") \
-    X(LocalCSE, "LoadStore, ThreadedCPS", "same") X(VarargsForwarding, "ThreadedCPS, only DFG", "same") X(TierUpCheckInjection, "ThreadedCPS, only DFG", "same") \
+    X(LocalCSE, "LoadStore, ThreadedCPS", "LoadStore if a GetLocal was eliminated") X(VarargsForwarding, "ThreadedCPS, only DFG", "same") X(TierUpCheckInjection, "ThreadedCPS, only DFG", "same") \
     X(FastStoreBarrierInsertion, "not SSA", "same") X(StoreBarrierClustering, "every form", "same") X(CleanUp, "every form", "same") X(DCE, "ThreadedCPS, SSA", "exact counts of uses") \
     X(PhantomInsertion, "ThreadedCPS, exact counts", "same") X(StackLayout, "every form", "same") X(VirtualRegisterAllocation, "ThreadedCPS", "same") \
     X(CriticalEdgeBreaking, "every form", "same") X(LoopPreHeaderCreation, "LoadStore, ThreadedCPS", "LoadStore if something changed") X(LoopUnrolling, "ThreadedCPS", "LoadStore if something changed") \
@@ -47,13 +58,15 @@ typedef struct DFGPlan {
     uint32_t mustHandleArguments, mustHandleLocals;
     Lock mustHandleValueCleaningLock;
     bool mustHandleValuesMayIncludeGarbage, willTryToTierUp;
+    /// Decided once, where the plan is made: op_check_traps becomes CheckTraps, else an InvalidationPoint.
+    bool usePollingTraps;
     Vector(InlineCallFrame *) inlineCallFrames;
     DesiredWatchpoints watchpoints;
     DesiredIdentifiers identifiers;
     DesiredWeakReferences weakReferences;
     DesiredTransitions transitions;
     /// Copies of the statuses that Filter...Status nodes carry. The collector takes dead cells out of them.
-    struct RecordedStatuses { Vector(CallLinkStatus *) calls; Vector(GetByStatus *) gets; Vector(PutByStatus *) puts; Vector(InByStatus *) ins; Vector(DeleteByStatus *) deletes; Vector(CheckPrivateBrandStatus *) checkBrands; Vector(SetPrivateBrandStatus *) setBrands; } recordedStatuses;
+    RecordedStatuses recordedStatuses;
     /// For each loop those around it, from the inside; and the loops where an entrance into FTL can be asked for.
     Vector(struct { BytecodeIndex loop; NodeList outerLoops; }) tierUpInLoopHierarchy;
     Vector(BytecodeIndex) tierUpAndOSREnterBytecodes;

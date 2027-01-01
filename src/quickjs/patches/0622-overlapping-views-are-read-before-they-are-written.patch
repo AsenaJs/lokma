@@ -1,0 +1,45 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -72708,9 +72708,19 @@
+                     src_abuf->data + src_ta->offset, src_len << shift);
+             goto done;
+         }
+-        if (dest_abuf->data == src_abuf->data) {
+-            /* copying between the same buffer using different types of mappings
+-               would require a temporary buffer */
++        uintptr_t to = (uintptr_t)dest_abuf->data + dest_ta->offset + (offset << shift);
++        uintptr_t from = (uintptr_t)src_abuf->data + src_ta->offset;
++        int src_shift = typed_array_size_log2(js_class_of(src_p));
++        int64_t boundary = shift > src_shift ? src_len - 1 : 1;
++        if (src_len > 1 && to < from + (src_len << src_shift) &&
++            to + (boundary << shift) > from + (boundary << src_shift)) {
++            if (js_poll_work(ctx, src_len / 64))
++                goto fail;
++            JSValue copy = js_typed_array_constructor_ta(ctx, JS_UNDEFINED, src_obj, js_class_of(src_p), src_len);
++            JS_FreeValue(ctx, src_obj);
++            src_obj = copy;
++            if (JS_IsException(src_obj))
++                goto fail;
+         }
+         /* otherwise, default behavior is slow but correct */
+     } else {
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -50,10 +50,10 @@
+ library/bigint_object.c	shared	70998
+ library/base_objects.c	shared	71259
+ library/typed_array.c	shared	71657
+-library/atomics.c	shared	75024
+-library/performance.c	shared	75578
+-library/weak.c	shared	75728
+-library/callsite.c	shared	76463
+-library/domexception.c	shared	76659
+-library/base64.c	shared	76891
+-library/end.c	shared	77948
++library/atomics.c	shared	75034
++library/performance.c	shared	75588
++library/weak.c	shared	75738
++library/callsite.c	shared	76473
++library/domexception.c	shared	76669
++library/base64.c	shared	76901
++library/end.c	shared	77958
