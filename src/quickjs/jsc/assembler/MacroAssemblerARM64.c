@@ -1,6 +1,6 @@
 /// MacroAssembler for arm64, after the behaviour of MacroAssemblerARM64.h, MacroAssemblerARM64.cpp, MacroAssemblerHelpers.h and AbstractMacroAssembler.h of JavaScriptCore (two-clause BSD).
-#include "ARM64Assembler.h"
 #if !defined(__x86_64__) && !defined(_M_X64)
+#include "ARM64Assembler.h"
 #if defined(__aarch64__) && defined(__linux__)
 #include <sys/auxv.h>
 #elif defined(__aarch64__) && defined(__APPLE__)

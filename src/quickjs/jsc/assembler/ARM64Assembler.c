@@ -1,8 +1,8 @@
 /// The encodings of arm64 and the linking of its jumps, after the behaviour of ARM64Assembler.h and AssemblerCommon.h of JavaScriptCore (two-clause BSD).
+#if !defined(__x86_64__) && !defined(_M_X64)
 #include <stdlib.h>
 #include "ARM64Assembler.h"
 #include "../jit/ExecutableAllocator.h"
-#if !defined(__x86_64__) && !defined(_M_X64)
 
 typedef MacroAssembler J;
 typedef uint32_t U;

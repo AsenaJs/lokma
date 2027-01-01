@@ -2,6 +2,7 @@
 /// JavaScriptCore: an instruction asserts that it can take the one that it gets. Floating point registers count from 0 here. `sf` is 1 for 64 bits and 0 for 32.
 #ifndef LOKMA_ARM64_ASSEMBLER_H
 #define LOKMA_ARM64_ASSEMBLER_H
+#if !defined(__x86_64__) && !defined(_M_X64)
 #include <assert.h>
 #include "AssemblerBuffer.h"
 
@@ -150,4 +151,5 @@ uint64_t ARM64Assembler_readPointer(const void *where);
 void ARM64Assembler_relinkJump(void *from, const void *to), ARM64Assembler_relinkCall(void *from, const void *to);
 void ARM64Assembler_repatchPointer(void *where, uint64_t value), ARM64Assembler_replaceWithJump(void *where, const void *to), ARM64Assembler_replaceWithCall(void *where, const void *to), ARM64Assembler_replaceWithNops(void *where, uint32_t size);
 void ARM64Assembler_cacheFlush(void *code, size_t size);
+#endif
 #endif
