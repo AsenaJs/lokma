@@ -134,8 +134,11 @@ function extractedStart(original: string, retained: string, extracted: string, p
     const body = "\n" + source + "\n", needle = "\n" + block + "\n";
     return body.includes(needle) && body.indexOf(needle) === body.lastIndexOf(needle);
   }
-  return !!moved && !!kept && moved !== kept && unique(original, moved) && unique(original, kept)
-    && unique(extracted, moved) && unique(retained, kept) && unique(patched, moved) && unique(patched, kept);
+  if (!moved || !kept || moved === kept || !unique(original, moved) || !unique(original, kept)) return false;
+  const start = original.indexOf("\n" + kept + "\n");
+  if (start < 0) return false;
+  const prefix = original.slice(0, start).replace(/^\n+|\n+$/g, "");
+  return unique(extracted, prefix) && unique(retained, kept) && unique(patched, moved) && unique(patched, kept);
 }
 
 /// Moves each border by the lines that changes before it added or took away. What is added exactly at a border goes to the piece before it.

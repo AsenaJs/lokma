@@ -114,6 +114,27 @@ try {
   assert.equal(get("shared/b.c"), repeated);
   const moved = "int first(void) {\n    return 1;\n}";
   const kept = "int second(void) { return 2; }";
+  const prefix = "int prefix;";
+  const three = `${moved}\n\n${prefix}\n\n${kept}\n`;
+  put("shared/b.c", three);
+  const lostPrefix = `--- a/quickjs.c
++++ b/quickjs.c
+@@ -4,7 +4,7 @@
++${prefix}
++
++${kept}
++
+ int first(void) {
+     return 1;
+ }
+-
+-${prefix}
+-
+-${kept}
+`;
+  writeFileSync(change, lostPrefix + shifted);
+  assert.match(run("patch", change).stderr.toString(), /does not match/);
+  assert.equal(get("shared/b.c"), three);
   put("shared/b.c", `${moved}\n\n${kept}\n`);
   succeeds("check");
   const extract = `--- a/quickjs.c

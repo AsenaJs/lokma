@@ -81,7 +81,6 @@ static const struct { const char *name, *code, *answer; } programs[] = {
     { "live map and cyclic chain", "const m = new WeakMap(), keep = {}; m.set(keep, 7); let a = {}, b = {}; m.set(a, b).set(b, { a, w: witness() }); b = null; collect(); const n = alive(); a = null; collect(); return [n, alive(), m.get(keep)]", "1,0,7" },
     { "keys and values in a chain", "const m = new WeakMap(); (() => { let k = {}; for (let i = 0; i < 50; i++) { const n = i % 2 ? {} : Symbol(); m.set(k, i === 49 ? witness() : n); k = n } })(); collect(); collect(); return alive()", "0" },
     { "WeakSet", "const s = new WeakSet(), k = {}; s.add(k).add(k); const l = [s.has(k), s.delete(k), s.has(k)]; (() => s.add(witness()))(); collect(); return [...l, alive()]", "true,true,false,0" },
-    { "WeakRef", "let o = witness(); const r = new WeakRef(o), l = [r.deref() === o]; o = null; collect(); return [...l, r.deref(), alive()]", "true,,0" },
     { "FinalizationRegistry", "const l = [], r = new FinalizationRegistry(v => l.push(v)), t = {}; (() => { r.register({}, 'a'); r.register({}, 'b', t); const k = {}; r.register(k, 'c'); r.k = k })(); collect(); jobs(); return [l.sort(), r.unregister(t)].join('|')", "a,b|false" },
     { "unregister()", "const l = [], r = new FinalizationRegistry(v => l.push(v)), t = {}; let o = {}; r.register(o, witness(), t); r.register(o, witness(), t); r.register(o, 'c'); const n = alive(), u = r.unregister(t); const m = alive(); o = null; collect(); jobs(); return [n, u, m, l]", "2,true,0,c" },
     { "boxed values", "const s = Symbol('q'); return [Object(5) + 1, Object('ab').length, Object('ab')[1], Object.keys(Object('ab')), Object(true).valueOf(), Object(10n ** 20n) + 1n, Object(s).valueOf() === s, Object(s).description, new Number(255).toString(16), 'length' in Object('')].join('|')", "6|2|b|0,1|true|100000000000000000001|true|q|ff|true" },
@@ -210,6 +209,22 @@ static void check_program(const char *name, const char *code, const char *answer
     close_runtime(rt, ctx, name);
 }
 
+static void check_weak_ref(void)
+{
+    JSContext *ctx;
+    JSRuntime *rt = open_runtime(&ctx);
+    JSValue held = run(ctx, "WeakRef while held", "var ref; (() => { const target = witness(); ref = new WeakRef(target); return ref.deref() === target && alive() === 1 })()");
+    if (!JS_IsBool(held) || !JS_ToBool(ctx, held))
+        wrong++;
+    JS_FreeValue(ctx, held);
+    JS_RunGC(rt);
+    JSValue released = run(ctx, "WeakRef after collection", "ref.deref() === undefined && alive() === 0");
+    if (!JS_IsBool(released) || !JS_ToBool(ctx, released))
+        wrong++;
+    JS_FreeValue(ctx, released);
+    close_runtime(rt, ctx, "WeakRef");
+}
+
 /// Fields that hold nothing but texts make no ring. 200 objects with a text of 10,000 letters each have to give their memory back.
 static void check_texts(void)
 {
@@ -281,11 +296,12 @@ int main(void)
     }
     for (int i = 0; i < programs_count; i++)
         check_program(programs[i].name, programs[i].code, programs[i].answer);
+    check_weak_ref();
     check_texts();
     check_doors();
     if (wrong)
         printf("%d answers are wrong\n", wrong);
     else
-        printf("%d rings let go and held, %d programs, texts, doors: right\n", count, programs_count);
+        printf("%d rings let go and held, %d programs, WeakRef, texts, doors: right\n", count, programs_count);
     return wrong != 0;
 }
