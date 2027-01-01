@@ -11,10 +11,6 @@
 #include "Watchdog.h"
 #include "MegamorphicCache.h"
 
-#define LOKMA_DEFAULT_OF(type, name, value) .name = value,
-__attribute__((weak)) OptionsStorage Options = { FOR_EACH_JSC_OPTION(LOKMA_DEFAULT_OF) };
-#undef LOKMA_DEFAULT_OF
-
 _Static_assert(offsetof(struct JSRuntime, fields) == 0 && offsetof(struct JSRuntime, barrierState) == sizeof(VMFields), "the interpreter reaches both with these offsets");
 
 VMFields *VM_fields(VM *vm) { return &vm->fields; }
