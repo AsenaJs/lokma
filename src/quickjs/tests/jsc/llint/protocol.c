@@ -54,7 +54,7 @@ static _Alignas(16384) union { MarkedBlockHeader header; char bytes[16384]; } bl
 static char *nextCell;
 static Code codes[8];
 static int codeCount;
-static int lastSkippedFrames, osrAsked, stackAsked, arityAsked, thrown;
+static int lastSkippedFrames, osrAsked, stackAsked, arityAsked, thrown, checkpointExits, inlinedCheckpointExits;
 static CallFrame *caughtIn;
 
 static void (*onTrip)(void);
@@ -131,7 +131,7 @@ static void begin(const char *name)
     __builtin_memset(&vm, 0, sizeof(vm));
     executableCount = linksAsked = trapsServed = 0, entryOverride = returnOverride = NULL;
     structureIDBase = (uintptr_t)&structure & ~UINT64_C(0xffffffff), structure.realm = (JSGlobalObject *)(uintptr_t)0x4ea10;
-    onTrip = NULL, lastSkippedFrames = replaceAsked = osrAsked = stackAsked = arityAsked = thrown = 0;
+    onTrip = NULL, lastSkippedFrames = replaceAsked = osrAsked = stackAsked = arityAsked = thrown = checkpointExits = inlinedCheckpointExits = 0;
 }
 
 typedef struct Registers { uint64_t fixed[4], copies[4], cfr, PC, framePointer, stackPointer; } Registers;
@@ -436,9 +436,10 @@ static inline __attribute__((always_inline)) UGPRPair finishCheckpoint(CallFrame
     vm.fields.topCallFrame = POISON;
     return (UGPRPair){ (uintptr_t)frame->codeBlock->instructionsRawPointer + innerPC, (uintptr_t)llint_normal_osr_exit_trampoline };
 }
-UGPRPair llint_slow_path_checkpoint_osr_exit(CallFrame *frame, EncodedJSValue unused) { (void)unused; return finishCheckpoint(frame); }
+UGPRPair llint_slow_path_checkpoint_osr_exit(CallFrame *frame, EncodedJSValue unused) { (void)unused; checkpointExits++; return finishCheckpoint(frame); }
 UGPRPair llint_slow_path_checkpoint_osr_exit_from_inlined_call(CallFrame *frame, EncodedJSValue result)
 {
+    inlinedCheckpointExits++;
     check("the result of the merged call", result, exitResult);
     return finishCheckpoint(frame);
 }
@@ -850,6 +851,8 @@ static void exits(int op, int how)
     realOpcode = (uint8_t)op, realPlace = &c->bytes[start + (width != 1)];
     EncodedJSValue v = ENTER(f, INT(1));
     check("result", v, how == 3 ? INT(33) : op == op_iterator_next ? INT(15) : INT(1006 + 41));
+    check("ordinary checkpoint helper", (uint64_t)checkpointExits, how == 1 || how == 3 ? 1 : 0);
+    check("inlined checkpoint helper", (uint64_t)inlinedCheckpointExits, how == 2 ? 1 : 0);
 }
 static CallLinkInfo *linkBy(Code *c, int op, const void *destination, CallLinkInfoMode mode)
 {
@@ -985,11 +988,13 @@ static void nativeEntries(void)
         beforeRuns = nativeRuns;
         check("result", enterCount(n, argc, arguments), ValueException);
         check("direct native throw callback count", (uint64_t)(nativeRuns - beforeRuns), 1);
+        check("direct native throw value", ((Exception *)(void *)vm.fields.exception)->value, INT(88));
         vm.fields.exception = NULL, thrown = 0;
         vm.fields.softStackLimit = (char *)__builtin_frame_address(0) - 200;
         beforeRuns = nativeRuns;
         check("no room", enterCount(n, argc, arguments), ValueException);
         check("refused direct native skipped callback", (uint64_t)(nativeRuns - beforeRuns), 0);
+        check("refused direct native exception", ((Exception *)(void *)vm.fields.exception)->value, INT(406));
         entryPiece = (const void *)llint_vm_entry_to_javascript;
     }
 }
@@ -1014,7 +1019,7 @@ static void nativeCalls(void)
                 wantedArguments = reads, wantedArgc = argc, wantedRealm = 0x5c09e0, wantedThis = INT(10), wantedValues = callValues;
                 unprotected = 0;
                 wantNativeCalls(f, INT(700 + argc), 0);
-                cellGiven = (uintptr_t)block.bytes + 8192 + 16 * (uint64_t)argc;
+                cellGiven = UINT64_C(0x0000123400008000) + 16 * (uint64_t)argc;
                 wantNativeCalls(f, cellGiven, 1);
                 thrown = -1000;
                 wantNativeCalls(f, ValueException, 1);
