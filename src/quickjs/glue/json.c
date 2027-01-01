@@ -644,8 +644,16 @@ static JSValue json_close_object(JsonParser *s)
     }
     s->value_count = frame->base;
 #ifdef LOKMA_JSVALUE64
-    JSValue object = js_new_object_of_values(s->ctx, shape, s->values + frame->base);
-    js_free_shape(s->rt, shape);
+    JSValue *values = s->values + frame->base;
+    JSValue object = JS_NewObjectFromShape(s->ctx, shape, JS_CLASS_OBJECT, NULL);
+    if (unlikely(JS_IsException(object))) {
+        for (size_t i = 0; i < count; i++)
+            JS_FreeValue(s->ctx, values[i]);
+        return object;
+    }
+    JSProperty *props = JS_VALUE_GET_OBJ(object)->prop;
+    for (size_t i = 0; i < count; i++)
+        props[i].u.value = values[i];
     return object;
 #else
     _Static_assert(sizeof(JSProperty) == sizeof(JSValue), "values of a new object are copied in one block");
