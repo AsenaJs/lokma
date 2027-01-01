@@ -301,13 +301,6 @@ static JSShape *js_new_shape(JSContext *ctx, JSObject *proto)
                          JS_PROP_INITIAL_SIZE);
 }
 
-static JSObject *object_or_null(JSValueConst val)
-{
-    if (JS_TAG_OBJECT == JS_VALUE_GET_TAG(val))
-        return JS_VALUE_GET_OBJ(val);
-    return NULL;
-}
-
 static int add_shape_property(JSContext *ctx, JSShape **psh,
                               JSObject *p, JSAtom atom, int prop_flags);
 
