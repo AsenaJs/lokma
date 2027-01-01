@@ -4,7 +4,7 @@
 
 B3Value *B3Procedure_addPureCall(B3Procedure *p, B3Origin origin, B3Type type, B3Value *function, B3Value *a, B3Value *b)
 {
-    B3Value *v = B3Procedure_add(p, B3Kind_make(B3_CCall), type, origin, b ? 3 : 2, (B3Value *const[]){ function, a, b });
+    B3Value *v = B3Procedure_add(p, B3Kind_make(B3_CCall), type, origin, b ? 3 : a ? 2 : 1, (B3Value *const[]){ function, a, b });
     ((B3CCallValue *)v)->effects = (B3Effects){ 0 };
     return v;
 }
@@ -47,7 +47,7 @@ B3BasicBlock *B3BlockInsertionSet_insertAfter(B3BlockInsertionSet *s, B3BasicBlo
 
 typedef struct DataSection { size_t size; alignas(16) uint8_t data[]; } DataSection;
 
-static DataSection *sectionOf(const void *data) { return (DataSection *)((uintptr_t)data - offsetof(DataSection, data)); }
+static DataSection *B3DataSection_fromData(const void *data) { return (DataSection *)((uintptr_t)data - offsetof(DataSection, data)); }
 
 void *B3Procedure_addDataSection(B3Procedure *p, size_t size)
 {
@@ -62,9 +62,9 @@ void *B3Procedure_addDataSection(B3Procedure *p, size_t size)
     return section->data;
 }
 
-size_t B3DataSection_size(const void *section) { return sectionOf(section)->size; }
+size_t B3DataSection_size(const void *section) { return B3DataSection_fromData(section)->size; }
 
-void B3DataSection_destroy(void *section) { free(sectionOf(section)); }
+void B3DataSection_destroy(void *section) { free(B3DataSection_fromData(section)); }
 
 void B3Procedure_destroyDataSections(B3Procedure *p)
 {

@@ -32,6 +32,10 @@ static void blocks(B3Procedure *p)
     B3Value *copy = B3InsertionSet_insertClone(&values, 1, x);
     B3InsertionSet_execute(&values, entry);
     assert(copy != x && entry->values.data[1] == copy && B3Value_asInt64(copy) == 42);
+    B3Value *zero = B3Procedure_addPureCall(p, NULL, B3_Int64, x, NULL, NULL);
+    assert(B3Value_numChildren(zero) == 1 && B3Value_children(zero)[0] == x);
+    B3Value *one = B3Procedure_addPureCall(p, NULL, B3_Int64, x, sum, NULL);
+    assert(B3Value_numChildren(one) == 2 && B3Value_children(one)[1] == sum);
     B3Value *call = B3Procedure_addPureCall(p, NULL, B3_Int64, x, sum, copy);
     assert(B3Value_numChildren(call) == 3 && B3Value_children(call)[2] == copy);
     B3BasicBlock_appendNew(p, entry, B3Kind_make(B3_Jump), NULL, NULL, NULL, NULL);
