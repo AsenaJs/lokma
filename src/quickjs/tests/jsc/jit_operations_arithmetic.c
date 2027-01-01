@@ -39,6 +39,7 @@ typedef struct MathICCallRecord {
     VM *vm;
     CodeBlock *code;
     JITMathIC *ic;
+    uint8_t kind;
     const void *replacement;
     ArithProfile observedBeforeIC;
     int calls;
@@ -911,6 +912,7 @@ void JITMathIC_generateOutOfLine(VM *vm, CodeBlock *code, JITMathIC *ic, const v
     gMathIC.vm = vm;
     gMathIC.code = code;
     gMathIC.ic = ic;
+    gMathIC.kind = ic->kind;
     gMathIC.replacement = callReplacement;
     gMathIC.observedBeforeIC = ic->arithProfile ? *ic->arithProfile : 0;
     gMathIC.calls++;
@@ -1254,6 +1256,7 @@ static void testArithProfilesAndMathIC(TestVM *vm)
     JSGlobalObject *ctx = asCtx(vm);
     JSValue i1 = JSValue_fromInt32(1);
     JSValue i2 = JSValue_fromInt32(2);
+    JSValue i3 = JSValue_fromInt32(3);
     JSValue imax = JSValue_fromInt32(INT32_MAX);
     JSValue imin = JSValue_fromInt32(INT32_MIN);
     JSValue dHalf = JSValue_fromDouble(0.5);
@@ -1302,56 +1305,66 @@ static void testArithProfilesAndMathIC(TestVM *vm)
 
     BinaryArithProfile noOptP = 0;
     JITMathIC ic = { 0 };
+    ic.kind = MathIC_Add;
     ic.arithProfile = &noOptP;
     memset(&gMathIC, 0, sizeof gMathIC);
     checkDoubleResult(operationValueAddProfiledNoOptimize(ctx, i1, dHalf, &ic), 1.5);
     CHECK(gMathIC.calls == 0);
     CHECK(ArithProfile_didObserveDouble(&noOptP));
     checkInt32Result(operationValueAddNoOptimize(ctx, i1, i2, &ic), 3);
-    checkInt32Result(operationValueSubProfiledNoOptimize(ctx, i2, i1, &ic), 1);
-    checkInt32Result(operationValueSubNoOptimize(ctx, i2, i1, &ic), 1);
-    checkInt32Result(operationValueMulProfiledNoOptimize(ctx, i2, i2, &ic), 4);
-    checkInt32Result(operationValueMulNoOptimize(ctx, i2, i2, &ic), 4);
+    ic.kind = MathIC_Sub;
+    checkInt32Result(operationValueSubProfiledNoOptimize(ctx, i3, i1, &ic), 2);
+    checkInt32Result(operationValueSubNoOptimize(ctx, i3, i1, &ic), 2);
+    ic.kind = MathIC_Mul;
+    checkInt32Result(operationValueMulProfiledNoOptimize(ctx, i2, i3, &ic), 6);
+    checkInt32Result(operationValueMulNoOptimize(ctx, i2, i3, &ic), 6);
     CHECK(gMathIC.calls == 0);
 
 #if defined(__x86_64__) || defined(_M_X64)
     CodeBlock *fakeCB = (CodeBlock *)(uintptr_t)0x123456780ULL;
     BinaryArithProfile optP = 0;
+    ic.kind = MathIC_Add;
     ic.arithProfile = &optP;
     memset(&gMathIC, 0, sizeof gMathIC);
     checkDoubleResult(callBinaryICWithFrame(operationValueAddProfiledOptimize, ctx, imax, i1, &ic, 0, fakeCB), 2147483648.0);
-    CHECK(gMathIC.calls == 1 && gMathIC.code == fakeCB && gMathIC.ic == &ic);
+    CHECK(gMathIC.calls == 1 && gMathIC.code == fakeCB && gMathIC.ic == &ic && gMathIC.kind == MathIC_Add);
     CHECK(gMathIC.replacement == (const void *)operationValueAddProfiledNoOptimize);
     CHECK((gMathIC.observedBeforeIC >> ArithProfile_lhsObservedTypeShift & 7) == ObservedType_TypeInt32);
     CHECK(ArithProfile_didObserve(&optP, ObservedResults_Int32Overflow));
 
     optP = 0;
+    ic.kind = MathIC_Add;
     memset(&gMathIC, 0, sizeof gMathIC);
     checkInt32Result(callBinaryICWithFrame(operationValueAddOptimize, ctx, i1, i2, &ic, 0, fakeCB), 3);
-    CHECK(gMathIC.calls == 1 && gMathIC.code == fakeCB);
+    CHECK(gMathIC.calls == 1 && gMathIC.code == fakeCB && gMathIC.kind == MathIC_Add);
     CHECK(gMathIC.replacement == (const void *)operationValueAddNoOptimize);
     CHECK(ArithProfile_lhsObservedType(&optP) == ObservedType_TypeInt32);
 
+    ic.kind = MathIC_Sub;
     ic.arithProfile = NULL;
     memset(&gMathIC, 0, sizeof gMathIC);
-    checkInt32Result(callBinaryICWithFrame(operationValueSubOptimize, ctx, i2, i1, &ic, 0, fakeCB), 1);
-    CHECK(gMathIC.calls == 1 && gMathIC.replacement == (const void *)operationValueSubNoOptimize);
+    checkInt32Result(callBinaryICWithFrame(operationValueSubOptimize, ctx, i3, i1, &ic, 0, fakeCB), 2);
+    CHECK(gMathIC.calls == 1 && gMathIC.kind == MathIC_Sub && gMathIC.replacement == (const void *)operationValueSubNoOptimize);
 
     optP = 0;
+    ic.kind = MathIC_Sub;
     ic.arithProfile = &optP;
     memset(&gMathIC, 0, sizeof gMathIC);
-    checkInt32Result(callBinaryICWithFrame(operationValueSubProfiledOptimize, ctx, i2, i1, &ic, 0, fakeCB), 1);
-    CHECK(gMathIC.calls == 1 && gMathIC.replacement == (const void *)operationValueSubProfiledNoOptimize);
+    checkInt32Result(callBinaryICWithFrame(operationValueSubProfiledOptimize, ctx, i3, i1, &ic, 0, fakeCB), 2);
+    CHECK(gMathIC.calls == 1 && gMathIC.kind == MathIC_Sub && gMathIC.replacement == (const void *)operationValueSubProfiledNoOptimize);
 
     optP = 0;
+    ic.kind = MathIC_Mul;
+    ic.arithProfile = &optP;
     memset(&gMathIC, 0, sizeof gMathIC);
-    checkInt32Result(callBinaryICWithFrame(operationValueMulProfiledOptimize, ctx, i2, i2, &ic, 0, fakeCB), 4);
-    CHECK(gMathIC.calls == 1 && gMathIC.replacement == (const void *)operationValueMulProfiledNoOptimize);
+    checkInt32Result(callBinaryICWithFrame(operationValueMulProfiledOptimize, ctx, i2, i3, &ic, 0, fakeCB), 6);
+    CHECK(gMathIC.calls == 1 && gMathIC.kind == MathIC_Mul && gMathIC.replacement == (const void *)operationValueMulProfiledNoOptimize);
 
+    ic.kind = MathIC_Mul;
     ic.arithProfile = NULL;
     memset(&gMathIC, 0, sizeof gMathIC);
-    checkInt32Result(callBinaryICWithFrame(operationValueMulOptimize, ctx, i2, i2, &ic, 0, fakeCB), 4);
-    CHECK(gMathIC.calls == 1 && gMathIC.replacement == (const void *)operationValueMulNoOptimize);
+    checkInt32Result(callBinaryICWithFrame(operationValueMulOptimize, ctx, i2, i3, &ic, 0, fakeCB), 6);
+    CHECK(gMathIC.calls == 1 && gMathIC.kind == MathIC_Mul && gMathIC.replacement == (const void *)operationValueMulNoOptimize);
 
     UnaryArithProfile negOptP = 0;
     ic.kind = MathIC_Negate;
@@ -1359,7 +1372,7 @@ static void testArithProfilesAndMathIC(TestVM *vm)
     ic.arithProfile = &negOptP;
     memset(&gMathIC, 0, sizeof gMathIC);
     checkDoubleResult(callUnaryICWithFrame(operationArithNegateProfiledOptimize, ctx, imin, &ic, 0, 0, fakeCB), 2147483648.0);
-    CHECK(gMathIC.calls == 1 && gMathIC.code == fakeCB);
+    CHECK(gMathIC.calls == 1 && gMathIC.code == fakeCB && gMathIC.kind == MathIC_Negate);
     CHECK(gMathIC.replacement != NULL && gMathIC.replacement != (const void *)operationArithNegateProfiled);
     CHECK((gMathIC.observedBeforeIC >> ArithProfile_argObservedTypeShift & 7) == ObservedType_TypeInt32);
     CHECK(ArithProfile_didObserve(&negOptP, ObservedResults_Int32Overflow));
@@ -1375,10 +1388,11 @@ static void testArithProfilesAndMathIC(TestVM *vm)
     CHECK(ArithProfile_argObservedType(&negOptP) == ObservedType_TypeNonNumber);
     CHECK(!ArithProfile_didObserve(&negOptP, ObservedResults_NonNumeric));
 
+    ic.kind = MathIC_Negate;
     ic.arithProfile = NULL;
     memset(&gMathIC, 0, sizeof gMathIC);
     checkInt32Result(callUnaryICWithFrame(operationArithNegateOptimize, ctx, i2, &ic, 0, 0, fakeCB), -2);
-    CHECK(gMathIC.calls == 1 && gMathIC.code == fakeCB);
+    CHECK(gMathIC.calls == 1 && gMathIC.code == fakeCB && gMathIC.kind == MathIC_Negate);
     CHECK(gMathIC.replacement == (const void *)operationArithNegate);
 #endif
 }
