@@ -19,8 +19,8 @@ LkValue jsFunctionRequireTestModule(JSContext *ctx, LkCallFrame *frame)
 /// compiled program. undefined for what is no function of JavaScript.
 LkValue jsSourceHasLineStarts(JSContext *ctx, LkCallFrame *frame)
 {
-    JSFunctionBytecode *bytecode = frame->argc ? JS_GetFunctionBytecode(lk_decode(frame->argv[0])) : NULL;
-    return bytecode ? lk_bool(bytecode->line_num > 0) : LK_UNDEFINED;
+    JSCode *bytecode = frame->argc ? js_function_code(lk_decode(frame->argv[0])) : NULL;
+    return bytecode ? lk_bool(js_code_line(bytecode) > 0) : LK_UNDEFINED;
 }
 
 /// With AddressSanitizer: reads memory that was freed, which the sanitizer has to report. Without it: nothing.

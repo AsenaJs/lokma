@@ -44,8 +44,8 @@ static __exception int JS_ThisTimeValue(JSContext *ctx, double *valp,
 {
     if (JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT) {
         JSObject *p = JS_VALUE_GET_OBJ(this_val);
-        if (p->class_id == JS_CLASS_DATE && JS_IsNumber(p->u.object_data))
-            return JS_ToFloat64(ctx, valp, p->u.object_data);
+        if (js_class_of(p) == JS_CLASS_DATE && JS_IsNumber(WriteBarrier_get(&js_fields(p, object_data))))
+            return JS_ToFloat64(ctx, valp, WriteBarrier_get(&js_fields(p, object_data)));
     }
     JS_ThrowTypeError(ctx, "not a Date object");
     return -1;
@@ -55,10 +55,9 @@ static JSValue JS_SetThisTimeValue(JSContext *ctx, JSValueConst this_val, double
 {
     if (JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT) {
         JSObject *p = JS_VALUE_GET_OBJ(this_val);
-        if (p->class_id == JS_CLASS_DATE) {
-            JS_FreeValue(ctx, p->u.object_data);
-            p->u.object_data = js_float64(v);
-            return js_dup(p->u.object_data);
+        if (js_class_of(p) == JS_CLASS_DATE) {
+            WriteBarrier_setOwned(ctx->rt, &js_fields(p, object_data), p, js_float64(v));
+            return js_float64(v);
         }
     }
     return JS_ThrowTypeError(ctx, "not a Date object");
@@ -460,8 +459,8 @@ static JSValue js_date_constructor(JSContext *ctx, JSValueConst new_target,
         JSValue v, dv;
         if (JS_VALUE_GET_TAG(argv[0]) == JS_TAG_OBJECT) {
             JSObject *p = JS_VALUE_GET_OBJ(argv[0]);
-            if (p->class_id == JS_CLASS_DATE && JS_IsNumber(p->u.object_data)) {
-                if (JS_ToFloat64(ctx, &val, p->u.object_data))
+            if (js_class_of(p) == JS_CLASS_DATE && JS_IsNumber(WriteBarrier_get(&js_fields(p, object_data)))) {
+                if (JS_ToFloat64(ctx, &val, WriteBarrier_get(&js_fields(p, object_data))))
                     return JS_EXCEPTION;
                 val = time_clip(val);
                 goto has_val;
@@ -992,7 +991,7 @@ static JSValue js_Date_parse(JSContext *ctx, JSValueConst this_val,
 
     sp = JS_VALUE_GET_STRING(s);
     /* convert the string as a byte array */
-    for (i = 0; i < sp->len && i < (int)countof(buf) - 1; i++) {
+    for (i = 0; i < js_text_length(sp) && i < (int)countof(buf) - 1; i++) {
         c = string_get(sp, i);
         // like V8: Unicode spaces are spaces, line terminators are not
         if (c != 0x2028 && c != 0x2029 && lre_is_space(c))
@@ -1231,7 +1230,7 @@ bool JS_IsDate(JSValueConst v)
 {
     if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT)
         return false;
-    return JS_VALUE_GET_OBJ(v)->class_id == JS_CLASS_DATE;
+    return js_class_of(JS_VALUE_GET_OBJ(v)) == JS_CLASS_DATE;
 }
 
 int JS_AddIntrinsicDate(JSContext *ctx)

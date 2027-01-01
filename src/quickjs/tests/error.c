@@ -1838,7 +1838,7 @@ static void a_deferred_matcher_fails_where_it_was_called(void)
     js("late = fails(); globalThis.read = late.stack; continueStack(late, site)");
     CHECK(holds("late.stack === read"));
     LkValue made_by_rust = lk_own(ctx, JS_NewError(ctx));
-    CHECK(error_trace_of(ctx->rt, error_object(lk_decode(made_by_rust))->u.object_data)->count == 0);
+    CHECK(error_trace_of(ctx->rt, WriteBarrier_get(&error_object(lk_decode(made_by_rust))->u.object_data))->count == 0);
     ExpectDeferred__continueStackAt(ctx, made_by_rust, js("site"));
     give("late", made_by_rust);
     IS("[at(late.stack), late.line, late.sourceURL].join()", "at toBe (unknown),2,/a.test.js");
