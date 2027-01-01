@@ -898,8 +898,9 @@ static int test_runner_match(JSContext *ctx, JSValueConst matcher, JSValueConst 
 }
 
 /// The classes whose instances JavaScriptCore has under the types `FinalObjectType` and `ObjectType`.
-static bool test_runner_is_ordinary(const JSObject *object)
+static bool test_runner_is_ordinary(JSValueConst value)
 {
+    const JSObject *object = JS_VALUE_GET_OBJ(value);
     switch (js_class_of(object)) {
     case JS_CLASS_OBJECT:
     case JS_CLASS_SYMBOL:
@@ -912,7 +913,7 @@ static bool test_runner_is_ordinary(const JSObject *object)
     }
     if (js_class_of(object) < JS_CLASS_INIT_COUNT || js_class_of(object) == lk_thread_runtime->host_function_class)
         return false;
-    const BindgenClass *type = bindgen_class_of(lk_peek_object(test_runner_value(object)));
+    const BindgenClass *type = test_runner_class_of(value);
     return !type || type->type == BINDGEN_TYPE_OBJECT;
 }
 
@@ -922,7 +923,7 @@ static bool test_runner_find_match_method(JSContext *ctx, JSValueConst value, JS
     *method = JS_UNDEFINED;
     JSAtom name = test_runner_atoms(ctx)->asymmetric_match;
     JSObject *end = test_runner_object(ctx->class_proto[JS_CLASS_OBJECT]);
-    for (JSObject *object = test_runner_object(value); object && object != end && test_runner_is_ordinary(object); object = js_proto_of(object)) {
+    for (JSObject *object = test_runner_object(value); object && object != end && test_runner_is_ordinary(test_runner_value(object)); object = js_proto_of(object)) {
         int found = test_runner_peek_own(ctx, object, name, method);
         if (found == TEST_RUNNER_ABSENT)
             continue;
