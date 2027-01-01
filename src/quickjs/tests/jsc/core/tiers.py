@@ -5,7 +5,9 @@ from pathlib import Path
 
 engine, out = sys.argv[1], Path(sys.argv[2])
 out.mkdir(parents=True, exist_ok=True)
-programs = [line.split("\t", 1)[1] for each in sys.argv[3:] for line in Path(each).read_text().split("\n") if "\t" in line and not line.split("\t", 1)[1].startswith("@")]
+strict = sys.argv[3:4] == ["--strict"]
+inputs = sys.argv[4:] if strict else sys.argv[3:]
+programs = [line.split("\t", 1)[1] for each in inputs for line in Path(each).read_text().split("\n") if "\t" in line and not line.split("\t", 1)[1].startswith("@")]
 if not programs:
     sys.exit("no programs to compare")
 if os.environ.get("REFERENCE") and Path(os.environ["REFERENCE"]).resolve() == out.resolve():
@@ -86,4 +88,6 @@ for line in (out / "baseline.say").read_text().split("\n"):
         missing[words[1]] += int(words[2])
 (out / "table.tsv").write_text("".join(f"{name}\t{n}\n" for name, n in missing.most_common()))
 print(", ".join(f"{n} {what}" for what, n in count.most_common()), f"| {compiled} texts compiled, {size} bytes, {refused} refused:", " ".join(f"{name} {n}" for name, n in missing.most_common(12)))
+if strict and count["the same"] != len(programs):
+    sys.exit("not every program was compared")
 sys.exit(1 if count["DIFFERENT"] or not count["the same"] or not compiled else 0)

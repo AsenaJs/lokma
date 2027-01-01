@@ -5,6 +5,7 @@ static const char *Test262_suite;
 static bool Test262_loadingDependency;
 
 #include "test262_host.c"
+#include "async_result.h"
 
 static JSValue Test262_print(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
 {
@@ -173,8 +174,8 @@ static void Test262_run(JSContext *ctx, const char *file, char *line, FILE *to)
         !isThrown ? fprintf(to, "no %s", wanted) : strcmp(name, wanted) ? fprintf(to, "%s instead of %s: %s", name, wanted, whole) : fputs("ok", to);
     else if (isThrown)
         fprintf(to, "throws %s", whole);
-    else if (strchr(letters, 'a') && strcmp(Test262_said, "Test262:AsyncTestComplete"))
-        fprintf(to, "async failure: %s", *Test262_said ? Test262_said : "$DONE was not called");
+    else if (strchr(letters, 'a'))
+        Test262_asyncResult(to, Test262_said);
     else
         fputs("ok", to);
 }

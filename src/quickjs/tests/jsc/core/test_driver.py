@@ -18,7 +18,7 @@ class DriverTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
-    def compare(self, first, second, status=0, program="value\t1 +\t2\n", compiled=1):
+    def compare(self, first, second, status=0, program="value\t1 +\t2\n", compiled=1, strict=False):
         source = self.root / "input"
         source.write_text(program)
         out = self.root / "results"
@@ -29,7 +29,7 @@ class DriverTests(unittest.TestCase):
                 Path(kwargs["env"]["SAY"]).write_text(f"BASELINE compiled {compiled} refused 0 bytes 1 loops 0\n")
             return subprocess.CompletedProcess(args, status, next(responses), "")
 
-        args = ["tiers.py", "first", str(out), str(source)]
+        args = ["tiers.py", "first", str(out), *(["--strict"] if strict else []), str(source)]
         with patch.dict(os.environ, {}, clear=True), patch.object(sys, "argv", args), patch.object(subprocess, "run", run):
             with self.assertRaises(SystemExit) as result:
                 runpy.run_path(str(HERE / "tiers.py"))
@@ -55,6 +55,8 @@ class DriverTests(unittest.TestCase):
         self.assertNotEqual(self.compare(ok, "1\tthrew\t3\n"), 0)
         self.assertNotEqual(self.compare(ok, "1\tran\t4\n"), 0)
         self.assertNotEqual(self.compare(ok, ok, program=""), 0)
+        partial = ok + "2\tdoor\tmissing\n"
+        self.assertNotEqual(self.compare(partial, partial, program="value\t3\nvalue\t4\n", strict=True), 0)
 
     def test_batch(self):
         binary = self.root / "batch"
@@ -105,13 +107,28 @@ int main(int argc, char **argv)
     def test_compiler_failure(self):
         build = HERE.parents[2] / "tools/jsc/build.py"
         tree = ast.parse(build.read_text())
-        tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "errors"]
-        scope = dict(re=re, sys=sys, FLAGS=[], out=self.root)
+        tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in ("errors", "renew")]
+        manifest = self.root / "engine.tsv"
+        original = b"what\tfile\tname\twhy\nstops\tcore/objects.c\tmissing\tunsupported\n"
+        manifest.write_bytes(original)
+        scope = dict(re=re, sys=sys, FLAGS=[], out=self.root, quickjs=self.root,
+                     rows=manifest, files=[], text={}, write=lambda: None)
         exec(compile(tree, str(build), "exec"), scope)
         for status, stderr in ((1, "clang unavailable"), (-9, ""), (137, "")):
             scope["run"] = lambda *args: subprocess.CompletedProcess(args, status, "", stderr)
             with self.assertRaises(SystemExit):
-                scope["errors"]()
+                scope["renew"]()
+            self.assertEqual(manifest.read_bytes(), original)
+
+        def fail_final(*args, **kwargs):
+            if kwargs.get("check"):
+                raise subprocess.CalledProcessError(1, args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        scope["run"] = fail_final
+        with self.assertRaises(subprocess.CalledProcessError):
+            scope["renew"]()
+        self.assertEqual(manifest.read_bytes(), original)
 
     def test_table(self):
         rows = self.root / "rows"
