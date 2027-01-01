@@ -21,6 +21,13 @@ static void saveLastRole(void *data, AirArg *arg, AirArgRole role, Bank bank, Wi
     *(AirArgRole *)data = role;
 }
 
+static void checkDump(void *data, const char *text)
+{
+    const char **expected = data;
+    assert(*expected && !strcmp(*expected, text));
+    *expected = NULL;
+}
+
 static void testCheck(AirCode *code, AirOpcode opcode)
 {
     B3Procedure *p = code->proc;
@@ -33,6 +40,13 @@ static void testCheck(AirCode *code, AirOpcode opcode)
     B3StackmapValue_setGenerator(stackmap, exitGenerator, &exits);
     AirSpecial *s = AirCode_checkSpecial(code, opcode, false, 3, RoleMode_ForceLateUseUnlessRecoverable);
     assert(s == AirCode_checkSpecial(code, opcode, false, 3, RoleMode_ForceLateUseUnlessRecoverable));
+    const char *expectedText = type == B3_Int64 ? "BranchAdd64(3,ForceLateUseUnlessRecoverable)" : "BranchAdd32(3,ForceLateUseUnlessRecoverable)";
+    assert(s->type->dump && s->type->deepDump);
+    s->type->dump(s, checkDump, &expectedText);
+    assert(!expectedText);
+    expectedText = type == B3_Int64 ? "B3::CheckValue lowered to BranchAdd64 with 3 args." : "B3::CheckValue lowered to BranchAdd32 with 3 args.";
+    s->type->deepDump(s, checkDump, &expectedText);
+    assert(!expectedText);
     assert(s != AirCode_checkSpecial(code, opcode, true, 3, RoleMode_ForceLateUseUnlessRecoverable));
     AirInst inst = AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_resCond(Overflow), reg(regT0), reg(regT0), reg(regT0));
     assert(s->type->isValid(s, &inst));
