@@ -21,7 +21,7 @@ static void abi(void)
 #else
     uint64_t gprs = UINT32_MAX, fprs = UINT64_MAX << 32;
     uint64_t vm = (UINT64_C(0xff) << 40) | 0x1ff80000, stack = 0xa0000000, reserved = 0x40000000, tags = 0x18000000;
-#if defined(__APPLE__)
+#if !defined(__linux__)
     reserved |= 0x40000;
 #endif
     checkSet(RegisterSet_argumentGPRs(), 0xff, 0);
@@ -44,7 +44,7 @@ static void abi(void)
     checkSet(RegisterSet_vmCalleeSaveRegisters(), vm, 0);
     checkSet(RegisterSet_ftlCalleeSaveRegisters(), vm, 0);
     RegisterSet all = RegisterSet_allRegisters();
-    uint64_t save = all.bits & ~(stack | reserved | vm);
+    uint64_t save = (all.bits & ~(stack | reserved | vm)) | fprs;
     checkSet(RegisterSet_registersToSaveForJSCall(all), save, fprs);
     checkSet(RegisterSet_registersToSaveForCCall(all), save, fprs);
     checkSet(RegisterSet_registersToSaveForCCall(RegisterSet_vmCalleeSaveRegisters()), 0, 0);
@@ -89,6 +89,15 @@ int main(void)
     }
     RegisterSet all = RegisterSet_allRegisters();
     layout(RegisterAtOffsetList_new(&arena, all, FramePointerBased), all, FramePointerBased);
+    RegisterSet live = { 0, RegisterSet_bit(firstFPRIndex + 8) };
+    RegisterSet spills[] = { RegisterSet_registersToSaveForCCall(live), RegisterSet_registersToSaveForJSCall(live),
+        RegisterSet_registersToSaveForCCall(all), RegisterSet_registersToSaveForJSCall(all) };
+    for (unsigned i = 0; i < sizeof spills / sizeof spills[0]; i++) {
+        RegisterAtOffsetList *list = RegisterAtOffsetList_new(&arena, spills[i], FramePointerBased);
+        assert(list->count == RegisterSet_numberOfSetRegisters(spills[i]));
+        assert(RegisterAtOffsetList_sizeOfAreaInBytes(list) == RegisterSet_byteSizeOfSetRegisters(spills[i]));
+        layout(list, spills[i], FramePointerBased);
+    }
     Arena_end(&arena);
     return 0;
 }

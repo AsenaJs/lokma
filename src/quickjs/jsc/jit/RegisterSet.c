@@ -26,7 +26,7 @@ RegisterSet RegisterSet_allGPRs(void) { return (RegisterSet){ GPRS(0, 31), 0 }; 
 RegisterSet RegisterSet_allFPRs(void) { return (RegisterSet){ ~UINT64_C(0) << firstFPRIndex, ~UINT64_C(0) << firstFPRIndex }; }
 RegisterSet RegisterSet_reservedHardwareRegisters(void)
 {
-#if defined(__APPLE__)
+#if !defined(__linux__)
     return (RegisterSet){ RegisterSet_bit(18) | RegisterSet_bit(linkRegister), 0 };
 #else
     return (RegisterSet){ RegisterSet_bit(linkRegister), 0 };
@@ -50,13 +50,13 @@ RegisterSet RegisterSet_specialRegisters(void)
     return RegisterSet_merge(RegisterSet_stackRegisters(), RegisterSet_merge(RegisterSet_reservedHardwareRegisters(), RegisterSet_runtimeTagRegisters()));
 }
 RegisterSet RegisterSet_stubUnavailableRegisters(void) { return RegisterSet_merge(RegisterSet_specialRegisters(), RegisterSet_vmCalleeSaveRegisters()); }
-static RegisterSet withoutStackAndReserved(RegisterSet live)
+static RegisterSet RegisterSet_withoutStackAndReserved(RegisterSet live)
 {
+    live.bits |= live.upper;
     return RegisterSet_exclude(RegisterSet_exclude(live, RegisterSet_stackRegisters()), RegisterSet_reservedHardwareRegisters());
 }
-/// The callee's registers lose their upper half in a call all the same: `upper` of a saved register stays in the set, as in JavaScriptCore.
-RegisterSet RegisterSet_registersToSaveForJSCall(RegisterSet live) { return withoutStackAndReserved(RegisterSet_exclude(live, RegisterSet_vmCalleeSaveRegisters())); }
-RegisterSet RegisterSet_registersToSaveForCCall(RegisterSet live) { return withoutStackAndReserved(RegisterSet_exclude(live, RegisterSet_calleeSaveRegisters())); }
+RegisterSet RegisterSet_registersToSaveForJSCall(RegisterSet live) { return RegisterSet_withoutStackAndReserved(RegisterSet_exclude(live, RegisterSet_vmCalleeSaveRegisters())); }
+RegisterSet RegisterSet_registersToSaveForCCall(RegisterSet live) { return RegisterSet_withoutStackAndReserved(RegisterSet_exclude(live, RegisterSet_calleeSaveRegisters())); }
 
 RegisterAtOffsetList *RegisterAtOffsetList_new(Arena *arena, RegisterSet set, OffsetBaseType base)
 {
@@ -95,16 +95,16 @@ uint32_t RegisterAtOffsetList_sizeOfAreaInBytes(const RegisterAtOffsetList *list
 
 #define AT(reg, offset) { reg, Width64, offset }
 #if defined(__x86_64__) || defined(_M_X64)
-static const RegisterAtOffsetList vmCalleeSaves = { 5, { AT(regCS0, 0), AT(regCS1, 8), AT(regCS2, 16), AT(regCS3, 24), AT(regCS4, 32) } };
-static const RegisterAtOffsetList llintBaselineCalleeSaves = { 4, { AT(regCS1, -32), AT(regCS2, -24), AT(regCS3, -16), AT(regCS4, -8) } };
-static const RegisterAtOffsetList dfgCalleeSaves = { 5, { AT(regCS0, -40), AT(regCS1, -32), AT(regCS2, -24), AT(regCS3, -16), AT(regCS4, -8) } };
+static const RegisterAtOffsetList RegisterSet_vmCalleeSaves = { 5, { AT(regCS0, 0), AT(regCS1, 8), AT(regCS2, 16), AT(regCS3, 24), AT(regCS4, 32) } };
+static const RegisterAtOffsetList RegisterSet_llintBaselineCalleeSaves = { 4, { AT(regCS1, -32), AT(regCS2, -24), AT(regCS3, -16), AT(regCS4, -8) } };
+static const RegisterAtOffsetList RegisterSet_dfgCalleeSaves = { 5, { AT(regCS0, -40), AT(regCS1, -32), AT(regCS2, -24), AT(regCS3, -16), AT(regCS4, -8) } };
 #else
-static const RegisterAtOffsetList vmCalleeSaves = { 18, { AT(regCS0, 0), AT(regCS1, 8), AT(regCS2, 16), AT(regCS3, 24), AT(regCS4, 32), AT(regCS5, 40), AT(regCS6, 48), AT(regCS7, 56),
+static const RegisterAtOffsetList RegisterSet_vmCalleeSaves = { 18, { AT(regCS0, 0), AT(regCS1, 8), AT(regCS2, 16), AT(regCS3, 24), AT(regCS4, 32), AT(regCS5, 40), AT(regCS6, 48), AT(regCS7, 56),
     AT(regCS8, 64), AT(regCS9, 72), AT(firstFPRIndex + 8, 80), AT(firstFPRIndex + 9, 88), AT(firstFPRIndex + 10, 96), AT(firstFPRIndex + 11, 104), AT(firstFPRIndex + 12, 112),
     AT(firstFPRIndex + 13, 120), AT(firstFPRIndex + 14, 128), AT(firstFPRIndex + 15, 136) } };
-static const RegisterAtOffsetList llintBaselineCalleeSaves = { 4, { AT(regCS6, -32), AT(regCS7, -24), AT(regCS8, -16), AT(regCS9, -8) } };
-static const RegisterAtOffsetList dfgCalleeSaves = { 3, { AT(regCS7, -24), AT(regCS8, -16), AT(regCS9, -8) } };
+static const RegisterAtOffsetList RegisterSet_llintBaselineCalleeSaves = { 4, { AT(regCS6, -32), AT(regCS7, -24), AT(regCS8, -16), AT(regCS9, -8) } };
+static const RegisterAtOffsetList RegisterSet_dfgCalleeSaves = { 3, { AT(regCS7, -24), AT(regCS8, -16), AT(regCS9, -8) } };
 #endif
-const RegisterAtOffsetList *RegisterSet_vmCalleeSaveRegisterOffsets(void) { return &vmCalleeSaves; }
-const RegisterAtOffsetList *RegisterAtOffsetList_llintBaselineCalleeSaveRegisters(void) { return &llintBaselineCalleeSaves; }
-const RegisterAtOffsetList *RegisterAtOffsetList_dfgCalleeSaveRegisters(void) { return &dfgCalleeSaves; }
+const RegisterAtOffsetList *RegisterSet_vmCalleeSaveRegisterOffsets(void) { return &RegisterSet_vmCalleeSaves; }
+const RegisterAtOffsetList *RegisterAtOffsetList_llintBaselineCalleeSaveRegisters(void) { return &RegisterSet_llintBaselineCalleeSaves; }
+const RegisterAtOffsetList *RegisterAtOffsetList_dfgCalleeSaveRegisters(void) { return &RegisterSet_dfgCalleeSaves; }
