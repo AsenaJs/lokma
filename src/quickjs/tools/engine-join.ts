@@ -6,7 +6,7 @@
 ///     engine-join.ts check               is every piece named, included once and in order, and does cutting the joined file give the same pieces?
 ///
 /// Whoever reads the engine as text calls `engineText()`, and `pieceOf()` for the place of a line in it.
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -20,11 +20,13 @@ export interface Piece {
 }
 
 export const engineFolder = resolve(import.meta.dirname, "../engine");
-const gap = String.raw`(?:[ \t]|\\\r?\n|/\*(?:[^*]|\*(?!/))*\*/)*`;
+const gap = String.raw`(?:[ \t\v\f]|\\\r?\n|/\*(?:[^*]|\*(?!/))*\*/)*`;
 const lineStart = String.raw`(?:^|(?<=\n))`;
-const included = new RegExp(`${lineStart}${gap}#${gap}include${gap}(?:"([^"\\n]+)"|<([^>\\n]+)>)`, "g");
-const toPiecePattern = new RegExp(`${lineStart}(${gap}#${gap}include${gap}")(?!/)`, "g");
-const toWholePattern = new RegExp(`${lineStart}(${gap}#${gap}include${gap}")\\.\\./`, "g");
+const includePrefix = `${gap}(?:#|%:)${gap}include${gap}`;
+const included = new RegExp(`${lineStart}${includePrefix}(?:"([^"\\n]+)"|<([^>\\n]+)>)`, "g");
+const splice = /\\[ \t\v\f]*\r?\n/g;
+const quotedOrComment = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/;
+const directiveTokens = new RegExp(included.source + "|" + quotedOrComment.source, "g");
 const lf = (text: string) => text.replaceAll("\r\n", "\n");
 
 export function pieces(engine = engineFolder): Piece[] {
@@ -47,8 +49,37 @@ export function pieces(engine = engineFolder): Piece[] {
 }
 
 /// An include of a piece is seen from a folder below `engine/`, one of the whole file from `engine/` itself.
-const toPiece = (text: string) => text.replace(toPiecePattern, "$1../");
-const toWhole = (text: string) => text.replace(toWholePattern, "$1");
+function convertIncludes(text: string, direction: "piece" | "whole") {
+  const continuations = text.matchAll(splice);
+  let next = continuations.next(), removed = 0, from = 0, result = "";
+  function physicalOffset(index: number) {
+    while (!next.done && next.value.index <= index + removed) {
+      removed += next.value[0].length;
+      next = continuations.next();
+    }
+    return index + removed;
+  }
+  for (const match of text.replace(splice, "").matchAll(directiveTokens)) {
+    const file = match[1];
+    if (!file || (direction === "piece" ? file.startsWith("/") : !file.startsWith("../"))) continue;
+    const start = match.index + match[0].length - file.length - 1;
+    if (direction === "piece") {
+      const offset = physicalOffset(start - 1) + 1;
+      result += text.slice(from, offset) + "../";
+      from = offset;
+    } else {
+      for (let i = 0; i < 3; i++) {
+        const offset = physicalOffset(start + i);
+        result += text.slice(from, offset);
+        from = offset + 1;
+      }
+    }
+  }
+  return result + text.slice(from);
+}
+
+const toPiece = (text: string) => convertIncludes(text, "piece");
+const toWhole = (text: string) => convertIncludes(text, "whole");
 
 function tailOf(engine: string, all: Piece[]) {
   const lines = readFileSync(join(engine, "quickjs.c"), "utf8").split("\n");
@@ -76,24 +107,53 @@ export function pieceOf(line: number, engine = engineFolder): { file: string; li
   return { file: "quickjs.c", line: line - before + all.length + 1 };
 }
 
-const quotedOrComment = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/;
-const directiveTokens = new RegExp(`#${gap}include${gap}<[^>\\n]+>|${quotedOrComment.source}`, "g");
-
 function directiveSource(source: string, file: string) {
-  return source.replace(/\\[ \t]*\r?\n/g, "").replace(
+  return source.replace(splice, "").replace(
     directiveTokens,
-    token => {
+    (token, quoted: string | undefined, angle: string | undefined) => {
+      if (quoted) return '#include "' + quoted + '"';
+      if (angle) return "#include <" + angle + ">";
       if (token.startsWith("/*") && (token.length < 4 || !token.endsWith("*/"))) throw new Error("unterminated comment in " + file);
       return token.startsWith("/") ? " " : token;
     },
   );
 }
 
+function namesPiece(named: Set<string>, file: string) {
+  if (named.has(file)) return true;
+  const folded = file.toLowerCase();
+  if (!folded.endsWith(".c")) return false;
+  const piece = [...named].find(name => name.toLowerCase() === folded);
+  if (!piece) return false;
+  const path = join(engineFolder, piece), target = join(engineFolder, file);
+  if (existsSync(path)) return sameFile(path, target);
+  const [folder, name] = piece.split("/"), [otherFolder, otherName] = file.split("/");
+  const parent = dirname(path);
+  if (!existsSync(parent)) return foldsCase(engineFolder);
+  if (folder !== otherFolder && !sameFile(parent, dirname(target))) return false;
+  return name === otherName || foldsCase(parent);
+}
+
+function sameFile(path: string, target: string) {
+  const expected = statSync(path);
+  const actual = statSync(target, { throwIfNoEntry: false });
+  return actual?.dev === expected.dev && actual.ino === expected.ino;
+}
+
+function foldsCase(folder: string): boolean {
+  const entries = new Set(readdirSync(folder));
+  for (const entry of entries) {
+    const other = entry.replace(/[a-zA-Z]/, c => c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase());
+    if (entry !== other) return !entries.has(other) && !!lstatSync(join(folder, other), { throwIfNoEntry: false });
+  }
+  return folder !== engineFolder && foldsCase(engineFolder);
+}
+
 function checkIncludes(named: Set<string>, folder: string, source: string) {
   for (const match of directiveSource(source, folder).matchAll(included)) {
     const file = match[1] ?? match[2];
     const roots = match[1] ? [folder, engineFolder] : [engineFolder];
-    if (roots.some(root => named.has(relative(engineFolder, resolve(root, file)).replaceAll("\\", "/"))))
+    if (roots.some(root => namesPiece(named, relative(engineFolder, resolve(root, file)).replaceAll("\\", "/"))))
       throw new Error(`a piece is included twice: ${match[0]}`);
   }
 }
@@ -116,7 +176,7 @@ function writePieces(text: string, all: Piece[], borders: number[], engine: stri
   if (borders.length !== all.length + 1 || borders.at(-1)! > lines.length || borders.some((line, i) => i > 0 && line <= borders[i - 1]))
     throw new Error("the cut would leave an empty or missing piece");
   for (const start of borders.slice(1)) {
-    if (/\\[ \t]*\r?$/.test(lines[start - 2])) throw new Error("the cut would split a continued line");
+    if (/\\[ \t\v\f]*\r?$/.test(lines[start - 2])) throw new Error("the cut would split a continued line");
   }
   const named = new Set(all.map(piece => piece.file));
   const tail = lines.slice(borders[all.length] - 1).join("\n");
