@@ -72,6 +72,8 @@ add x9, x2, #0x28"
         check_reg_reject "$asm_target" "sete %r12b"
         check_reg_reject "$asm_target" "bswapq %r13"
         check_reg_reject "$asm_target" "xchgq %r14, %rax"
+        check_reg_reject "$asm_target" "cmpxchgq %rax, %r12"
+        check_reg_reject "$asm_target" "mulxq %rax, %r13, %rcx"
         check_reg_reject "$asm_target" "movq %rax, %r15"
         check_reg_accept "$asm_target" "testq %rax, %r15
 cmpq %rax, %r12

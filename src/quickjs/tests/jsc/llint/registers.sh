@@ -51,8 +51,9 @@ for object in "$@"; do
         if (n == 1) {
           if (arg[1] ~ xreg && op !~ /^(push|mul|imul|div|idiv|jmp|call)[a-z]*$/) writes = 1
         } else if (n >= 2) {
-          if (arg[n] ~ xreg && op !~ /^(cmp|test|u?comis|v?p?test)[a-z0-9]*$/ && op !~ /^bt[wlq]?$/) writes = 1
-          if (op ~ /^(xchg|xadd)[a-z]*$/ && arg[1] ~ xreg) writes = 1
+          if (arg[n] ~ xreg && op !~ /^(cmp|test|bt)[bwlq]?$/ && op !~ /^v?u?comis[sdh]$/ && op !~ /^v?p?test(p[sd]|s[sd])?$/) writes = 1
+          if (op ~ /^(xchg|xadd)[bwlq]?$/ && arg[1] ~ xreg) writes = 1
+          if (op ~ /^mulx[lq]?$/ && arg[2] ~ xreg) writes = 1
         }
       } else {
         areg = "^[wx]2[5-8]$"
@@ -64,7 +65,7 @@ for object in "$@"; do
           if (n >= 2 && arg[2] ~ areg) writes = 1
         } else if (op ~ /^(stxr|stlxr|stxp|stlxp)[a-z]*$/) {
           if (n >= 1 && arg[1] ~ areg) writes = 1
-        } else if (!(op ~ /^(st|cmp|cmn|tst|ccmp|ccmn|fcmp|fccmp|cbz|cbnz|tbz|tbnz|br|bl|blr|ret|prfm|prfum|dc|ic|at|tlbi|msr|sys|hint|nop|dmb|dsb|isb)/ || op == "b" || op ~ /^b\./) && n >= 1 && arg[1] ~ areg) {
+        } else if (!(op ~ /^(str[bh]?|stur[bh]?|stp|stnp|stlr[bh]?|sttr[bh]?|st[1-4]|stll?r[bh]?|st(add|clr|eor|set|smax|smin|umax|umin)[a-z]*|cmp|cmn|tst|ccmp|ccmn|fcmpe?|fccmpe?|cbn?z|tbn?z|b|b\.[a-z]+|br|bl|blr|ret|prfum?|dc|ic|at|tlbi|msr|sys|hint|nop|dmb|dsb|isb)$/) && n >= 1 && arg[1] ~ areg) {
           writes = 1
         }
       }

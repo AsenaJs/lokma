@@ -929,7 +929,12 @@ static JSValue realNative(JSGlobalObject *ctx, JSValue thisValue, int argc, cons
     nativeFrame = (uintptr_t)frame;
     if (entryPiece == (const void *)llint_vm_entry_to_native) check("caller of a native function from C", (uintptr_t)frame->callerFrame, (uintptr_t)vm.fields.topEntryFrame);
     else check("topCallFrame in a native call", (uintptr_t)__builtin_frame_address(1), (uintptr_t)frame);
-    check("arguments in the frame", wantedArguments > argc || argv == frame->arguments, true);
+    if (wantedArguments > argc) {
+        check("padded argv below frame", (uintptr_t)argv < (uintptr_t)frame && (uintptr_t)(argv + wantedArguments) <= (uintptr_t)frame, true);
+        check("padded argv above callee frame", (uintptr_t)argv > (uintptr_t)__builtin_frame_address(0), true);
+    } else {
+        check("arguments in the frame", (uintptr_t)argv, (uintptr_t)frame->arguments);
+    }
     check("realm", (uintptr_t)ctx, wantedRealm);
     check("this", (EncodedJSValue)thisValue, wantedThis);
     check("frame this", frame->thisArgument, wantedThis);
@@ -950,11 +955,12 @@ static void wantNativeCalls(Function *f, uint64_t wanted, uint64_t expectedUnpro
 {
     linksAsked = 0;
     for (int i = 0; i < 3; i++) {
-        int before = unprotected;
+        int beforeUnprotected = unprotected, beforeRuns = nativeRuns;
         EncodedJSValue v = ENTER(f, INT(1));
         if (wanted == ValueException) check("what was thrown", ((Exception *)(void *)vm.fields.exception)->value, INT(88)), vm.fields.exception = NULL;
         else check("result", v, wanted);
-        check("cell unprotect count per call", (uint64_t)(unprotected - before), expectedUnprotects);
+        check("native callback count per call", (uint64_t)(nativeRuns - beforeRuns), 1);
+        check("cell unprotect count per call", (uint64_t)(unprotected - beforeUnprotected), expectedUnprotects);
     }
     check("questions for the target", (uint64_t)linksAsked, 0);
 }
@@ -1007,7 +1013,10 @@ static void nativeCalls(void)
                 wantNativeCalls(f, ValueException, 0);
                 thrown = 0, entryOverride = entry;
                 wantedArgc = 2, wantedThis = INT(77), wantedValues = directValues;
+                int beforeRuns = nativeRuns, beforeUnprotected = unprotected;
                 check("from C", ENTER(n, INT(4), INT(5)), INT(702));
+                check("from C callback count", (uint64_t)(nativeRuns - beforeRuns), 1);
+                check("from C unprotect count", (uint64_t)(unprotected - beforeUnprotected), 0);
                 if (reads == 5 && argc == 4) {
                     nativeExecutable.readsArguments = wantedArguments = 255;
                     nativeRuns = 0;
