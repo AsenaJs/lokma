@@ -38,7 +38,7 @@ static void check(const char *what, uint64_t got, uint64_t wanted)
 
 struct JSRuntime { VMFields fields; HeapBarrierState barrier; };
 static struct JSRuntime vm;
-typedef struct Code { CodeBlock block; UnlinkedCodeBlock unlinked; uint8_t bytes[1024]; uint32_t size; EncodedJSValue constants[8]; HandlerInfo handler; uint64_t table[1200]; ArgumentValueProfile profiles[16]; } Code;
+typedef struct Code { CodeBlock block; UnlinkedCodeBlock unlinked; uint8_t bytes[1024]; uint32_t size; EncodedJSValue constants[16]; HandlerInfo handler; uint64_t table[1200]; ArgumentValueProfile profiles[16]; } Code;
 typedef EncodedJSValue NativeTest(CallFrame *frame);
 typedef struct Function { JSCallee callee; uintptr_t executable; Code *code; NativeTest *native; } Function;
 static FunctionExecutable executables[16];
@@ -261,7 +261,7 @@ static __attribute__((noinline)) EncodedJSValue enterCount(Function *f, int argc
     for (int i = 0; i < Guards; i++) check("a callee-save register of the caller", marks[i], GUARD_MARK(i));
     check("topCallFrame behind an entry", (uintptr_t)vm.fields.topCallFrame, (uintptr_t)top);
     check("topEntryFrame behind an entry", (uintptr_t)vm.fields.topEntryFrame, (uintptr_t)entry);
-    check("the result tells of an exception", result == ValueException, vm.fields.exception != NULL);
+    if (entryPiece != (const void *)llint_vm_entry_to_native) check("the result tells of an exception", result == ValueException, vm.fields.exception != NULL);
     return result;
 }
 #define ENTER(f, ...) enterCount(f, sizeof((EncodedJSValue[]){ __VA_ARGS__ }) / 8, (EncodedJSValue[]){ __VA_ARGS__ })
@@ -549,7 +549,7 @@ static uint32_t emitCall(Code *c, int op, int argc)
 {
     CallLinkInfo *info = metadataOf(c, op, 0);
     EMIT(c, op_mov, -Frame + 5, K(1));
-    for (int i = 0; i < argc; i++) EMIT(c, op_mov, -Frame + 6 + i, K(2 + i % 4));
+    for (int i = 0; i < argc; i++) EMIT(c, op_mov, -Frame + 6 + i, K(2 + i));
     if (op == op_construct) {
         info->callType = CallType_Construct;
         return EMIT(c, op, LOCAL(7), K(0), argc + 1, Frame, 1, 0);
@@ -569,10 +569,10 @@ static Function *caller(Function *callee, int op, int argc, Code **codeOut)
 {
     Code *c = newCode(1);
     c->constants[0] = (uintptr_t)callee;
-    for (int i = 1; i < 6; i++) c->constants[i] = INT(10 * i);
-    c->constants[6] = INT(99);
+    for (int i = 1; i < 12; i++) c->constants[i] = INT(10 * i);
+    c->constants[12] = INT(999);
     emit(c, op_enter, 0, NULL);
-    EMIT(c, op_mov, LOCAL(7), K(6));
+    EMIT(c, op_mov, LOCAL(7), K(12));
     PROBE(c);
     emitCall(c, op, argc);
     PROBE(c);
@@ -604,7 +604,7 @@ static void ordinaryCalls(void)
     f = caller(adder(1), op_call_ignore_result, 2, NULL);
     for (int i = 0; i < 3; i++) {
         uint64_t before = probes;
-        check("result", ENTER(f, INT(1)), INT(99));
+        check("result", ENTER(f, INT(1)), INT(999));
         check("callee ran", probes - before, 4);
     }
     begin("a callee in C that spoils all it may");
@@ -622,13 +622,13 @@ static void missingArguments(void)
             for (int i = 1; i < parameters; i++) EMIT(c, op_mov, LOCAL(5 + i), ARG(i));
             EMIT(c, op_ret, parameters > 1 ? ARG(parameters - 1) : ARG(0));
             Function *f = caller(newFunction(c, NULL), op_call, argc, NULL);
-            EncodedJSValue wanted = parameters == 1 ? INT(10) : parameters - 1 <= argc ? INT(10 * (2 + (parameters - 2) % 4)) : UNDEFINED;
+            EncodedJSValue wanted = parameters == 1 ? INT(10) : parameters - 1 <= argc ? INT(10 * parameters) : UNDEFINED;
             for (int i = 0; i < 3; i++) {
                 __builtin_memset(c->profiles, 0, sizeof(c->profiles));
                 check("the last argument", ENTER(f, INT(1)), wanted);
                 check("profiled this", c->profiles[0].buckets[0], INT(10));
                 for (int p = 1; p < parameters; p++) {
-                    EncodedJSValue expected = p <= argc ? INT(10 * (2 + (p - 1) % 4)) : UNDEFINED;
+                    EncodedJSValue expected = p <= argc ? INT(10 * (p + 1)) : UNDEFINED;
                     check("profiled formal argument", c->profiles[p].buckets[0], expected);
                 }
             }
@@ -711,7 +711,7 @@ static void tailCalls(void)
             Function *lastFunction = newFunction(last, NULL);
             Code *middle = newCode(3);
             middle->constants[0] = (uintptr_t)lastFunction;
-            for (int i = 1; i < 6; i++) middle->constants[i] = INT(i);
+            for (int i = 1; i < 12; i++) middle->constants[i] = INT(i);
             emit(middle, op_enter, 0, NULL);
             PROBE(middle);
             emitCall(middle, op_tail_call, to);
@@ -722,7 +722,7 @@ static void tailCalls(void)
                 check("result", ENTER(f, INT(1)), wanted);
                 check("tail call this", last->profiles[0].buckets[0], INT(1));
                 for (int p = 1; p < 4; p++) {
-                    EncodedJSValue expected = p <= to ? INT(2 + (p - 1) % 4) : UNDEFINED;
+                    EncodedJSValue expected = p <= to ? INT(p + 1) : UNDEFINED;
                     check("tail call argument", last->profiles[p].buckets[0], expected);
                 }
             }
@@ -1018,19 +1018,30 @@ static void nativeEntries(void)
         for (int i = 0; i < 6; i++) arguments[i] = INT(40 + i);
         wantedArguments = wantedArgc = argc, wantedRealm = 0x4ea10, wantedThis = INT(77), wantedValues = arguments, cellGiven = 0;
         entryPiece = (const void *)llint_vm_entry_to_native, entryOverride = (const void *)realNative;
-        int beforeRuns = nativeRuns;
+        int beforeRuns = nativeRuns, beforeUnprotected = unprotected;
         check("result", enterCount(n, argc, arguments), INT(700 + argc));
+        check("direct native no exception", (uintptr_t)vm.fields.exception, 0);
         check("direct native callback count", (uint64_t)(nativeRuns - beforeRuns), 1);
+        check("direct native unprotect count", (uint64_t)(unprotected - beforeUnprotected), 0);
         thrown = -1000;
-        beforeRuns = nativeRuns;
+        beforeRuns = nativeRuns, beforeUnprotected = unprotected;
         check("result", enterCount(n, argc, arguments), ValueException);
         check("direct native throw callback count", (uint64_t)(nativeRuns - beforeRuns), 1);
+        check("direct native throw unprotect count", (uint64_t)(unprotected - beforeUnprotected), 0);
         check("direct native throw value", ((Exception *)(void *)vm.fields.exception)->value, INT(88));
-        vm.fields.exception = NULL, thrown = 0;
+        vm.fields.exception = NULL;
+        cellGiven = UINT64_C(0x0000123400009000) + 16 * (uint64_t)argc;
+        beforeRuns = nativeRuns, beforeUnprotected = unprotected;
+        check("direct native protected throw result", enterCount(n, argc, arguments), cellGiven);
+        check("direct native protected throw callback count", (uint64_t)(nativeRuns - beforeRuns), 1);
+        check("direct native keeps caller ownership", (uint64_t)(unprotected - beforeUnprotected), 0);
+        check("direct native protected throw value", ((Exception *)(void *)vm.fields.exception)->value, INT(88));
+        vm.fields.exception = NULL, thrown = 0, cellGiven = 0;
         vm.fields.softStackLimit = (char *)__builtin_frame_address(0) - 200;
-        beforeRuns = nativeRuns;
+        beforeRuns = nativeRuns, beforeUnprotected = unprotected;
         check("no room", enterCount(n, argc, arguments), ValueException);
         check("refused direct native skipped callback", (uint64_t)(nativeRuns - beforeRuns), 0);
+        check("refused direct native unprotect count", (uint64_t)(unprotected - beforeUnprotected), 0);
         check("refused direct native exception", ((Exception *)(void *)vm.fields.exception)->value, INT(406));
         entryPiece = (const void *)llint_vm_entry_to_javascript;
     }
