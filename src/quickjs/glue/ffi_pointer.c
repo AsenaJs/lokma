@@ -79,7 +79,7 @@ static JSValue ffi_pointers_job(JSContext *ctx, int argc, JSValueConst *argv)
 static const JSStackFrame *ffi_pointer_caller(JSRuntime *rt)
 {
     const JSStackFrame *frame = rt->current_stack_frame;
-    while (frame && !(JS_IsObject(frame->cur_func) && js_class_has_bytecode(JS_VALUE_GET_OBJ(frame->cur_func)->class_id)))
+    while (frame && !(JS_IsObject(frame->cur_func) && js_class_has_bytecode(js_class_of(JS_VALUE_GET_OBJ(frame->cur_func)))))
         frame = frame->prev_frame;
     return frame;
 }

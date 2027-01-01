@@ -74,6 +74,10 @@ typedef struct LocalAllocator {
     MarkedBlockHandle *currentBlock, *lastActiveBlock;
     uint32_t allocationCursor;
     struct LocalAllocator *next;
+#ifdef HEAP_POISON
+    FreeList hidden;
+    bool isHidden;
+#endif
 } LocalAllocator;
 /// What a compiler builds into code for a size that it knows. NULL if cells of this size have no allocator yet: then the slow path makes one.
 LocalAllocator *Heap_allocatorFor(VM *vm, size_t size, CellAttributes attributes, bool mayCreate);
@@ -128,6 +132,19 @@ static inline void Heap_unprotect(VM *vm, JSValue v)
 typedef struct HeapBarrierState { uint32_t barrierThreshold; bool mutatorShouldBeFenced; } HeapBarrierState;
 HeapBarrierState *Heap_barrierState(VM *vm);
 void Heap_writeBarrierSlowPath(VM *vm, const JSCell *from);
+/// JSCell::finishCreation, Heap::mutatorFence: the last step of every birth of a cell in C, behind its fields and before anybody else is told of it. A compiler thread that finds the cell in a slot or a profile then sees
+/// its head and its fields. Nothing on x64; on arm64 a fence while a plan reads (VMPlans.numberOfReadingPlans). Gives the cell back. tests/jsc/births.py names the births that forget it.
+static inline void *JSCell_finishCreation(VM *vm, const void *cell)
+{
+#if defined(__x86_64__) || defined(_M_X64)
+    (void)vm;
+    __atomic_signal_fence(__ATOMIC_RELEASE);
+#else
+    if (__builtin_expect(Heap_barrierState(vm)->mutatorShouldBeFenced, 0))
+        storeStoreFence();
+#endif
+    return (void *)(uintptr_t)cell;
+}
 static inline void Heap_writeBarrier(VM *vm, const JSCell *from, JSValue to)
 {
     if (JSValue_isCell(to) && __atomic_load_n(&from->cellState, __ATOMIC_RELAXED) <= Heap_barrierState(vm)->barrierThreshold)
@@ -135,13 +152,13 @@ static inline void Heap_writeBarrier(VM *vm, const JSCell *from, JSValue to)
 }
 /// The slots of an object, a butterfly or an environment, whose owner is the cell that they lie in. A slot is written once, as a whole, so that a compiler or a marker beside the program sees the
 /// old value or the new one.
-static inline void WriteBarrier_setSlot(VM *vm, JSValue *slot, const JSCell *owner, JSValue v)
+static inline void WriteBarrier_setSlot(VM *vm, JSValue *slot, const void *owner, JSValue v)
 {
     __atomic_store_n(slot, v, __ATOMIC_RELAXED);
     Heap_writeBarrier(vm, owner, v);
 }
 /// The same for a value that C owns (the `set_value` and the property writes of quickjs-ng): it stops being protected behind the store.
-static inline void WriteBarrier_setSlotOwned(VM *vm, JSValue *slot, const JSCell *owner, JSValue v)
+static inline void WriteBarrier_setSlotOwned(VM *vm, JSValue *slot, const void *owner, JSValue v)
 {
     WriteBarrier_setSlot(vm, slot, owner, v);
     Heap_unprotect(vm, v);
@@ -160,8 +177,8 @@ static inline void WriteBarrier_setSlotOwned(VM *vm, JSValue *slot, const JSCell
 ///     WriteBarrier_get            not counted                                  not protected
 typedef JSValue WriteBarrier;
 static inline JSValue WriteBarrier_get(const WriteBarrier *slot) { return __atomic_load_n(slot, __ATOMIC_RELAXED); }
-static inline void WriteBarrier_set(VM *vm, WriteBarrier *slot, const JSCell *owner, JSValue v) { WriteBarrier_setSlot(vm, slot, owner, v); }
-static inline void WriteBarrier_setOwned(VM *vm, WriteBarrier *slot, const JSCell *owner, JSValue v) { WriteBarrier_setSlotOwned(vm, slot, owner, v); }
+static inline void WriteBarrier_set(VM *vm, WriteBarrier *slot, const void *owner, JSValue v) { WriteBarrier_setSlot(vm, slot, owner, v); }
+static inline void WriteBarrier_setOwned(VM *vm, WriteBarrier *slot, const void *owner, JSValue v) { WriteBarrier_setSlotOwned(vm, slot, owner, v); }
 static inline void WriteBarrier_initialize(WriteBarrier *slot, JSValue v) { __atomic_store_n(slot, v, __ATOMIC_RELAXED); }
 static inline void WriteBarrier_clear(VM *vm, WriteBarrier *slot) { (void)vm; __atomic_store_n(slot, ValueEmpty, __ATOMIC_RELAXED); }
 static inline void WriteBarrier_destroy(VM *vm, WriteBarrier *slot) { (void)vm; (void)slot; }
@@ -206,8 +223,9 @@ static inline void js_job_queued(VM *vm, const void *job) { (void)vm, (void)job;
 /// (GCMemoryOperations.h; memcpy and memmove are forbidden for memory that the collector visits), then one barrier for the owner. gcSafeMemmove may overlap.
 void gcSafeMemcpy(JSValue *dst, const JSValue *src, size_t bytes), gcSafeMemmove(JSValue *dst, const JSValue *src, size_t bytes), gcSafeZeroMemory(JSValue *dst, size_t bytes);
 /// Heap::writeBarrier(from) without a value: for whoever has written several slots of `from`.
-static inline void Heap_writeBarrierOwner(VM *vm, const JSCell *from)
+static inline void Heap_writeBarrierOwner(VM *vm, const void *owner)
 {
+    const JSCell *from = owner;
     if (__atomic_load_n(&from->cellState, __ATOMIC_RELAXED) <= Heap_barrierState(vm)->barrierThreshold)
         Heap_writeBarrierSlowPath(vm, from);
 }
@@ -352,6 +370,9 @@ void Heap_registerEndOfCollectionPass(EndOfCollectionPass pass, void (*run)(VM *
 /// iterateCodeBlocksForGC, at the end removeDeadPlans and resumeAllThreads. Heap_finalizeUnconditionally runs the passes above. Heap_isMarked answers there for every
 /// cell, also for the structure behind a StructureID: the memory of a dead structure is given out again only by a sweep, so no id is reused before the hook has run.
 void Heap_finalizeUnconditionally(VM *vm, CollectionScope scope);
+void JITWorklist_suspendAllThreads(void), JITWorklist_resumeAllThreads(void);
+/// True from the moment when no compiler has the right to run until they get it back: a compiler that has it never reads true.
+bool Heap_worldIsStopped(VM *vm);
 
 /// Values that a scratch buffer of an exit, a thunk or a checkpoint keeps outside of the stack (ScratchBuffer, "active length").
 typedef struct ScratchBuffer { size_t activeLength; EncodedJSValue values[]; } ScratchBuffer;

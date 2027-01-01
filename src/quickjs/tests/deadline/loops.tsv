@@ -43,7 +43,7 @@ js_array_lastIndexOf	2	0	rounds each	the length that the script gives
 js_array_find	1	0	each	the length that the script gives
 js_array_join_elements	1	0	rounds	the length that the script gives
 js_array_join	1	1	short	the objects that are being joined around this one, as deep as the stack
-js_array_reverse	2	1	rounds work	the length that the script gives; counted before the pass over what is there
+js_array_reverse	1	0	rounds	the length that the script gives
 js_array_toReversed	2	1	rounds	the length that the script gives; a copy, counted by js_allocate_fast_array
 js_array_slice	4	1	rounds	the length that the script gives; the arguments that splice puts in
 js_array_toSpliced	6	4	rounds	the length that the script gives; a copy and the arguments, counted by js_allocate_fast_array
@@ -51,11 +51,9 @@ JS_FlattenIntoArray	1	0	rounds	the length that the script gives
 js_array_sort_texts	3	2	rounds work	the length that the script gives; the texts are put back or let go of
 js_array_sort	6	2	rounds work	the length that the script gives; the elements, counted before the pass, and those that an error leaves
 js_array_toSorted	2	1	rounds	the length that the script gives; a copy, counted by js_allocate_fast_array
-js_create_array	1	1	once	the arguments of one call, 65535 at most
 js_iterator_concat_finalizer	1	1	once	the arguments of one call, 65535 at most
 js_iterator_concat_mark	1	1	once	the arguments of one call, 65535 at most
 js_iterator_concat_return	1	1	calls	each round calls the `return` of an iterator
-js_iterator_concat	1	1	once	the arguments of one call, 65535 at most
 js_iterator_proto_func	4	0	iterator	as many steps as the iterator has
 js_iterator_proto_includes	1	0	iterator	as many steps as the iterator has
 js_iterator_proto_reduce	1	0	iterator	as many steps as the iterator has
@@ -63,7 +61,9 @@ js_iterator_proto_toArray	1	0	iterator	as many steps as the iterator has
 js_iterator_proto_join	1	0	iterator	as many steps as the iterator has
 js_iterator_helper_finalizer	1	1	once	the values that one step holds
 js_iterator_helper_mark	1	1	once	the values that one step holds
-js_iterator_helper_next	3	1	each iterator	the length that the script gives; the values that one step holds
+js_iterator_helper_array	1	1	once	the values that one step holds
+js_iterator_helper_forget	1	1	once	the values that one step holds
+js_iterator_helper_next	2	0	each iterator	the length that the script gives
 js_string_raw	1	0	rounds	the length that the script gives
 js_string_codePointRange	1	1	once	the arguments of one call
 string_cmp	1	1	once	the shorter text; js_string_cmp_counted and the search count it
