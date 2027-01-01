@@ -33,7 +33,7 @@ JSValue JS_ToObject(JSContext *ctx, JSValueConst val)
             if (!JS_IsException(obj)) {
                 JS_SetObjectData(ctx, obj, js_dup(str));
                 if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_length,
-                                           JS_NewInt32(ctx, JS_VALUE_GET_STRING(str)->len), 0) < 0) {
+                                           JS_NewInt32(ctx, js_text_length(JS_VALUE_GET_STRING(str))), 0) < 0) {
                     JS_FreeValue(ctx, obj);
                     obj = JS_EXCEPTION;
                 }
@@ -68,15 +68,15 @@ static JSValue JS_ToObjectFree(JSContext *ctx, JSValue val)
 /// it calls `defineProperty` as a callback.
 static bool js_is_a_literal_of_a_builtin(JSContext *ctx, JSValueConst desc)
 {
-    JSStackFrame *frame = ctx->rt->current_stack_frame;
-    JSFunctionBytecode *b = NULL;
+    CallFrame *frame = js_top_frame(ctx->rt);
+    JSCode *b = NULL;
 
-    if (frame && !JS_GetFunctionBytecode(frame->cur_func))
-        frame = frame->prev_frame;
+    if (frame && !js_function_code(js_frame_function(frame)))
+        frame = js_caller_frame(frame);
     if (frame)
-        b = JS_GetFunctionBytecode(frame->cur_func);
-    return b && b->is_builtin && JS_IsObject(desc)
-        && JS_VALUE_GET_OBJ(desc)->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]);
+        b = js_function_code(js_frame_function(frame));
+    return b && js_code_is(b, JSCodeFlag_builtin) && JS_IsObject(desc)
+        && js_proto_of(JS_VALUE_GET_OBJ(desc)) == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]);
 }
 
 static int js_descriptor_has(JSContext *ctx, JSValueConst desc, JSAtom name, bool own_only)
@@ -490,7 +490,7 @@ static JSValue js_object_getOwnPropertyDescriptors(JSContext *ctx, JSValueConst 
         return JS_EXCEPTION;
 
     p = JS_VALUE_GET_OBJ(obj);
-    if (p->class_id == JS_CLASS_ERROR && js_init_host_names(ctx, p)) {
+    if (js_class_of(p) == JS_CLASS_ERROR && js_init_host_names(ctx, p)) {
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
@@ -536,16 +536,18 @@ exception:
 /// among the names is where they were first asked for. Returns -1 with an exception pending.
 static int js_init_host_names(JSContext *ctx, JSObject *p)
 {
-    JSShapeProperty *prs = get_shape_prop(p->shape);
-    for (int i = 0; i < p->shape->prop_count; i++) {
-        if ((prs[i].flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(&p->prop[i]) == JS_AUTOINIT_ID_HOST)
-            return JS_AutoInitProperty(ctx, p, prs[i].atom, &p->prop[i], &prs[i]);
+    uint32_t cursor = 0;
+    JSAtom name;
+    JSPlace place;
+    while (js_next_own(p, &cursor, &name, &place)) {
+        if (js_place_is_of_host(place))
+            return js_place_fill_in(ctx, p, name, place);
     }
     return 0;
 }
 
 /// A property whose name is the number of an element: such names come first in every list, in the order of the numbers.
-typedef struct { uint32_t number; int place; } JSNumberedName;
+typedef struct { uint32_t number; int at; } JSNumberedName;
 
 static int js_numbered_name_cmp(const void *a, const void *b, void *opaque)
 {
@@ -553,14 +555,14 @@ static int js_numbered_name_cmp(const void *a, const void *b, void *opaque)
 }
 
 /// The name or the value of a property, or both as a pair.
-static no_inline __attribute__((minsize)) JSValue js_listed(JSContext *ctx, const JSObject *p, int place, int kind)
+static no_inline __attribute__((minsize)) JSValue js_listed(JSContext *ctx, const JSOwnWalk *walk, int at, int kind)
 {
     if (kind == JS_ITERATOR_KIND_VALUE)
-        return js_dup(p->prop[place].u.value);
-    JSValue name = JS_AtomToString(ctx, get_shape_prop(p->shape)[place].atom);
+        return js_dup(js_own_walk_value(walk, at));
+    JSValue name = JS_AtomToString(ctx, js_own_walk_name(walk, at));
     if (kind == JS_ITERATOR_KIND_KEY || JS_IsException(name))
         return name;
-    JSValue pair[2] = { name, js_dup(p->prop[place].u.value) };
+    JSValue pair[2] = { name, js_dup(js_own_walk_value(walk, at)) };
     return JS_NewArrayFrom(ctx, 2, pair);
 }
 
@@ -568,41 +570,40 @@ static no_inline __attribute__((minsize)) JSValue js_listed(JSContext *ctx, cons
 /// `JS_UNINITIALIZED` before anything is done if it is no plain object, or if values are asked for and one of them is or was a getter or is not made yet.
 static no_inline __attribute__((minsize)) JSValue js_list_plain_object(JSContext *ctx, const JSObject *p, int kind)
 {
-    const JSShape *sh = p->shape;
-    const JSShapeProperty *prs = get_shape_prop((JSShape *)sh);
+    JSOwnWalk walk = js_own_walk(p);
+    uint32_t names = js_own_walk_end(&walk);
     JSValue *list = NULL;
     JSNumberedName *numbers = NULL;
     int count = 0, numbered = 0;
     bool in_order = true;
 
-    if (p->class_id != JS_CLASS_OBJECT || p->is_exotic || (kind != JS_ITERATOR_KIND_KEY && sh->has_other_kinds))
+    if (js_class_of(p) != JS_CLASS_OBJECT || js_is_exotic(p) || (kind != JS_ITERATOR_KIND_KEY && !js_has_only_values(p)))
         return JS_UNINITIALIZED;
-    if (unlikely(sh->prop_count >= 256) && js_poll_work(ctx, sh->prop_count))
+    if (unlikely(names >= 256) && js_poll_work(ctx, names))
         return JS_EXCEPTION;
-    if (sh->prop_count > 0) {
-        list = js_malloc(ctx, sizeof(JSValue) * (size_t)sh->prop_count);
+    if (names > 0) {
+        list = js_malloc(ctx, sizeof(JSValue) * (size_t)names);
         if (unlikely(!list))
             return JS_EXCEPTION;
     }
-    for (int i = 0; i < sh->prop_count; i++) {
-        JSAtom atom = prs[i].atom;
+    for (int at = 0; at < js_own_walk_end(&walk); at++) {
+        JSAtom atom = js_own_walk_name(&walk, at);
         uint32_t number;
-        if (atom == JS_ATOM_NULL || !(prs[i].flags & JS_PROP_ENUMERABLE))
+        if (atom == JS_ATOM_NULL || !(js_own_walk_attributes(&walk, at) & JS_PROP_ENUMERABLE))
             continue;
         if (__JS_AtomIsTaggedInt(atom)) {
             number = __JS_AtomToUInt32(atom);
         } else {
-            JSString *name = ctx->rt->atom_array[atom];
-            if (name->atom_type != JS_ATOM_TYPE_STRING)
+            JSString *name = js_name_letters(ctx, atom);
+            if (!name)
                 continue;
-            name = js_atom_string(ctx->rt, atom);
             if (likely(!js_may_be_number(name) || !JS_AtomIsArrayIndex(ctx, &number, atom))) {
-                assert(kind == JS_ITERATOR_KIND_KEY || (prs[i].flags & JS_PROP_TMASK) == JS_PROP_NORMAL);
+                assert(kind == JS_ITERATOR_KIND_KEY || (js_own_walk_attributes(&walk, at) & JS_PROP_TMASK) == JS_PROP_NORMAL);
                 JSValue made = JS_MKPTR(JS_TAG_STRING, name);
                 if (kind == JS_ITERATOR_KIND_VALUE) {
-                    made = p->prop[i].u.value;
+                    made = js_own_walk_value(&walk, at);
                 } else if (kind == JS_ITERATOR_KIND_KEY_AND_VALUE) {
-                    JSValue pair[2] = { js_dup(made), js_dup(p->prop[i].u.value) };
+                    JSValue pair[2] = { js_dup(made), js_dup(js_own_walk_value(&walk, at)) };
                     made = JS_NewArrayFrom(ctx, 2, pair);
                     if (JS_IsException(made))
                         goto fail;
@@ -614,12 +615,12 @@ static no_inline __attribute__((minsize)) JSValue js_list_plain_object(JSContext
             }
         }
         if (!numbers) {
-            numbers = js_malloc(ctx, sizeof(*numbers) * (size_t)sh->prop_count);
+            numbers = js_malloc(ctx, sizeof(*numbers) * (size_t)names);
             if (unlikely(!numbers))
                 goto fail;
         }
         in_order &= !numbered || numbers[numbered - 1].number < number;
-        numbers[numbered++] = (JSNumberedName){ number, i };
+        numbers[numbered++] = (JSNumberedName){ number, at };
     }
     if (numbered) {
         if (!in_order)
@@ -629,14 +630,14 @@ static no_inline __attribute__((minsize)) JSValue js_list_plain_object(JSContext
             list[i] = JS_UNDEFINED;
         count += numbered;
         for (int i = 0; i < numbered; i++) {
-            JSValue made = js_listed(ctx, p, numbers[i].place, kind);
+            JSValue made = js_listed(ctx, &walk, numbers[i].at, kind);
             if (JS_IsException(made))
                 goto fail;
             list[i] = made;
         }
         js_free(ctx, numbers);
     }
-    return js_new_array_around(ctx, count, sh->prop_count, list);
+    return js_new_array_around(ctx, count, names, list);
 fail:
     while (count--)
         JS_FreeValue(ctx, list[count]);
@@ -659,7 +660,7 @@ static JSValue JS_GetOwnPropertyNames2(JSContext *ctx, JSValueConst obj1,
     if (JS_IsException(obj))
         return JS_EXCEPTION;
     p = JS_VALUE_GET_OBJ(obj);
-    if (p->class_id == JS_CLASS_ERROR && !(flags & JS_GPN_ENUM_ONLY) && js_init_host_names(ctx, p)) {
+    if (js_class_of(p) == JS_CLASS_ERROR && !(flags & JS_GPN_ENUM_ONLY) && js_init_host_names(ctx, p)) {
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
@@ -911,20 +912,22 @@ static JSValue js_object_hasOwnProperty(JSContext *ctx, JSValueConst this_val,
 
     if (likely(JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT)) {
         p = JS_VALUE_GET_OBJ(this_val);
-        if (likely(!p->is_exotic)) {
+        if (likely(!js_is_exotic(p))) {
             uint32_t tag = JS_VALUE_GET_TAG(argv[0]);
             if (tag == JS_TAG_STRING) {
                 JSString *str = JS_VALUE_GET_STRING(argv[0]);
-                if (str->atom_type == JS_ATOM_TYPE_STRING) {
-                    JSShapeProperty *prs = find_own_property1(p, js_get_atom_index(ctx->rt, str));
-                    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_VARREF)
-                        return js_bool(prs != NULL);
+                if (js_text_kind(str) == JS_ATOM_TYPE_STRING) {
+                    JSPlace place;
+                    bool found = js_find_own(ctx, p, js_text_atom(ctx, str), &place);
+                    if (!found || (place.attributes & JS_PROP_TMASK) != JS_PROP_VARREF)
+                        return js_bool(found);
                 }
             } else if (tag == JS_TAG_SYMBOL) {
                 JSAtomStruct *sym = JS_VALUE_GET_PTR(argv[0]);
-                JSShapeProperty *prs = find_own_property1(p, js_get_atom_index(ctx->rt, sym));
-                if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_VARREF)
-                    return js_bool(prs != NULL);
+                JSPlace place;
+                bool found = js_find_own(ctx, p, js_text_atom(ctx, sym), &place);
+                if (!found || (place.attributes & JS_PROP_TMASK) != JS_PROP_VARREF)
+                    return js_bool(found);
             }
         }
     }
@@ -957,20 +960,22 @@ static JSValue js_object_hasOwn(JSContext *ctx, JSValueConst this_val,
 
     if (likely(JS_VALUE_GET_TAG(argv[0]) == JS_TAG_OBJECT)) {
         p = JS_VALUE_GET_OBJ(argv[0]);
-        if (likely(!p->is_exotic)) {
+        if (likely(!js_is_exotic(p))) {
             uint32_t tag = JS_VALUE_GET_TAG(argv[1]);
             if (tag == JS_TAG_STRING) {
                 JSString *str = JS_VALUE_GET_STRING(argv[1]);
-                if (str->atom_type == JS_ATOM_TYPE_STRING) {
-                    JSShapeProperty *prs = find_own_property1(p, js_get_atom_index(ctx->rt, str));
-                    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_VARREF)
-                        return js_bool(prs != NULL);
+                if (js_text_kind(str) == JS_ATOM_TYPE_STRING) {
+                    JSPlace place;
+                    bool found = js_find_own(ctx, p, js_text_atom(ctx, str), &place);
+                    if (!found || (place.attributes & JS_PROP_TMASK) != JS_PROP_VARREF)
+                        return js_bool(found);
                 }
             } else if (tag == JS_TAG_SYMBOL) {
                 JSAtomStruct *sym = JS_VALUE_GET_PTR(argv[1]);
-                JSShapeProperty *prs = find_own_property1(p, js_get_atom_index(ctx->rt, sym));
-                if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_VARREF)
-                    return js_bool(prs != NULL);
+                JSPlace place;
+                bool found = js_find_own(ctx, p, js_text_atom(ctx, sym), &place);
+                if (!found || (place.attributes & JS_PROP_TMASK) != JS_PROP_VARREF)
+                    return js_bool(found);
             }
         }
     }
@@ -1026,7 +1031,7 @@ static JSValue js_object_toString(JSContext *ctx, JSValueConst this_val,
             atom = JS_ATOM_Function;
         } else {
             p = JS_VALUE_GET_OBJ(obj);
-            switch(p->class_id) {
+            switch(js_class_of(p)) {
             case JS_CLASS_STRING:
             case JS_CLASS_ARGUMENTS:
             case JS_CLASS_MAPPED_ARGUMENTS:
@@ -1035,7 +1040,7 @@ static JSValue js_object_toString(JSContext *ctx, JSValueConst this_val,
             case JS_CLASS_NUMBER:
             case JS_CLASS_DATE:
             case JS_CLASS_REGEXP:
-                atom = ctx->rt->class_array[p->class_id].class_name;
+                atom = js_class_name(ctx->rt, js_class_of(p));
                 break;
             default:
                 atom = JS_ATOM_Object;
@@ -1124,9 +1129,9 @@ static JSValue js_object_seal(JSContext *ctx, JSValueConst this_val,
                                  freeze_flag ? "freeze" : "seal");
     }
 
-    if (freeze_flag && is_typed_array(p->class_id)) {
-        ta = p->u.typed_array;
-        abuf = ta->buffer->u.array_buffer;
+    if (freeze_flag && is_typed_array(js_class_of(p))) {
+        ta = js_fields(p, typed_array);
+        abuf = js_fields(ta->buffer, array_buffer);
         if (array_buffer_is_resizable(abuf) || typed_array_is_oob(p))
             return JS_ThrowTypeError(ctx, "Unable to prevent extension in Object.%s",
                                  freeze_flag ? "freeze" : "seal");

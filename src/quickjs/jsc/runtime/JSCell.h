@@ -4,6 +4,7 @@
 #define LOKMA_JSCELL_H
 #include "layout.h"
 #include "MarkedSpace.h"
+#include "InternalFunction.h"
 
 /// Of each class: who its cells are, what its Structure begins with (Structure_create), and what its Subspace has to know (IsoSubspace_initialize).
 #define CLASS(name, ...) extern const ClassInfo name##_info; extern const TypeInfo name##_typeInfo; extern const HeapCellType name##_heapCellType;

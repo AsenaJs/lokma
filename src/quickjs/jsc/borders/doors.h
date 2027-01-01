@@ -245,6 +245,10 @@ void js_seen_begin(JSSeenObjects *seen), js_seen_end(JSSeenObjects *seen);
 bool js_seen_add(JSSeenObjects *seen, const JSObject *p);
 bool js_seen_remove(JSSeenObjects *seen, const JSObject *p);
 
+/// Math.random: the next number of the realm. Every tier draws from the same state. The seed is 32 bits, as in `bun:jsc`.
+double js_random_number(JSGlobalObject *ctx);
+uint32_t js_random_seed(const JSGlobalObject *ctx);
+void js_random_set_seed(JSGlobalObject *ctx, uint32_t seed);
 /// For tests alone: the next place that asks for stops asks the host. Today it sets `interrupt_counter`, later it fires NeedWatchdogCheck.
 void js_force_poll(JSGlobalObject *ctx);
 
@@ -319,6 +323,103 @@ JSString *js_text_from_outside(JSGlobalObject *ctx, void *letters, uint32_t leng
 bool js_text_outside(const JSString *text, JSReleaseLetters **release, void **letters, void **opaque);
 /// A realm with the library and the prototypes of `host`, and with `scope` in the place of its scope of global variables if it is not undefined (node:vm). NULL without memory. Body: 1.N23.1.
 JSGlobalObject *js_realm_copy(JSGlobalObject *host, JSValue scope);
+
+/// Errors, tests and modules of the host (the doors, the doors): what `glue/error.c`, `test_runner.c`, `node_vm.c` and the modules ask and nobody else does. Today's bodies are in
+/// `engine/doors_glue_today.h`.
+///
+/// The value of a data property that `p` has itself, undefined for any other property and without one. Runs nothing.
+JSValue js_own_data(JSObject *p, JSAtom name);
+bool js_has_own(JSObject *p, JSAtom name);
+/// The value of the property is not made yet and the library or the host will make it (a lazy property of a static table); not for one that waits for a function to be bound. The second one: it
+/// is the namespace of another module, which is made at the first question. Here such a namespace is made with the record of its module, and the answer is false.
+bool js_place_is_unmade(JSPlace place), js_place_is_of_namespace(JSPlace place);
+/// Is the Structure the same? True: names and attributes are the same. False says nothing.
+bool js_same_structure(const JSObject *a, const JSObject *b);
+/// Has somebody a weak reference to it? Asked only behind js_is_only_mine(), so true is right here always. js_has_only_holders(): no more than so many, all known to the caller; always false here.
+bool js_is_watched(const JSObject *p), js_has_only_holders(const void *cell, int count);
+/// The fields of a walk, which nobody reads by themselves. js_walk_frame() is NULL for a function that waits; the function is undefined for a program, a module or an `eval`; the code is NULL for a
+/// function in C; js_walk_is_placed(): js_walk_position() answers.
+bool js_walk_is_over(const JSWalk *walk), js_walk_is_constructor(const JSWalk *walk), js_walk_is_placed(const JSWalk *walk);
+void js_walk_stop(JSWalk *walk);
+CallFrame *js_walk_frame(const JSWalk *walk);
+JSValue js_walk_function(const JSWalk *walk);
+JSCode *js_walk_code(const JSWalk *walk);
+/// The callers of an async function that has waited, Interpreter::getAsyncStackTrace. The generator of the function that runs in the frame, NULL for any other function; what settles its promise,
+/// that promise or a resolving function of it; a walk that stands at a function that waits, by the number of the `await` in its generator; the same place alone, false if it has ended.
+JSWaiting *js_frame_waiting(CallFrame *frame);
+JSValue js_waiting_resolver(const JSWaiting *waiting);
+void js_walk_to_waiting(JSWalk *walk, JSWaiting *waiting);
+bool js_waiting_position(const JSWaiting *waiting, const JSCode *code, uint32_t *position);
+/// Any thread: the next place that asks for stops asks the host (VMTraps::fireTrap). The limit of js_native_bytes_take(), 0 without one.
+void js_count_runs_out(JSGlobalObject *ctx);
+size_t js_memory_limit(const VM *vm);
+/// The variable of the local export with this number, without a search. js_export_bind(): the export with this number came from another module and is a local one from now on.
+JSBinding js_export_binding_at(const JSModuleDef *m, int index);
+void js_export_bind(JSModuleDef *m, int index, JSBinding binding);
+/// The variable of an export that js_find_own() does not show, because a JSModuleNamespaceObject has it in its own table: js_property_binding() for an object of that class, else false.
+bool js_hidden_export(JSObject *namespace_, JSAtom name, JSBinding *binding);
+/// Lazy modules: a property of a namespace reads the variable from now on, or asks `reader` at the next question. -1 without memory. The namespace object needs a mark for such an entry; how, is
+/// The library's.
+int js_property_bind(JSGlobalObject *ctx, JSObject *namespace_, JSAtom name, JSBinding binding);
+int js_property_ask(JSGlobalObject *ctx, JSObject *namespace_, JSAtom name, int (*reader)(JSGlobalObject *ctx, JSValue object, JSAtom name));
+
+/// The rest of the host (the doors): what the other files of `glue/` ask. Today's bodies are at the end of `engine/doors_glue_today.h`.
+///
+/// Can an object of the class be called although it is no function of a script? How does the class answer for its names, and is `finalizer` the one of its cells?
+bool js_class_is_callable(const VM *vm, int classID);
+const struct JSClassExoticMethods *js_class_exotic(const VM *vm, int classID);
+bool js_class_ends_with(const VM *vm, int classID, void (*finalizer)(VM *vm, JSValue v));
+/// The structure of `sample` for more objects like it, kept by the caller: a field that its mark function goes to with js_structure_edge_mark(). js_new_bare(): an object of it without names.
+Structure *js_structure_of(JSGlobalObject *ctx, const JSObject *sample);
+void js_structure_edge_mark(VM *vm, Structure *structure, void (*mark)(VM *vm, void *cell));
+JSValue js_new_bare(JSGlobalObject *ctx, Structure *structure, int classID);
+/// Memory: taken now in bytes and in blocks, and how much may be taken (js_memory_limit). js_memory_blocks() is only compared with itself: did anything change?
+size_t js_memory_used(const VM *vm), js_memory_blocks(const VM *vm);
+void js_set_memory_limit(VM *vm, size_t limit);
+/// Do the letters of a text belong to the host, or to a longer text that it keeps alive? The most bytes that js_text_begin() has room for.
+bool js_text_is_outside(const JSString *text), js_text_is_part(const JSString *text);
+size_t js_text_longest_bytes(void);
+const JSString *js_name_text_in(const VM *vm, JSAtom name);
+/// A rope. js_rope_whole(): the text that it became, undefined if nobody has read it yet; borrowed. js_rope_set_whole(): it becomes `owned`. js_rope_halves(): two addresses, only for comparing.
+struct JSStringRope;
+uint32_t js_rope_length(const struct JSStringRope *rope);
+bool js_rope_is_wide(const struct JSStringRope *rope);
+void js_rope_halves(const struct JSStringRope *rope, const void **left, const void **right);
+JSValue js_rope_whole(const struct JSStringRope *rope);
+void js_rope_set_whole(JSGlobalObject *ctx, struct JSStringRope *rope, JSValue owned);
+/// Bytes that the core holds for the cell itself (JSCell::estimatedSize), for whoever reports memory.
+size_t js_text_size(const JSString *text), js_rope_size(void), js_object_size(const JSObject *p);
+/// Every living cell that can hold others, in no order (HeapIterationScope, MarkedSpace::forEachLiveCell). `visit` makes and frees nothing; false from it ends the walk.
+/// js_cell_is_held(): it is not about to be freed; here that is HeapCell_isLive().
+typedef enum JSCellSort { JSCellSort_object, JSCellSort_structure, JSCellSort_other } JSCellSort;
+void js_visit_cells(VM *vm, bool (*visit)(void *opaque, const void *cell, JSCellSort sort), void *opaque);
+bool js_cell_is_held(const void *cell);
+/// A number for the Structure of an object, only for showing (StructureID). How many places its names take, those of deleted ones too.
+uintptr_t js_structure_number(const JSObject *p);
+int js_own_name_places(const JSObject *p);
+/// The row of the static table that a property which nobody has read will be made from, NULL for any other property; and another row in its place. js_place_host_reader(): who of the host fills it in,
+/// NULL for any other property.
+const struct JSCFunctionListEntry *js_place_library_entry(JSPlace place);
+void js_place_set_library_entry(JSPlace place, const struct JSCFunctionListEntry *entry);
+int (*js_place_host_reader(JSPlace place))(JSGlobalObject *ctx, JSValue object, JSAtom name);
+/// The variable behind a property whose kind is JS_PROP_VARREF, and the function that a live binding calls for each read. Borrowed.
+JSBinding js_place_binding(JSPlace place);
+JSValue js_binding_reader(JSBinding binding);
+/// An argument that a variable of the function shares, of an object of JS_CLASS_MAPPED_ARGUMENTS.
+JSValue js_mapped_argument_get(const JSObject *p, uint32_t index);
+/// The function of C that runs is on no stack until js_top_frame_show(). js_frame_place(): only to be compared with another place of the same function.
+CallFrame *js_top_frame_hide(VM *vm);
+void js_top_frame_show(VM *vm, CallFrame *frame);
+bool js_frame_is_constructor(const CallFrame *frame);
+const void *js_frame_place(const CallFrame *frame);
+/// The room of a list with fast elements (vectorLength). `length` alone, up to UINT32_MAX. js_element_store(): an element that is there or the next one; false without memory, without an exception,
+/// and `owned` stays with the caller.
+uint32_t js_elements_capacity(const JSObject *p);
+void js_array_note_long_length(JSObject *p, uint32_t length);
+bool js_element_store(VM *vm, JSObject *p, uint32_t index, JSValue owned);
+/// JSObject::setPrototypeDirect. js_make_exotic(): the object, the only one of its class, answers through `methods` from now on; -1 without memory.
+void js_set_prototype_unasked(JSGlobalObject *ctx, JSObject *object, JSObject *proto);
+int js_make_exotic(JSGlobalObject *ctx, JSObject *object, const struct JSClassExoticMethods *methods);
 
 /// Who holds what: 120 lines in the engine and 21 in `glue/` with JS_REF_COUNT.
 /// "Nobody else has it", asked today in 20 places. After the new heap it is always false, and each of these places has another answer (table in port-4-ground.md, R4).

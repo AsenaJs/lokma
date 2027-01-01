@@ -135,15 +135,15 @@ static void js_array_mark(JSRuntime *rt, JSValueConst val,
 static void js_object_data_finalizer(JSRuntime *rt, JSValueConst val)
 {
     JSObject *p = JS_VALUE_GET_OBJ(val);
-    JS_FreeValueRT(rt, p->u.object_data);
-    p->u.object_data = JS_UNDEFINED;
+    WriteBarrier_destroy(rt, &p->u.object_data);
+    WriteBarrier_initialize(&p->u.object_data, JS_UNDEFINED);
 }
 
 static void js_object_data_mark(JSRuntime *rt, JSValueConst val,
                                 JS_MarkFunc *mark_func)
 {
     JSObject *p = JS_VALUE_GET_OBJ(val);
-    JS_MarkValue(rt, p->u.object_data, mark_func);
+    WriteBarrier_mark(rt, &p->u.object_data, mark_func);
 }
 
 static void js_c_function_finalizer(JSRuntime *rt, JSValueConst val)
@@ -224,10 +224,10 @@ static void js_bound_function_finalizer(JSRuntime *rt, JSValueConst val)
 
     if (!bf)
         return;
-    JS_FreeValueRT(rt, bf->func_obj);
-    JS_FreeValueRT(rt, bf->this_val);
+    WriteBarrier_destroy(rt, &bf->func_obj);
+    WriteBarrier_destroy(rt, &bf->this_val);
     for(i = 0; i < bf->argc; i++) {
-        JS_FreeValueRT(rt, bf->argv[i]);
+        WriteBarrier_destroy(rt, &bf->argv[i]);
     }
     js_free_rt(rt, bf);
 }
@@ -241,10 +241,10 @@ static void js_bound_function_mark(JSRuntime *rt, JSValueConst val,
 
     if (!bf)
         return;
-    JS_MarkValue(rt, bf->func_obj, mark_func);
-    JS_MarkValue(rt, bf->this_val, mark_func);
+    WriteBarrier_mark(rt, &bf->func_obj, mark_func);
+    WriteBarrier_mark(rt, &bf->this_val, mark_func);
     for(i = 0; i < bf->argc; i++)
-        JS_MarkValue(rt, bf->argv[i], mark_func);
+        WriteBarrier_mark(rt, &bf->argv[i], mark_func);
 }
 
 static void js_for_in_iterator_finalizer(JSRuntime *rt, JSValueConst val)
@@ -538,11 +538,6 @@ void JS_FreeValueRT(JSRuntime *rt, JSValue v)
     }
 }
 
-void JS_FreeValue(JSContext *ctx, JSValue v)
-{
-    JS_FreeValueRT(ctx->rt, v);
-}
-
 /* garbage collection */
 
 static void add_gc_object(JSRuntime *rt, JSGCObjectHeader *h,
@@ -615,7 +610,7 @@ static void mark_weak_map_value(JSRuntime *rt, JSWeakRefRecord *first_weak_ref, 
             s = mr->map;
             assert(s->is_weak);
             assert(!mr->empty); /* no iterator on WeakMap/WeakSet */
-            JS_MarkValue(rt, mr->value, mark_func);
+            WriteBarrier_mark(rt, &mr->value, mark_func);
         }
     }
 }
@@ -1174,8 +1169,8 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
                 s->memory_used_count += 1;
                 s->memory_used_size += m->import_entries_count * sizeof(*m->import_entries);
             }
-            compute_value_size(m->module_ns, hp);
-            compute_value_size(m->func_obj, hp);
+            compute_value_size(WriteBarrier_get(&m->module_ns), hp);
+            compute_value_size(WriteBarrier_get(&m->func_obj), hp);
         }
     }
 
@@ -1239,7 +1234,7 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
         case JS_CLASS_SYMBOL:            /* u.object_data */
         case JS_CLASS_DATE:              /* u.object_data */
         case JS_CLASS_BIG_INT:           /* u.object_data */
-            compute_value_size(p->u.object_data, hp);
+            compute_value_size(WriteBarrier_get(&p->u.object_data), hp);
             break;
         case JS_CLASS_C_FUNCTION:        /* u.cfunc */
             s->c_func_count++;
@@ -1272,7 +1267,7 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
                 JSBoundFunction *bf = p->u.bound_function;
                 /* func_obj and this_val are objects */
                 for (i = 0; i < bf->argc; i++) {
-                    compute_value_size(bf->argv[i], hp);
+                    compute_value_size(WriteBarrier_get(&bf->argv[i]), hp);
                 }
                 s->memory_used_count += 1;
                 s->memory_used_size += sizeof(*bf) + bf->argc * sizeof(*bf->argv);
@@ -1283,10 +1278,10 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
                 JSCFunctionDataRecord *fd = p->u.c_function_data_record;
                 if (fd) {
                     for (i = 0; i < fd->data_len; i++) {
-                        compute_value_size(fd->data[i], hp);
+                        compute_value_size(WriteBarrier_get(&fd->data[i]), hp);
                     }
                     s->memory_used_count += 1;
-                    s->memory_used_size += sizeof(*fd) + fd->data_len * sizeof(*fd->data);
+                    s->memory_used_size += sizeof(*fd) + fd->data_len * js_capture_stride(fd->data_len);
                 }
             }
             break;
