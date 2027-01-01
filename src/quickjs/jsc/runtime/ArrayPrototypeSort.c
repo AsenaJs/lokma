@@ -61,8 +61,15 @@ static int lessByText(JSStableSort *s, JSValueConst a, JSValueConst b)
 /// By the texts of the values, which are asked for once each, in their order.
 static bool sortByText(JSContext *ctx, VM *vm, JSValue *values, uint32_t count)
 {
+    if (count == 1) {
+        JSValue text = JS_ToString(ctx, values[0]);
+        if (text == ValueException)
+            return false;
+        Heap_unprotect(vm, text);
+        return true;
+    }
     MarkedVector texts = { 0 };
-    bool isSorted = count < 2;
+    bool isSorted = count == 0;
     JSValue *places = isSorted ? NULL : js_malloc(ctx, (size_t)count * 2 * sizeof *places);
     for (uint32_t i = 0; places && i < count; i++) {
         JSValue text = JS_ToString(ctx, values[i]);
