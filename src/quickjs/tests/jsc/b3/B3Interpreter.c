@@ -192,7 +192,8 @@ static uint64_t unary(const B3Value *v, uint64_t a)
     case B3_SExt8: case B3_SExt8To64: return (uint64_t)(int64_t)(int8_t)a;
     case B3_SExt16: case B3_SExt16To64: return (uint64_t)(int64_t)(int16_t)a;
     case B3_SExt32: return (uint64_t)(int64_t)(int32_t)a;
-    case B3_ZExt32: case B3_Trunc: return (uint32_t)a;
+    case B3_ZExt32: return (uint32_t)a;
+    case B3_Trunc: return isDouble ? ofFloat((float)d) : (uint32_t)a;
     case B3_IToD: return ofDouble(from == B3_Int64 ? (double)(int64_t)a : (double)(int32_t)a);
     case B3_IToF: return ofFloat(from == B3_Int64 ? (float)(int64_t)a : (float)(int32_t)a);
     case B3_FloatToDouble: return ofDouble(asFloat(a));
@@ -235,6 +236,16 @@ static uint64_t checkMath(Machine *m, const B3Value *v)
     return is64 ? (uint64_t)result : (uint32_t)small;
 }
 
+static void outsideMemory(Machine *m, const B3Value *v, uint64_t address)
+{
+    if (!v->kind.traps) {
+        stop(m, v, "an access outside of memory");
+        return;
+    }
+    event(m, "trap", mix(address, hashMemory(m, B3_HEAP_TOP)));
+    m->isOver = true;
+}
+
 static uint8_t *place(Machine *m, const B3Value *v)
 {
     const B3MemoryValue *memory = (const B3MemoryValue *)v;
@@ -249,16 +260,10 @@ static uint8_t *place(Machine *m, const B3Value *v)
         const uint8_t *outside = m->run->outside && B3Opcode_isLoad(v->kind.opcode) ? m->run->outside(m->p, address, (uint32_t)width) : NULL;
         if (outside)
             return (uint8_t *)outside;
-        if (v->kind.traps) {
-            event(m, "trap", mix(address, hashMemory(m, B3_HEAP_TOP)));
-            m->isOver = true;
-        } else
-            stop(m, v, "an access outside of memory");
+        outsideMemory(m, v, address);
         return NULL;
     }
-    if (m->run->heapsAreNames)
-        return m->run->memory + at;
-    if (at < memory->range.begin || at + width > memory->range.end)
+    if (!m->run->heapsAreNames && (at < memory->range.begin || at + width > memory->range.end))
         stop(m, v, "an access outside of its heap");
     else if (!B3Opcode_isLoad(v->kind.opcode) && at + width > m->run->immutableFrom)
         stop(m, v, "a store to what never changes");
@@ -337,6 +342,10 @@ static uint64_t accessMemory(Machine *m, const B3Value *v)
 /// What a call or a patchpoint does, given a hash of its number and its operands. Machine code that calls out gets here too.
 static uint64_t effectsOfCall(Machine *m, B3Effects effects, uint64_t h)
 {
+    if (m->run->heapsAreNames) {
+        effects.reads = effects.reads.begin == effects.reads.end ? B3_HEAP_BOTTOM : B3_HEAP_TOP;
+        effects.writes = effects.writes.begin == effects.writes.end ? B3_HEAP_BOTTOM : B3_HEAP_TOP;
+    }
     h = mix(h, hashMemory(m, effects.reads));
     if (effects.readsPinned)
         h = mix(h, m->run->pinned);
@@ -390,18 +399,30 @@ static uint64_t bulk(Machine *m, const B3Value *v)
     uint64_t to = get(m, v, v->child[0]) - B3InterpreterBase, from = get(m, v, v->child[1]), count = get(m, v, v->child[2]);
     bool isMove = v->kind.opcode == B3_MemoryMove;
     uint32_t width = isMove ? 1 : 1u << (v->kind.opcode - B3_MemoryFill8);
-    if (width > sizeof from || count > m->run->size / width) {
-        stop(m, v, "unsupported bulk memory size");
+    if (m->isOver)
+        return 0;
+    if (width > sizeof from) {
+        stop(m, v, "unsupported bulk memory width");
+        return 0;
+    }
+    if (to > m->run->size || count > (m->run->size - to) / width) {
+        outsideMemory(m, v, to + B3InterpreterBase);
         return 0;
     }
     count *= width;
-    if (isMove)
+    if (isMove) {
         from -= B3InterpreterBase;
-    if (m->isOver)
+        if (from > m->run->size || count > m->run->size - from) {
+            outsideMemory(m, v, from + B3InterpreterBase);
+            return 0;
+        }
+    }
+    if (to + count > m->run->immutableFrom) {
+        stop(m, v, "a store to what never changes");
         return 0;
-    if (to > m->run->size || (isMove && from > m->run->size) || to + count > m->run->size
-        || to < memory->writeRange.begin || to + count > memory->writeRange.end || to + count > m->run->immutableFrom
-        || (isMove && (from < memory->readRange.begin || from + count > memory->readRange.end || from + count > m->run->size))) {
+    }
+    if (!m->run->heapsAreNames && (to < memory->writeRange.begin || to + count > memory->writeRange.end
+        || (isMove && (from < memory->readRange.begin || from + count > memory->readRange.end)))) {
         stop(m, v, "many bytes outside of their heap");
         return 0;
     }
@@ -497,6 +518,12 @@ static uint64_t evaluate(Machine *m, B3Value *v)
 static const B3BasicBlock *follow(Machine *m, const B3BasicBlock *block, const B3Value *last)
 {
     switch ((int)last->kind.opcode) {
+    case B3_EntrySwitch:
+        if (m->run->entrypoint >= block->successors.size) {
+            stop(m, last, "invalid entrypoint");
+            return NULL;
+        }
+        return block->successors.data[m->run->entrypoint].block;
     case B3_Jump:
         return block->successors.data[0].block;
     case B3_Branch: {
@@ -540,18 +567,6 @@ static const B3BasicBlock *follow(Machine *m, const B3BasicBlock *block, const B
     return NULL;
 }
 
-/// reduceStrength makes a patchpoint and Oops of a Check that always fails: the last patchpoint of a block that ends in Oops is that exit.
-static bool isCertainExit(const B3BasicBlock *block, uint32_t at)
-{
-    if (Vector_last(&block->values)->kind.opcode != B3_Oops || block->values.data[at]->kind.opcode != B3_Patchpoint)
-        return false;
-    for (uint32_t i = at + 1; i < block->values.size; i++) {
-        if (block->values.data[i]->kind.opcode == B3_Patchpoint)
-            return false;
-    }
-    return ((const B3PatchpointValue *)block->values.data[at])->effects.exitsSideways;
-}
-
 void B3Interpreter_run(B3Procedure *p, B3Run *run)
 {
     Machine m = { .p = p, .run = run };
@@ -588,7 +603,7 @@ void B3Interpreter_run(B3Procedure *p, B3Run *run)
                 break;
             }
             run->steps++;
-            if (isCertainExit(block, i)) {
+            if (v->kind.opcode == B3_Patchpoint && run->isExit && run->isExit(v)) {
                 exitAt(&m, v, 0);
                 break;
             }

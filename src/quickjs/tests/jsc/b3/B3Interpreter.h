@@ -19,6 +19,7 @@ struct B3Run {
     /// Registers of the arguments, by number.
     uint64_t arguments[64];
     uint64_t maxSteps;
+    uint32_t entrypoint;
     /// Out.
     uint64_t trace, steps;
     uint32_t numEvents;
@@ -45,6 +46,7 @@ struct B3Run {
     uint64_t framePointer, slotBase;
     void (*exit)(B3Run *run, const B3Value *v, const uint64_t *operands, uint32_t count);
     void *exitData;
+    bool (*isExit)(const B3Value *patchpoint);
     /// The heaps are numbers of the tree of ftl.h and say nothing about bytes: ranges are not asked.
     bool heapsAreNames;
 };
