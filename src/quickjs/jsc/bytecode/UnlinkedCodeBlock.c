@@ -97,9 +97,36 @@ static size_t sizeInBytes(const UnlinkedCodeBlock *u)
         size += ExpressionInfo_byteSize(u->expressionInfo);
     size += ((size_t)u->functionDeclCount + u->functionExprCount) * sizeof *u->functionDecls + (size_t)u->exceptionHandlerCount * sizeof *u->exceptionHandlers;
     size += (size_t)u->switchJumpTableCount * sizeof *u->unlinkedSwitchJumpTables + (size_t)u->stringSwitchJumpTableCount * sizeof *u->unlinkedStringSwitchJumpTables;
+    for (uint32_t i = 0; u->unlinkedSwitchJumpTables && i < u->switchJumpTableCount; i++) {
+        if (u->unlinkedSwitchJumpTables[i].branchOffsets)
+            size += (size_t)u->unlinkedSwitchJumpTables[i].size * sizeof(int32_t);
+    }
+    for (uint32_t i = 0; u->unlinkedStringSwitchJumpTables && i < u->stringSwitchJumpTableCount; i++) {
+        if (u->unlinkedStringSwitchJumpTables[i].offsetTable)
+            size += (size_t)u->unlinkedStringSwitchJumpTables[i].size * sizeof *u->unlinkedStringSwitchJumpTables[i].offsetTable;
+    }
+    size += (size_t)u->bitVectorCount * sizeof *u->bitVectors;
+    for (uint32_t i = 0; u->bitVectors && i < u->bitVectorCount; i++) {
+        if (u->bitVectors[i].words)
+            size += (size_t)((u->bitVectors[i].bits + 63) / 64) * sizeof(uint64_t);
+    }
+    size += (size_t)u->constantIdentifierSetCount * sizeof *u->constantIdentifierSets;
+    for (uint32_t i = 0; u->constantIdentifierSets && i < u->constantIdentifierSetCount; i++) {
+        if (u->constantIdentifierSets[i].names)
+            size += (size_t)u->constantIdentifierSets[i].count * sizeof(JSAtom);
+    }
     size += (size_t)u->declarationCount * sizeof *u->declarations;
     size += (size_t)u->opProfileControlFlowBytecodeOffsetCount * sizeof *u->opProfileControlFlowBytecodeOffsets + (size_t)u->loopHintCount * sizeof *u->loopHints;
-    return size + (size_t)u->bitVectorCount * sizeof *u->bitVectors + (size_t)u->outOfLineJumpTargetCount * sizeof *u->outOfLineJumpTargets;
+    size += (size_t)u->outOfLineJumpTargetCount * sizeof *u->outOfLineJumpTargets;
+    if (u->binaryArithProfiles)
+        size += (size_t)u->binaryArithProfileCount * sizeof *u->binaryArithProfiles;
+    if (u->unaryArithProfiles)
+        size += (size_t)u->unaryArithProfileCount * sizeof *u->unaryArithProfiles;
+    if (u->arrayProfiles)
+        size += (size_t)u->arrayProfileCount * sizeof *u->arrayProfiles;
+    if (u->exitProfile)
+        size += (size_t)u->exitProfileCount * sizeof *u->exitProfile;
+    return size;
 }
 
 static int byText(const void *a, const void *b)

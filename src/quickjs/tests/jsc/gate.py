@@ -97,7 +97,7 @@ def registry(changed):
     covered.add("test_gate.py")
     add("options_defaults", "tests/jsc/GATE.md tests/jsc/gate.py tests/jsc/test_gate.py runtime/OptionsDefaults borders/options* tests/jsc/options_override.c")
     add("baseline_alternative", "bytecode/CodeBlockBaselineAlternative borders/code_block borders/baseline")
-    add("bytecode_core", "bytecode/BytecodeIntrinsicRegistry* runtime/SymbolTable* bytecode/UnlinkedCodeBlock bytecode/CodeBlock bytecode/ExecutionCounter bytecode/CodeBlockTierUp bytecode/CodeBlockSetup bytecode/CodeBlockJettison")
+    add("bytecode_core", "bytecode/BytecodeIntrinsicRegistry* bytecode/BytecodeRewriter bytecode/CodeBlockWanted runtime/SymbolTable* bytecode/UnlinkedCodeBlock bytecode/CodeBlock bytecode/ExecutionCounter bytecode/CodeBlockTierUp bytecode/CodeBlockSetup bytecode/CodeBlockJettison")
     add("native_calls", "runtime/NativeExecutable")
     add("heap_cell_type", "runtime/JSCell runtime/ClassTable runtime/ClassID runtime/classes runtime/JSHostObject runtime/VM heap/MarkedSpace borders/heap borders/layout")
     add("static_property_order", "runtime/JSObjectProperties runtime/PropertyTable runtime/Structure runtime/StructureInternals runtime/PropertySlot runtime/PropertyMethods borders/layout borders/inline_cache wtf/Lock")
