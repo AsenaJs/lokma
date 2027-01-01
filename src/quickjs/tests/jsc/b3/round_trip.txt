@@ -3,7 +3,22 @@ Opt Level: 2
 b3  BB#0: ; frequency = 1.000000
 b3      Int32 b@0 = Const32(7)
 b3      Void b@1 = Return($7(b@0), Terminal)
-B3 after eliminateDeadCode, before validation:
+B3 after eliminateDeadCode, before pureCSE:
+Opt Level: 2
+b3  BB#0: ; frequency = 1.000000
+b3      Int32 b@0 = Const32(7)
+b3      Void b@1 = Return($7(b@0), Terminal)
+B3 after pureCSE, before eliminateCommonSubexpressions:
+Opt Level: 2
+b3  BB#0: ; frequency = 1.000000
+b3      Int32 b@0 = Const32(7)
+b3      Void b@1 = Return($7(b@0), Terminal)
+B3 after eliminateCommonSubexpressions, before hoistLoopInvariantValues:
+Opt Level: 2
+b3  BB#0: ; frequency = 1.000000
+b3      Int32 b@0 = Const32(7)
+b3      Void b@1 = Return($7(b@0), Terminal)
+B3 after hoistLoopInvariantValues, before validation:
 Opt Level: 2
 b3  BB#0: ; frequency = 1.000000
 b3      Int32 b@0 = Const32(7)

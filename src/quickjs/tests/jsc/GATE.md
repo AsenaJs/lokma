@@ -15,7 +15,7 @@ several suites. The gate reports unmapped paths and checks the JIT defaults and
 both link orders of the options override for them.
 
 The inventory checks shell scripts, shell manifests, flags, Python and JS/TS
-programs and C entry points. List supporting programs explicitly. When both.sh
+programs and every C driver or helper. List supporting programs explicitly. When both.sh
 is installed, its units.tsv owns the listed engine scripts. Its own checks
 validate their prerequisites. The gate runs the other regressions independently.
 

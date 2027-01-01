@@ -19,7 +19,15 @@ def require(path):
 
 def registry(changed):
     suites = {}
-    covered = {"gate.py", "marks_plants.py", "marks.ts", "operator_values.js", "edges.js"}
+    helpers = {
+        "AirReader.c", "B3Reader.c", "DFGReader.c", "air/standins.c", "b3/B3Interpreter.c",
+        "b3/B3Random.c", "b3/standin_2G0.c", "b3/standin_fmod.c", "dfg_effects_standins.c",
+        "dfg_standins.c", "options_override.c", "shell/shell.c", "shell/standins.c", "shell/vm.c",
+        "wtf_graph_liveness.c", "wtf_graph_rest.c", "edges.js", "operator_values.js",
+    }
+    for helper in helpers:
+        require(HERE / helper)
+    covered = helpers | {"gate.py", "marks_plants.py", "marks.ts"}
 
     def add(name, triggers, runner=None, *args):
         runner = runner or name + ".sh"
@@ -30,7 +38,7 @@ def registry(changed):
             files = {runner, "yarr/tables.c", "yarr/stress.c", "yarr/matchstress.c"}
         if name == "operator_values":
             files.update(("operator_values.js", "operator_values.sums"))
-        if name.startswith("bytecode_"):
+        if name in ("bytecode_rewrite", "bytecode_validation", "testdfgchecks"):
             files.add(name + ".flags")
         if runner == "shell/run.sh" and name not in ("testing", "shell/testing_vm"):
             sources = HERE / (name + ".sources")
@@ -71,6 +79,7 @@ def registry(changed):
     add("value_recovery", "bytecode/ValueRecovery jit/CallFrameShuffler")
 
     shell = {
+        "testdfgchecks": "dfg/DFGDoesGCCheck borders/dfg_graph borders/dfg_abstract",
         "testdfgcse": "dfg/DFGSafeToExecute borders/dfg_graph borders/dfg_phases borders/dfg_abstract",
         "testabstractvalue": "borders/dfg_abstract* tests/jsc/abstract_world.h",
         "testarraymode": "borders/dfg_array_mode tests/jsc/abstract_world.h",
@@ -96,7 +105,7 @@ def registry(changed):
     phases = "b3/B3PureCSE b3/B3EliminateCommonSubexpressions b3/B3HoistLoopInvariantValues tests/jsc/b3/B3PhaseTable.h"
     add("b3/hand_phases", phases, "b3/phases.sh", "hand_phases")
     add("b3/random_phases", phases, "b3/phases.sh", "random_phases")
-    add("b3/replay", phases + " tests/jsc/b3/round_trip.txt", "b3/phases.sh", "replay", HERE / "b3/round_trip.txt")
+    add("b3/replay", phases + " b3/B3EliminateDeadCode tests/jsc/b3/round_trip.txt", "b3/phases.sh", "replay", HERE / "b3/round_trip.txt")
     add("b3/associative", "b3/B3OptimizeAssociativeExpressionTrees")
     add("b3/control_flow", "b3/B3FixSSA b3/B3EnsureLoopPreHeaders b3/B3FoldPathConstants b3/B3DuplicateTails")
     add("b3/critical_edges", "b3/B3BreakCriticalEdges")
@@ -152,9 +161,7 @@ def registry(changed):
         relative = file.relative_to(HERE).as_posix()
         if relative in covered:
             continue
-        if file.suffix in (".sh", ".sources", ".flags", ".py", ".js", ".ts") or (
-            file.suffix == ".c" and re.search(r"\bmain\s*\(", file.read_text())
-        ):
+        if file.suffix in (".sh", ".sources", ".flags", ".py", ".js", ".ts", ".c"):
             raise ValueError(f"unregistered test {relative}")
     return suites
 

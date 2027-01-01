@@ -18,6 +18,11 @@ class GateTests(unittest.TestCase):
         self.assertEqual(set(SELECT(paths)), {"register_set", "b3/stackmap_params"})
         self.assertIn("testdfggraph", SELECT(["src/quickjs/jsc/dfg/DFGGraph.c"]))
         self.assertEqual(set(SELECT(["src/quickjs/tests/jsc/gate.py"])), {"options_defaults", "gate"})
+        self.assertIn("testdfgchecks", SELECT(["src/quickjs/jsc/dfg/DFGDoesGCCheck.h"]))
+        for source in ("EliminateDeadCode", "PureCSE", "EliminateCommonSubexpressions", "HoistLoopInvariantValues"):
+            self.assertIn("b3/replay", SELECT([f"src/quickjs/jsc/b3/B3{source}.c"]))
+            phase = source[0].lower() + source[1:]
+            self.assertIn(f"before {phase}:", (HERE / "b3/round_trip.txt").read_text())
         for invalid in ([], ["/invalid"], ["other"], ["src/quickjs/jsc/../outside"]):
             with self.assertRaises(ValueError):
                 SELECT(invalid)
@@ -47,7 +52,7 @@ class GateTests(unittest.TestCase):
             self.assertIn("FAIL  options_defaults", failed.stdout)
             self.assertTrue(failed.stdout.endswith("0 ok, 1 failed\n"))
 
-            for file, contents in (("new.sh", "exit 0"), ("new.c", "int main(void) { return 0; }"),
+            for file, contents in (("new.sh", "exit 0"), ("new.c", "int (main)(void) { return 1; }"),
                                    ("new.sources", "jsc/dfg/DFGGraph.c")):
                 candidate = tests / file
                 candidate.write_text(contents)
@@ -59,6 +64,9 @@ class GateTests(unittest.TestCase):
             units = tests / "units.tsv"
             header = "unit\tseconds\tcommand\n"
             row = 'bindings\t60\tsh "$top/tests/jsc/bindings_test.sh" . "$OUT/bindings"\n'
+            if units.exists():
+                header += "".join(line for line in units.read_text().splitlines(keepends=True)[1:]
+                                  if "bindings_test.sh" not in line)
             units.write_text(header + row)
             registry = runpy.run_path(tests / "gate.py")["registry"]
             self.assertNotIn("bindings_test", registry(set()))
