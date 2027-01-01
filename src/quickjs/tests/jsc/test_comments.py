@@ -179,6 +179,19 @@ class ShellComments(unittest.TestCase):
         self.check_script("cat <<EO\\\nF # opener\n# data\nEOF\n# after\n", [(2, "# opener"), (5, "# after")])
         self.check_script("cat <<E\\\nO\\\nF\n# data\nEOF\n# after\n", [(6, "# after")])
 
+    def test_quoted_default(self):
+        self.check_script("echo \"${name:-don't}\"\n# note\n", [(2, "# note")])
+        self.check_script("echo \"${name:-${other:-don't}}\" # note\n", [(1, "# note")])
+        self.check_script("echo ${name:-'a } # b'} # note\n", [(1, "# note")])
+        self.check_script("echo \"${name#'a } # b'}\" # note\n", [(1, "# note")])
+
+    def test_continued_terminator(self):
+        self.check_script("cat <<EOF\nEO\\\nF\n# note\n", [(4, "# note")])
+        self.check_script("cat <<'EOF'\nEO\\\nF\n# data\nEOF\n# note\n", [(6, "# note")])
+        self.check_script("cat <<EOF\nword\\\nEOF\n# data\nEOF\n# note\n", [(6, "# note")])
+        self.check_script("cat <<EOF\nword\\\\\nEOF\n# note\n", [(4, "# note")])
+        self.check_script("cat <<\\\nEOF\n# data\nEOF\n# note\n", [(5, "# note")])
+
     def test_heredocs(self):
         self.check_script(
             "cat <<'END' # opener\n# data\necho # data\nEND\n"

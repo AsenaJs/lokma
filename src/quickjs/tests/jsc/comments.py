@@ -31,7 +31,10 @@ def shell_comments(text):
     lines = enumerate(text.split("\n"), 1)
     for number, line in lines:
         if bodies:
-            delimiter, strip_tabs = bodies[0]
+            delimiter, strip_tabs, quoted = bodies[0]
+            while not quoted and (len(line) - len(line.rstrip("\\"))) % 2:
+                number, tail = next(lines, (number, ""))
+                line = line[:-1] + tail
             if (line.lstrip("\t") if strip_tabs else line) == delimiter:
                 bodies.pop(0)
             continue
@@ -42,7 +45,7 @@ def shell_comments(text):
         while i < len(line):
             char = line[i]
             context = stack[-1] if stack else None
-            if char == context or (context == "ansi" and char == "'"):
+            if char == context or (context == "quoted_default" and char == "}") or (context == "ansi" and char == "'"):
                 stack.pop()
                 boundary = False
             elif context == "'":
@@ -57,7 +60,7 @@ def shell_comments(text):
             elif context != '"' and line.startswith("$'", i):
                 stack.append("ansi")
                 i += 1
-            elif line.startswith("$((", i) or (not posix and context not in ('"', "}") and line.startswith("((", i)):
+            elif line.startswith("$((", i) or (not posix and context not in ('"', "}", "quoted_default") and line.startswith("((", i)):
                 stack.extend(["arithmetic", "arithmetic"])
                 i += 2 if char == "$" else 1
             elif line.startswith("$(", i):
@@ -65,16 +68,18 @@ def shell_comments(text):
                 boundary = True
                 i += 1
             elif line.startswith("${", i):
-                stack.append("}")
+                quoted = context in ('"', "quoted_default")
+                default = re.match(r"(?:[a-zA-Z_]\w*|\d+|[@*#?$!-]):?[-+=?]", line[i + 2:])
+                stack.append("quoted_default" if quoted and default else "}")
                 i += 1
             elif char == "`":
                 stack.append(char)
                 boundary = True
-            elif context == '"':
+            elif context == '"' or (context == "quoted_default" and char == "'"):
                 pass
             elif char in "'\"":
                 stack.append(char)
-            elif context == "}":
+            elif context in ("}", "quoted_default"):
                 pass
             elif context == "arithmetic":
                 if char == "(":
@@ -102,12 +107,17 @@ def shell_comments(text):
             elif line.startswith("<<<", i):
                 i += 2
                 boundary = True
+            elif line.startswith("<<", i) and re.fullmatch(r"<<-?[ \t]*\\", line[i:]):
+                number, tail = next(lines, (number, ""))
+                line = line[:-1] + tail
+                continue
             elif line.startswith("<<", i) and (match := HEREDOC.match(line, i)) and not match[2].startswith("#"):
                 while line[match.end():] == "\\":
                     number, tail = next(lines, (number, ""))
                     line = line[:-1] + tail
                     match = HEREDOC.match(line, i)
-                pending.append((shlex.split(match[2])[0], bool(match[1])))
+                delimiter = shlex.split(match[2])[0]
+                pending.append((delimiter, bool(match[1]), delimiter != match[2]))
                 i = match.end() - 1
                 boundary = False
             else:
