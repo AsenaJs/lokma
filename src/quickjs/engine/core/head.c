@@ -51,6 +51,7 @@
 #include "../cutils.h"
 #include "../list.h"
 #include "../quickjs.h"
+#include "../write_barrier.h"
 #include "../libregexp.h"
 #include "../dtoa.h"
 
@@ -107,29 +108,6 @@ const char* JS_GetVersion(void) {
 
 #undef STRINFIGY_
 #undef STRINGIFY
-
-static inline JSValueConst *vc(JSValue *vals)
-{
-    return (JSValueConst *)vals;
-}
-
-static inline JSValue unsafe_unconst(JSValueConst v)
-{
-#ifdef JS_CHECK_JSVALUE
-    return (JSValue)v;
-#else
-    return v;
-#endif
-}
-
-static inline JSValueConst safe_const(JSValue v)
-{
-#ifdef JS_CHECK_JSVALUE
-    return (JSValueConst)v;
-#else
-    return v;
-#endif
-}
 
 enum {
     /* classid tag        */    /* union usage   | properties */
@@ -473,6 +451,9 @@ struct JSRuntime {
     int atom_count_resize; /* resize hash table at this count */
     uint32_t *atom_hash;
     JSAtomStruct **atom_array;
+#ifdef LOKMA_JSVALUE64
+    JSString **symbol_descriptions;
+#endif
     struct T2Known *t2_lookups;
     /// The size of the table less one place, in bytes: machine code takes the place of a key with it. How often an entry has come back that had found its places taken,
     /// since the table has this size or a full collection has emptied it. And what is kept beside the table (jit/t2_looks.h).
@@ -799,6 +780,23 @@ static inline JSMallocBlockHeader *js_rc(const void *p) {
 }
 #define JS_REF_COUNT(p) (js_rc(p)->ref_count)
 #define JS_GC_TYPE(p)   (js_rc(p)->gc_obj_type)
+/// Values without a tag (LOKMA_JSVALUE64) ask the cell itself. Behind every birth of something that a value can point to and that no list of the collector holds.
+#ifdef LOKMA_JSVALUE64
+_Static_assert(!(offsetof(JSMallocBlockHeader, user_data) - 8), "js_cell_tag() looks at the byte behind block_size_idx");
+_Static_assert(-1 - JS_GC_OBJ_TYPE_JS_OBJECT == JS_TAG_OBJECT && -1 - JS_GC_OBJ_TYPE_FUNCTION_BYTECODE == JS_TAG_FUNCTION_BYTECODE, "the kinds of the collector are the kinds of values");
+_Static_assert(JS_GC_OBJ_TYPE_ASYNC_FUNCTION == JS_CELL_KIND_OF_COROUTINE, "as js_cell_tag() has it");
+#define JS_CELL_KIND(p, tag) ((void)(js_rc(p)->gc_obj_type = -1 - (tag)))
+/// What JS_CallInternal() gets in place of a function when a frame goes on: an address in the middle of a cell. The two lowest bits keep it from being taken for one.
+#define JS_VALUE_OF_FRAME(p) (JSValue_fromCell(p) | 3)
+#define JS_VALUE_GET_FRAME(v) ((void *)(uintptr_t)((v) & ~UINT64_C(3)))
+#ifdef LOKMA_JIT
+#error "the compilers of today know values of 16 bytes only"
+#endif
+#else
+#define JS_VALUE_OF_FRAME(p) JS_MKPTR(JS_TAG_INT, p)
+#define JS_VALUE_GET_FRAME(v) JS_VALUE_GET_PTR(v)
+#define JS_CELL_KIND(p, tag) ((void)0)
+#endif
 #define JS_GC_MARK(p)   (js_rc(p)->mark)
 #define JS_GC_AGE(p)    (js_rc(p)->gc_age)
 #define JS_GC_IN_SET(p) (js_rc(p)->gc_in_set)
@@ -844,7 +842,11 @@ typedef struct JSBigInt {
 
 /* this bigint structure can hold a 64 bit integer */
 typedef struct {
+#ifndef LOKMA_CORE
     js_limb_t big_int_buf[sizeof(JSBigInt) / sizeof(js_limb_t)]; /* for JSBigInt */
+#else
+    _Alignas(8) js_limb_t big_int_buf[sizeof(JSBigInt) / sizeof(js_limb_t)];
+#endif
     /* must come just after */
     js_limb_t tab[(64 + JS_LIMB_BITS - 1) / JS_LIMB_BITS];
 } JSBigIntBuf;
@@ -1023,8 +1025,9 @@ typedef struct JSMapRecord {
     struct JSMapState *map;
     struct list_head link;
     struct JSMapRecord *hash_next; // in the bucket of the hash table
-    JSValue key;
-    JSValue value;
+    /// In a weak map the key is held by nobody, see js_weak_key_set().
+    WriteBarrier key;
+    WriteBarrier value;
 } JSMapRecord;
 
 /// The record of a weak map or set.
@@ -1103,7 +1106,12 @@ struct JSString {
     uint32_t kind : 2;
     uint32_t atom_type : 2; /* != 0 if atom, JS_ATOM_TYPE_x */
     uint32_t hash_next; /* atom_index for JS_ATOM_TYPE_SYMBOL */
-    JSWeakRefRecord *first_weak_ref;
+    union {
+        JSWeakRefRecord *first_weak_ref;
+#ifdef LOKMA_JSVALUE64
+        JSString *registry_key;
+#endif
+    };
 #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
     struct list_head link; /* string list */
 #endif
@@ -1485,10 +1493,10 @@ static no_inline __attribute__((cold)) uint8_t *js_pc_at_depth(const JSFunctionB
 }
 
 typedef struct JSBoundFunction {
-    JSValue func_obj;
-    JSValue this_val;
+    WriteBarrier func_obj;
+    WriteBarrier this_val;
     int argc;
-    JSValue argv[];
+    WriteBarrier argv[];
 } JSBoundFunction;
 
 typedef enum JSIteratorKindEnum {
@@ -1529,8 +1537,8 @@ typedef struct JSRegExp {
 } JSRegExp;
 
 typedef struct JSProxyData {
-    JSValue target;
-    JSValue handler;
+    WriteBarrier target;
+    WriteBarrier handler;
     uint8_t is_func;
     uint8_t is_revoked;
 } JSProxyData;
@@ -1567,9 +1575,9 @@ typedef struct JSJobEntry {
     struct list_head link;
     JSContext *ctx;
     JSJobFunc *job_func;
-    JSValue async_context;
+    WriteBarrier async_context;
     int argc;
-    JSValue argv[];
+    WriteBarrier argv[];
 } JSJobEntry;
 
 typedef struct JSAsyncFunctionState {
@@ -1588,9 +1596,9 @@ typedef struct JSAsyncJob {
     struct list_head link;
     JSContext *ctx;
     JSJobFunc *job_func;
-    JSValue async_context;
+    WriteBarrier async_context;
     int argc;
-    JSValue argv[1];
+    WriteBarrier argv[1];
 } JSAsyncJob;
 
 _Static_assert(offsetof(JSAsyncJob, ctx) == offsetof(JSJobEntry, ctx) && offsetof(JSAsyncJob, job_func) == offsetof(JSJobEntry, job_func) &&
@@ -1615,7 +1623,7 @@ typedef struct JSReqModuleEntry {
     JSModuleDef *module; /* used using resolution */
     JSImportPhase phase;
     bool is_eager;
-    JSValue attributes; /* JS_UNDEFINED or an object containing the attributes as key/value */
+    WriteBarrier attributes; /* JS_UNDEFINED or an object containing the attributes as key/value */
 } JSReqModuleEntry;
 
 typedef enum JSExportTypeEnum {
@@ -1679,11 +1687,11 @@ struct JSModuleDef {
     /* import attributes the module was requested with, JS_UNDEFINED if
        none; the same module name can be loaded with different attributes
        (e.g. as both a JS module and a text module) */
-    JSValue attributes;
+    WriteBarrier attributes;
 
-    JSValue module_ns;
-    JSValue deferred_ns;
-    JSValue func_obj; /* only used for JS modules */
+    WriteBarrier module_ns;
+    WriteBarrier deferred_ns;
+    WriteBarrier func_obj; /* only used for JS modules */
     JSModuleInitFunc *init_func; /* only used for C modules */
     JSHostAutoInitFunc *read_export;
     JSHostReadImportFunc *read_import;
@@ -1703,16 +1711,16 @@ struct JSModuleDef {
     bool async_evaluation;
     int64_t async_evaluation_timestamp;
     JSModuleDef *cycle_root;
-    JSValue promise; /* corresponds to spec field: capability */
-    JSValue resolving_funcs[2]; /* corresponds to spec field: capability */
+    WriteBarrier promise; /* corresponds to spec field: capability */
+    WriteBarrier resolving_funcs[2]; /* corresponds to spec field: capability */
     /* true if evaluation yielded an exception. It is saved in
        eval_exception */
     bool eval_has_exception;
-    JSValue eval_exception;
-    JSValue completion;
+    WriteBarrier eval_exception;
+    WriteBarrier completion;
     JSAsyncFunctionData *body;
-    JSValue meta_obj; /* for import.meta */
-    JSValue private_value; /* private value for C modules */
+    WriteBarrier meta_obj; /* for import.meta */
+    WriteBarrier private_value; /* private value for C modules */
 };
 
 /// Stands before a field that a remembered answer may rest on (jit/t2_looks.h). `tests/writers.ts` makes it `const` and so finds everybody who writes one.
@@ -1802,7 +1810,7 @@ typedef struct JSPromiseData {
     /// Made by `then()`, `catch()` or `finally()`: no script has functions that settle it.
     uint64_t is_derived : 1;
     uint64_t reactions : 60;
-    JSValue promise_result;
+    WriteBarrier promise_result;
 } JSPromiseData;
 
 struct JSObject {
@@ -1893,7 +1901,7 @@ struct JSObject {
             uint32_t count; /* <= 2^31-1. 0 for a detached typed array */
         } array;    /* 12/20 bytes */
         JSRegExp regexp;    /* JS_CLASS_REGEXP: 8/16 bytes */
-        JSValue object_data;    /* for JS_SetObjectData(): 8/16/16 bytes */
+        WriteBarrier object_data;
     } u;
     /* byte sizes: 40/48/72 */
 };
@@ -1912,7 +1920,7 @@ typedef struct JSCallSiteData {
 /// first time. From then on neither can do anything more, `promise` is undefined, and a program that stores them beside the promise has
 /// made no ring.
 typedef struct JSPromiseFunctionData {
-    JSValue promise;
+    WriteBarrier promise;
     int ref_count;
     bool already_resolved;
 } JSPromiseFunctionData;
@@ -1931,11 +1939,6 @@ enum {
 // &builtin[JS_ATOM_x] stands for the built-in atom JS_ATOM_x.
 // Its contents are never read.
 static const char builtin[JS_ATOM_END];
-
-static inline bool is_builtin_name(const char *name)
-{
-    return (uintptr_t)name - (uintptr_t)builtin < JS_ATOM_END;
-}
 
 static const char js_atom_init[] =
 #define DEF(name, str) str "\0"
@@ -2353,3 +2356,4 @@ static void js_deferred_module_ns_finalizer(JSRuntime *rt, JSValueConst val);
 static void js_thrown_finalizer(JSRuntime *rt, JSValueConst val);
 static void js_thrown_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func);
 
+#include "../shared/api.h"

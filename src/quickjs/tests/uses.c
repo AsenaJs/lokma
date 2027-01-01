@@ -1267,6 +1267,21 @@ static void sees_a_method_that_is_called_by_a_computed_name(void)
     }
 }
 
+static void sees_a_member_of_super_that_is_called_by_a_computed_name(void)
+{
+    static const char *const calls[] = { "super[n]('he')", "super[n]?.('he')", "super[n](...n)", "super[n]`he`", "(super[n])('he')", "super[n].call(this, 'he')" };
+    static const char *const others[] = { "super.getTime()", "super['getTime']()", "super[1]()", "super[n]", "super[n] = 1" };
+    char text[256];
+    for (size_t i = 0; i < countof(calls) + countof(others); i++) {
+        snprintf(text, sizeof(text), "export default class extends Date { show(n) { return %s } }", i < countof(calls) ? calls[i] : others[i - countof(calls)]);
+        uses_of(text);
+        if (i < countof(calls))
+            HAS("#");
+        else
+            HAS_NOT("#");
+    }
+}
+
 static void says_where_options_cannot_be_read(void)
 {
     static const char *const texts[] = {
@@ -1653,6 +1668,7 @@ RUN_TESTS({ "a default export that is not written out is told", a_default_export
     { "sees options that are written out", sees_options_that_are_written_out },
     { "says where options cannot be read", says_where_options_cannot_be_read },
     { "sees a method that is called by a computed name", sees_a_method_that_is_called_by_a_computed_name },
+    { "sees a member of super that is called by a computed name", sees_a_member_of_super_that_is_called_by_a_computed_name },
     { "a program without a language asks for none", a_program_without_a_language_asks_for_none },
     { "a fixed tag is named", a_fixed_tag_is_named },
     { "a language that is known at run time can be any", a_language_that_is_known_at_run_time_can_be_any })

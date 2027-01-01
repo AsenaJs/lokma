@@ -166,7 +166,7 @@ static const LkClass *bundler_plugin_class(JSRuntime *rt)
 /// For a handle that Rust got from `JSBundlerPlugin__create`. Any thread may call it.
 static LkInstance *bundler_plugin_instance(LkValue handle)
 {
-    return JS_VALUE_GET_OBJ(lk_decode(handle))->u.opaque;
+    return js_fields(JS_VALUE_GET_OBJ(lk_decode(handle)), opaque);
 }
 
 static BundlerPlugin *bundler_plugin_of(LkValue handle)
@@ -293,13 +293,13 @@ static BundlerPluginHook bundler_plugin_hook(JSValueConst filter)
         { LRE_FLAG_UNICODE_SETS, 1 << 6 },
         { LRE_FLAG_STICKY, 1 << 7 },
     };
-    const JSRegExp *regexp = &JS_VALUE_GET_OBJ(filter)->u.regexp;
+    const JSRegExp *regexp = &js_fields(JS_VALUE_GET_OBJ(filter), regexp);
     int given = lre_get_flags(str8(regexp->bytecode));
     uint16_t wanted = 0;
     for (size_t i = 0; i < countof(flags); i++)
         if (given & flags[i].from)
             wanted |= flags[i].to;
-    LkStringView source = { strv(regexp->pattern), regexp->pattern->len, regexp->pattern->is_wide_char };
+    LkStringView source = { strv(regexp->pattern), js_text_length(regexp->pattern), js_text_is_wide(regexp->pattern) };
     uint32_t offsets_size;
     uint8_t refusal;
     return (BundlerPluginHook){
