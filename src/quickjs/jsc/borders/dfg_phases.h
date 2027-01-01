@@ -28,7 +28,7 @@ DFGBasicBlock *DFG_createPreHeader(DFGGraph *g, DFGBlockInsertionSet *s, DFGBasi
     X(StaticExecutionCountEstimation, "ThreadedCPS", "same") X(OSREntrypointCreation, "ThreadedCPS, FTL for one loop", "LoadStore") X(PredictionPropagation, "ThreadedCPS", "same") \
     X(Fixup, "ThreadedCPS", "same") X(InvalidationPointInjection, "not SSA", "same") X(TypeCheckHoisting, "ThreadedCPS", "same") X(BackwardsPropagation, "ThreadedCPS or behind the parser", "same") \
     X(StrengthReduction, "every form", "same") X(CFA, "ThreadedCPS, SSA", "same") X(ConstantFolding, "behind CFA", "LoadStore if a block changed") X(CFGSimplification, "LoadStore, ThreadedCPS", "LoadStore if something changed") \
-    X(LocalCSE, "LoadStore, ThreadedCPS", "same") X(VarargsForwarding, "ThreadedCPS, only DFG", "same") X(TierUpCheckInjection, "ThreadedCPS, only DFG", "same") \
+    X(LocalCSE, "LoadStore, ThreadedCPS", "LoadStore if a GetLocal was eliminated") X(VarargsForwarding, "ThreadedCPS, only DFG", "same") X(TierUpCheckInjection, "ThreadedCPS, only DFG", "same") \
     X(FastStoreBarrierInsertion, "not SSA", "same") X(StoreBarrierClustering, "every form", "same") X(CleanUp, "every form", "same") X(DCE, "ThreadedCPS, SSA", "exact counts of uses") \
     X(PhantomInsertion, "ThreadedCPS, exact counts", "same") X(StackLayout, "every form", "same") X(VirtualRegisterAllocation, "ThreadedCPS", "same") \
     X(CriticalEdgeBreaking, "every form", "same") X(LoopPreHeaderCreation, "LoadStore, ThreadedCPS", "LoadStore if something changed") X(LoopUnrolling, "ThreadedCPS", "LoadStore if something changed") \
