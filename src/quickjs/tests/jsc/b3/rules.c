@@ -315,6 +315,14 @@ int main(void)
     BREAK("invalid constraint", "B3Reg_name(rep.reg)", B3StackmapValue_append(x.p, (B3StackmapValue *)x.patch, x.d, B3ValueRep_reg(InvalidReg)));
     BREAK("narrow end", NULL, x.stackSlot.byteSize = 8;
         ((B3MemoryValue *)put(&x, x.end, B3_Load8Z, B3_Int32, 1, x.slot, 0, 0))->offset = 7);
+    BREAK("unbound slot", "((const B3SlotBaseValue *)v)->slot", ((B3SlotBaseValue *)x.slot)->slot = NULL);
+    BREAK("unbound get", "((const B3VariableValue *)v)->variable", put(&x, x.end, B3_Get, B3_Int64, 0, 0, 0, 0));
+    BREAK("unbound set", "((const B3VariableValue *)v)->variable", put(&x, x.end, B3_Set, B3_Void, 1, x.i, 0, 0));
+    BREAK("typed set", "type == B3_Void", put(&x, x.end, B3_Set, B3_Int64, 1, x.i, 0, 0));
+    BREAK("typed upsilon", "type == B3_Void", x.upsilon->type = B3_Int32);
+    BREAK("typed check", "type == B3_Void", x.check->type = B3_Int32);
+    BREAK("bad scalar", "v->kind.opcode != B3_ConstDouble || type == B3_Double", x.d->type = 99);
+    BREAK("bad tuple", "(type & ~B3_Tuple) < val->p->tuples.size", put(&x, x.end, B3_BottomTuple, B3_Tuple | 9, 0, 0, 0, 0));
     BREAK("slot end", "(uint64_t)memory->offset + (1u << width) <= slot->byteSize", x.stackSlot.byteSize = 8;
         ((B3MemoryValue *)put(&x, x.end, B3_Load, B3_Int64, 1, x.slot, 0, 0))->offset = 1);
     BREAK("invalid register", "B3Reg_name(((const B3ArgumentRegValue *)v)->reg)", ((B3ArgumentRegValue *)x.l)->reg = InvalidReg);

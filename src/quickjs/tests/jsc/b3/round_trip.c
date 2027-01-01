@@ -94,7 +94,7 @@ static void cloneAll(B3Procedure *p)
             continue;
         for (uint32_t c = 0; c < B3Value_numChildren(copy); c++)
             B3Value_children(copy)[c] = copies[B3Value_children(copy)[c]->index];
-        if (copy->kind.opcode == B3_Upsilon)
+        if (copy->kind.opcode == B3_Upsilon && ((B3UpsilonValue *)copy)->phi)
             ((B3UpsilonValue *)copy)->phi = copies[((B3UpsilonValue *)copy)->phi->index];
     }
     Vector_for(&p->blocks, b) {
@@ -166,7 +166,9 @@ int main(int argc, char **argv)
             const char *begin = at, *error = NULL;
             B3Procedure *p = B3Reader_read(&arena, &at, &error);
             procedures++;
-            if (!p) {
+            if (!p || !p->blocks.size || !p->blocks.data[0]) {
+                if (p)
+                    error = "an entry block";
                 fprintf(stderr, "after %s: wanted %s in: %.*s\n", after, error, (int)strcspn(at, "\n"), at);
                 failed++;
                 Arena_end(&arena);

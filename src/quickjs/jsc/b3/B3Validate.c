@@ -324,14 +324,19 @@ static void validateValue(const Validater *val, const B3Value *v)
         VALIDATE((type & ~B3_Tuple) < val->p->tuples.size);
         break;
     case B3_Set:
+        VALIDATE(type == B3_Void);
+        VALIDATE(((const B3VariableValue *)v)->variable);
         VALIDATE(numChildren == 1);
         VALIDATE(child[0]->type == ((const B3VariableValue *)v)->variable->type);
         break;
     case B3_Get:
+        VALIDATE(((const B3VariableValue *)v)->variable);
         VALIDATE(!numChildren);
         VALIDATE(type == ((const B3VariableValue *)v)->variable->type);
         break;
     case B3_SlotBase:
+        VALIDATE(((const B3SlotBaseValue *)v)->slot);
+        [[fallthrough]];
     case B3_FramePointer:
         VALIDATE(!numChildren);
         VALIDATE(type == B3_Int64);
@@ -581,12 +586,14 @@ static void validateValue(const Validater *val, const B3Value *v)
         validateStackmap(val, v);
         break;
     case B3_Check:
+        VALIDATE(type == B3_Void);
         VALIDATE(numChildren >= 1);
         VALIDATE(B3Type_isInt(child[0]->type));
         VALIDATE(B3StackmapValue_rep((const B3StackmapValue *)v, 0).kind == B3ValueRep_WarmAny);
         validateStackmap(val, v);
         break;
     case B3_Upsilon: {
+        VALIDATE(type == B3_Void);
         const B3Value *phi = ((const B3UpsilonValue *)v)->phi;
         VALIDATE(numChildren == 1);
         VALIDATE(phi);

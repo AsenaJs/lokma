@@ -75,10 +75,9 @@ B3BasicBlock *B3BlockInsertionSet_splitForward(B3BlockInsertionSet *s, B3BasicBl
     Vector_append(p->arena, &s->insertions, entry);
 
     Vector_reserve(p->arena, &result->values, valueIndex + 1);
-    result->values.size = valueIndex + 1;
-    for (uint32_t i = valueIndex; i--;)
-        result->values.data[i] = block->values.data[i];
-    result->values.data[valueIndex] = B3Procedure_add(p, B3Kind_make(B3_Jump), B3_Void, value->origin, 0, NULL);
+    for (uint32_t i = 0; i < valueIndex; i++)
+        B3BasicBlock_append(p, result, block->values.data[i]);
+    B3BasicBlock_append(p, result, B3Procedure_add(p, B3Kind_make(B3_Jump), B3_Void, value->origin, 0, NULL));
     B3BasicBlock_setSuccessor(result, (B3FrequentedBlock){ block, FrequencyClass_Normal });
     if (values)
         B3InsertionSet_execute(values, result);
@@ -127,5 +126,6 @@ bool B3BlockInsertionSet_execute(B3BlockInsertionSet *s)
     Vector_for(&p->blocks, i)
         p->blocks.data[i]->index = i;
     s->insertions.size = 0;
+    B3Procedure_invalidateCFG(p);
     return true;
 }

@@ -161,10 +161,12 @@ static void graph(B3Procedure *p)
     B3Value *ret = B3Procedure_add(p, B3Kind_make(B3_Return), B3_Void, NULL, 0, NULL);
     B3BasicBlock_append(p, next, ret);
     B3Procedure_resetReachability(p);
+    CHECK(B3Procedure_dominators(p));
     B3BlockInsertionSet blocks = { .proc = p };
     uint32_t at = 1;
     B3BasicBlock *before = B3BlockInsertionSet_splitForward(&blocks, next, &at, NULL, NAN);
     CHECK(B3BlockInsertionSet_execute(&blocks) && !at && before->index == 1 && next->index == 2 && p->blocks.size == 3 && before->frequency == 2);
+    CHECK(!p->dominators && before->values.data[0]->owner == before && before->values.data[1]->owner == before && ret->owner == next);
     CHECK(before->values.size == 2 && before->values.data[0] == v[3] && before->values.data[1]->kind.opcode == B3_Jump && next->values.size == 1 && next->values.data[0] == ret);
     CHECK(block->successors.data[0].block == before && block->successors.data[0].frequency == FrequencyClass_Rare && next->predecessors.size == 1 && next->predecessors.data[0] == before);
 }
@@ -187,8 +189,10 @@ static void reachability(B3Procedure *p)
     put(p, dead, B3Kind_make(B3_Jump), B3_Void, 0, 0, 0, 0);
     B3BasicBlock_setSuccessor(dead, (B3FrequentedBlock){ end, FrequencyClass_Normal });
     put(p, end, B3Kind_make(B3_Return), B3_Void, 0, 0, 0, 0);
+    B3Value *orphan = B3Procedure_add(p, B3Kind_make(B3_Upsilon), B3_Void, NULL, 1, &one);
     uint32_t number = phi->index;
     B3Procedure_resetReachability(p);
+    CHECK(orphan->kind.opcode == B3_Upsilon && !((B3UpsilonValue *)orphan)->phi);
     CHECK(end->predecessors.size == 1 && end->predecessors.data[0] == entry);
     CHECK(!p->blocks.data[1] && !p->values.data[number] && upsilon->kind.opcode == B3_Nop && !upsilon->shape);
     CFG cfg = B3Procedure_cfg(p);
@@ -281,6 +285,36 @@ static void text(B3Procedure *p)
     CHECK(read && ((B3StackmapValue *)read->values.data[patch->stackmap.base.index])->earlyClobbered.bits == RegisterSet_bit(argumentGPR0));
     B3Procedure_dumpWith(read, true, append, &completeAgain);
     CHECK(!strcmp(complete.data, completeAgain.data));
+    char *width = strstr(complete.data, "width = 32");
+    CHECK(width);
+    if (width) {
+        memcpy(width + strlen("width = "), "24", 2);
+        at = complete.data;
+        CHECK(!B3Reader_read(p->arena, &at, &error) && !strcmp(error, "an atomic width"));
+    }
+}
+
+static void readerCases(B3Procedure *p)
+{
+    B3Type types[65];
+    for (unsigned i = 0; i < 65; i++)
+        types[i] = B3_Int32;
+    B3Procedure_addVariable(p, B3Procedure_addTuple(p, types, 1));
+    B3Procedure_addVariable(p, B3Procedure_addTuple(p, types, 65));
+    Text dump = { 0 };
+    B3Procedure_dump(p, append, &dump);
+    const char *at = dump.data, *error = NULL;
+    B3Procedure *read = B3Reader_read(p->arena, &at, &error);
+    CHECK(read && !*at && read->tuples.size == 2 && read->tuples.data[0].count == 1 && read->tuples.data[1].count == 65);
+    CHECK(read && read->variables.size == 2 && read->variables.data[0]->type == B3_Tuple && read->variables.data[1]->type == (B3_Tuple | 1));
+    const char *bad[] = {
+        "", "unrelated", "Opt Level: 2x\n", "Opt Level: 256\n", "Opt Level: 2\nb3  Pinned registers: [<none>]\n",
+        "Opt Level: 2\nb3  Variables:\nb3      Int32 var10000001\n", "Opt Level: 2\nb3  Stack slots:\nb3      stack10000001\n"
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        at = bad[i];
+        CHECK(!B3Reader_read(p->arena, &at, &error));
+    }
 }
 
 static void multiEntry(B3Procedure *p)
@@ -343,6 +377,7 @@ int main(void)
     reachability(B3Procedure_new(&arena));
     text(B3Procedure_new(&arena));
     multiEntry(B3Procedure_new(&arena));
+    readerCases(B3Procedure_new(&arena));
     Arena_end(&arena);
     printf("%u checks, %u wrong\n", tried, wrong);
     return wrong != 0;

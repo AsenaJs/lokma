@@ -133,7 +133,10 @@ static void putType(const B3Printer *out, const B3Procedure *p, B3Type type)
 {
     static const char *const names[] = { "Void", "Int32", "Int64", "Float", "Double", "V128" };
     if (!B3Type_isTuple(type)) {
-        B3Printer_put(out, names[type]);
+        if (type < sizeof names / sizeof *names)
+            B3Printer_put(out, names[type]);
+        else
+            B3Printer_format(out, "InvalidType(%u)", type);
         return;
     }
     if (!p) {
@@ -141,11 +144,20 @@ static void putType(const B3Printer *out, const B3Procedure *p, B3Type type)
         return;
     }
     uint32_t index = type & ~B3_Tuple;
+    if (index >= p->tuples.size) {
+        B3Printer_format(out, "InvalidType(%u)", type);
+        return;
+    }
+    bool singleton = p->tuples.data[index].count == 1;
+    if (singleton)
+        B3Printer_put(out, "(");
     for (uint32_t i = 0; i < p->tuples.data[index].count; i++) {
         if (i)
             B3Printer_put(out, ", ");
         putType(out, p, p->tuples.data[index].types[i]);
     }
+    if (singleton)
+        B3Printer_put(out, ")");
 }
 
 static void putKind(const B3Printer *out, B3Kind kind)
@@ -299,7 +311,10 @@ static void putMeta(const B3Value *v, const B3Procedure *p, bool isComplete, Met
         putReg(next(m), ((const B3ArgumentRegValue *)v)->reg);
         return;
     B3_CASES_ATOMIC:
-        B3Printer_format(next(m), "width = %u", 8u << ((const B3MemoryValue *)v)->accessWidth);
+        if (((const B3MemoryValue *)v)->accessWidth <= Width64)
+            B3Printer_format(next(m), "width = %u", 8u << ((const B3MemoryValue *)v)->accessWidth);
+        else
+            B3Printer_put(next(m), "width = invalid");
         putMemoryMeta((const B3MemoryValue *)v, m);
         return;
     B3_CASES_LOAD:

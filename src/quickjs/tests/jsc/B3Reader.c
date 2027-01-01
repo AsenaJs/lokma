@@ -74,20 +74,25 @@ static B3Type simpleType(Reader *r, Text *t)
 
 static B3Type type(Reader *r, Text *t)
 {
-    B3Type types[64];
-    uint32_t count = 0;
-    do {
-        if (count == 64)
-            fail(r, "a tuple of fewer types");
-        types[count++] = simpleType(r, t);
-    } while (take(t, ", "));
-    if (count == 1)
-        return types[0];
+    bool singleton = take(t, "(");
+    B3Type first = simpleType(r, t);
+    if (singleton)
+        want(r, t, ")");
+    else if (!take(t, ", "))
+        return first;
+    Vector(B3Type) types = { 0 };
+    Vector_append(r->arena, &types, first);
+    if (!singleton) {
+        do {
+            B3Type next = simpleType(r, t);
+            Vector_append(r->arena, &types, next);
+        } while (take(t, ", "));
+    }
     Vector_for(&r->p->tuples, i) {
-        if (r->p->tuples.data[i].count == count && !memcmp(r->p->tuples.data[i].types, types, count * sizeof *types))
+        if (r->p->tuples.data[i].count == types.size && !memcmp(r->p->tuples.data[i].types, types.data, types.size * sizeof *types.data))
             return B3_Tuple | i;
     }
-    return B3Procedure_addTuple(r->p, types, count);
+    return B3Procedure_addTuple(r->p, types.data, types.size);
 }
 
 static B3Kind kind(Reader *r, Text *t)
@@ -145,6 +150,8 @@ static RegisterSet registerSet(Reader *r, Text *t)
     want(r, t, "[");
     while (!take(t, "]")) {
         Reg one = reg(r, t);
+        if (one == InvalidReg)
+            fail(r, "a physical register");
         result.bits |= RegisterSet_bit(one);
         if (take(t, ":upper"))
             result.upper |= RegisterSet_bit(one);
@@ -226,6 +233,8 @@ static B3BasicBlock *blockOf(Reader *r, Text *t)
 
 static AirStackSlot *slotOf(Reader *r, uint64_t index)
 {
+    if (index > 10000000)
+        fail(r, "a smaller slot number");
     AirCode *code = r->p->code;
     while (code->stackSlots.size <= index)
         Vector_append(r->arena, &code->stackSlots, (AirStackSlot *)NULL);
@@ -238,6 +247,8 @@ static AirStackSlot *slotOf(Reader *r, uint64_t index)
 
 static B3Variable *variableOf(Reader *r, uint64_t index)
 {
+    if (index > 10000000)
+        fail(r, "a smaller variable number");
     while (r->p->variables.size <= index)
         Vector_append(r->arena, &r->p->variables, (B3Variable *)NULL);
     if (!r->p->variables.data[index]) {
@@ -369,6 +380,8 @@ static void readRanges(Reader *r, Text *t, B3MemoryValue *m, bool *hasRange)
 {
     if (take(t, "width = ")) {
         uint64_t bits = number(r, t);
+        if (bits != 8 && bits != 16 && bits != 32 && bits != 64)
+            fail(r, "an atomic width");
         m->accessWidth = bits == 8 ? Width8 : bits == 16 ? Width16 : bits == 32 ? Width32 : Width64;
         separator(r, t);
     }
@@ -574,6 +587,8 @@ typedef enum Part { Part_Blocks, Part_Orphans, Part_Variables, Part_Slots } Part
 
 static void readLines(Reader *r, const char **text)
 {
+    if (strncmp(*text, "Opt Level: ", 11))
+        fail(r, "an Opt Level header");
     Part part = Part_Blocks;
     Vector(Edge) edges = { 0 };
     const char *next;
@@ -585,7 +600,9 @@ static void readLines(Reader *r, const char **text)
         if (take(t, "Opt Level: ")) {
             if (r->line != *text)
                 break;
-            r->p->optLevel = (uint8_t)number(r, t);
+            r->p->optLevel = byte(r, t);
+            if (t->at != t->end)
+                fail(r, "the end of the Opt Level header");
             continue;
         }
         if (B3Reader_isForeignLine(r->line))

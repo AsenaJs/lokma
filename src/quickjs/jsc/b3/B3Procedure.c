@@ -270,7 +270,7 @@ void B3Procedure_resetReachability(B3Procedure *p)
         return;
     Vector_for(&p->values, i) {
         B3Value *v = p->values.data[i];
-        if (v && v->kind.opcode == B3_Upsilon && BitVector_get(&deadPhis, ((B3UpsilonValue *)v)->phi->index))
+        if (v && v->kind.opcode == B3_Upsilon && ((B3UpsilonValue *)v)->phi && BitVector_get(&deadPhis, ((B3UpsilonValue *)v)->phi->index))
             B3Value_replaceWithNop(v);
     }
     Vector_for(&p->blocks, b) {
