@@ -3,6 +3,7 @@
 #include "Poison.h"
 #include "HeapInternals.h"
 #include "CodeLife.h"
+#include <errno.h>
 #include <sanitizer/asan_interface.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,8 +13,13 @@ uint32_t Poison_seed;
 __attribute__((constructor)) static void readSeed(void)
 {
     const char *seed = getenv("POISON");
-    if (seed)
-        Poison_seed = (uint32_t)atoi(seed);
+    if (seed) {
+        char *end;
+        errno = 0;
+        unsigned long value = strtoul(seed, &end, 10);
+        RELEASE_ASSERT(!errno && end != seed && !*end && value <= UINT32_MAX);
+        Poison_seed = (uint32_t)value;
+    }
 }
 
 typedef struct Death { uintptr_t cell; const char *name; uint32_t size, collection; } Death;
@@ -55,6 +61,8 @@ static void remember(uintptr_t cell, const char *name, size_t size)
     if (deathCount * 2 >= deathCapacity) {
         uint32_t capacity = deathCapacity ? deathCapacity * 2 : 1 << 14;
         Death *larger = calloc(capacity, sizeof *larger);
+        if (!larger)
+            crashBecauseMemoryIsExhausted("cell death table");
         for (uint32_t i = 0; i < deathCapacity; i++)
             if (deaths[i].cell)
                 *placeOf(larger, capacity, deaths[i].cell) = deaths[i];
@@ -97,10 +105,12 @@ typedef struct DoomedList { Doomed *all; uint32_t count, capacity; bool wantsAll
 
 static void addIfDoomed(DoomedList *l, void *cell, uint8_t kind, bool isLive)
 {
-    if (isLive && !l->wantsAll || __asan_address_is_poisoned(cell))
+    if ((isLive && !l->wantsAll) || __asan_address_is_poisoned(cell))
         return;
     if (l->count == l->capacity)
         l->all = realloc(l->all, (l->capacity = l->capacity ? l->capacity * 2 : 1024) * sizeof *l->all);
+    if (!l->all)
+        crashBecauseMemoryIsExhausted("dead cells");
     const char *name = !isJSCellKind(kind) ? "storage" : !isBorn(cell) ? "cell that was never finished" : JSCell_classInfo(cell)->className;
     l->all[l->count++] = (Doomed){ .cell = cell, .name = name, .kind = kind };
 }
@@ -127,7 +137,8 @@ static void gather(MarkedSpace *s, DoomedList *l)
 /// The mark function of a CodeBlock enters it into the list of the blocks that this collection visited. A dead one leaves it again, or the next collection reads it there.
 static void forgetVisitedCode(VM *vm)
 {
-    CodeLife *life = *VM_codeLife(vm);
+    __attribute__((weak)) CodeLife **VM_codeLife(VM *);
+    CodeLife *life = VM_codeLife ? *VM_codeLife(vm) : NULL;
     if (!life)
         return;
     for (uint32_t i = 0; i < life->visited.count; i++)
@@ -158,6 +169,8 @@ static void orderByEdges(Heap *h, DoomedList *l, uint32_t *order)
                 continue;
             if (childCount == childCapacity)
                 children = realloc(children, (childCapacity = childCapacity ? childCapacity * 2 : 4096) * sizeof *children);
+            if (!children)
+                crashBecauseMemoryIsExhausted("dead cell edges");
             children[childCount++] = child->count - 1;
         }
         d->childCount = childCount - d->firstChild;
@@ -168,6 +181,8 @@ static void orderByEdges(Heap *h, DoomedList *l, uint32_t *order)
     }
     forgetVisitedCode(h->vm);
     uint32_t *roots = malloc((l->count + 1) * sizeof *roots), *path = malloc((l->count + 1) * sizeof *path), done = 0;
+    if (!roots || !path)
+        crashBecauseMemoryIsExhausted("dead cell walk");
     memcpy(roots, order, l->count * sizeof *roots);
     for (uint32_t i = 0; i < l->count; i++) {
         uint32_t depth = 0;
@@ -229,9 +244,12 @@ void Poison_destroyDead(MarkedSpace *space, bool all)
     DoomedList l = { .wantsAll = all };
     gather(space, &l);
     uint32_t *order = malloc((l.count + 1) * sizeof *order);
+    if (!order)
+        crashBecauseMemoryIsExhausted("dead cell order");
     for (uint32_t i = 0; i < l.count; i++) {
         uint32_t j = randomBelow(i + 1);
-        order[i] = order[j];
+        if (i != j)
+            order[i] = order[j];
         order[j] = i;
     }
     if (Poison_seed % 3)

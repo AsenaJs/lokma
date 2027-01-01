@@ -1,4 +1,4 @@
-/// 5.Q8: in test builds a dead cell is unreadable. Compiled only with -DHEAP_POISON; poison.py puts the calls into the heap.
+/// 5.Q8: in test builds a dead cell is unreadable. Compiled only with -DHEAP_POISON.
 ///
 /// Every payload byte of a block that is no living cell is closed for the address sanitizer: from the birth of the block on, and again from the death of a cell to the next birth at its place.
 /// All cells that a collection found dead are destroyed at once at its end, in an order that `Poison_seed` chooses, and overwritten. Compiled code is not watched by the sanitizer, so it reads

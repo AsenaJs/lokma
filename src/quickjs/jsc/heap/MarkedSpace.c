@@ -500,6 +500,9 @@ void MarkedSpace_shrink(MarkedSpace *s)
 void MarkedSpace_lastChanceToFinalize(MarkedSpace *s)
 {
     MarkedSpace_stopAllocatingForGood(s);
+#ifdef HEAP_POISON
+    Poison_destroyDead(s, true);
+#endif
     for (uint32_t i = 0; i < s->preciseAllocationCount; i++)
         PreciseAllocation_lastChanceToFinalize(s->preciseAllocations[i]);
     FOR_EACH_DIRECTORY(s, d)
