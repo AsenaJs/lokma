@@ -1,7 +1,7 @@
 """Code comments are not allowed in the port. usage: comments.py [file or folder]..., without words jsc/ and tests/jsc/
 
 Allowed: doc comments (`///`, `//!`, `/** */`), the first line of a script (`#!`), a head with a licence."""
-import io, json, os, pathlib, re, shlex, subprocess, sys, tokenize
+import io, json, os, pathlib, re, subprocess, sys, tokenize
 from bisect import bisect_right
 
 top = pathlib.Path(__file__).resolve().parents[2]
@@ -19,6 +19,17 @@ def js_comments(files):
         cmd[:0] = [str(pathlib.Path(os.environ["LOKMA"]) / "tools/limited"), "run"]
     ranges = json.loads(subprocess.check_output(cmd, input=json.dumps(inputs).encode()))
     return dict(zip(paths, ranges, strict=True))
+
+
+def delimiter_word(word):
+    def unquote(match):
+        if match[1] is not None:
+            return match[1]
+        if match[2] is not None:
+            return match[2]
+        return re.sub(r'\\([$`"\\])', r'\1', match[3])
+
+    return re.sub(r'''\\(.)|'([^']*)'|"((?:\\.|[^"\\])*)"''', unquote, word)
 
 
 def shell_comments(text):
@@ -81,6 +92,11 @@ def shell_comments(text):
                 stack.append(char)
             elif context in ("}", "quoted_default"):
                 pass
+            elif context == "]":
+                if char == "[":
+                    stack.append("]")
+            elif char == "[" and not posix and re.search(r"(?:^|[\s;&|()])[a-zA-Z_]\w*$", line[:i]) and re.match(r"\[[^\]]+\]\+?=", line[i:]):
+                stack.append("]")
             elif context == "arithmetic":
                 if char == "(":
                     stack.append("arithmetic")
@@ -116,7 +132,7 @@ def shell_comments(text):
                     number, tail = next(lines, (number, ""))
                     line = line[:-1] + tail
                     match = HEREDOC.match(line, i)
-                delimiter = shlex.split(match[2])[0]
+                delimiter = delimiter_word(match[2])
                 pending.append((delimiter, bool(match[1]), delimiter != match[2]))
                 i = match.end() - 1
                 boundary = False

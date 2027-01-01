@@ -192,6 +192,17 @@ class ShellComments(unittest.TestCase):
         self.check_script("cat <<EOF\nword\\\\\nEOF\n# note\n", [(4, "# note")])
         self.check_script("cat <<\\\nEOF\n# data\nEOF\n# note\n", [(5, "# note")])
 
+    def test_bash_array_shift(self):
+        self.check_script("a[1<<2]=ok\n# note\n", [(2, "# note")])
+        self.check_script("a[1 << 2]+=ok # note\n", [(1, "# note")])
+        self.check_script("cat <<2]=ok\n# data\n2]=ok\n# note\n", [(4, "# note")])
+
+    def test_delimiter_quote_removal(self):
+        self.check_script("cat <<\"\\$END\"\n# data\n$END\n# note\n", [(4, "# note")])
+        self.check_script("cat <<\"\\`END\"\n# data\n`END\n# note\n", [(4, "# note")])
+        self.check_script("cat <<'\\$END'\n# data\n\\$END\n# note\n", [(4, "# note")])
+        self.check_script("cat <<\"\\x\"\n# data\n\\x\n# note\n", [(4, "# note")])
+
     def test_heredocs(self):
         self.check_script(
             "cat <<'END' # opener\n# data\necho # data\nEND\n"
