@@ -290,7 +290,14 @@ static void a_native_finalizer_waits_for_the_end_of_the_call(void)
     const LkClass *thing = lk_class_register(rt, "Thing", 1, count_finalizer);
     size_t mark = lk_scope_open(runtime);
     JSValue instance = lk_instance_create(ctx, thing, ctx->class_proto[JS_CLASS_OBJECT], (void *)0x10);
+    JSValue previous = JS_NewObject(ctx);
+    size_t inner = lk_scope_open(runtime);
+    lk_instance_set_slot(runtime, lk_instance_of(instance, thing), 0, js_dup(previous));
     lk_instance_set_slot(runtime, lk_instance_of(instance, thing), 0, js_dup(instance));
+    CHECK(JS_REF_COUNT(JS_VALUE_GET_PTR(previous)) == 2);
+    lk_scope_close(runtime, inner);
+    CHECK(JS_REF_COUNT(JS_VALUE_GET_PTR(previous)) == 1);
+    JS_FreeValue(ctx, previous);
     CHECK(lk_instance_of(instance, thing)->native == (void *)0x10);
     give("made", lk_own(ctx, instance));
     give("makesGarbage", lk_own(ctx, lk_new_host_function(ctx, "makesGarbage", 0, makes_garbage, false)));
@@ -309,7 +316,9 @@ static void strings_cross_in_both_encodings(void)
 {
     static const uint16_t wide[] = { 'a', 0x131, 'b' };
     static const uint16_t narrow[] = { 'a', 0xe9, 'b' };
-    give("text", lk_own(ctx, lk_new_utf16(ctx, wide, 3)));
+    JSValue text = lk_new_utf16(ctx, wide, 3);
+    CHECK(lk_cell(lk_peek(text)) == JS_VALUE_GET_PTR(text));
+    give("text", lk_own(ctx, text));
     CHECK(holds("text === 'a\\u0131b'"));
     LkStringView view;
     CHECK(lk_view(ctx, lk_decode(lk_own(ctx, lk_new_utf16(ctx, narrow, 3))), &view) && !view.is_16_bit && view.length == 3);

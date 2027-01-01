@@ -4,14 +4,14 @@
 /// Left out: handlers "ViaGlobalProxy", because quickjs-ng has no object in front of the global object; the getter `exports` of WebAssembly, which quickjs-ng has as an ordinary getter.
 #ifndef LOKMA_IC_THUNKS_H
 #define LOKMA_IC_THUNKS_H
-#define INLINE_CACHE_HANDLER_THUNKS(X) \
+/// Three lists, in the order of CommonJITThunkID. A handler of the process holds no address of a runtime. Those of a runtime allocate, call into C with its address or ask its MegamorphicCache.
+#define INLINE_CACHE_SHARED_EAGER_THUNKS(X) \
     X(GetByIdLoadOwnPropertyHandler, getByIdLoadOwnPropertyHandler) X(GetByIdLoadPrototypePropertyHandler, getByIdLoadPrototypePropertyHandler) \
     X(GetByIdMissHandler, getByIdMissHandler) X(GetByIdGetterHandler, getByIdGetterHandler) X(GetByIdProxyObjectLoadHandler, getByIdProxyObjectLoadHandler) \
     X(GetByIdModuleNamespaceLoadHandler, getByIdModuleNamespaceLoadHandler) X(PutByIdReplaceHandler, putByIdReplaceHandler) \
     X(PutByIdStrictSetterHandler, putByIdStrictSetterHandler) X(PutByIdSloppySetterHandler, putByIdSloppySetterHandler) X(InByIdHitHandler, inByIdHitHandler) \
-    X(InByIdMissHandler, inByIdMissHandler) X(DeleteByIdDeleteHandler, deleteByIdDeleteHandler) \
-    X(DeleteByIdDeleteNonConfigurableHandler, deleteByIdDeleteNonConfigurableHandler) X(DeleteByIdDeleteMissHandler, deleteByIdDeleteMissHandler) \
-    X(InstanceOfHitHandler, instanceOfHitHandler) X(InstanceOfMissHandler, instanceOfMissHandler) \
+    X(InByIdMissHandler, inByIdMissHandler) X(DeleteByIdDeleteHandler, deleteByIdDeleteHandler) X(DeleteByIdDeleteNonConfigurableHandler, deleteByIdDeleteNonConfigurableHandler) \
+    X(DeleteByIdDeleteMissHandler, deleteByIdDeleteMissHandler) X(InstanceOfHitHandler, instanceOfHitHandler) X(InstanceOfMissHandler, instanceOfMissHandler) \
     X(GetByValWithStringLoadOwnPropertyHandler, getByValWithStringLoadOwnPropertyHandler) \
     X(GetByValWithStringLoadPrototypePropertyHandler, getByValWithStringLoadPrototypePropertyHandler) X(GetByValWithStringMissHandler, getByValWithStringMissHandler) \
     X(GetByValWithStringGetterHandler, getByValWithStringGetterHandler) X(GetByValWithSymbolLoadOwnPropertyHandler, getByValWithSymbolLoadOwnPropertyHandler) \
@@ -35,12 +35,12 @@
     X(GetByValWithFalseKeyLoadOwnPropertyHandler, getByValWithFalseKeyLoadOwnPropertyHandler) \
     X(GetByValWithFalseKeyLoadPrototypePropertyHandler, getByValWithFalseKeyLoadPrototypePropertyHandler) X(GetByValWithFalseKeyMissHandler, getByValWithFalseKeyMissHandler) \
     X(PutByValWithUndefinedKeyReplaceHandler, putByValWithUndefinedKeyReplaceHandler) X(PutByValWithNullKeyReplaceHandler, putByValWithNullKeyReplaceHandler) \
-    X(PutByValWithTrueKeyReplaceHandler, putByValWithTrueKeyReplaceHandler) X(PutByValWithFalseKeyReplaceHandler, putByValWithFalseKeyReplaceHandler) \
+    X(PutByValWithTrueKeyReplaceHandler, putByValWithTrueKeyReplaceHandler) X(PutByValWithFalseKeyReplaceHandler, putByValWithFalseKeyReplaceHandler)
+#define INLINE_CACHE_SHARED_LAZY_THUNKS(X) \
     X(GetByValIndexedInt32LoadHandler, getByValIndexedInt32LoadHandler) X(GetByValIndexedDoubleLoadHandler, getByValIndexedDoubleLoadHandler) \
     X(GetByValIndexedContiguousLoadHandler, getByValIndexedContiguousLoadHandler) X(GetByValIndexedArrayStorageLoadHandler, getByValIndexedArrayStorageLoadHandler) \
     X(GetByValIndexedScopedArgumentsLoadHandler, getByValIndexedScopedArgumentsLoadHandler) \
-    X(GetByValIndexedDirectArgumentsLoadHandler, getByValIndexedDirectArgumentsLoadHandler) \
-    X(GetByValIndexedTypedArrayInt8LoadHandler, getByValIndexedTypedArrayInt8LoadHandler) \
+    X(GetByValIndexedDirectArgumentsLoadHandler, getByValIndexedDirectArgumentsLoadHandler) X(GetByValIndexedTypedArrayInt8LoadHandler, getByValIndexedTypedArrayInt8LoadHandler) \
     X(GetByValIndexedTypedArrayUint8LoadHandler, getByValIndexedTypedArrayUint8LoadHandler) \
     X(GetByValIndexedTypedArrayUint8ClampedLoadHandler, getByValIndexedTypedArrayUint8ClampedLoadHandler) \
     X(GetByValIndexedTypedArrayInt16LoadHandler, getByValIndexedTypedArrayInt16LoadHandler) \
@@ -68,8 +68,7 @@
     X(InByValIndexedTypedArrayUint8ClampedInHandler, inByValIndexedTypedArrayUint8ClampedInHandler) \
     X(InByValIndexedTypedArrayInt16InHandler, inByValIndexedTypedArrayInt16InHandler) X(InByValIndexedTypedArrayUint16InHandler, inByValIndexedTypedArrayUint16InHandler) \
     X(InByValIndexedTypedArrayInt32InHandler, inByValIndexedTypedArrayInt32InHandler) X(InByValIndexedTypedArrayUint32InHandler, inByValIndexedTypedArrayUint32InHandler) \
-    X(InByValIndexedTypedArrayFloat16InHandler, inByValIndexedTypedArrayFloat16InHandler) \
-    X(InByValIndexedTypedArrayFloat32InHandler, inByValIndexedTypedArrayFloat32InHandler) \
+    X(InByValIndexedTypedArrayFloat16InHandler, inByValIndexedTypedArrayFloat16InHandler) X(InByValIndexedTypedArrayFloat32InHandler, inByValIndexedTypedArrayFloat32InHandler) \
     X(InByValIndexedTypedArrayFloat64InHandler, inByValIndexedTypedArrayFloat64InHandler) \
     X(InByValIndexedResizableTypedArrayInt8InHandler, inByValIndexedResizableTypedArrayInt8InHandler) \
     X(InByValIndexedResizableTypedArrayUint8InHandler, inByValIndexedResizableTypedArrayUint8InHandler) \
@@ -80,10 +79,9 @@
     X(InByValIndexedResizableTypedArrayUint32InHandler, inByValIndexedResizableTypedArrayUint32InHandler) \
     X(InByValIndexedResizableTypedArrayFloat16InHandler, inByValIndexedResizableTypedArrayFloat16InHandler) \
     X(InByValIndexedResizableTypedArrayFloat32InHandler, inByValIndexedResizableTypedArrayFloat32InHandler) \
-    X(InByValIndexedResizableTypedArrayFloat64InHandler, inByValIndexedResizableTypedArrayFloat64InHandler) \
-    X(PutByValIndexedInt32StoreHandler, putByValIndexedInt32StoreHandler) X(PutByValIndexedDoubleStoreHandler, putByValIndexedDoubleStoreHandler) \
-    X(PutByValIndexedContiguousStoreHandler, putByValIndexedContiguousStoreHandler) X(PutByValIndexedArrayStorageStoreHandler, putByValIndexedArrayStorageStoreHandler) \
-    X(PutByValIndexedTypedArrayInt8StoreHandler, putByValIndexedTypedArrayInt8StoreHandler) \
+    X(InByValIndexedResizableTypedArrayFloat64InHandler, inByValIndexedResizableTypedArrayFloat64InHandler) X(PutByValIndexedInt32StoreHandler, putByValIndexedInt32StoreHandler) \
+    X(PutByValIndexedDoubleStoreHandler, putByValIndexedDoubleStoreHandler) X(PutByValIndexedContiguousStoreHandler, putByValIndexedContiguousStoreHandler) \
+    X(PutByValIndexedArrayStorageStoreHandler, putByValIndexedArrayStorageStoreHandler) X(PutByValIndexedTypedArrayInt8StoreHandler, putByValIndexedTypedArrayInt8StoreHandler) \
     X(PutByValIndexedTypedArrayUint8StoreHandler, putByValIndexedTypedArrayUint8StoreHandler) \
     X(PutByValIndexedTypedArrayUint8ClampedStoreHandler, putByValIndexedTypedArrayUint8ClampedStoreHandler) \
     X(PutByValIndexedTypedArrayInt16StoreHandler, putByValIndexedTypedArrayInt16StoreHandler) \
@@ -142,12 +140,11 @@
     X(InByValWithSymbolMissPolyProtoHandler, inByValWithSymbolMissPolyProtoHandler) X(GetByValIndexedNoIndexingMissHandler, getByValIndexedNoIndexingMissHandler) \
     X(InByValIndexedNoIndexingInMissHandler, inByValIndexedNoIndexingInMissHandler) X(InByIdProxyObjectInHandler, inByIdProxyObjectInHandler) \
     X(PutByIdProxyObjectStrictStoreHandler, putByIdProxyObjectStrictStoreHandler) X(PutByIdProxyObjectSloppyStoreHandler, putByIdProxyObjectSloppyStoreHandler) \
-    X(GetByIdWithThisLoadOwnPropertyHandler, getByIdWithThisLoadOwnPropertyHandler) \
-    X(GetByIdWithThisLoadPrototypePropertyHandler, getByIdWithThisLoadPrototypePropertyHandler) X(GetByIdWithThisMissHandler, getByIdWithThisMissHandler) \
-    X(GetByIdWithThisGetterHandler, getByIdWithThisGetterHandler) X(GetByIdWithThisProxyObjectLoadHandler, getByIdWithThisProxyObjectLoadHandler) \
-    X(GetByIdWithThisLoadPolyProtoHandler, getByIdWithThisLoadPolyProtoHandler) X(GetByIdWithThisMissPolyProtoHandler, getByIdWithThisMissPolyProtoHandler) \
-    X(GetByIdWithThisGetterPolyProtoHandler, getByIdWithThisGetterPolyProtoHandler) X(GetByIdWithThisArrayLengthHandler, getByIdWithThisArrayLengthHandler) \
-    X(GetByIdWithThisStringLengthHandler, getByIdWithThisStringLengthHandler) \
+    X(GetByIdWithThisLoadOwnPropertyHandler, getByIdWithThisLoadOwnPropertyHandler) X(GetByIdWithThisLoadPrototypePropertyHandler, getByIdWithThisLoadPrototypePropertyHandler) \
+    X(GetByIdWithThisMissHandler, getByIdWithThisMissHandler) X(GetByIdWithThisGetterHandler, getByIdWithThisGetterHandler) \
+    X(GetByIdWithThisProxyObjectLoadHandler, getByIdWithThisProxyObjectLoadHandler) X(GetByIdWithThisLoadPolyProtoHandler, getByIdWithThisLoadPolyProtoHandler) \
+    X(GetByIdWithThisMissPolyProtoHandler, getByIdWithThisMissPolyProtoHandler) X(GetByIdWithThisGetterPolyProtoHandler, getByIdWithThisGetterPolyProtoHandler) \
+    X(GetByIdWithThisArrayLengthHandler, getByIdWithThisArrayLengthHandler) X(GetByIdWithThisStringLengthHandler, getByIdWithThisStringLengthHandler) \
     X(GetByValWithThisWithStringLoadOwnPropertyHandler, getByValWithThisWithStringLoadOwnPropertyHandler) \
     X(GetByValWithThisWithStringLoadPrototypePropertyHandler, getByValWithThisWithStringLoadPrototypePropertyHandler) \
     X(GetByValWithThisWithSymbolLoadOwnPropertyHandler, getByValWithThisWithSymbolLoadOwnPropertyHandler) \
@@ -160,16 +157,14 @@
     X(GetByValWithThisArrayLengthHandler, getByValWithThisArrayLengthHandler) X(GetByValWithThisStringLengthHandler, getByValWithThisStringLengthHandler) \
     X(GetByValWithThisDirectArgumentsLengthHandler, getByValWithThisDirectArgumentsLengthHandler) \
     X(GetByValWithThisScopedArgumentsLengthHandler, getByValWithThisScopedArgumentsLengthHandler) \
-    X(GetByValWithThisRegExpLastIndexLoadHandler, getByValWithThisRegExpLastIndexLoadHandler) \
-    X(GetByIdIntrinsicTypedArrayLengthHandler, getByIdIntrinsicTypedArrayLengthHandler) \
+    X(GetByValWithThisRegExpLastIndexLoadHandler, getByValWithThisRegExpLastIndexLoadHandler) X(GetByIdIntrinsicTypedArrayLengthHandler, getByIdIntrinsicTypedArrayLengthHandler) \
     X(GetByIdIntrinsicTypedArrayByteLengthShift1Handler, getByIdIntrinsicTypedArrayByteLengthShift1Handler) \
     X(GetByIdIntrinsicTypedArrayByteLengthShift2Handler, getByIdIntrinsicTypedArrayByteLengthShift2Handler) \
     X(GetByIdIntrinsicTypedArrayByteLengthShift3Handler, getByIdIntrinsicTypedArrayByteLengthShift3Handler) \
     X(GetByIdIntrinsicDataViewByteLengthHandler, getByIdIntrinsicDataViewByteLengthHandler) \
-    X(GetByIdIntrinsicTypedArrayByteOffsetHandler, getByIdIntrinsicTypedArrayByteOffsetHandler) \
-    X(GetByIdIntrinsicUnderscoreProtoHandler, getByIdIntrinsicUnderscoreProtoHandler) X(GetByIdIntrinsicSpeciesGetterHandler, getByIdIntrinsicSpeciesGetterHandler) \
-    X(GetByIdIntrinsicOrderedHashTableSizeHandler, getByIdIntrinsicOrderedHashTableSizeHandler) X(GetByIdIntrinsicRegExpFlagHandler, getByIdIntrinsicRegExpFlagHandler) \
-    X(PutByIdTransitionNonAllocatingHandler, putByIdTransitionNonAllocatingHandler) \
+    X(GetByIdIntrinsicTypedArrayByteOffsetHandler, getByIdIntrinsicTypedArrayByteOffsetHandler) X(GetByIdIntrinsicUnderscoreProtoHandler, getByIdIntrinsicUnderscoreProtoHandler) \
+    X(GetByIdIntrinsicSpeciesGetterHandler, getByIdIntrinsicSpeciesGetterHandler) X(GetByIdIntrinsicOrderedHashTableSizeHandler, getByIdIntrinsicOrderedHashTableSizeHandler) \
+    X(GetByIdIntrinsicRegExpFlagHandler, getByIdIntrinsicRegExpFlagHandler) X(PutByIdTransitionNonAllocatingHandler, putByIdTransitionNonAllocatingHandler) \
     X(PutByIdTransitionNonAllocatingPolyProtoHandler, putByIdTransitionNonAllocatingPolyProtoHandler) \
     X(PutByValWithStringTransitionNonAllocatingHandler, putByValWithStringTransitionNonAllocatingHandler) \
     X(PutByValWithSymbolTransitionNonAllocatingHandler, putByValWithSymbolTransitionNonAllocatingHandler) \
@@ -178,13 +173,14 @@
     X(PutByValWithUndefinedKeyTransitionNonAllocatingHandler, putByValWithUndefinedKeyTransitionNonAllocatingHandler) \
     X(PutByValWithNullKeyTransitionNonAllocatingHandler, putByValWithNullKeyTransitionNonAllocatingHandler) \
     X(PutByValWithTrueKeyTransitionNonAllocatingHandler, putByValWithTrueKeyTransitionNonAllocatingHandler) \
-    X(PutByValWithFalseKeyTransitionNonAllocatingHandler, putByValWithFalseKeyTransitionNonAllocatingHandler) X(GetByIdCustomAccessorHandler, getByIdCustomAccessorHandler) \
-    X(GetByIdCustomValueHandler, getByIdCustomValueHandler) X(GetByIdMegamorphicGetterHandler, getByIdMegamorphicGetterHandler) \
-    X(PutByIdTransitionNewlyAllocatingHandler, putByIdTransitionNewlyAllocatingHandler) X(PutByIdTransitionReallocatingHandler, putByIdTransitionReallocatingHandler) \
-    X(PutByIdTransitionReallocatingOutOfLineHandler, putByIdTransitionReallocatingOutOfLineHandler) X(PutByIdCustomAccessorHandler, putByIdCustomAccessorHandler) \
-    X(PutByIdCustomValueHandler, putByIdCustomValueHandler) X(GetByValWithStringCustomAccessorHandler, getByValWithStringCustomAccessorHandler) \
-    X(GetByValWithStringCustomValueHandler, getByValWithStringCustomValueHandler) X(GetByValWithSymbolCustomAccessorHandler, getByValWithSymbolCustomAccessorHandler) \
-    X(GetByValWithSymbolCustomValueHandler, getByValWithSymbolCustomValueHandler) \
+    X(PutByValWithFalseKeyTransitionNonAllocatingHandler, putByValWithFalseKeyTransitionNonAllocatingHandler)
+#define INLINE_CACHE_RUNTIME_LAZY_THUNKS(X) \
+    X(GetByIdCustomAccessorHandler, getByIdCustomAccessorHandler) X(GetByIdCustomValueHandler, getByIdCustomValueHandler) \
+    X(GetByIdMegamorphicGetterHandler, getByIdMegamorphicGetterHandler) X(PutByIdTransitionNewlyAllocatingHandler, putByIdTransitionNewlyAllocatingHandler) \
+    X(PutByIdTransitionReallocatingHandler, putByIdTransitionReallocatingHandler) X(PutByIdTransitionReallocatingOutOfLineHandler, putByIdTransitionReallocatingOutOfLineHandler) \
+    X(PutByIdCustomAccessorHandler, putByIdCustomAccessorHandler) X(PutByIdCustomValueHandler, putByIdCustomValueHandler) \
+    X(GetByValWithStringCustomAccessorHandler, getByValWithStringCustomAccessorHandler) X(GetByValWithStringCustomValueHandler, getByValWithStringCustomValueHandler) \
+    X(GetByValWithSymbolCustomAccessorHandler, getByValWithSymbolCustomAccessorHandler) X(GetByValWithSymbolCustomValueHandler, getByValWithSymbolCustomValueHandler) \
     X(PutByValWithStringTransitionNewlyAllocatingHandler, putByValWithStringTransitionNewlyAllocatingHandler) \
     X(PutByValWithStringTransitionReallocatingHandler, putByValWithStringTransitionReallocatingHandler) \
     X(PutByValWithStringTransitionReallocatingOutOfLineHandler, putByValWithStringTransitionReallocatingOutOfLineHandler) \
@@ -222,4 +218,8 @@
     X(PutByValWithSymbolTransitionNewlyAllocatingPolyProtoHandler, putByValWithSymbolTransitionNewlyAllocatingPolyProtoHandler) \
     X(PutByValWithSymbolTransitionReallocatingPolyProtoHandler, putByValWithSymbolTransitionReallocatingPolyProtoHandler) \
     X(PutByValWithSymbolTransitionReallocatingOutOfLinePolyProtoHandler, putByValWithSymbolTransitionReallocatingOutOfLinePolyProtoHandler)
+#define INLINE_CACHE_HANDLER_THUNKS(X) INLINE_CACHE_SHARED_EAGER_THUNKS(X) INLINE_CACHE_SHARED_LAZY_THUNKS(X) INLINE_CACHE_RUNTIME_LAZY_THUNKS(X)
+#define LOKMA_COUNT(name, generator) + 1
+_Static_assert(0 INLINE_CACHE_SHARED_EAGER_THUNKS(LOKMA_COUNT) == 58 && 0 INLINE_CACHE_SHARED_LAZY_THUNKS(LOKMA_COUNT) == 183 && 0 INLINE_CACHE_RUNTIME_LAZY_THUNKS(LOKMA_COUNT) == 55, "jit/JITThunks.h, without the handlers of the global proxy");
+#undef LOKMA_COUNT
 #endif
