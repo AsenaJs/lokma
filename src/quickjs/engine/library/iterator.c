@@ -1,3 +1,4 @@
+#ifndef LOKMA_CORE
 static void js_array_iterator_set_idx(JSValue iter, uint32_t idx)
 {
     js_fields(JS_VALUE_GET_OBJ(iter), array_iterator_data)->idx = idx;
@@ -22,6 +23,17 @@ static void js_array_iterator_mark(JSRuntime *rt, JSValueConst val,
         WriteBarrier_mark(rt, &it->obj, mark_func);
     }
 }
+#else
+#include <doors/states.h>
+#include <JSInternalFieldObject.h>
+
+static void js_array_iterator_set_idx(JSValue iter, uint32_t idx)
+{
+    JSInternalFieldObject *object = (JSInternalFieldObject *)(void *)JSValue_asCell(iter);
+    VM *vm = MarkedBlock_blockFor(JSCell_structure(&object->object.cell))->vm;
+    JSInternalFieldObject_put(vm, object, JSArrayIterator_Index, js_uint32(idx));
+}
+#endif
 
 static JSValue js_create_array(JSContext *ctx, int len, JSValueConst *tab)
 {
@@ -138,6 +150,7 @@ typedef struct JSIteratorWrapData {
     WriteBarrier wrapped_next;
 } JSIteratorWrapData;
 
+#ifndef LOKMA_CORE
 static void js_iterator_wrap_finalizer(JSRuntime *rt, JSValueConst val)
 {
     JSObject *p = JS_VALUE_GET_OBJ(val);
@@ -160,6 +173,7 @@ static void js_iterator_wrap_mark(JSRuntime *rt, JSValueConst val,
     }
 }
 
+#endif
 static JSValue js_iterator_wrap_next(JSContext *ctx, JSValueConst this_val,
                                      int argc, JSValueConst *argv,
                                      int *pdone, int magic)
@@ -168,11 +182,19 @@ static JSValue js_iterator_wrap_next(JSContext *ctx, JSValueConst this_val,
     JSValue method, ret;
     if (js_check_native_recursion(ctx->rt, 0))
         return JS_ThrowStackOverflow(ctx);
+#ifndef LOKMA_CORE
     it = JS_GetOpaque2(ctx, this_val, JS_CLASS_ITERATOR_WRAP);
+#else
+    it = js_state_of(ctx, this_val, JS_CLASS_ITERATOR_WRAP);
+#endif
     if (!it)
         return JS_EXCEPTION;
     if (magic == GEN_MAGIC_NEXT)
+#ifndef LOKMA_CORE
         return JS_IteratorNext(ctx, WriteBarrier_get(&it->wrapped_iter), WriteBarrier_get(&it->wrapped_next), argc, argv, pdone);
+#else
+        return JS_IteratorNext(ctx, WriteBarrier_get(&it->wrapped_iter), WriteBarrier_get(&it->wrapped_next), 0, NULL, pdone);
+#endif
     method = JS_GetProperty(ctx, WriteBarrier_get(&it->wrapped_iter), JS_ATOM_return);
     if (JS_IsException(method))
         return JS_EXCEPTION;
@@ -180,7 +202,11 @@ static JSValue js_iterator_wrap_next(JSContext *ctx, JSValueConst this_val,
         *pdone = true;
         return JS_UNDEFINED;
     }
+#ifndef LOKMA_CORE
     ret = JS_IteratorNext2(ctx, WriteBarrier_get(&it->wrapped_iter), method, argc, argv, pdone);
+#else
+    ret = JS_IteratorNext2(ctx, WriteBarrier_get(&it->wrapped_iter), method, 0, NULL, pdone);
+#endif
     JS_FreeValue(ctx, method);
     return ret;
 }
@@ -228,14 +254,17 @@ static JSValue js_iterator_constructor_getset(JSContext *ctx,
 static JSValue js_iterator_constructor(JSContext *ctx, JSValueConst new_target,
                                        int argc, JSValueConst *argv)
 {
-    JSObject *p;
-
     if (JS_TAG_OBJECT != JS_VALUE_GET_TAG(new_target))
         return js_throw_without_new(ctx);
-    p = JS_VALUE_GET_OBJ(new_target);
+#ifndef LOKMA_CORE
+    JSObject *p = JS_VALUE_GET_OBJ(new_target);
     if (js_class_of(p) == JS_CLASS_C_FUNCTION)
         if (js_fields(p, cfunc).c_function.generic == js_iterator_constructor)
             return JS_ThrowTypeError(ctx, "abstract class not constructable");
+#else
+    if (JS_IsCFunction(ctx, new_target, js_iterator_constructor, 0))
+        return JS_ThrowTypeError(ctx, "abstract class not constructable");
+#endif
     return js_create_from_ctor(ctx, new_target, JS_CLASS_ITERATOR);
 }
 
@@ -247,6 +276,7 @@ typedef struct JSIteratorConcatData {
     WriteBarrier iter, next, values[];
 } JSIteratorConcatData;
 
+#ifndef LOKMA_CORE
 static void js_iterator_concat_finalizer(JSRuntime *rt, JSValueConst val)
 {
     JSObject *p = JS_VALUE_GET_OBJ(val);
@@ -273,6 +303,7 @@ static void js_iterator_concat_mark(JSRuntime *rt, JSValueConst val,
     }
 }
 
+#endif
 static JSValue js_iterator_concat_next(JSContext *ctx, JSValueConst this_val,
                                        int argc, JSValueConst *argv,
                                        int *pdone, int magic)
@@ -283,7 +314,11 @@ static JSValue js_iterator_concat_next(JSContext *ctx, JSValueConst this_val,
     JSObject *owner;
     int done;
 
+#ifndef LOKMA_CORE
     it = JS_GetOpaque2(ctx, this_val, JS_CLASS_ITERATOR_CONCAT);
+#else
+    it = js_state_of(ctx, this_val, JS_CLASS_ITERATOR_CONCAT);
+#endif
     if (!it)
         return JS_EXCEPTION;
     if (it->running)
@@ -365,7 +400,11 @@ static JSValue js_iterator_concat_return(JSContext *ctx, JSValueConst this_val,
     JSObject *owner;
     int res;
 
+#ifndef LOKMA_CORE
     it = JS_GetOpaque2(ctx, this_val, JS_CLASS_ITERATOR_CONCAT);
+#else
+    it = js_state_of(ctx, this_val, JS_CLASS_ITERATOR_CONCAT);
+#endif
     if (!it)
         return JS_EXCEPTION;
     if (it->running)
@@ -402,19 +441,31 @@ static JSValue js_iterator_concat(JSContext *ctx, JSValueConst this_val,
     JSIteratorConcatData *it;
     JSValue made, method;
 
+#ifndef LOKMA_CORE
     made = JS_NewObjectClass(ctx, JS_CLASS_ITERATOR_CONCAT);
     if (JS_IsException(made))
         return JS_EXCEPTION;
     it = js_malloc(ctx, sizeof(*it) + 2*argc * sizeof(it->values[0]));
     if (!it)
         goto fail;
+#else
+    void *state;
+    made = js_new_with_state(ctx, JS_CLASS_ITERATOR_CONCAT, sizeof(*it) + 2 * (size_t)argc * sizeof(it->values[0]), &state);
+    if (JS_IsException(made))
+        return JS_EXCEPTION;
+    it = state;
+#endif
     it->running = false;
     it->done = false;
     it->index = 0;
     it->count = 0;
     WriteBarrier_initialize(&it->iter, JS_UNDEFINED);
     WriteBarrier_initialize(&it->next, JS_UNDEFINED);
+#ifndef LOKMA_CORE
     JS_SetOpaqueInternal(made, it);
+#else
+    js_state_ready(made, it);
+#endif
     for (int i = 0; i < argc; i++) {
         JSValueConst obj = argv[i];
         if (!JS_IsObject(obj)) {
@@ -480,6 +531,7 @@ static JSValue js_iterator_from(JSContext *ctx, JSValueConst this_val,
         return iter;
     }
 
+#ifndef LOKMA_CORE
     wrapper = JS_NewObjectClass(ctx, JS_CLASS_ITERATOR_WRAP);
     if (JS_IsException(wrapper))
         goto fail;
@@ -491,6 +543,14 @@ static JSValue js_iterator_from(JSContext *ctx, JSValueConst this_val,
     WriteBarrier_initialize(&it->wrapped_iter, JS_UNDEFINED);
     WriteBarrier_initialize(&it->wrapped_next, JS_UNDEFINED);
     JS_SetOpaqueInternal(wrapper, it);
+#else
+    void *state;
+    wrapper = js_new_with_state(ctx, JS_CLASS_ITERATOR_WRAP, sizeof(*it), &state);
+    if (JS_IsException(wrapper))
+        goto fail;
+    it = state;
+    js_state_ready(wrapper, it);
+#endif
     WriteBarrier_setOwned(ctx->rt, &it->wrapped_iter, JS_VALUE_GET_OBJ(wrapper), iter);
     WriteBarrier_setOwned(ctx->rt, &it->wrapped_next, JS_VALUE_GET_OBJ(wrapper), next);
     return wrapper;
@@ -622,6 +682,7 @@ static JSValue js_create_iterator_helper(JSContext *ctx, JSValueConst this_val,
     method = JS_GetProperty(ctx, this_val, JS_ATOM_next);
     if (JS_IsException(method))
         return JS_EXCEPTION;
+#ifndef LOKMA_CORE
     obj = JS_NewObjectClass(ctx, JS_CLASS_ITERATOR_HELPER);
     if (JS_IsException(obj)) {
         JS_FreeValue(ctx, method);
@@ -633,6 +694,15 @@ static JSValue js_create_iterator_helper(JSContext *ctx, JSValueConst this_val,
         JS_FreeValue(ctx, method);
         goto fail;
     }
+#else
+    void *state;
+    obj = js_new_with_state(ctx, JS_CLASS_ITERATOR_HELPER, sizeof(*it), &state);
+    if (JS_IsException(obj)) {
+        JS_FreeValue(ctx, method);
+        goto fail;
+    }
+    it = state;
+#endif
     it->kind = magic;
     WriteBarrier_initialize(&it->obj, this_val);
     WriteBarrier_initialize(&it->func, func);
@@ -645,8 +715,12 @@ static JSValue js_create_iterator_helper(JSContext *ctx, JSValueConst this_val,
     it->executing = 0;
     it->done = 0;
     it->allow_partial = allow_partial;
+#ifndef LOKMA_CORE
     JS_SetOpaqueInternal(obj, it);
     Heap_writeBarrierOwner(ctx->rt, JS_VALUE_GET_OBJ(obj));
+#else
+    js_state_ready(obj, it);
+#endif
     WriteBarrier_setOwned(ctx->rt, &it->next, JS_VALUE_GET_OBJ(obj), method);
     return obj;
 range_error:
@@ -1145,6 +1219,7 @@ static JSValue js_iterator_proto_set_toStringTag(JSContext *ctx, JSValueConst th
     return JS_UNDEFINED;
 }
 
+#ifndef LOKMA_CORE
 static void js_iterator_helper_finalizer(JSRuntime *rt, JSValueConst val)
 {
     JSObject *p = JS_VALUE_GET_OBJ(val);
@@ -1175,6 +1250,8 @@ static void js_iterator_helper_mark(JSRuntime *rt, JSValueConst val,
             WriteBarrier_mark(rt, &it->buf[i], mark_func);
     }
 }
+
+#endif
 
 static JSValue js_iterator_helper_array(JSContext *ctx, JSIteratorHelperData *it, bool windows)
 {
@@ -1226,7 +1303,11 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
         return js_iterator_concat_next(ctx, this_val, argc, argv, pdone, magic);
     }
 
+#ifndef LOKMA_CORE
     it = JS_GetOpaque2(ctx, this_val, JS_CLASS_ITERATOR_HELPER);
+#else
+    it = js_state_of(ctx, this_val, JS_CLASS_ITERATOR_HELPER);
+#endif
     if (!it)
         return JS_EXCEPTION;
     if (it->executing)
@@ -1274,13 +1355,21 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
                     /* slide the window */
                     WriteBarrier_clear(ctx->rt, &it->buf[0]);
                     it->buf_count--;
+#ifndef LOKMA_CORE
                     memmove(it->buf, &it->buf[1],
                             it->buf_count * sizeof(*it->buf));
+#else
+                    js_state_move(it->buf, &it->buf[1], it->buf_count);
+#endif
                     Heap_writeBarrierOwner(ctx->rt, owner);
                     js_count_quietly(ctx, js_steps_of_bytes(it->buf_count * sizeof(*it->buf)));
                 }
+#ifndef LOKMA_CORE
                 if (js_resize_array(ctx, (void **)&it->buf, sizeof(*it->buf),
                                     &it->buf_size, it->buf_count + 1)) {
+#else
+                if (js_state_reserve(ctx, owner, &it->buf, &it->buf_size, it->buf_count + 1)) {
+#endif
                     JS_FreeValue(ctx, item);
                     goto step_fail;
                 }
@@ -1476,8 +1565,12 @@ done:
     it->executing = 0;
     if (it->done && it->buf) {
         js_iterator_helper_forget(ctx->rt, it);
+#ifndef LOKMA_CORE
         js_free(ctx, it->buf);
         it->buf = NULL;
+#else
+        js_state_forget(ctx, &it->buf);
+#endif
         it->buf_size = 0;
     }
     return ret;
