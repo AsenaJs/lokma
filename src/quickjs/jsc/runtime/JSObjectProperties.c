@@ -129,12 +129,17 @@ static void noteSlot(PutPropertySlot *slot, PutPropertySlotType type, JSObject *
 }
 
 typedef enum PutMode { PutMode_Put, PutMode_Define } PutMode;
+static bool NamedProperties_canAdd(const Structure *s, PutMode mode)
+{
+    return mode == PutMode_Define || Structure_isStructureExtensible(s);
+}
+
 /// Put keeps the attributes of a property that is there and minds ReadOnly and extensibility. Define does neither.
 static PropertyRefusal putDirectInternal(VM *vm, JSObject *o, JSAtom name, JSValue value, uint32_t attributes, PutMode mode, PutPropertySlot *slot)
 {
     Structure *s = structureOf(o);
     PropertyOffset offset;
-    if (!Structure_isDictionary(s)) {
+    if (!Structure_isDictionary(s) && NamedProperties_canAdd(s, mode)) {
         Structure *next = Structure_addPropertyTransitionToExistingStructureConcurrently(s, name, attributes, &offset);
         if (next) {
             addSlot(vm, o, s, next, offset, value);
@@ -161,7 +166,7 @@ static PropertyRefusal putDirectInternal(VM *vm, JSObject *o, JSAtom name, JSVal
             noteSlot(slot, PutPropertySlot_ExistingProperty, o, offset);
         return PropertyRefusal_None;
     }
-    if (mode == PutMode_Put && !Structure_isStructureExtensible(s))
+    if (!NamedProperties_canAdd(s, mode))
         return PropertyRefusal_NotExtensible;
     if (Structure_isDictionary(s)) {
         InPlace in = { o, value };
@@ -575,7 +580,7 @@ bool JSObject_deletePropertyOrdinary(JSGlobalObject *ctx, JSObject *o, JSAtom na
 {
     Structure *s = structureOf(o);
     VM *vm = MarkedBlock_blockFor(s)->vm;
-    DeletePropertySlot answer = { invalidOffset, DeletePropertySlot_ConfigurableMiss, true };
+    DeletePropertySlot answer = { invalidOffset, DeletePropertySlot_ConfigurableMiss, !Structure_isUncacheableDictionary(s) };
     uint32_t attributes = 0;
     if (Structure_hasNonReifiedStaticProperties(s) && Structure_findPropertyHashEntry(s, name, &attributes)) {
         JSObject_reifyAllStaticProperties(ctx, o);

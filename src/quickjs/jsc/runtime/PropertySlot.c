@@ -220,17 +220,25 @@ StaticPropertyBits Structure_staticPropertyBits(const Structure *s)
     return all;
 }
 
-const JSCFunctionListEntry *Structure_staticEntry(const Structure *s, JSAtom name)
+static const JSCFunctionListEntry *PropertySlot_findStaticEntry(const Structure *s, JSAtom name, const ClassInfo **owner)
 {
     for (const ClassInfo *info = s->classInfo; info; info = info->parentClass) {
         if (!info->staticPropHashTable)
             continue;
         const ResolvedTable *r = resolvedTable(s, info);
         uint32_t row = rowOf(r, name);
-        if (row)
+        if (row) {
+            if (owner)
+                *owner = info;
             return &r->table->values[row - 1];
+        }
     }
     return NULL;
+}
+
+const JSCFunctionListEntry *Structure_staticEntry(const Structure *s, JSAtom name)
+{
+    return PropertySlot_findStaticEntry(s, name, NULL);
 }
 
 bool Structure_findPropertyHashEntry(const Structure *s, JSAtom name, uint32_t *attributes)
@@ -249,8 +257,9 @@ static void forEachStaticEntryOf(const Structure *s, const ClassInfo *info, void
         return;
     const ResolvedTable *r = resolvedTable(s, info);
     for (uint32_t i = 0; i < r->table->numberOfValues; i++) {
-        const JSCFunctionListEntry *entry = Structure_staticEntry(s, r->names[i]);
-        if (entry == &r->table->values[i])
+        const ClassInfo *owner = NULL;
+        const JSCFunctionListEntry *entry = PropertySlot_findStaticEntry(s, r->names[i], &owner);
+        if (owner == info && entry == &r->table->values[i])
             functor(opaque_, r->names[i], entry);
     }
 }

@@ -7,9 +7,20 @@
 #include "frame.h"
 #include "PropertyAtoms.h"
 
+bool JSAtom_parseIndex(VM *vm, JSAtom name, uint32_t *index);
+
 static bool isObject(JSValue v) { return JSValue_isCell(v) && JSValue_asCell(v)->type >= ObjectType; }
 static bool isText(JSValue v) { return JSValue_isCell(v) && JSValue_asCell(v)->type == StringType; }
-static VM *vmOf(const JSObject *o) { return MarkedBlock_blockFor(JSCell_structure(&o->cell))->vm; }
+static VM *ValueProperties_vmOf(const JSObject *o) { return MarkedBlock_blockFor(JSCell_structure(&o->cell))->vm; }
+
+static bool ValueProperties_index(const JSObject *o, JSAtom name, uint32_t *index)
+{
+    if (JSAtom_isInt(name)) {
+        *index = name & ~JSAtom_tagInt;
+        return true;
+    }
+    return name >= PropertyAtom_END && JSAtom_parseIndex(ValueProperties_vmOf(o), name, index);
+}
 
 /// Where a search begins whose base is no object. NULL: undefined or null.
 static JSObject *synthesizePrototype(JSGlobalObject *ctx, JSValue base)
@@ -63,10 +74,10 @@ JSValue JSValue_get(JSGlobalObject *ctx, JSValue base, JSAtom uid, JSValue thisV
         }
     }
     slot->thisValue = thisValue;
-    VM *vm = vmOf(o);
-    bool found = JSAtom_isInt(uid) ? JSObject_getPropertySlotByIndex(ctx, o, uid & ~JSAtom_tagInt, slot) : JSObject_getPropertySlot(ctx, o, uid, slot);
+    uint32_t index;
+    bool found = ValueProperties_index(o, uid, &index) ? JSObject_getPropertySlotByIndex(ctx, o, index, slot) : JSObject_getPropertySlot(ctx, o, uid, slot);
     if (!found)
-        return VM_fields(vm)->exception ? ValueException : ValueUndefined;
+        return VM_fields(ValueProperties_vmOf(o))->exception ? ValueException : ValueUndefined;
     return PropertySlot_getValue(ctx, slot, uid, thisValue);
 }
 
@@ -85,12 +96,13 @@ bool JSValue_put(JSGlobalObject *ctx, JSValue base, JSAtom uid, JSValue value, J
         return false;
     }
     if (!isText(base) || uid != PropertyAtom_length) {
-        if (!JSAtom_isInt(uid))
+        uint32_t index;
+        if (!ValueProperties_index(o, uid, &index))
             refusal = JSObject_put(ctx, o, uid, value, thisValue, slot);
         else
-            refusal = JSObject_putByIndexWithReceiver(ctx, o, uid & ~JSAtom_tagInt, value, thisValue, slot && slot->isStrictMode);
+            refusal = JSObject_putByIndexWithReceiver(ctx, o, index, value, thisValue, slot && slot->isStrictMode);
     }
-    if (refusal != PropertyRefusal_None && refusal != PropertyRefusal_Threw && slot && slot->isStrictMode)
+    if (refusal != PropertyRefusal_None && refusal != PropertyRefusal_Threw && refusal != PropertyRefusal_Ignored && slot && slot->isStrictMode)
         JSGlobalObject_throwPropertyRefusal(ctx, refusal, base, uid);
     return refusal == PropertyRefusal_None;
 }
@@ -99,7 +111,7 @@ bool JSObject_mightBeSpecialProperty(VM *vm, uint8_t type, JSAtom name)
 {
     (void)vm;
     if (type == ArrayType || type == DerivedArrayType)
-        return name == PropertyAtom_length || JSAtom_isInt(name);
+        return name == PropertyAtom_length || name >= PropertyAtom_END;
     if (type == JSFunctionType)
         return name == PropertyAtom_length || name == PropertyAtom_name || name == PropertyAtom_prototype;
     if (type == RegExpObjectType)

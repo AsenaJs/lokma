@@ -104,7 +104,9 @@ PropertyRefusal JSObject_putByIndexWithReceiverOrdinary(JSGlobalObject *ctx, JSO
         }
         if (own.attributes & Accessor) {
             GetterSetter *pair = (GetterSetter *)JSValue_asCell(own.value);
-            return GetterSetter_isSetterNull(pair) ? PropertyRefusal_NoSetter : GetterSetter_callSetter(ctx, pair, receiver, value) ? PropertyRefusal_None : PropertyRefusal_Threw;
+            if (GetterSetter_isSetterNull(pair))
+                return GetterSetter_ignoresAssignment(pair) ? PropertyRefusal_Ignored : PropertyRefusal_NoSetter;
+            return GetterSetter_callSetter(ctx, pair, receiver, value) ? PropertyRefusal_None : PropertyRefusal_Threw;
         }
         if (own.attributes & ReadOnly)
             return PropertyRefusal_ReadOnly;

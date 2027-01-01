@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include "JSObjectProperties.c"
 #include "PropertyTable.c"
+#include "PropertySlot.c"
 #include <assert.h>
 
 struct JSRuntime {
@@ -8,7 +9,10 @@ struct JSRuntime {
     Lock sourceLock, orderedLock;
     unsigned refs[5];
     size_t allocated;
+    VMStructures structures;
 };
+
+VMStructures *VM_structures(VM *vm) { return &vm->structures; }
 
 Lock *VM_propertyTableMetadataLock(VM *vm, const PropertyTable *table)
 {
@@ -47,8 +51,32 @@ int main(void)
     VM vm = { .source = &source, .ordered = &ordered };
     PropertyTable_addDeletedOffset(&vm, &source, 3);
     StaticOrder order = { &vm, &source, &ordered };
-    NamedProperties_appendStaticKey(&order, 1, NULL);
-    NamedProperties_appendStaticKey(&order, 2, NULL);
+    const JSCFunctionListEntry values[2] = { 0 };
+    const HashTable table = { .values = values, .numberOfValues = 2 };
+    const ClassInfo parent = { .staticPropHashTable = &table };
+    const ClassInfo child = { .staticPropHashTable = &table, .parentClass = &parent };
+    alignas(blockSize) struct { MarkedBlockHeader header; Structure structure; } block = {
+        .header.vm = &vm, .structure.classInfo = &child,
+    };
+    assert(NamedProperties_canAdd(&block.structure, PutMode_Put));
+    block.structure.bitField |= Structure_didPreventExtensions;
+    assert(!NamedProperties_canAdd(&block.structure, PutMode_Put));
+    assert(NamedProperties_canAdd(&block.structure, PutMode_Define));
+    JSAtom names[] = { 1, 2 };
+    uint16_t index[4] = { 0 };
+    for (uint16_t i = 0; i < 2; i++) {
+        uint32_t at = JSAtom_hash(names[i]) & 3;
+        while (index[at])
+            at = (at + 1) & 3;
+        index[at] = i + 1;
+    }
+    ResolvedTable resolved = { .table = &table, .names = names, .index = index, .mask = 3 };
+    StaticTables *tables = newTables(NULL, 4);
+    insertTable(tables, &resolved);
+    vm.structures.staticTables = tables;
+    Structure_forEachStaticEntry(&block.structure, NamedProperties_appendStaticKey, &order);
+    vm.structures.staticTables = NULL;
+    free(tables);
     NamedProperties_appendRemainingKeys(&order);
     assert(PropertyTable_size(&ordered) == 4);
     for (JSAtom name = 1; name <= 4; name++) {
