@@ -18,9 +18,14 @@ static size_t StructureID_blockCount, StructureID_firstWordWithRoom;
 static void *StructureID_tryReserveUncommittedAligned(size_t size, uintptr_t forcedStart)
 {
     if (forcedStart) {
-        void *result = VirtualAlloc((void *)forcedStart, size, MEM_RESERVE, PAGE_READWRITE);
-        if (result == (void *)forcedStart)
-            return result;
+        SYSTEM_INFO info;
+        GetSystemInfo(&info);
+        size_t granularity = info.dwAllocationGranularity ? info.dwAllocationGranularity : 65536;
+        uintptr_t base = forcedStart & ~(uintptr_t)(granularity - 1);
+        size_t total = (size_t)(forcedStart - base) + size;
+        void *result = VirtualAlloc((void *)base, total, MEM_RESERVE, PAGE_READWRITE);
+        if (result == (void *)base)
+            return (void *)forcedStart;
         if (result)
             VirtualFree(result, 0, MEM_RELEASE);
         return NULL;

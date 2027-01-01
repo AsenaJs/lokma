@@ -4,7 +4,7 @@
 #include "StructureCache.h"
 
 enum { minimumStructureCacheCapacity = 64 };
-typedef struct StructureCacheEntry { JSGlobalObject *realm; JSObject *prototype; const ClassInfo *classInfo; FunctionExecutable *executable; Structure *structure; uint32_t inlineCapacity; TypeInfo typeInfo; uint8_t indexingType; } StructureCacheEntry;
+typedef struct StructureCacheEntry { JSGlobalObject *realm; JSObject *prototype; const ClassInfo *classInfo; FunctionExecutable *executable; Structure *structure; uint32_t inlineCapacity; TypeInfo typeInfo; uint8_t indexingType; bool isPolyProto; } StructureCacheEntry;
 struct StructureCache { WeakGCHashTable table; uint32_t size, capacity; StructureCacheEntry *entries; Lock lock; };
 
 static uint32_t StructureCache_hashOf(const StructureCacheEntry *e)
@@ -15,7 +15,7 @@ static uint32_t StructureCache_hashOf(const StructureCacheEntry *e)
         ^ ((uintptr_t)e->executable >> 4) * UINT64_C(0x85ebca77c2b2ae63)
         ^ (((uint64_t)e->typeInfo.flags << 8 | e->typeInfo.type) * UINT64_C(0x27d4eb2f165667c5))
         ^ ((uint64_t)e->inlineCapacity * UINT64_C(0x94d049bb133111eb))
-        ^ ((uint64_t)e->indexingType * UINT64_C(0xbf58476d1ce4e5b9));
+        ^ (((uint64_t)e->indexingType | ((uint64_t)e->isPolyProto << 8)) * UINT64_C(0xbf58476d1ce4e5b9));
     h ^= h >> 30;
     h *= UINT64_C(0xbf58476d1ce4e5b9);
     h ^= h >> 27;
@@ -24,7 +24,7 @@ static uint32_t StructureCache_hashOf(const StructureCacheEntry *e)
 static bool StructureCache_isSameKey(const StructureCacheEntry *a, const StructureCacheEntry *b)
 {
     return a->prototype == b->prototype && a->classInfo == b->classInfo && a->realm == b->realm && a->executable == b->executable && a->inlineCapacity == b->inlineCapacity
-        && a->typeInfo.type == b->typeInfo.type && a->typeInfo.flags == b->typeInfo.flags && a->indexingType == b->indexingType;
+        && a->typeInfo.type == b->typeInfo.type && a->typeInfo.flags == b->typeInfo.flags && a->indexingType == b->indexingType && a->isPolyProto == b->isPolyProto;
 }
 static StructureCacheEntry *StructureCache_placeFor(const StructureCache *c, const StructureCacheEntry *key)
 {
@@ -124,14 +124,14 @@ void StructureCache_end(VM *vm)
     }
     __atomic_store_n(at, NULL, __ATOMIC_RELEASE);
 }
-Structure *StructureCache_structureFor(VM *vm, JSGlobalObject *ctx, JSObject *prototype, TypeInfo typeInfo, const ClassInfo *classInfo, uint8_t indexingType, uint32_t inlineCapacity, FunctionExecutable *polyProtoExecutable)
+static Structure *StructureCache_lookupOrCreate(VM *vm, JSGlobalObject *ctx, JSObject *prototype, TypeInfo typeInfo, const ClassInfo *classInfo, uint8_t indexingType, uint32_t inlineCapacity, bool makePolyProto, FunctionExecutable *executable)
 {
     StructureCache *c = StructureCache_cacheOf(vm);
-    StructureCacheEntry key = { .realm = ctx, .prototype = prototype, .classInfo = classInfo, .executable = polyProtoExecutable, .inlineCapacity = inlineCapacity, .typeInfo = typeInfo, .indexingType = indexingType };
+    StructureCacheEntry key = { .realm = ctx, .prototype = prototype, .classInfo = classInfo, .executable = executable, .inlineCapacity = inlineCapacity, .typeInfo = typeInfo, .indexingType = indexingType, .isPolyProto = makePolyProto };
     StructureCacheEntry *found = StructureCache_placeFor(c, &key);
     if (found->structure)
         return found->structure;
-    key.structure = polyProtoExecutable ? Structure_createPolyProto(vm, ctx, prototype, typeInfo, classInfo, indexingType, inlineCapacity)
+    key.structure = makePolyProto ? Structure_createPolyProto(vm, ctx, prototype, typeInfo, classInfo, indexingType, inlineCapacity)
         : Structure_create(vm, ctx, prototype ? JSValue_fromCell(prototype) : ValueNull, typeInfo, classInfo, indexingType, inlineCapacity);
     if (4 * (uint64_t)(c->size + 1) > 3 * (uint64_t)c->capacity)
         StructureCache_rebuild(c, 2 * c->capacity, StructureCache_keepAll, NULL);
@@ -145,11 +145,15 @@ Structure *StructureCache_structureFor(VM *vm, JSGlobalObject *ctx, JSObject *pr
     Lock_unlock(&c->lock);
     return result;
 }
+Structure *StructureCache_structureFor(VM *vm, JSGlobalObject *ctx, JSObject *prototype, TypeInfo typeInfo, const ClassInfo *classInfo, uint8_t indexingType, uint32_t inlineCapacity, FunctionExecutable *polyProtoExecutable)
+{
+    return StructureCache_lookupOrCreate(vm, ctx, prototype, typeInfo, classInfo, indexingType, inlineCapacity, polyProtoExecutable != NULL, polyProtoExecutable);
+}
 extern const ClassInfo JSFinalObject_info;
 extern const TypeInfo JSFinalObject_typeInfo;
 Structure *StructureCache_emptyObjectStructureForPrototype(JSGlobalObject *ctx, JSObject *prototype, uint32_t inlineCapacity, bool makePolyProto, FunctionExecutable *executable)
 {
-    return StructureCache_structureFor(HeapCell_vm(JSGlobalObject_cell(ctx)), ctx, prototype, JSFinalObject_typeInfo, &JSFinalObject_info, 0, inlineCapacity, makePolyProto ? executable : NULL);
+    return StructureCache_lookupOrCreate(HeapCell_vm(JSGlobalObject_cell(ctx)), ctx, prototype, JSFinalObject_typeInfo, &JSFinalObject_info, 0, inlineCapacity, makePolyProto, executable);
 }
 Structure *StructureCache_emptyObjectStructureConcurrently(JSGlobalObject *ctx, JSObject *prototype, uint32_t inlineCapacity)
 {

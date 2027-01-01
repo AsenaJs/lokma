@@ -1,9 +1,7 @@
 /// PropertyTable: the names of a structure, with offset and attributes. After runtime/PropertyTable.cpp (two-clause BSD); the table itself is written from the description in layout.h.
 #include "StructureInternals.h"
 
-enum { minimumIndexSize = 16, PropertyTable_lockStripeCount = 64 };
-static Lock PropertyTable_metadataLocks[PropertyTable_lockStripeCount];
-static inline Lock *PropertyTable_metadataLockFor(const PropertyTable *t) { return &PropertyTable_metadataLocks[((uintptr_t)t >> 6) & (PropertyTable_lockStripeCount - 1)]; }
+enum { minimumIndexSize = 16 };
 
 static uint32_t PropertyTable_sizeForCapacity(uint32_t capacity)
 {
@@ -93,9 +91,14 @@ static PropertyTable *PropertyTable_allocateTable(VM *vm)
     return t;
 }
 
+static inline size_t PropertyTable_externalBytes(const PropertyTable *t)
+{
+    return PropertyTable_dataSize(PropertyTable_isCompact(t), t->indexSize) + (size_t)t->deletedOffsetCapacity * sizeof *t->deletedOffsets;
+}
+
 static PropertyTable *PropertyTable_finishCreation(VM *vm, PropertyTable *t)
 {
-    Heap_reportExtraMemoryAllocated(vm, &t->cell, PropertyTable_dataSize(PropertyTable_isCompact(t), t->indexSize));
+    Heap_reportExtraMemoryAllocated(vm, &t->cell, PropertyTable_externalBytes(t));
     return JSCell_finishCreation(vm, t);
 }
 
@@ -141,7 +144,8 @@ PropertyTable *PropertyTable_clone(VM *vm, const PropertyTable *other)
 PropertyTable *PropertyTable_copy(VM *vm, const PropertyTable *other, uint32_t newCapacity)
 {
     ASSERT(newCapacity >= other->keyCount);
-    if (PropertyTable_sizeForCapacity(newCapacity) <= other->indexSize)
+    uint32_t capacity = PropertyTable_tableCapacity(other);
+    if (newCapacity <= capacity && other->deletedCount <= capacity - newCapacity)
         return PropertyTable_clone(vm, other);
     PropertyTable *t = PropertyTable_allocateTable(vm);
     PropertyTable_allocateIndexVector(t, PropertyTable_isCompact(other), newCapacity);
@@ -161,7 +165,7 @@ static void PropertyTable_rehash(VM *vm, PropertyTable *t, uint32_t newCapacity,
     PropertyTableEntry entry;
     for (uint32_t cursor = 0; PropertyTable_next(&old, &cursor, &entry);)
         PropertyTable_reinsert(&fresh, entry);
-    Lock *lock = PropertyTable_metadataLockFor(t);
+    Lock *lock = VM_propertyTableMetadataLock(vm, t);
     Lock_lock(lock);
     t->indexSize = fresh.indexSize;
     t->indexMask = fresh.indexMask;
@@ -221,15 +225,20 @@ PropertyOffset PropertyTable_take(VM *vm, PropertyTable *t, JSAtom key)
     return entry.offset;
 }
 
-void PropertyTable_addDeletedOffset(PropertyTable *t, PropertyOffset offset)
+void PropertyTable_addDeletedOffset(VM *vm, PropertyTable *t, PropertyOffset offset)
 {
     if (t->deletedOffsetCount == t->deletedOffsetCapacity) {
-        uint32_t capacity = t->deletedOffsetCapacity ? t->deletedOffsetCapacity * 2 : 4;
+        uint32_t oldCapacity = t->deletedOffsetCapacity;
+        uint32_t capacity = oldCapacity ? oldCapacity * 2 : 4;
         PropertyOffset *grown = realloc(t->deletedOffsets, capacity * sizeof *grown);
         if (!grown)
             crashBecauseMemoryIsExhausted("a structure");
+        Lock *lock = VM_propertyTableMetadataLock(vm, t);
+        Lock_lock(lock);
         t->deletedOffsets = grown;
         t->deletedOffsetCapacity = capacity;
+        Lock_unlock(lock);
+        Heap_reportExtraMemoryAllocated(vm, &t->cell, (size_t)(capacity - oldCapacity) * sizeof *grown);
     }
     t->deletedOffsets[t->deletedOffsetCount++] = offset;
 }
@@ -310,9 +319,9 @@ PropertyOffset PropertyTable_renumberPropertyOffsets(PropertyTable *t, JSObject 
 static void PropertyTable_visitChildren(JSCell *cell, SlotVisitor *v)
 {
     PropertyTable *t = (PropertyTable *)cell;
-    Lock *lock = PropertyTable_metadataLockFor(t);
+    Lock *lock = VM_propertyTableMetadataLock(HeapCell_vm(cell), t);
     Lock_lock(lock);
-    size_t bytes = PropertyTable_dataSize(PropertyTable_isCompact(t), t->indexSize);
+    size_t bytes = PropertyTable_externalBytes(t);
     Lock_unlock(lock);
     SlotVisitor_reportExtraMemoryVisited(v, bytes);
 }

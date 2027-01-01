@@ -35,6 +35,8 @@ static inline void *fastZeroedMalloc(size_t bytes)
 
 /// The two kinds of cells that own memory of malloc: a space for each (StructureSpaces.c), because `destroy` is found through the kind of the block.
 void *VM_allocatePropertyTable(VM *vm), *VM_allocateStructureRareData(VM *vm);
+VM *HeapCell_vm(const void *cell);
+Lock *VM_propertyTableMetadataLock(VM *vm, const PropertyTable *t);
 void PropertyTable_destroy(VM *vm, JSCell *cell), StructureRareData_destroy(VM *vm, JSCell *cell);
 
 /// The hash of a name is one of its number, so that every thread can work it out.
@@ -62,7 +64,7 @@ PropertyOffset PropertyTable_nextOffset(const PropertyTable *t, uint32_t inlineC
 /// The name is not there. Its offset is nextOffset().
 void PropertyTable_add(VM *vm, PropertyTable *t, PropertyTableEntry entry);
 PropertyOffset PropertyTable_take(VM *vm, PropertyTable *t, JSAtom key);
-void PropertyTable_addDeletedOffset(PropertyTable *t, PropertyOffset offset);
+void PropertyTable_addDeletedOffset(VM *vm, PropertyTable *t, PropertyOffset offset);
 PropertyOffset PropertyTable_updateAttributeIfExists(PropertyTable *t, JSAtom key, uint8_t attributes);
 /// The entries in the order of birth. `*cursor` is 0 at first; false behind the last one.
 uint32_t PropertyTable_end(const PropertyTable *t);

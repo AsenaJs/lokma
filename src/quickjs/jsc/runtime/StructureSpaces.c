@@ -4,8 +4,8 @@
 #include "MarkedSpace.h"
 #include "StructureRareDataCaches.h"
 
-struct StructureSpaces { IsoSubspace propertyTables, rareData; Lock rareDataAllocLock; };
-static Lock StructureSpaces_initLock;
+enum { StructureSpaces_propertyTableLockCount = 64 };
+struct StructureSpaces { IsoSubspace propertyTables, rareData; Lock rareDataAllocLock; Lock propertyTableLocks[StructureSpaces_propertyTableLockCount]; };
 static const HeapCellType StructureSpaces_propertyTableType = { .destruction = NeedsDestruction, .cellKind = HeapCell_JSCell, .isSweptLast = false, .destroy = PropertyTable_destroy };
 static const HeapCellType StructureSpaces_rareDataType = { .destruction = NeedsDestruction, .cellKind = HeapCell_JSCell, .isSweptLast = false, .destroy = StructureRareData_destroy };
 
@@ -15,18 +15,19 @@ static struct StructureSpaces *StructureSpaces_spacesOf(VM *vm)
     struct StructureSpaces *existing = __atomic_load_n(&structures->spaces, __ATOMIC_ACQUIRE);
     if (existing)
         return existing;
-    Lock_lock(&StructureSpaces_initLock);
-    existing = __atomic_load_n(&structures->spaces, __ATOMIC_RELAXED);
-    if (!existing) {
-        struct StructureSpaces *s = fastZeroedMalloc(sizeof *s);
-        MarkedSpace *space = Heap_objectSpace(vm);
-        IsoSubspace_initialize(&s->propertyTables, space, "PropertyTable", &StructureSpaces_propertyTableType, sizeof(PropertyTable), &space->defaultAllocator);
-        IsoSubspace_initialize(&s->rareData, space, "StructureRareData", &StructureSpaces_rareDataType, sizeof(StructureRareData), &space->defaultAllocator);
-        __atomic_store_n(&structures->spaces, s, __ATOMIC_RELEASE);
-        existing = s;
-    }
-    Lock_unlock(&StructureSpaces_initLock);
-    return existing;
+    struct StructureSpaces *s = fastZeroedMalloc(sizeof *s);
+    MarkedSpace *space = Heap_objectSpace(vm);
+    IsoSubspace_initialize(&s->propertyTables, space, "PropertyTable", &StructureSpaces_propertyTableType, sizeof(PropertyTable), &space->defaultAllocator);
+    IsoSubspace_initialize(&s->rareData, space, "StructureRareData", &StructureSpaces_rareDataType, sizeof(StructureRareData), &space->defaultAllocator);
+    __atomic_store_n(&structures->spaces, s, __ATOMIC_RELEASE);
+    return s;
+}
+
+void VMStructures_initializeSpaces(VM *vm) { (void)StructureSpaces_spacesOf(vm); }
+
+Lock *VM_propertyTableMetadataLock(VM *vm, const PropertyTable *t)
+{
+    return &StructureSpaces_spacesOf(vm)->propertyTableLocks[((uintptr_t)t >> 6) & (StructureSpaces_propertyTableLockCount - 1)];
 }
 
 static void *StructureSpaces_allocate(VM *vm, IsoSubspace *s) { return LocalAllocator_allocate(vm, &s->localAllocator, s->localAllocator.freeList.cellSize, AllocationFailureMode_Assert); }

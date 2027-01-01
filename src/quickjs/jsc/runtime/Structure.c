@@ -563,7 +563,7 @@ static PropertyTable *Structure_materializePropertyTable(VM *vm, Structure *s, b
         case PropertyDeletion: {
             PropertyOffset offset = PropertyTable_take(vm, table, t->propertyName);
             ASSERT(offset == t->offset);
-            PropertyTable_addDeletedOffset(table, offset);
+            PropertyTable_addDeletedOffset(vm, table, offset);
             break;
         }
         case PropertyAttributeChange: {
@@ -884,9 +884,44 @@ static void Structure_noteAttributes(Structure *s, uint32_t attributes)
     }
 }
 
+static void Structure_detachChildForParentMutation(VM *vm, Structure *child)
+{
+    PropertyTable *childTable = Structure_maxOffset(child) == invalidOffset ? NULL : Structure_ensurePropertyTable(vm, child);
+    Structure_lockForMutation(vm, child);
+    Structure_setBits(child, Structure_isPinnedPropertyTable, true);
+    if (childTable)
+        Structure_setPropertyTable(vm, child, childTable);
+    Structure_setTransitionKind(child, Transition_Unknown);
+    Structure_clearPreviousID(child);
+    Structure_setTransitionPropertyName(vm, child, 0);
+    Structure_unlockForMutation(vm, child);
+}
+
+static void Structure_detachOutgoingTransitions(VM *vm, Structure *s)
+{
+    if (s->transitionTable == usingSingleSlotFlag)
+        return;
+    Heap_incrementDeferralDepth(vm);
+    if (s->transitionTable & usingSingleSlotFlag) {
+        Structure *child = Structure_trySingleTransition(s);
+        if (Structure_isValidTransitionFrom(s, child, NULL))
+            Structure_detachChildForParentMutation(vm, child);
+    } else {
+        TransitionMap *map = (TransitionMap *)s->transitionTable;
+        for (uint32_t i = 0; i <= map->mask; i++) {
+            Structure *child = map->places[i].structure;
+            if (Structure_isValidTransitionFrom(s, child, NULL))
+                Structure_detachChildForParentMutation(vm, child);
+        }
+    }
+    Heap_decrementDeferralDepthAndGCIfNeeded(vm);
+}
+
 static PropertyTable *Structure_beginChange(VM *vm, Structure *s, bool shouldPin)
 {
     PropertyTable *table = Structure_ensurePropertyTable(vm, s);
+    if (shouldPin)
+        Structure_detachOutgoingTransitions(vm, s);
     Structure_lockForMutation(vm, s);
     if (shouldPin)
         Structure_pin(vm, s, table);
@@ -942,7 +977,7 @@ static PropertyOffset Structure_removeProperty(VM *vm, Structure *s, JSAtom name
     }
     s->propertyHash ^= JSAtom_hash(name);
     Structure_setBits(s, Structure_isQuickPropertyAccessAllowedForEnumeration, false);
-    PropertyTable_addDeletedOffset(table, offset);
+    PropertyTable_addDeletedOffset(vm, table, offset);
     Structure_endChange(vm, s, offset, Structure_maxOffset(s), func, opaque_);
     return offset;
 }
@@ -1123,7 +1158,10 @@ Structure *Structure_removePropertyTransition(VM *vm, Structure *s, JSAtom name,
 Structure *Structure_attributeChangeTransition(VM *vm, Structure *s, JSAtom name, uint32_t attributes, DeferredWatchpointFire *deferred)
 {
     if (Structure_isUncacheableDictionary(s)) {
-        Structure_attributeChange(vm, s, name, attributes, true, NULL, NULL);
+        if (Structure_attributeChange(vm, s, name, attributes, true, NULL, NULL) != invalidOffset) {
+            Structure_didTransitionFromThisStructureWithoutFiringWatchpoint(s);
+            Structure_fireStructureTransitionWatchpoint(vm, s, deferred);
+        }
         return s;
     }
     PropertyOffset offset;
@@ -1144,7 +1182,8 @@ Structure *Structure_attributeChangeTransition(VM *vm, Structure *s, JSAtom name
 Structure *Structure_changePrototypeTransition(VM *vm, Structure *s, JSValue prototype, DeferredWatchpointFire *deferred)
 {
     ASSERT(Structure_isValidPrototype(prototype));
-    bool shouldChain = !Structure_hasPolyProto(s) && Structure_type(s) != GlobalObjectType && !Structure_hasAnyOfBitFieldFlags(s, Structure_hasBeenDictionary);
+    bool shouldChain = !Structure_hasPolyProto(s) && Structure_type(s) != GlobalObjectType
+        && !Structure_hasAnyOfBitFieldFlags(s, Structure_hasBeenDictionary) && !Structure_transitionCountHasOverflowed(s);
     if (shouldChain) {
         Structure *existing = Structure_getTransition(s, prototype == ValueNull ? 0 : prototype, 0, ChangePrototype);
         if (existing)
@@ -1791,8 +1830,11 @@ static void Structure_registerPasses(void)
     if (StructureRareData_reconcileWeakReferencesAtGCEnd)
         Heap_registerEndOfCollectionPass(End_structureRareData, StructureRareData_reconcileWeakReferencesAtGCEnd);
 }
+__attribute__((weak)) void VMStructures_initializeSpaces(VM *vm);
 void VMStructures_initialize(VM *vm)
 {
+    if (VMStructures_initializeSpaces)
+        VMStructures_initializeSpaces(vm);
     Structure_registerPasses();
     Heap_incrementDeferralDepth(vm);
     VMStructures *structures = VM_structures(vm);

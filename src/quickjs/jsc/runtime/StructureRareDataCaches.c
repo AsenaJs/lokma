@@ -233,6 +233,7 @@ void StructureRareData_reconcileWeakReferencesAtGCEnd(VM *vm, CollectionScope sc
 
 JSCell *Structure_defaultToPrimitiveFastAndNonObservable(VM *vm, Structure *s)
 {
+    (void)vm;
     StructureRareData *r = Structure_type(s) == FinalObjectType && s->realm ? Structure_tryRareData(s) : NULL;
     if (!r || !WatchpointSet_isStillValid(&JSGlobalObject_watchpoints(s->realm)->objectPrototypeChainIsSaneWatchpointSet))
         return NULL;
@@ -255,10 +256,6 @@ JSCell *Structure_defaultToPrimitiveFastAndNonObservable(VM *vm, Structure *s)
     if (toPrimitive != ValueEmpty && valueOf != ValueEmpty && toString != ValueEmpty && JSValue_isCell(text)) {
         r->cachedHasDefaultToPrimitiveFastAndNonObservable = TriState_True;
         return JSValue_asCell(text);
-    }
-    for (CachedSpecialPropertyKey key = ToStringTag; key < ToJSON; key++) {
-        if (Structure_get(vm, s, StructureRareDataCaches_nameOfKey(vm, key), NULL) != invalidOffset)
-            r->cachedHasDefaultToPrimitiveFastAndNonObservable = TriState_False;
     }
     return NULL;
 }
