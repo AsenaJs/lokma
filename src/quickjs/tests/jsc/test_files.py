@@ -6,6 +6,47 @@ import tempfile
 import unittest
 
 
+class UnitManifest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        root = Path(work.name)
+        self.out = root / "out"
+        here = root / "tests/jsc"
+        here.mkdir(parents=True)
+        source = Path(__file__).resolve().parent
+        self.runner = here / "both.sh"
+        shutil.copy(source / "both.sh", self.runner)
+        self.manifest = here / "units.tsv"
+        self.header, *self.rows = (source / "units.tsv").read_text().splitlines()
+        self.required = "marks bindings promise_fields code_doors library_fields operator_values host_doors map_fields".split()
+
+    def invoke(self, rows, *args):
+        self.manifest.write_text("\n".join([self.header, *rows]) + "\n")
+        return subprocess.run(["sh", self.runner, "units", *args], env=dict(os.environ, OUT=str(self.out)), capture_output=True, text=True)
+
+    def test_each_required_row_before_selection(self):
+        for name in self.required:
+            rows = [row for row in self.rows if row.split("\t")[0] != name]
+            other = "marks" if name != "marks" else "bindings"
+            for args in ((), ("--only", other), ("--share", "1/2")):
+                with self.subTest(name=name, args=args):
+                    result = self.invoke(rows, *args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("missing mandatory unit " + name, result.stderr)
+                    self.assertFalse(list(self.out.glob("*.log")))
+
+    def test_complete_and_filtered_manifest(self):
+        (self.runner.parent / "one.sh").write_text('printf "%s\\n" "$1"\n')
+        rows = [f"{name}\t10\tsh tests/jsc/one.sh {name}" for name in self.required + ["extra"]]
+        for args, expected in [(("--only", "bindings"), ["bindings"]), (("--only", "extra"), ["extra"]), (("--share", "1/2"), self.required[::2] + ["extra"]), ((), self.required + ["extra"])]:
+            with self.subTest(args=args):
+                self.out = self.out / "run"
+                result = self.invoke(rows, *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertCountEqual([p.stem for p in self.out.glob("*.log")], expected)
+
+
 class Files(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()

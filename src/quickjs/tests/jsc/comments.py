@@ -15,6 +15,7 @@ def js_comments(text):
     substitutions = []
     template = False
     expression = True
+    after_dot = False
     pos = 0
     while pos < len(text):
         if template:
@@ -51,7 +52,9 @@ def js_comments(text):
                 substitutions.pop()
                 template = True
         if word not in ("++", "--"):
-            expression = word in ("return", "throw", "case", "yield", "await", "typeof", "void", "delete", "in", "of") or word in "=(:,;!&|?{[~^%*<>+-/"
+            keyword = not after_dot and word in ("return", "throw", "case", "yield", "await", "typeof", "void", "delete", "in", "of")
+            expression = keyword or word in "=(:,;!&|?{[~^%*<>+-/"
+        after_dot = word == "."
 
 
 def shell_comments(text):
@@ -139,13 +142,33 @@ def shell_comments(text):
                 bodies, pending = pending, []
 
 
+def notice(word):
+    body = word[2:-2] if word.startswith("/*") else word[2:]
+    body = body.strip().lstrip("*").lstrip()
+    identifier = r"[A-Za-z0-9][A-Za-z0-9.+-]*"
+    if re.fullmatch(rf"SPDX-License-Identifier:[ \t]*\(*{identifier}\)*(?:[ \t]+(?:AND|OR|WITH)[ \t]+\(*{identifier}\)*)*", body):
+        return True
+    return re.match(
+        r"(?:SPDX-FileCopyrightText:\s*(?:Copyright\s+)?|Copyright\s+)(?:\(c\)\s*|©\s*)?\d{4}\b[^\n]*[ \t]+\S+",
+        body, re.I,
+    )
+
+
+
 def found_in(path):
     text = path.read_text(errors="replace")
     if path.suffix in (".c", ".h", ".def", ".ts", ".js", ".mjs"):
         tokens = js_comments(text) if path.suffix in (".js", ".ts", ".mjs") else C.finditer(text)
+        header = 0
         for each in tokens:
             word = each[0]
-            if word.startswith(("//", "/*")) and not word.startswith(("///", "//!", "/**")) and not re.search("copyright|licen[cs]e|SPDX", word, re.I):
+            if not word.startswith(("//", "/*")):
+                continue
+            if header is not None and not text[header:each.start()].strip() and notice(word):
+                header = each.end()
+                continue
+            header = None
+            if not word.startswith(("///", "//!", "/**")):
                 yield text.count("\n", 0, each.start()) + 1, word
     elif path.suffix == ".py":
         for token in tokenize.generate_tokens(io.StringIO(text).readline):

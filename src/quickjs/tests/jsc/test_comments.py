@@ -18,6 +18,23 @@ class ShellComments(unittest.TestCase):
                 f"1 files, {len(expected)} comments",
             ])
 
+    def test_leading_notices(self):
+        for suffix in (".c", ".js"):
+            self.check_script("/* Copyright (C) 2024 Example Corp. */\n// SPDX-License-Identifier: MIT\n", suffix=suffix)
+            self.check_script("// SPDX-FileCopyrightText: 2025 Example\n// SPDX-License-Identifier: MIT OR Apache-2.0\n", suffix=suffix)
+            self.check_script("// SPDX-License-Identifier: MIT check later", [(1, "// SPDX-License-Identifier: MIT check later")], suffix)
+            self.check_script("// check license later\n", [(1, "// check license later")], suffix)
+            self.check_script("int n; // check license later\n", [(1, "// check license later")], suffix)
+            self.check_script("int n;\n/* Copyright 2024 Example */", [(2, "/* Copyright 2024 Example */")], suffix)
+            self.check_script("// SPDX-License-Identifier: MIT\n// licence note", [(2, "// licence note")], suffix)
+
+    def test_keyword_properties(self):
+        for suffix in (".js", ".mjs", ".ts"):
+            self.check_script("const a = obj.return / d; // note", [(1, "// note")], suffix)
+            self.check_script("const b = obj?.throw / d; // note", [(1, "// note")], suffix)
+            self.check_script("const c = obj.  case / d; // note", [(1, "// note")], suffix)
+            self.check_script(r"function f() { return /\//.test(obj?.return); }", suffix=suffix)
+
     def test_template_substitutions(self):
         for suffix in (".js", ".ts", ".mjs"):
             self.check_script("const s = `// text ${value /* note */}`;", [(1, "/* note */")], suffix)
