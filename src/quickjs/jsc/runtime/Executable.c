@@ -22,7 +22,7 @@ static FunctionExecutable *create(JSGlobalObject *ctx, JSType type, CodeType cod
     e->canUseOSRExitFuzzing = true;
     e->realm = ctx;
     InferredValue_init(&e->singleton);
-    return JSCell_finishCreation(vm, e);
+    return e;
 }
 
 FunctionExecutable *FunctionExecutable_create(JSGlobalObject *ctx, UnlinkedFunctionExecutable *unlinked, FunctionExecutable *topLevelExecutable)
@@ -33,7 +33,7 @@ FunctionExecutable *FunctionExecutable_create(JSGlobalObject *ctx, UnlinkedFunct
     if (isGeneratorOrAsyncFunctionBodyParseMode(unlinked->parseMode))
         InferredValue_invalidate(JSGlobalObject_vm(ctx), &e->singleton, &(FireDetail){ .what = "Each generator or async function wrapper creates its own body" });
     Heap_writeBarrierOwner(JSGlobalObject_vm(ctx), &e->cell);
-    return e;
+    return JSCell_finishCreation(JSGlobalObject_vm(ctx), e);
 }
 
 FunctionExecutable *ScriptExecutable_create(JSGlobalObject *ctx, CodeType codeType, UnlinkedCodeBlock *unlinkedCodeBlock)
@@ -42,7 +42,7 @@ FunctionExecutable *ScriptExecutable_create(JSGlobalObject *ctx, CodeType codeTy
     e->unlinkedCodeBlock = unlinkedCodeBlock;
     e->topLevelExecutable = e;
     Heap_writeBarrierOwner(JSGlobalObject_vm(ctx), &e->cell);
-    return e;
+    return JSCell_finishCreation(JSGlobalObject_vm(ctx), e);
 }
 
 FunctionExecutableRareData *FunctionExecutable_ensureRareData(FunctionExecutable *e)

@@ -53,7 +53,7 @@ SymbolTable *SymbolTable_cloneScopePart(VM *vm, SymbolTable *t, bool propagate)
     if (t->arguments) {
         ScopedArgumentsTable *a = ScopedArgumentsTable_tryCreate(vm, t->arguments->length);
         if (!a)
-            crashBecauseMemoryIsExhausted("the parameters of a scope");
+            goto failed;
         if (a->length)
             memcpy(a->arguments, t->arguments->arguments, a->length * sizeof *a->arguments);
         clone->arguments = a;
@@ -63,7 +63,7 @@ SymbolTable *SymbolTable_cloneScopePart(VM *vm, SymbolTable *t, bool propagate)
         if (e->varKind != VarKind_Scope)
             continue;
         if (!SymbolTable_set(clone, e->uid, e->varKind, e->offset, e->attributes))
-            crashBecauseMemoryIsExhausted("the names of a scope");
+            goto failed;
         for (uint32_t k = 0; t->arguments && k < t->arguments->length; k++) {
             if (t->arguments->watchpointSets[k] && t->arguments->arguments[k] == e->offset)
                 SymbolTable_prepareToWatchScopedArgument(clone, SymbolTable_get(clone, e->uid), k);
@@ -77,6 +77,10 @@ SymbolTable *SymbolTable_cloneScopePart(VM *vm, SymbolTable *t, bool propagate)
     }
     Heap_writeBarrierOwner(vm, &clone->cell);
     SymbolTable_release(vm, clone);
+    goto done;
+failed:
+    SymbolTable_release(vm, clone);
+    clone = NULL;
 done:
     Heap_decrementDeferralDepth(vm);
     return clone;

@@ -121,8 +121,10 @@ JSValue Interpreter_executeEval(JSGlobalObject *ctx, FunctionExecutable *eval, J
     }
     if (eval->unlinkedCodeBlock->declarationCount && !declare(ctx, eval->unlinkedCodeBlock, scope))
         return ValueException;
+    JSScope *previous = ctx->evalCallee->scopeChain;
     JSCallee_setScope(vm, ctx->evalCallee, scope);
     JSValue result = Interpreter_executeCode(eval, ctx->evalCallee, thisValue, NULL, 0, NULL);
+    JSCallee_setScope(vm, ctx->evalCallee, previous);
     ensureStillAlive(eval);
     return result;
 }
