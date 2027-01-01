@@ -1828,7 +1828,9 @@ static bool DFGClobberize_isInFrame(const DFGGraph *g, DFGOperand o)
 {
     if (o.kind == DFG_OPERAND_LOCAL)
         return (uint32_t)o.value < g->operands.locals;
-    return o.kind != DFG_OPERAND_ARGUMENT || o.value < 0 || (uint32_t)o.value < g->operands.arguments;
+    if (o.kind == DFG_OPERAND_TMP)
+        return (uint32_t)o.value < g->operands.tmps;
+    return o.kind == DFG_OPERAND_ARGUMENT && (o.value < 0 || (uint32_t)o.value < g->operands.arguments);
 }
 
 static void DFGClobberize_readWorld(const LocalClobberize *c, const DFGNode *node)

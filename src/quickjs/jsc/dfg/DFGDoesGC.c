@@ -42,7 +42,7 @@ bool DFG_doesGC(DFGGraph *g, DFGNode *node)
     case DFG_GetGlobalLexicalVariable: case DFG_PutGlobalVariable: case DFG_CheckIsConstant: case DFG_CheckNotEmpty: case DFG_AssertNotEmpty: case DFG_CheckIdent:
     case DFG_CompareBelow: case DFG_CompareBelowEq: case DFG_CompareEqPtr: case DFG_OverridesHasInstance: case DFG_IsEmpty: case DFG_IsEmptyStorage: case DFG_TypeOfIsUndefined:
     case DFG_IsUndefinedOrNull: case DFG_IsBoolean: case DFG_IsNumber: case DFG_NumberIsInteger: case DFG_IsObject: case DFG_IsConstructor: case DFG_IsCellWithType:
-    case DFG_ToBoolean: case DFG_LogicalNot: case DFG_Jump: case DFG_Branch: case DFG_EntrySwitch: case DFG_CountExecution: case DFG_MapGet: case DFG_LoadMapValue:
+    case DFG_ToBoolean: case DFG_LogicalNot: case DFG_Jump: case DFG_Branch: case DFG_EntrySwitch: case DFG_CountExecution: case DFG_LoadMapValue:
     case DFG_MapIteratorNext: case DFG_MapIteratorKey: case DFG_MapIteratorValue: case DFG_MapStorageOrSentinel: case DFG_MapIterationNext: case DFG_MapIterationEntry:
     case DFG_MapIterationEntryKey: case DFG_MapIterationEntryValue: case DFG_ExtractValueFromWeakMapGet: case DFG_Unreachable: case DFG_ExtractOSREntryLocal:
     case DFG_ExtractCatchLocal: case DFG_ClearCatchLocals: case DFG_LoopHint: case DFG_StoreBarrier: case DFG_FencedStoreBarrier: case DFG_InvalidationPoint:
@@ -147,7 +147,7 @@ bool DFG_doesGC(DFGGraph *g, DFGNode *node)
         return !DFG_isBinaryUseKind(node, DoubleRepUse, DoubleRepUse);
 
     case DFG_StringFromCharCode: case DFG_StringFromCodePoint:
-    case DFG_WeakSetAdd: case DFG_WeakMapSet:
+    case DFG_MapGet: case DFG_WeakSetAdd: case DFG_WeakMapSet:
         return true;
 
     case DFG_Switch: {

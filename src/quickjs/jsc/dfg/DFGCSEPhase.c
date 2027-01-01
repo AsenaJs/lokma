@@ -23,8 +23,8 @@ static DFGNode *DFGCSEPhase_ensureIsNode(DFGLazyNode *n, DFGInsertionSet *s, DFG
     return n->node;
 }
 
-/// PureMultiMap: from a value to all nodes that compute it. LocalCSE uses the first alone.
-typedef struct PureEntry { DFGPureValue key; Vector(DFGNode *) nodes; struct PureEntry *next; } PureEntry;
+/// Dominator tree preorder keeps each subtree contiguous. A new definition replaces the previous one only after leaving its subtree.
+typedef struct PureEntry { DFGPureValue key; DFGNode *node; struct PureEntry *next; } PureEntry;
 typedef struct PureMap { HashMap table; } PureMap;
 
 static PureEntry *DFGCSEPhase_PureMap_add(Arena *a, PureMap *m, const DFGPureValue *key, bool *isNew)
@@ -208,8 +208,8 @@ static DFGNode *DFGCSEPhase_BlockCSE_addPure(BlockCSE *c, const DFGPureValue *va
         bool isNew;
         PureEntry *e = DFGCSEPhase_PureMap_add(c->graph->arena, &c->pure, value, &isNew);
         if (!isNew)
-            return e->nodes.data[0];
-        Vector_append(c->graph->arena, &e->nodes, c->node);
+            return e->node;
+        e->node = c->node;
         return NULL;
     }
     for (uint32_t i = c->pureLength; i--;) {
@@ -382,14 +382,9 @@ static void DFGCSEPhase_GlobalCSE_write(void *data, DFGAbstractHeap heap)
 
 static bool DFGCSEPhase_dominates(const GlobalCSE *c, const DFGBasicBlock *a, const DFGBasicBlock *b) { return Dominators_dominates(c->graph->ssaDominators, a->index, b->index); }
 
-/// The youngest of them in a block above ours, NULL if there is none.
 static DFGNode *DFGCSEPhase_findDominating(const GlobalCSE *c, const PureEntry *e)
 {
-    for (uint32_t i = e->nodes.size; i--;) {
-        if (DFGCSEPhase_dominates(c, e->nodes.data[i]->owner, c->block))
-            return e->nodes.data[i];
-    }
-    return NULL;
+    return e->node && DFGCSEPhase_dominates(c, e->node->owner, c->block) ? e->node : NULL;
 }
 
 static void DFGCSEPhase_GlobalCSE_defPure(void *data, const DFGPureValue *value)
@@ -403,7 +398,7 @@ static void DFGCSEPhase_GlobalCSE_defPure(void *data, const DFGPureValue *value)
         c->changed = true;
         return;
     }
-    Vector_append(c->graph->arena, &e->nodes, c->node);
+    e->node = c->node;
 }
 
 static void DFGCSEPhase_addPredecessors(const GlobalCSE *c, BlockList *worklist, BitVector *seen, const DFGBasicBlock *block)
@@ -467,7 +462,7 @@ static void DFGCSEPhase_makeMatchANode(GlobalCSE *c, DFGLazyNode *match)
         *match = DFGLazyNode_make(candidate);
         return;
     }
-    Vector_append(c->graph->arena, &e->nodes, constant);
+    e->node = constant;
 }
 
 static void DFGCSEPhase_GlobalCSE_defLocation(void *data, const DFGHeapLocation *at, const DFGLazyNode *value)
@@ -491,15 +486,17 @@ bool DFG_performGlobalCSE(DFGGraph *g)
     GlobalCSE c = { .graph = g, .insertionSet = { .graph = g } };
     DFGGraph_initializeNodeOwners(g);
     DFGGraph_ensureSSADominators(g);
-    NodeList preOrder = { 0 };
-    DFGGraph_blocksInPreOrder(g, &preOrder);
+    GraphVisitList visits = { 0 };
+    Dominators_blocksInDominatorTreePreOrder(g->arena, g->ssaDominators, DominatorTreeChildOrder_Any, &visits);
     size_t bytes = (g->blocks.size ? g->blocks.size : 1) * sizeof *c.impureDataMap;
     c.impureDataMap = Arena_allocate(g->arena, bytes);
     memset(c.impureDataMap, 0, bytes);
 
     const DFGClobberizeVisitor writes = { .data = &c, .write = DFGCSEPhase_addWrite };
-    Vector_for(&preOrder, i) {
-        DFGBasicBlock *block = g->blocks.data[preOrder.data[i]];
+    Vector_for(&visits, i) {
+        if (visits.data[i].order == GraphVisitOrder_Post)
+            continue;
+        DFGBasicBlock *block = g->blocks.data[visits.data[i].node];
         c.impureData = &c.impureDataMap[block->index];
         Vector_for(&block->nodes, k)
             DFG_clobberize(g, block->nodes.data[k], &writes);
@@ -507,8 +504,10 @@ bool DFG_performGlobalCSE(DFGGraph *g)
 
     DFGGraph_clearReplacements(g);
     const DFGClobberizeVisitor visitor = { .data = &c, .write = DFGCSEPhase_GlobalCSE_write, .defPure = DFGCSEPhase_GlobalCSE_defPure, .defLocation = DFGCSEPhase_GlobalCSE_defLocation };
-    Vector_for(&preOrder, i) {
-        c.block = g->blocks.data[preOrder.data[i]];
+    Vector_for(&visits, i) {
+        if (visits.data[i].order == GraphVisitOrder_Post)
+            continue;
+        c.block = g->blocks.data[visits.data[i].node];
         c.impureData = &c.impureDataMap[c.block->index];
         c.writesSoFar = (DFGClobberSet){ 0 };
         for (c.nodeIndex = 0; c.nodeIndex < c.block->nodes.size; c.nodeIndex++) {

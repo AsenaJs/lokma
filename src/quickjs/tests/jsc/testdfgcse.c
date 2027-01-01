@@ -499,6 +499,13 @@ static void frameBounds(void *a, void *b)
     access.operand.value = 0;
     DFG_preciseLocalClobberize(&g, &node, &visitor);
     CHECK(count == 1);
+    g.operands.tmps = 1;
+    access.operand = (DFGOperand){ DFG_OPERAND_TMP, 1 };
+    DFG_preciseLocalClobberize(&g, &node, &visitor);
+    CHECK(count == 1);
+    access.operand.value = 0;
+    DFG_preciseLocalClobberize(&g, &node, &visitor);
+    CHECK(count == 2);
 }
 
 static void symbolComparison(void *a, void *b)
@@ -520,6 +527,10 @@ static void gcEffects(void *a, void *b)
     DFGNode x = { 0 }, key = { 0 };
     DFGEdge edges[] = { as(&x, WeakMapObjectUse), as(&key, ObjectUse), as(&x, UntypedUse), as(&key, Int32Use) };
     DFGGraph g = { .varArgChildren = { .data = edges, .size = 4 }, .planStage = DFG_AfterFixup };
+    DFGNode lookup = { .op = DFG_MapGet, .children.child = { as(&x, MapObjectUse), as(&key, UntypedUse), as(&x, Int32Use) } };
+    CHECK(DFG_doesGC(&g, &lookup));
+    lookup.children.child[0] = as(&x, SetObjectUse);
+    CHECK(DFG_doesGC(&g, &lookup));
     DFGNode map = { .children.list.count = 4 };
     DFGNode_setOpAndDefaultFlags(&map, DFG_WeakMapSet);
     CHECK(DFG_doesGC(&g, &map));
