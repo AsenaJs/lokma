@@ -663,6 +663,8 @@ static void wasm_put_func(JSRuntime *rt, WasmTable *table, uint32_t i, WasmFunc 
     if (func)
         wasm_hold_entry(table, func);
     table->u.funcs[i] = func;
+    if (func)
+        Heap_writeBarrierOwner(rt, table->object);
     if (old)
         wasm_drop_func(rt, old);
 }

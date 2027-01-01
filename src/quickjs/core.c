@@ -403,6 +403,7 @@ JSValue lk_new_host_function(JSContext *ctx, const char *name, int length, LkHos
     data->carries_data = false;
     data->is_anonymous_in_stacks = false;
     JS_SetOpaque(object, data);
+    Heap_writeBarrierOwner(ctx->rt, JS_VALUE_GET_OBJ(object));
     JSValue text = JS_NewString(ctx, name);
     if (JS_IsException(text) || JS_DefinePropertyValue(ctx, object, JS_ATOM_length, JS_NewInt32(ctx, length), JS_PROP_CONFIGURABLE) < 0) {
         JS_FreeValue(ctx, text);
