@@ -14,12 +14,20 @@ typedef enum AtomicsOpEnum {
 
 static JSObject *js_atomics_get_buf(JSContext *ctx,
                                     JSValueConst obj, JSValueConst idx_val,
+#ifndef LOKMA_CORE
                                     JSArrayBuffer **pabuf,
+#else
+                                    bool *is_shared,
+#endif
                                     uint64_t *pindex, int is_waitable)
 {
     JSObject *p;
+#ifndef LOKMA_CORE
     JSTypedArray *ta;
     JSArrayBuffer *abuf;
+#else
+    JSViewSpan view;
+#endif
     uint64_t idx;
     bool err;
 
@@ -40,14 +48,23 @@ static JSObject *js_atomics_get_buf(JSContext *ctx,
                           "Typed array argument must be an Int8Array, Int16Array, Int32Array, Uint8Array, Uint16Array, Uint32Array, BigInt64Array, or BigUint64Array.");
         return NULL;
     }
+#ifndef LOKMA_CORE
     ta = js_fields(p, typed_array);
     abuf = js_fields(ta->buffer, array_buffer);
     if (!abuf->shared) {
+#else
+    bool in_bounds = js_view_of(p, &view);
+    if (!view.isShared) {
+#endif
         if (is_waitable == 2) {
             JS_ThrowTypeError(ctx, "not a SharedArrayBuffer TypedArray");
             return NULL;
         }
+#ifndef LOKMA_CORE
         if (abuf->detached) {
+#else
+        if (!in_bounds) {
+#endif
             JS_ThrowTypeErrorArrayBufferOOB(ctx);
             return NULL;
         }
@@ -55,13 +72,22 @@ static JSObject *js_atomics_get_buf(JSContext *ctx,
     if (js_to_index(ctx, &idx, idx_val, "accessIndex")) {
         return NULL;
     }
+#ifndef LOKMA_CORE
     /* if the array buffer is detached, p->u.array.count = 0 */
     if (idx >= js_elements_length(p)) {
+#else
+    if (idx >= view.length) {
+#endif
         JS_ThrowRangeError(ctx, "out-of-bounds access");
         return NULL;
     }
+#ifndef LOKMA_CORE
     if (pabuf)
         *pabuf = abuf;
+#else
+    if (is_shared)
+        *is_shared = view.isShared;
+#endif
     *pindex = idx;
     return p;
 }
@@ -467,10 +493,17 @@ static JSValue js_atomics_notify(JSContext *ctx,
     void *ptr;
     uint64_t idx;
     JSObject *p;
+#ifndef LOKMA_CORE
     JSArrayBuffer *abuf;
     JSAtomicsWaiter *waiter;
 
     p = js_atomics_get_buf(ctx, argv[0], argv[1], &abuf, &idx, 1);
+#else
+    bool is_shared;
+    JSAtomicsWaiter *waiter;
+
+    p = js_atomics_get_buf(ctx, argv[0], argv[1], &is_shared, &idx, 1);
+#endif
     if (!p)
         return JS_EXCEPTION;
     size_log2 = typed_array_size_log2(js_class_of(p));
@@ -482,12 +515,17 @@ static JSValue js_atomics_notify(JSContext *ctx,
             return JS_EXCEPTION;
     }
 
+#ifndef LOKMA_CORE
     /* check if an evil .valueOf has resized or detached the array */
     if (idx >= js_elements_length(p))
         return JS_ThrowRangeError(ctx, "out-of-bounds access");
 
     n = 0;
     if (abuf->shared && count > 0) {
+#else
+    n = 0;
+    if (is_shared && count > 0) {
+#endif
         ptr = ((uint8_t *)js_view_memory(p)) + ((uintptr_t)idx << size_log2);
 
         js_mutex_lock(&js_atomics_mutex);

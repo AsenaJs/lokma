@@ -760,12 +760,18 @@ static const JSCFunctionListEntry js_array_buffer_proto_funcs[] = {
     JS_CGETSET_MAGIC_DEF(&builtin[JS_ATOM_maxByteLength], js_array_buffer_get_maxByteLength, NULL, JS_CLASS_ARRAY_BUFFER ),
     JS_CGETSET_MAGIC_DEF(&builtin[JS_ATOM_resizable], js_array_buffer_get_resizable, NULL, JS_CLASS_ARRAY_BUFFER ),
     JS_CGETSET_DEF(&builtin[JS_ATOM_detached], js_array_buffer_get_detached, NULL ),
+#ifndef LOKMA_CORE
     JS_CGETSET_DEF(&builtin[JS_ATOM_immutable], js_array_buffer_get_immutable, NULL ),
+#endif
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_resize], 1, js_array_buffer_resize, JS_CLASS_ARRAY_BUFFER ),
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_slice], 2, js_array_buffer_slice, JS_CLASS_ARRAY_BUFFER*2 + /*immutable*/0 ),
+#ifndef LOKMA_CORE
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_sliceToImmutable], 2, js_array_buffer_slice, JS_CLASS_ARRAY_BUFFER*2 + /*immutable*/1 ),
+#endif
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_transfer], 0, js_array_buffer_transfer, JS_ARRAY_BUFFER_TRANSFER ),
+#ifndef LOKMA_CORE
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_transferToImmutable], 0, js_array_buffer_transfer, JS_ARRAY_BUFFER_TRANSFER_TO_IMMUTABLE ),
+#endif
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_transferToFixedLength], 0, js_array_buffer_transfer, JS_ARRAY_BUFFER_TRANSFER_TO_FIXED_LENGTH ),
     JS_PROP_STRING_DEF(&builtin[JS_ATOM_Symbol_toStringTag], "ArrayBuffer", JS_PROP_CONFIGURABLE ),
 };
@@ -1765,11 +1771,16 @@ static JSValue js_typed_array_indexOf(JSContext *ctx, JSValueConst this_val,
             p1 = JS_VALUE_GET_PTR(argv[0]);
 
         if (js_class_of(p) == JS_CLASS_BIG_INT64_ARRAY) {
+#ifndef LOKMA_CORE
             if (p1->len > sz)
+#else
+            if (js_bigint_limb_count(p1) > (uint32_t)sz)
+#endif
                 goto done; /* does not fit an int64 : cannot be found */
         } else if (js_class_of(p) == JS_CLASS_BIG_UINT64_ARRAY) {
             if (js_bigint_sign(p1))
                 goto done; /* v < 0 */
+#ifndef LOKMA_CORE
             if (p1->len <= sz) {
                 /* OK */
             } else if (p1->len == sz + 1 && p1->tab[sz] == 0) {
@@ -1777,6 +1788,14 @@ static JSValue js_typed_array_indexOf(JSContext *ctx, JSValueConst this_val,
             } else {
                 goto done;
             }
+#else
+            js_limb_t limbs[64 / JS_LIMB_BITS + 1];
+            if (js_bigint_limb_count(p1) > (uint32_t)sz + 1)
+                goto done;
+            js_bigint_write_limbs(p1, limbs, sz + 1);
+            if (limbs[sz])
+                goto done;
+#endif
         } else {
             goto done;
         }
