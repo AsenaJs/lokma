@@ -175,16 +175,6 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
     return NULL;
 }
 
-void *JS_GetRuntimeOpaque(JSRuntime *rt)
-{
-    return rt->user_opaque;
-}
-
-void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque)
-{
-    rt->user_opaque = opaque;
-}
-
 void JS_SetLocaleSupport(JSRuntime *rt, JSTimeZoneNameFunc *func)
 {
     rt->time_zone_name = func;
@@ -315,11 +305,6 @@ static const JSMallocFunctions def_malloc_funcs = {
     js__malloc_usable_size
 };
 #endif // QJS_FREERTOS
-
-JSRuntime *JS_NewRuntime(void)
-{
-    return JS_NewRuntime3(NULL);
-}
 
 JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque)
 {
@@ -490,16 +475,6 @@ static int js_try_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
     return 0;
 }
 
-static int js_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
-                          int argc, JSValueConst *argv,
-                          JSValueConst async_context)
-{
-    if (likely(js_try_enqueue_job(ctx, job_func, argc, argv, async_context) == 0))
-        return 0;
-    JS_ThrowOutOfMemory(ctx);
-    return -1;
-}
-
 /// Puts the oldest job that `ctx` holds in front of all that wait. False if it holds none.
 static bool js_release_held_job(JSContext *ctx)
 {
@@ -525,22 +500,9 @@ static inline void js_hold_jobs(JSContext *ctx)
     ctx->rt->has_held_jobs = true;
 }
 
-int JS_EnqueueJob(JSContext *ctx, JSJobFunc *job_func,
-                  int argc, JSValueConst *argv)
-{
-    return js_enqueue_job(ctx, job_func, argc, argv, ctx->rt->async_context);
-}
-
 JSValue JS_GetAsyncContext(JSRuntime *rt)
 {
     return js_dup(rt->async_context);
-}
-
-void JS_SetAsyncContext(JSRuntime *rt, JSValue async_context)
-{
-    JSValue previous = rt->async_context;
-    rt->async_context = async_context;
-    JS_FreeValueRT(rt, previous);
 }
 
 bool JS_IsJobPending(JSRuntime *rt)

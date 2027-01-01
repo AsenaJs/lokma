@@ -1230,4 +1230,6 @@ static __maybe_unused void js_dump_function_bytecode(JSContext *ctx, JSCode *b)
     printf("\n");
 }
 #endif
+#ifndef LOKMA_CORE
 #include "../doors_listing_today.h"
+#endif

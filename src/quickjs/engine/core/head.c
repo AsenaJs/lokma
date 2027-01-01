@@ -109,29 +109,6 @@ const char* JS_GetVersion(void) {
 #undef STRINFIGY_
 #undef STRINGIFY
 
-static inline JSValueConst *vc(JSValue *vals)
-{
-    return (JSValueConst *)vals;
-}
-
-static inline JSValue unsafe_unconst(JSValueConst v)
-{
-#ifdef JS_CHECK_JSVALUE
-    return (JSValue)v;
-#else
-    return v;
-#endif
-}
-
-static inline JSValueConst safe_const(JSValue v)
-{
-#ifdef JS_CHECK_JSVALUE
-    return (JSValueConst)v;
-#else
-    return v;
-#endif
-}
-
 enum {
     /* classid tag        */    /* union usage   | properties */
     JS_CLASS_OBJECT = 1,        /* must be first */
@@ -1959,11 +1936,6 @@ enum {
 // Its contents are never read.
 static const char builtin[JS_ATOM_END];
 
-static inline bool is_builtin_name(const char *name)
-{
-    return (uintptr_t)name - (uintptr_t)builtin < JS_ATOM_END;
-}
-
 static const char js_atom_init[] =
 #define DEF(name, str) str "\0"
 #include "../quickjs-atom.h"
@@ -2380,3 +2352,4 @@ static void js_deferred_module_ns_finalizer(JSRuntime *rt, JSValueConst val);
 static void js_thrown_finalizer(JSRuntime *rt, JSValueConst val);
 static void js_thrown_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func);
 
+#include "../shared/api.h"

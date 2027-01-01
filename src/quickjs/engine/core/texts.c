@@ -765,28 +765,6 @@ void JS_FreeCStringRT_UTF16(JSRuntime *rt, const uint16_t *ptr)
     return js_free_cstring(rt, ptr);
 }
 
-static int memcmp16_8(const uint16_t *src1, const uint8_t *src2, int len)
-{
-    int c, i;
-    for(i = 0; i < len; i++) {
-        c = src1[i] - src2[i];
-        if (c != 0)
-            return c;
-    }
-    return 0;
-}
-
-static int memcmp16(const uint16_t *src1, const uint16_t *src2, int len)
-{
-    int c, i;
-    for(i = 0; i < len; i++) {
-        c = src1[i] - src2[i];
-        if (c != 0)
-            return c;
-    }
-    return 0;
-}
-
 static int js_string_memcmp(JSString *p1, JSString *p2, int len)
 {
     int res;

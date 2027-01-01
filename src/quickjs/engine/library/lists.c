@@ -1,8 +1,10 @@
 /*******************************************************************/
 /* runtime functions & objects */
+#ifndef LOKMA_CORE
 #include "../doors_objects_today.h"
 #include "../doors_lists_today.h"
 #include "../doors_texts_today.h"
+#endif
 
 static JSValue js_string_constructor(JSContext *ctx, JSValueConst this_val,
                                      int argc, JSValueConst *argv);

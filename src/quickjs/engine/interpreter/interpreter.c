@@ -304,11 +304,6 @@ static void dump_single_byte_code(JSContext *ctx, const uint8_t *pc,
 static void print_func_name(JSFunctionBytecode *b);
 #endif
 
-static bool needs_backtrace(JSValue exc)
-{
-    return can_store_error_stack(exc) || can_add_backtrace(exc);
-}
-
 #define js_poll_jump(ctx, sf, pc) \
     (unlikely(--(ctx)->interrupt_counter <= 0) && ((sf)->cur_pc = (uint8_t *)(pc) + 1, js_counter_is_out(ctx)))
 
