@@ -59,7 +59,7 @@ enum {
     TEST_SLOTS_PER_BLOCK = 96,
     TEST_NUM_BLOCKS = 8,
     TEST_MAX_CELLS = TEST_SLOTS_PER_BLOCK * TEST_NUM_BLOCKS,
-    TEST_MAX_ALLOCS = 512,
+    TEST_MAX_ALLOCS = 1024,
 };
 
 typedef struct TestAtom {
@@ -115,6 +115,8 @@ static bool test_view_resizable = false;
 static int test_custom_call_count = 0;
 static JSValue test_custom_call_return = ValueFalse;
 static int test_value_to_atom_calls = 0;
+static int test_atom_is_array_index_calls = 0;
+static int test_parse_index_calls = 0;
 static JSAtom test_last_not_an_object_atom = JS_ATOM_NULL;
 static int test_late_calls = 0;
 static int test_late_bytecode_calls = 0;
@@ -329,11 +331,12 @@ static bool js_key_of_nothing(JSContext *ctx, JSValueConst base, JSValueConst ke
 
 JSAtom JS_NewAtomUInt32(JSContext *ctx, uint32_t n)
 {
-    (void)ctx;
-    if (test_fail_atom_uint32)
-        return JS_ATOM_NULL;
     if (n <= INT32_MAX)
         return __JS_AtomFromUInt32(n);
+    if (test_fail_atom_uint32) {
+        JS_ThrowOutOfMemory(ctx);
+        return JS_ATOM_NULL;
+    }
     char buf[32];
     snprintf(buf, sizeof buf, "%u", n);
     return test_intern_atom(buf, JS_ATOM_KIND_STRING);
@@ -341,6 +344,7 @@ JSAtom JS_NewAtomUInt32(JSContext *ctx, uint32_t n)
 static bool JS_AtomIsArrayIndex(JSContext *ctx, uint32_t *pval, JSAtom atom)
 {
     (void)ctx;
+    test_atom_is_array_index_calls++;
     if (__JS_AtomIsTaggedInt(atom)) {
         *pval = __JS_AtomToUInt32(atom);
         return true;
@@ -354,6 +358,7 @@ static bool JS_AtomIsArrayIndex(JSContext *ctx, uint32_t *pval, JSAtom atom)
 bool JSAtom_parseIndex(VM *vm, JSAtom name, uint32_t *index)
 {
     (void)vm;
+    test_parse_index_calls++;
     return JS_AtomIsArrayIndex(NULL, index, name);
 }
 static int JS_AtomIsNumericIndex(JSContext *ctx, JSAtom atom)
@@ -1165,14 +1170,14 @@ static void setup_env(void)
     test_native_exec_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ NativeExecutableType, 0 }, &native_exec_info, 0, 0);
     test_func_exec_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ FunctionExecutableType, 0 }, &func_exec_info, 0, 0);
     test_unlinked_exec_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ UnlinkedFunctionExecutableType, 0 }, &unlinked_exec_info, 0, 0);
-    test_js_function_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ JSFunctionType, 0 }, &func_info, 0, 8);
-    test_bound_function_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ JSFunctionType, 0 }, &JSBoundFunction_info, 0, 8);
-    test_error_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ ErrorInstanceType, 0 }, &error_info, 0, 4);
-    test_array_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ ArrayType, 0 }, &array_info, IsArray | ContiguousShape, 4);
-    test_typed_array_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ Uint8ArrayType, 0 }, &typed_array_info, 0, 4);
+    test_js_function_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ JSFunctionType, 0 }, &func_info, 0, 0);
+    test_bound_function_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ JSFunctionType, 0 }, &JSBoundFunction_info, 0, 0);
+    test_error_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ ErrorInstanceType, 0 }, &error_info, 0, 0);
+    test_array_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ ArrayType, 0 }, &array_info, IsArray | ContiguousShape, 0);
+    test_typed_array_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ Uint8ArrayType, 0 }, &typed_array_info, 0, 0);
     test_module_ns_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ ModuleNamespaceObjectType, 0 }, &module_ns_info, 0, 0);
     test_proxy_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ ProxyObjectType, OverridesGetOwnPropertySlot | OverridesGetPrototype | OverridesPut | OverridesGetOwnPropertyNames }, &proxy_info, 0, 0);
-    test_global_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ GlobalObjectType, 0 }, &global_info, 0, 8);
+    test_global_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ GlobalObjectType, 0 }, &global_info, 0, 0);
     test_string_obj_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ StringObjectType, 0 }, &string_obj_info, 0, 0);
     test_host_structure = Structure_create(&test_vm, &test_realm, ValueNull, (TypeInfo){ HostObjectType, 0 }, &test_host_class.info, 0, 0);
 
@@ -1209,7 +1214,10 @@ static void test_lookup_and_has(JSContext *ctx)
     assert(JS_DefineProperty(ctx, JSValue_fromCell(obj), a_idx0, JSValue_fromInt32(10), ValueUndefined, ValueUndefined, JS_PROP_C_W_E | JS_PROP_HAS_VALUE) == true);
     assert(JS_DefineProperty(ctx, JSValue_fromCell(obj), a_big_idx, JSValue_fromInt32(20), ValueUndefined, ValueUndefined, JS_PROP_C_W_E | JS_PROP_HAS_VALUE) == true);
 
+    test_atom_is_array_index_calls = 0;
+    test_parse_index_calls = 0;
     assert(JS_GetPropertyInternal(ctx, JSValue_fromCell(obj), a_own, JSValue_fromCell(obj), false) == JSValue_fromInt32(7));
+    assert(test_atom_is_array_index_calls == 1 && test_parse_index_calls == 1);
     assert(JS_GetPropertyInternal(ctx, JSValue_fromCell(obj), a_proto, JSValue_fromCell(obj), false) == JSValue_fromInt32(42));
     assert(JS_GetPropertyInternal(ctx, JSValue_fromCell(obj), a_idx0, JSValue_fromCell(obj), false) == JSValue_fromInt32(10));
     assert(JS_GetPropertyInternal(ctx, JSValue_fromCell(obj), a_big_idx, JSValue_fromCell(obj), false) == JSValue_fromInt32(20));
@@ -1304,7 +1312,10 @@ static void test_define_assign_delete(JSContext *ctx)
     assert(strstr(test_last_error, "setter"));
     test_clear_error(ctx);
 
+    test_atom_is_array_index_calls = 0;
+    test_parse_index_calls = 0;
     assert(JS_SetPropertyInternal2(ctx, JSValue_fromCell(obj), a_x, JSValue_fromInt32(25), JSValue_fromCell(obj), JS_PROP_THROW) == true);
+    assert(test_atom_is_array_index_calls == 1 && test_parse_index_calls == 1);
     assert(JS_GetProperty(ctx, JSValue_fromCell(obj), a_x) == JSValue_fromInt32(25));
 
     test_setter_calls = 0;
@@ -1475,21 +1486,40 @@ static void test_enumeration(JSContext *ctx)
     js_free_prop_enum(ctx, tab, len);
 
     test_fail_atom_uint32 = true;
-    assert(JS_GetOwnPropertyNamesInternal(ctx, &tab, &len, obj, JS_GPN_SYMBOL_MASK) == 0);
-    assert(len == 2);
+    assert(JS_GetOwnPropertyNamesInternal(ctx, &tab, &len, obj, JS_GPN_STRING_MASK) == 0);
+    assert(len == 4 && tab[0].atom == a_idx2 && tab[1].atom == a_idx5 && !JS_HasException(ctx));
     js_free_prop_enum(ctx, tab, len);
-    assert(JS_GetOwnPropertyNamesInternal(ctx, &tab, &len, obj, JS_GPN_STRING_MASK) == -1);
-    assert(tab == NULL && len == 0);
+
+    JSObject *big_obj = make_plain_object(ctx, ValueNull);
+    JSAtom a_big_enum = test_intern_atom("2147483650", JS_ATOM_KIND_STRING);
+    JSObject_putDirect(ctx->rt, big_obj, a_sym1, JSValue_fromInt32(1), 0, NULL);
+    assert(JS_DefineProperty(ctx, JSValue_fromCell(big_obj), a_big_enum, JSValue_fromInt32(9), ValueUndefined, ValueUndefined, JS_PROP_C_W_E | JS_PROP_HAS_VALUE) == true);
+    assert(JS_GetOwnPropertyNamesInternal(ctx, &tab, &len, big_obj, JS_GPN_SYMBOL_MASK) == 0);
+    assert(len == 1 && tab[0].atom == a_sym1 && !JS_HasException(ctx));
+    js_free_prop_enum(ctx, tab, len);
+    assert(JS_GetOwnPropertyNamesInternal(ctx, &tab, &len, big_obj, JS_GPN_STRING_MASK) == -1);
+    assert(tab == NULL && len == 0 && JS_HasException(ctx));
+    test_clear_error(ctx);
     test_fail_atom_uint32 = false;
+    JS_FreeAtom(ctx, a_big_enum);
+
+    JSObject *part_obj = make_plain_object(ctx, ValueNull);
+    JSObject_putDirect(ctx->rt, part_obj, a_sym1, JSValue_fromInt32(1), 0, NULL);
+    JSObject_putDirect(ctx->rt, part_obj, a_sym2, JSValue_fromInt32(2), 0, NULL);
+    JSObject_putDirect(ctx->rt, part_obj, a_str1, JSValue_fromInt32(3), 0, NULL);
+    JSObject_putDirect(ctx->rt, part_obj, a_str2, JSValue_fromInt32(4), 0, NULL);
+    assert(JS_GetOwnPropertyNamesInternal(ctx, &tab, &len, part_obj, JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK) == 0);
+    assert(len == 4 && tab[0].atom == a_str1 && tab[1].atom == a_str2 && tab[2].atom == a_sym1 && tab[3].atom == a_sym2);
+    js_free_prop_enum(ctx, tab, len);
 
     JSObject *proxy = test_alloc_cell(sizeof(JSObject) + 4 * sizeof(JSValue));
     Structure *ps = Structure_create(ctx->rt, ctx, ValueNull, (TypeInfo){ ProxyObjectType, OverridesGetOwnPropertySlot | OverridesGetOwnPropertyNames }, &proxy_info, 0, 4);
     JSCell_initialize(&proxy->cell, ps);
-    JSObject_putDirect(ctx->rt, proxy, a_sym1, JSValue_fromInt32(1), 0, NULL);
     JSObject_putDirect(ctx->rt, proxy, a_str2, JSValue_fromInt32(2), DontEnum, NULL);
+    JSObject_putDirect(ctx->rt, proxy, a_sym1, JSValue_fromInt32(1), 0, NULL);
     JSObject_putDirect(ctx->rt, proxy, a_str1, JSValue_fromInt32(3), 0, NULL);
-    exotic_trap_names[0] = a_sym1;
-    exotic_trap_names[1] = a_str2;
+    exotic_trap_names[0] = a_str2;
+    exotic_trap_names[1] = a_sym1;
     exotic_trap_names[2] = a_str1;
     exotic_trap_name_count = 3;
     exotic_own_prop_calls = 0;
@@ -1499,11 +1529,13 @@ static void test_enumeration(JSContext *ctx)
     assert(len == 2 && tab[0].atom == a_sym1 && tab[1].atom == a_str1);
     js_free_prop_enum(ctx, tab, len);
 
-    int ref_before = test_atoms[a_str1].refcount;
+    int ref_str2 = test_atoms[a_str2].refcount;
+    int ref_sym1 = test_atoms[a_sym1].refcount;
+    int ref_str1 = test_atoms[a_str1].refcount;
     exotic_own_prop_calls = 0;
     exotic_throw_on_second_own_prop = true;
     assert(JS_GetOwnPropertyNamesInternal(ctx, &tab, &len, proxy, JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK | JS_GPN_ENUM_ONLY) == -1);
-    assert(JS_HasException(ctx) && test_atoms[a_str1].refcount == ref_before);
+    assert(JS_HasException(ctx) && test_atoms[a_str2].refcount == ref_str2 && test_atoms[a_sym1].refcount == ref_sym1 && test_atoms[a_str1].refcount == ref_str1);
     test_clear_error(ctx);
     exotic_throw_on_second_own_prop = false;
 
@@ -1576,6 +1608,80 @@ static void test_static_tables_and_autoinit(JSContext *ctx)
     assert(JS_GetProperty(ctx, JSValue_fromCell(holder), a_fromAsync) == JSValue_fromInt32(1000 + JS_BUILTIN_ARRAY_FROMASYNC));
     assert(test_late_bytecode_calls == 1);
 
+    JSObject *ord_obj = make_plain_object(ctx, ValueNull);
+    JSAtom a_first = test_intern_atom("first", JS_ATOM_KIND_STRING);
+    JSAtom a_second = test_intern_atom("second", JS_ATOM_KIND_STRING);
+    JSObject_putDirect(ctx->rt, ord_obj, a_first, JSValue_fromInt32(1), 0, NULL);
+    static const JSCFunctionListEntry second_list[] = {
+        JS_PROP_INT32_DEF("second", 2, JS_PROP_C_W_E),
+    };
+    assert(JS_SetPropertyFunctionList(ctx, JSValue_fromCell(ord_obj), second_list, 1) == 0);
+    JSPropertyEnum *ftab = NULL;
+    uint32_t flen = 0;
+    assert(JS_GetOwnPropertyNamesInternal(ctx, &ftab, &flen, ord_obj, JS_GPN_STRING_MASK) == 0);
+    assert(flen == 2 && ftab[0].atom == a_first && ftab[1].atom == a_second);
+    js_free_prop_enum(ctx, ftab, flen);
+    assert(JS_GetProperty(ctx, JSValue_fromCell(ord_obj), a_second) == JSValue_fromInt32(2));
+
+    JSObject *reify_obj = make_plain_object(ctx, ValueNull);
+    static const JSCFunctionListEntry drop_list[] = {
+        JS_PROP_INT32_DEF("drop", 10, JS_PROP_C_W_E),
+    };
+    static const JSCFunctionListEntry keep_list[] = {
+        JS_PROP_INT32_DEF("keep", 20, JS_PROP_C_W_E),
+    };
+    JSAtom a_drop = test_intern_atom("drop", JS_ATOM_KIND_STRING);
+    JSAtom a_keep = test_intern_atom("keep", JS_ATOM_KIND_STRING);
+    assert(JS_SetPropertyFunctionList(ctx, JSValue_fromCell(reify_obj), drop_list, 1) == 0);
+    DeletePropertySlot rdslot;
+    assert(JSObject_deleteProperty(ctx, reify_obj, a_drop, &rdslot) == true);
+    assert(JS_HasProperty(ctx, JSValue_fromCell(reify_obj), a_drop) == false);
+    assert(JS_SetPropertyFunctionList(ctx, JSValue_fromCell(reify_obj), keep_list, 1) == 0);
+    assert(JS_HasProperty(ctx, JSValue_fromCell(reify_obj), a_drop) == false);
+    assert(JS_GetProperty(ctx, JSValue_fromCell(reify_obj), a_drop) == JS_UNDEFINED);
+    assert(JS_GetProperty(ctx, JSValue_fromCell(reify_obj), a_keep) == JSValue_fromInt32(20));
+
+    JSObject *sealed_obj = make_plain_object(ctx, ValueNull);
+    assert(JS_PreventExtensions(ctx, JSValue_fromCell(sealed_obj)) == true);
+    static const JSCFunctionListEntry denied_list[] = {
+        JS_PROP_INT32_DEF("denied", 99, JS_PROP_C_W_E),
+    };
+    JSAtom a_denied = test_intern_atom("denied", JS_ATOM_KIND_STRING);
+    assert(JS_SetPropertyFunctionList(ctx, JSValue_fromCell(sealed_obj), denied_list, 1) == 0);
+    assert(JS_HasProperty(ctx, JSValue_fromCell(sealed_obj), a_denied) == false);
+    assert(JS_GetOwnPropertyNamesInternal(ctx, &ftab, &flen, sealed_obj, JS_GPN_STRING_MASK) == 0);
+    assert(flen == 0);
+    js_free_prop_enum(ctx, ftab, flen);
+
+    JSObject *fwd_obj = make_plain_object(ctx, ValueNull);
+    static const JSCFunctionListEntry fwd_list[] = {
+        JS_ALIAS_DEF("fwd_a", "fwd_b"),
+        JS_PROP_INT32_DEF("fwd_b", 42, JS_PROP_C_W_E),
+    };
+    JSAtom a_fwd_a = test_intern_atom("fwd_a", JS_ATOM_KIND_STRING);
+    JSAtom a_fwd_b = test_intern_atom("fwd_b", JS_ATOM_KIND_STRING);
+    assert(JS_SetPropertyFunctionList(ctx, JSValue_fromCell(fwd_obj), fwd_list, 2) == 0);
+    assert(JS_GetProperty(ctx, JSValue_fromCell(fwd_obj), a_fwd_a) == JS_UNDEFINED);
+    assert(JS_GetProperty(ctx, JSValue_fromCell(fwd_obj), a_fwd_b) == JSValue_fromInt32(42));
+    assert(JS_GetOwnPropertyNamesInternal(ctx, &ftab, &flen, fwd_obj, JS_GPN_STRING_MASK) == 0);
+    assert(flen == 2 && ftab[0].atom == a_fwd_a && ftab[1].atom == a_fwd_b);
+    js_free_prop_enum(ctx, ftab, flen);
+
+    JSObject *col_obj = make_plain_object(ctx, ValueNull);
+    static const JSCFunctionListEntry ro_stat_list[] = {
+        JS_PROP_INT32_DEF("ro_stat", 1, JS_PROP_ENUMERABLE),
+    };
+    static const JSCFunctionListEntry col_list[] = {
+        JS_PROP_INT32_DEF("ro_stat", 2, JS_PROP_C_W_E),
+        JS_PROP_INT32_DEF("extra", 3, JS_PROP_C_W_E),
+    };
+    JSAtom a_ro_stat = test_intern_atom("ro_stat", JS_ATOM_KIND_STRING);
+    JSAtom a_extra = test_intern_atom("extra", JS_ATOM_KIND_STRING);
+    assert(JS_SetPropertyFunctionList(ctx, JSValue_fromCell(col_obj), ro_stat_list, 1) == 0);
+    assert(JS_SetPropertyFunctionList(ctx, JSValue_fromCell(col_obj), col_list, 2) == 0);
+    assert(JS_GetProperty(ctx, JSValue_fromCell(col_obj), a_ro_stat) == JSValue_fromInt32(1));
+    assert(JS_GetProperty(ctx, JSValue_fromCell(col_obj), a_extra) == JSValue_fromInt32(3));
+
     JS_FreeAtom(ctx, a_i32);
     JS_FreeAtom(ctx, a_alias);
     JS_FreeAtom(ctx, a_late);
@@ -1587,6 +1693,15 @@ static void test_static_tables_and_autoinit(JSContext *ctx)
     JS_FreeAtom(ctx, a_u);
     JS_FreeAtom(ctx, a_gs);
     JS_FreeAtom(ctx, a_fromAsync);
+    JS_FreeAtom(ctx, a_first);
+    JS_FreeAtom(ctx, a_second);
+    JS_FreeAtom(ctx, a_drop);
+    JS_FreeAtom(ctx, a_keep);
+    JS_FreeAtom(ctx, a_denied);
+    JS_FreeAtom(ctx, a_fwd_a);
+    JS_FreeAtom(ctx, a_fwd_b);
+    JS_FreeAtom(ctx, a_ro_stat);
+    JS_FreeAtom(ctx, a_extra);
 }
 
 static void test_extensibility_proto_seal_instanceof(JSContext *ctx)
@@ -1664,9 +1779,12 @@ static void test_extensibility_proto_seal_instanceof(JSContext *ctx)
     exotic_prevent_ext_result = true;
 
     JSObject *ctor = (JSObject *)JSValue_asCell(JS_NewCFunction4(ctx, sample_cfunc, JS_ATOM_empty_string, 0, JS_CFUNC_constructor, 0, ctx->function_proto, 0));
+    JSCell *ctor_exec = JSFunction_executable((JSFunction *)(void *)ctor);
+    JSScope *ctor_scope = ((JSFunction *)(void *)ctor)->scopeChain;
     JSObject *ctor_proto = make_plain_object(ctx, ValueNull);
     JSObject *inst = make_plain_object(ctx, JSValue_fromCell(ctor_proto));
     JSObject_putDirect(ctx->rt, ctor, JS_ATOM_prototype, JSValue_fromCell(ctor_proto), 0, NULL);
+    assert(JSFunction_executable((JSFunction *)(void *)ctor) == ctor_exec && ((JSFunction *)(void *)ctor)->scopeChain == ctor_scope);
 
     assert(JS_IsFunction(ctx, JSValue_fromCell(ctor)) == true);
     assert(JS_IsConstructor(ctx, JSValue_fromCell(ctor)) == false);
@@ -1693,14 +1811,16 @@ static void test_extensibility_proto_seal_instanceof(JSContext *ctx)
 
     JSValue same_realm_hi = JS_NewCFunction4(ctx, js_function_hasInstance, JS_ATOM_empty_string, 1, JS_CFUNC_generic, 0, ctx->function_proto, 0);
     JSObject_putDirect(ctx->rt, ctor, JS_ATOM_Symbol_hasInstance, same_realm_hi, 0, NULL);
+    assert(JSFunction_executable((JSFunction *)(void *)ctor) == ctor_exec && ((JSFunction *)(void *)ctor)->scopeChain == ctor_scope);
     test_custom_call_count = 0;
     assert(JS_IsInstanceOf(ctx, JSValue_fromCell(inst), JSValue_fromCell(ctor)) == true);
     assert(test_custom_call_count == 0);
 
     JSObject *other_fn = (JSObject *)JSValue_asCell(JS_NewCFunction4(ctx, js_function_hasInstance, JS_ATOM_empty_string, 1, JS_CFUNC_generic, 0, ctx->function_proto, 0));
-    Structure *other_fn_s = Structure_create(ctx->rt, &test_other_realm, ValueNull, (TypeInfo){ JSFunctionType, 0 }, &func_info, 0, 8);
+    Structure *other_fn_s = Structure_create(ctx->rt, &test_other_realm, ValueNull, (TypeInfo){ JSFunctionType, 0 }, &func_info, 0, 0);
     JSCell_initialize(&other_fn->cell, other_fn_s);
     JSObject_putDirect(ctx->rt, ctor, JS_ATOM_Symbol_hasInstance, JSValue_fromCell(other_fn), 0, NULL);
+    assert(JSFunction_executable((JSFunction *)(void *)ctor) == ctor_exec && ((JSFunction *)(void *)ctor)->scopeChain == ctor_scope);
     test_custom_call_count = 0;
     test_custom_call_return = ValueFalse;
     assert(JS_IsInstanceOf(ctx, JSValue_fromCell(inst), JSValue_fromCell(ctor)) == false);

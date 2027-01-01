@@ -100,19 +100,11 @@ static bool js_is_module_ns(JSObject *p)
 static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj, JSAtom prop, JSValueConst this_obj, bool throw_ref_error)
 {
     PropertySlot slot;
-    uint32_t index;
     if (js_is_exception(obj))
         return JS_EXCEPTION;
-    if (!__JS_AtomIsTaggedInt(prop) && js_is_object(obj) && js_is_index(ctx, prop, &index)) {
-        PropertySlot_init(&slot);
-        slot.thisValue = this_obj;
-        if (JSObject_getPropertySlotByIndex(ctx, js_cell_object(obj), index, &slot))
-            return js_dup(PropertySlot_getValue(ctx, &slot, prop, this_obj));
-    } else {
-        JSValue value = JSValue_get(ctx, obj, prop, this_obj, &slot);
-        if (js_is_exception(value) || slot.propertyType != PropertySlot_Unset)
-            return js_dup(value);
-    }
+    JSValue value = JSValue_get(ctx, obj, prop, this_obj, &slot);
+    if (js_is_exception(value) || slot.propertyType != PropertySlot_Unset)
+        return js_dup(value);
     if (JS_HasException(ctx))
         return JS_EXCEPTION;
     return throw_ref_error ? JS_ThrowReferenceErrorNotDefined(ctx, prop) : JS_UNDEFINED;
@@ -120,8 +112,6 @@ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj, JSAtom p
 
 static int JS_SetPropertyInternal2(JSContext *ctx, JSValueConst obj, JSAtom prop, JSValue val, JSValueConst this_obj, int flags)
 {
-    uint32_t index;
-    int answer;
     bool throws = flags & JS_PROP_THROW || (flags & JS_PROP_THROW_STRICT && is_strict_mode(ctx));
     if (flags & JS_PROP_NO_ADD && js_is_object(obj)) {
         int found = JS_HasProperty(ctx, obj, prop);
@@ -132,14 +122,10 @@ static int JS_SetPropertyInternal2(JSContext *ctx, JSValueConst obj, JSAtom prop
             return -1;
         }
     }
-    if (!__JS_AtomIsTaggedInt(prop) && js_is_object(obj) && js_is_index(ctx, prop, &index))
-        answer = js_refuse(ctx, JSObject_putByIndexWithReceiver(ctx, js_cell_object(obj), index, val, this_obj, throws), this_obj, prop, throws ? JS_PROP_THROW : 0, false);
-    else {
-        PutPropertySlot slot = { .isStrictMode = throws };
-        answer = JSValue_put(ctx, obj, prop, val, this_obj, &slot);
-        if (!answer && JS_HasException(ctx))
-            answer = -1;
-    }
+    PutPropertySlot slot = { .isStrictMode = throws };
+    int answer = JSValue_put(ctx, obj, prop, val, this_obj, &slot);
+    if (!answer && JS_HasException(ctx))
+        answer = -1;
     JS_FreeValue(ctx, val);
     return answer;
 }
@@ -180,7 +166,7 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValu
 }
 
 /// Lists of the library and of the host are static tables of a class that their object alone has, as in JavaScriptCore (Lookup.h, reifyStaticProperty): nothing is made before somebody asks for a name.
-/// A row whose name the object has already, and an alias, which has to be the function that is there now, are made at once.
+/// When the target is ordinary, extensible, and has no own or reified slots yet, a leading non-alias prefix is attached lazily; aliases and restricted or populated targets are defined in order.
 enum { JS_DEF_LATE_BYTECODE = 200 };
 #ifndef JS_DEF_LATE
 #define JS_DEF_LATE 12
@@ -255,6 +241,20 @@ JSValue JSGlobalObject_valueOfStaticEntry(JSGlobalObject *caller, JSObject *o, J
     }
     abort();
 }
+static int js_define_static_entry(JSContext *ctx, JSValueConst obj, JSObject *p, JSAtom name, const JSCFunctionListEntry *e)
+{
+    JSValue value = JSGlobalObject_valueOfStaticEntry(ctx, p, name, e);
+    if (value == ValueEmpty)
+        return -1;
+    int def_flags = js_flags_of(attributesOfStaticEntry(e, name)) & JS_PROP_C_W_E;
+    if (e->def_type == JS_DEF_CGETSET || e->def_type == JS_DEF_CGETSET_MAGIC) {
+        const GetterSetter *pair = (const GetterSetter *)JSValue_asCell(value);
+        return JS_DefineProperty(ctx, obj, name, JS_UNDEFINED, GetterSetter_getterOrUndefined(pair), GetterSetter_setterOrUndefined(pair),
+                                 def_flags | JS_PROP_HAS_GET | JS_PROP_HAS_SET | JS_PROP_HAS_CONFIGURABLE | JS_PROP_HAS_ENUMERABLE) < 0 ? -1 : 0;
+    }
+    return JS_DefineProperty(ctx, obj, name, value, JS_UNDEFINED, JS_UNDEFINED,
+                             def_flags | JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE | JS_PROP_HAS_CONFIGURABLE | JS_PROP_HAS_ENUMERABLE) < 0 ? -1 : 0;
+}
 int JS_SetPropertyFunctionList(JSContext *ctx, JSValueConst obj, const JSCFunctionListEntry *tab, int len)
 {
     if (!js_is_object(obj)) {
@@ -266,28 +266,45 @@ int JS_SetPropertyFunctionList(JSContext *ctx, JSValueConst obj, const JSCFuncti
     VM *vm = ctx->rt;
     JSObject *p = js_cell_object(obj);
     Structure *s = JSCell_structure(&p->cell);
-    TypeInfo type = Structure_typeInfo(s);
-    bool had_names = Structure_maxOffset(s) != invalidOffset;
-    type.flags |= HasStaticPropertyTable;
-    DeferredWatchpointFire deferred;
-    DeferredWatchpointFire_init(&deferred);
-    JSObject_setStructure(vm, p, Structure_withClass(vm, s, type, ClassInfo_withStaticTable(vm, s->classInfo, tab, (uint32_t)len), &deferred));
-    JSObject_didChangeChain(vm, p);
-    Structure_fireDeferred(vm, s, &deferred);
-    for (int i = 0; i < len; i++) {
-        const JSCFunctionListEntry *e = &tab[i];
-        if (e->def_type != JS_DEF_ALIAS && !had_names)
-            continue;
-        JSAtom name = VM_atomForStaticName(vm, e->name);
-        if (e->def_type == JS_DEF_ALIAS || Structure_get(vm, JSCell_structure(&p->cell), name, NULL) != invalidOffset) {
-            JSValue value = JSGlobalObject_valueOfStaticEntry(ctx, p, name, e);
-            if (value == ValueEmpty) {
-                JS_FreeAtom(ctx, name);
+    int lazy_end = 0;
+    while (lazy_end < len && tab[lazy_end].def_type != JS_DEF_ALIAS)
+        lazy_end++;
+    bool can_attach = lazy_end > 0 && Structure_isStructureExtensible(s) && !JSObject_propertyMethods(p)
+        && Structure_maxOffset(s) == invalidOffset && !Structure_hasAnyOfBitFieldFlags(s, Structure_staticPropertiesReified);
+    if (can_attach) {
+        bool has_static = Structure_hasNonReifiedStaticProperties(s);
+        for (int i = 0; i < lazy_end; i++) {
+            uint32_t index;
+            JSAtom name = VM_atomForStaticName(vm, tab[i].name);
+            if (name == JS_ATOM_NULL)
                 return -1;
+            bool blocked = js_is_index(ctx, name, &index) || (has_static && Structure_findPropertyHashEntry(s, name, NULL));
+            JS_FreeAtom(ctx, name);
+            if (blocked) {
+                can_attach = false;
+                break;
             }
-            JSObject_putDirect(vm, p, name, value, attributesOfStaticEntry(e, name), NULL);
         }
+    }
+    int start = 0;
+    if (can_attach) {
+        TypeInfo type = Structure_typeInfo(s);
+        type.flags |= HasStaticPropertyTable;
+        DeferredWatchpointFire deferred;
+        DeferredWatchpointFire_init(&deferred);
+        JSObject_setStructure(vm, p, Structure_withClass(vm, s, type, ClassInfo_withStaticTable(vm, s->classInfo, tab, (uint32_t)lazy_end), &deferred));
+        JSObject_didChangeChain(vm, p);
+        Structure_fireDeferred(vm, s, &deferred);
+        start = lazy_end;
+    }
+    for (int i = start; i < len; i++) {
+        JSAtom name = VM_atomForStaticName(vm, tab[i].name);
+        if (name == JS_ATOM_NULL)
+            return -1;
+        int ret = js_define_static_entry(ctx, obj, p, name, &tab[i]);
         JS_FreeAtom(ctx, name);
+        if (ret < 0)
+            return -1;
     }
     return 0;
 }
@@ -348,7 +365,7 @@ static int JS_GetOwnPropertyInternal2(JSContext *ctx, JSPropertyDescriptor *desc
     return js_is_exception(desc->value) ? -1 : true;
 }
 
-typedef struct JSNameList { JSContext *ctx; JSPropertyEnum *data; uint32_t count, size, unknown; int flags; bool has_symbol, failed; } JSNameList;
+typedef struct JSNameList { JSContext *ctx; JSPropertyEnum *data; uint32_t count, size, unknown, symbols; int flags; bool failed; } JSNameList;
 static void js_add_name(JSNameList *list, JSAtom name, uint32_t attributes)
 {
     JSAtomKindEnum kind = JS_AtomGetKind(list->ctx, name);
@@ -365,7 +382,7 @@ static void js_add_name(JSNameList *list, JSAtom name, uint32_t attributes)
         list->data = data;
         list->size = size;
     }
-    list->has_symbol |= is_known && kind != JS_ATOM_KIND_STRING;
+    list->symbols += is_known && kind != JS_ATOM_KIND_STRING;
     list->unknown += !is_known;
     list->data[list->count++] = (JSPropertyEnum){ .is_enumerable = is_enumerable, .atom = JS_DupAtom(list->ctx, name) };
 }
@@ -395,8 +412,9 @@ static int JS_GetOwnPropertyNamesInternal(JSContext *ctx, JSPropertyEnum **ptab,
         js_free_prop_enum(ctx, list.data, list.count);
         return -1;
     }
+    uint32_t known = list.count - list.unknown;
     if (flags & (JS_GPN_SET_ENUM | JS_GPN_ENUM_ONLY) && list.unknown) {
-        uint32_t kept = list.count - list.unknown;
+        uint32_t kept = known;
         for (uint32_t i = kept; i < list.count; i++) {
             int found_flags = 0, found = JS_GetOwnPropertyInternal2(ctx, NULL, p, list.data[i].atom, &found_flags);
             if (found < 0) {
@@ -412,15 +430,21 @@ static int JS_GetOwnPropertyNamesInternal(JSContext *ctx, JSPropertyEnum **ptab,
         }
         list.count = kept;
     }
-    if (list.has_symbol) {
-        uint32_t first = 0;
-        for (uint32_t i = 0; i < list.count; i++) {
-            JSPropertyEnum name = list.data[i];
-            if (JS_AtomGetKind(ctx, name.atom) != JS_ATOM_KIND_STRING)
-                continue;
-            memmove(&list.data[first + 1], &list.data[first], (i - first) * sizeof *list.data);
-            list.data[first++] = name;
+    if (list.symbols && list.symbols < known) {
+        JSPropertyEnum *symbols = js_malloc(ctx, list.symbols * sizeof *symbols);
+        if (!symbols) {
+            js_free_prop_enum(ctx, list.data, list.count);
+            return -1;
         }
+        uint32_t strings = 0, sym_count = 0;
+        for (uint32_t i = 0; i < known; i++) {
+            if (JS_AtomGetKind(ctx, list.data[i].atom) == JS_ATOM_KIND_STRING)
+                list.data[strings++] = list.data[i];
+            else
+                symbols[sym_count++] = list.data[i];
+        }
+        memcpy(&list.data[strings], symbols, sym_count * sizeof *symbols);
+        js_free(ctx, symbols);
     }
     *ptab = list.data;
     *plen = list.count;
