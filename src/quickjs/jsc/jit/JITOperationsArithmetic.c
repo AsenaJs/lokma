@@ -155,12 +155,19 @@ VALUE_OPERATION(ArithNegateProfiled, EncodedJSValue operand, UnaryArithProfile *
     ArithProfile_observeArg(profile, operand);
     RETURN_VALUE(profiled(vm, profile, negated(ctx, operand), false));
 }
+static JIT_OPERATION_ATTRIBUTES ExceptionOperationResult arithNegateProfiledNoOptimize(JSGlobalObject *ctx, EncodedJSValue operand, JITMathIC *ic)
+{
+    PROLOGUE();
+    ArithProfile *profile = profileOf(ic);
+    ArithProfile_observeArg(profile, operand);
+    RETURN_VALUE(profiled(vm, profile, negated(ctx, operand), false));
+}
 VALUE_OPERATION(ArithNegateProfiledOptimize, EncodedJSValue operand, JITMathIC *ic)
 {
     PROLOGUE();
     ArithProfile *profile = profileOf(ic);
     ArithProfile_observeArg(profile, operand);
-    JITMathIC_generateOutOfLine(vm, codeBlockOf(vm), ic, (const void *)operationArithNegateProfiled);
+    JITMathIC_generateOutOfLine(vm, codeBlockOf(vm), ic, (const void *)arithNegateProfiledNoOptimize);
     RETURN_VALUE(profiled(vm, profile, negated(ctx, operand), false));
 }
 VALUE_OPERATION(ArithNegateOptimize, EncodedJSValue operand, JITMathIC *ic)

@@ -1348,13 +1348,26 @@ static void testArithProfilesAndMathIC(TestVM *vm)
     CHECK(gMathIC.calls == 1 && gMathIC.replacement == (const void *)operationValueMulNoOptimize);
 
     UnaryArithProfile negOptP = 0;
+    ic.kind = MathIC_Negate;
+    ic.generateFastPathOnRepatch = true;
     ic.arithProfile = &negOptP;
     memset(&gMathIC, 0, sizeof gMathIC);
     checkDoubleResult(callUnaryICWithFrame(operationArithNegateProfiledOptimize, ctx, imin, &ic, 0, 0, fakeCB), 2147483648.0);
     CHECK(gMathIC.calls == 1 && gMathIC.code == fakeCB);
-    CHECK(gMathIC.replacement == (const void *)operationArithNegateProfiled);
+    CHECK(gMathIC.replacement != NULL && gMathIC.replacement != (const void *)operationArithNegateProfiled);
     CHECK((gMathIC.observedBeforeIC >> ArithProfile_argObservedTypeShift & 7) == ObservedType_TypeInt32);
     CHECK(ArithProfile_didObserve(&negOptP, ObservedResults_Int32Overflow));
+    negOptP = 0;
+    UnaryICOp negReplacement = (UnaryICOp)gMathIC.replacement;
+    checkDoubleResult(negReplacement(ctx, JSValue_fromDouble(0.0), &ic), -0.0);
+    CHECK(ic.kind == MathIC_Negate && ic.generateFastPathOnRepatch == true);
+    CHECK(ArithProfile_argObservedType(&negOptP) == ObservedType_TypeNumber);
+    CHECK(ArithProfile_didObserve(&negOptP, ObservedResults_NegZeroDouble));
+    negOptP = 0;
+    checkExceptionResult(vm, negReplacement(ctx, JSValue_fromCell(&vm->throwingObj), &ic), &vm->customError);
+    CHECK(ic.kind == MathIC_Negate && ic.generateFastPathOnRepatch == true);
+    CHECK(ArithProfile_argObservedType(&negOptP) == ObservedType_TypeNonNumber);
+    CHECK(!ArithProfile_didObserve(&negOptP, ObservedResults_NonNumeric));
 
     ic.arithProfile = NULL;
     memset(&gMathIC, 0, sizeof gMathIC);
@@ -1436,10 +1449,14 @@ static void testHeapBigIntOperations(TestVM *vm)
 
     vm->fields.topCallFrame = NULL;
     JSBigInt *b10Copy = JSBigInt_createFromInt64(ctx, 10);
+    uint32_t expected10 = jsMapHash(NULL, JSValue_fromCell(b10));
+    uint32_t expected3 = jsMapHash(NULL, JSValue_fromCell(b3));
     uint64_t h1 = operationMapHashHeapBigInt(asVM(vm), (JSBigInt *)(void *)b10);
     CHECK(vm->fields.topCallFrame != NULL);
     uint64_t h2 = operationMapHashHeapBigInt(asVM(vm), b10Copy);
-    CHECK(h1 == h2);
+    uint64_t h3 = operationMapHashHeapBigInt(asVM(vm), (JSBigInt *)(void *)b3);
+    CHECK(h1 == expected10 && h2 == expected10 && h1 == h2);
+    CHECK(h3 == expected3 && h3 != h1);
 }
 
 static void testMathAndToInt32(TestVM *vm)
