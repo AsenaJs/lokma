@@ -155,6 +155,7 @@ typedef struct ErrorRuntime {
 typedef struct ErrorRealm {
     JSValue default_prepare;
     JSValue prototypes[LK_ERROR_CODE_COUNT];
+    bool initialized;
 } ErrorRealm;
 
 enum {
@@ -253,7 +254,8 @@ static ErrorTrace *error_trace_of(JSRuntime *rt, JSValueConst v)
 static ErrorRealm *error_realm(JSContext *ctx)
 {
     ErrorRealm *realm = lk_state(ctx, LK_UNIT_ERROR, &error_realm_ops);
-    if (JS_VALUE_GET_TAG(realm->default_prepare) == JS_TAG_INT) {
+    if (!realm->initialized) {
+        realm->initialized = true;
         realm->default_prepare = JS_UNDEFINED;
         for (int i = 0; i < LK_ERROR_CODE_COUNT; i++)
             realm->prototypes[i] = JS_UNDEFINED;

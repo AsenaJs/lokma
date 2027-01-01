@@ -565,7 +565,7 @@ static void js_array_iterator_set_idx(JSValue iter, uint32_t idx);
 static no_inline __attribute__((cold)) __exception int js_for_of_materialize(JSContext *ctx, JSValue *rec)
 {
     JSValue arr = rec[0];
-    uint32_t idx = (uint32_t)JS_VALUE_GET_INT(rec[1]);
+    uint32_t idx = (uint32_t)JS_VALUE_GET_PAYLOAD(rec[1]);
     JSValue iter = js_create_array_iterator(ctx, arr, 0, NULL, JS_ITERATOR_KIND_VALUE);
     if (JS_IsException(iter))
         return -1;
@@ -607,7 +607,7 @@ static no_inline __attribute__((cold)) void js_for_of_close_uninit_throw(JSConte
     JSValue iter = js_create_array_iterator(ctx, obj, 0, NULL, JS_ITERATOR_KIND_VALUE);
     js_throw_from(ctx, ex_obj, ex_context);
     if (!JS_IsException(iter)) {
-        js_array_iterator_set_idx(iter, (uint32_t)JS_VALUE_GET_INT(next));
+        js_array_iterator_set_idx(iter, (uint32_t)JS_VALUE_GET_PAYLOAD(next));
         JS_IteratorClose(ctx, iter, true);
         JS_FreeValue(ctx, iter);
     }
@@ -675,7 +675,7 @@ static __exception int js_for_of_next(JSContext *ctx, JSValue *sp, int offset)
 
     if (likely(JS_VALUE_GET_TAG(rec[1]) == JS_TAG_UNINITIALIZED)) {
         JSObject *list = JS_VALUE_GET_OBJ(rec[0]);
-        uint32_t idx = (uint32_t)JS_VALUE_GET_INT(rec[1]);
+        uint32_t idx = (uint32_t)JS_VALUE_GET_PAYLOAD(rec[1]);
         if (likely(list->fast_array && JS_VALUE_GET_TAG(list->prop[0].u.value) == JS_TAG_INT)) {
             uint32_t len = (uint32_t)JS_VALUE_GET_INT(list->prop[0].u.value);
             if (idx < list->u.array.count && idx < len) {

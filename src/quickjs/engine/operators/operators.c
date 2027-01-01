@@ -15,7 +15,7 @@ static JSValue JS_ToBigIntFree(JSContext *ctx, JSValue val)
     case JS_TAG_FLOAT64:
         goto fail;
     case JS_TAG_BOOL:
-        val = __JS_NewShortBigInt(ctx, JS_VALUE_GET_INT(val));
+        val = __JS_NewShortBigInt(ctx, JS_VALUE_GET_INT_LIKE(val));
         break;
     case JS_TAG_STRING:
     case JS_TAG_STRING_ROPE:
@@ -1121,12 +1121,12 @@ static no_inline int js_relational_slow(JSContext *ctx, JSValue *sp,
             if (tag1 == JS_TAG_FLOAT64) {
                 d1 = JS_VALUE_GET_FLOAT64(op1);
             } else {
-                d1 = JS_VALUE_GET_INT(op1);
+                d1 = JS_VALUE_GET_INT_LIKE(op1);
             }
             if (tag2 == JS_TAG_FLOAT64) {
                 d2 = JS_VALUE_GET_FLOAT64(op2);
             } else {
-                d2 = JS_VALUE_GET_INT(op2);
+                d2 = JS_VALUE_GET_INT_LIKE(op2);
             }
             switch(op) {
             case OP_lt:
@@ -1242,10 +1242,10 @@ static no_inline __exception int js_eq_slow(JSContext *ctx, JSValue *sp,
         JS_FreeValue(ctx, op1);
         JS_FreeValue(ctx, op2);
     } else if (tag1 == JS_TAG_BOOL) {
-        op1 = js_int32(JS_VALUE_GET_INT(op1));
+        op1 = js_int32(JS_VALUE_GET_INT_LIKE(op1));
         goto redo;
     } else if (tag2 == JS_TAG_BOOL) {
-        op2 = js_int32(JS_VALUE_GET_INT(op2));
+        op2 = js_int32(JS_VALUE_GET_INT_LIKE(op2));
         goto redo;
     } else if ((tag1 == JS_TAG_OBJECT &&
                 (tag_is_number(tag2) || tag_is_string(tag2) || tag2 == JS_TAG_SYMBOL)) ||

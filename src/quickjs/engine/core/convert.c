@@ -109,7 +109,7 @@ static int JS_ToBoolFree(JSContext *ctx, JSValue val)
     case JS_TAG_BOOL:
     case JS_TAG_NULL:
     case JS_TAG_UNDEFINED:
-        return JS_VALUE_GET_INT(val);
+        return JS_VALUE_GET_INT_LIKE(val);
     case JS_TAG_EXCEPTION:
         return -1;
     case JS_TAG_STRING:

@@ -19,7 +19,6 @@
 #define JSON_UNITS(u) (0x0001000100010001ull * (u))
 
 _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the scanners find the first character in the low bits");
-_Static_assert(sizeof(JSProperty) == sizeof(JSValue), "values of a new object are copied in one block");
 
 static inline uint64_t json_load64(const void *p)
 {
@@ -644,7 +643,14 @@ static JSValue json_close_object(JsonParser *s)
         s->frame_count--;
     }
     s->value_count = frame->base;
+#ifdef LOKMA_JSVALUE64
+    JSValue object = js_new_object_of_values(s->ctx, shape, s->values + frame->base);
+    js_free_shape(s->rt, shape);
+    return object;
+#else
+    _Static_assert(sizeof(JSProperty) == sizeof(JSValue), "values of a new object are copied in one block");
     return JS_NewObjectFromShape(s->ctx, shape, JS_CLASS_OBJECT, (JSProperty *)(s->values + frame->base));
+#endif
 }
 
 /// The values of the stack from `base` on, as an array.

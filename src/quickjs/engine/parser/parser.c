@@ -10354,6 +10354,7 @@ static JSModuleDef *js_new_module_def(JSContext *ctx, JSAtom name)
         return NULL;
     }
     JS_REF_COUNT(m) = 1;
+    JS_CELL_KIND(m, JS_TAG_MODULE);
     m->module_name = name;
     WriteBarrier_initialize(&m->module_ns, JS_UNDEFINED);
     WriteBarrier_initialize(&m->deferred_ns, JS_UNDEFINED);
