@@ -109,6 +109,20 @@ size_t Bun__ByteBlobLoader__remaining(void *source)
     return result;
 }
 
+uint8_t Bun__ByteBlobLoader__bodyFacts(const void *source)
+{
+    JSValue facts = JS_GetPropertyStr(ctx, lk_decode(native_object((void *)source)), "bodyFacts");
+    int32_t result = 0;
+    JS_ToInt32(ctx, &result, facts);
+    JS_FreeValue(ctx, facts);
+    return result;
+}
+
+void Bun__ByteBlobLoader__setBodyFacts(void *source, uint8_t facts)
+{
+    JS_SetPropertyStr(ctx, lk_decode(native_object(source)), "bodyFacts", js_int32(facts));
+}
+
 LkValue bindgen_ReadableSinkController_close(JSContext *ctx, LkValue sink, LkValue error)
 {
     return lk_own(ctx, native_call(ctx, sink, "doClose", 1, &error));

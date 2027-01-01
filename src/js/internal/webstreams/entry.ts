@@ -100,6 +100,8 @@ function textStream(value: unknown): object {
 
 export default {
   createNativeStream: (handle: object, isText: boolean): object => natives().createNativeStream(handle, isText).facade,
+  /** For native code that is about to change a stream that sleeps. */
+  awaken: (value: unknown): void => void internalOf(value),
   createFromAsyncIterable: (iterable: object): object =>
     (require("internal/webstreams/iterable") as typeof import("./iterable").default)(iterable).facade,
   createClosed,

@@ -28,6 +28,8 @@ void Bun__FileReader__resume(void *source);
 void Bun__ByteStream__onReaderLockChanged(void *source, bool is_locked);
 void Bun__ByteStream__setNextPullLimit(void *source, size_t limit);
 size_t Bun__ByteBlobLoader__remaining(void *source);
+uint8_t Bun__ByteBlobLoader__bodyFacts(const void *source);
+void Bun__ByteBlobLoader__setBodyFacts(void *source, uint8_t facts);
 void *CompressionStreamCoder__create(uint8_t format, bool is_decoder, size_t high_water_mark, bool has_level, int32_t level);
 void CompressionStreamCoder__destroy(void *coder);
 LkValue CompressionStreamCoder__transform(void *coder, JSContext *ctx, const uint8_t *input, size_t length, bool is_last, bool *more);
@@ -120,6 +122,7 @@ typedef enum StreamsBunName {
 /// The exports of entry.ts.
 #define STREAMS_BUN_ENTRIES(X) \
     X(createNativeStream)      \
+    X(awaken)                  \
     X(createFromAsyncIterable) \
     X(createClosed)            \
     X(createUsed)              \
@@ -154,11 +157,14 @@ typedef enum StreamsBunEntry {
 } StreamsBunEntry;
 
 /// Of a realm. `brand` is the private name under which a stream has its internal part, JS_ATOM_NULL until the realm has
-/// loaded readable.ts: there is no stream before that.
+/// loaded readable.ts: there is no stream before that. `sleeper` is the public object of a stream, as those
+/// that sleep are made, and `taken` stands in one whose bytes Rust has taken.
 typedef struct StreamsBunRealm {
     struct StreamsBunRealm *next;
     JSRuntime *rt;
     JSAtom brand;
+    JSValue sleeper;
+    JSValue taken;
     JSValue entries[STREAMS_BUN_ENTRY_COUNT];
 } StreamsBunRealm;
 
@@ -192,6 +198,8 @@ static void streams_bun_realm_mark(JSRuntime *rt, void *opaque, JS_MarkFunc *mar
     StreamsBunRealm *realm = opaque;
     if (!realm->rt)
         return;
+    JS_MarkValue(rt, realm->sleeper, mark);
+    JS_MarkValue(rt, realm->taken, mark);
     for (int i = 0; i < STREAMS_BUN_ENTRY_COUNT; i++)
         JS_MarkValue(rt, realm->entries[i], mark);
 }
@@ -201,6 +209,11 @@ static void streams_bun_realm_release(JSRuntime *rt, void *opaque)
     StreamsBunRealm *realm = opaque;
     if (!realm->rt)
         return;
+    JSValue sleeper = realm->sleeper, taken = realm->taken;
+    realm->sleeper = JS_UNDEFINED;
+    realm->taken = JS_UNDEFINED;
+    JS_FreeValueRT(rt, sleeper);
+    JS_FreeValueRT(rt, taken);
     for (int i = 0; i < STREAMS_BUN_ENTRY_COUNT; i++) {
         JSValue entry = realm->entries[i];
         realm->entries[i] = JS_UNDEFINED;
@@ -228,6 +241,8 @@ static StreamsBunRealm *streams_bun_realm(JSContext *ctx)
     if (!realm->rt) {
         realm->rt = ctx->rt;
         realm->brand = JS_ATOM_NULL;
+        realm->sleeper = JS_UNDEFINED;
+        realm->taken = JS_UNDEFINED;
         for (int i = 0; i < STREAMS_BUN_ENTRY_COUNT; i++)
             realm->entries[i] = JS_UNDEFINED;
     }
@@ -287,6 +302,12 @@ static const JSValue *streams_bun_place(JSObject *object, JSAtom name)
     return shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL ? &property->u.value : NULL;
 }
 
+/// Whether an object has the layout of a public object with nothing but the brand, which lies first then.
+static bool streams_bun_is_bare(const StreamsBunRealm *realm, const JSObject *object)
+{
+    return JS_IsObject(realm->sleeper) && object->shape == JS_VALUE_GET_OBJ(realm->sleeper)->shape && (get_shape_prop(object->shape)->flags & JS_PROP_TMASK) == JS_PROP_NORMAL;
+}
+
 /// The internal part of a ReadableStream, NULL for any other value.
 static JSObject *streams_bun_internal(LkValue value)
 {
@@ -294,11 +315,58 @@ static JSObject *streams_bun_internal(LkValue value)
     if (!object)
         return NULL;
     for (StreamsBunRealm *realm = streams_bun_runtime(lk_thread_runtime->rt)->realms; realm; realm = realm->next) {
-        const JSValue *internal = streams_bun_place(object, realm->brand);
+        const JSValue *internal = streams_bun_is_bare(realm, object) ? &object->prop->u.value : streams_bun_place(object, realm->brand);
         if (internal && JS_IsObject(*internal))
             return JS_VALUE_GET_OBJ(*internal);
     }
     return NULL;
+}
+
+/// `rememberSleeper(sample, taken)` of readable.ts: a public object with nothing but the brand, and what stands for bytes that were taken.
+LkValue streamsRememberSleeper(JSContext *ctx, LkCallFrame *frame)
+{
+    LkValue value = streams_bun_argument(frame, 0);
+    JSObject *sample = streams_bun_object(value);
+    StreamsBunRealm *realm = streams_bun_realm(ctx);
+    if (!sample || sample->shape->prop_count != 1 || get_shape_prop(sample->shape)->atom != realm->brand)
+        return JS_ThrowTypeError(ctx, "not a sample of a stream"), LK_EMPTY;
+    JS_FreeValue(ctx, realm->sleeper);
+    JS_FreeValue(ctx, realm->taken);
+    realm->sleeper = lk_dup(value);
+    realm->taken = lk_dup(streams_bun_argument(frame, 1));
+    return LK_UNDEFINED;
+}
+
+/// What stands in place of the internal part of a stream that sleeps: a native source that has all of its bytes, or the mark of one whose bytes Rust has taken. The source
+/// is started by nobody: whatever starts, reads or locks a stream in JavaScript wakes it before (Readable.awaken). What JavaScript has made is a plain object, so any other
+/// one is a source.
+typedef enum StreamsBunSleep {
+    STREAMS_BUN_AWAKE,
+    STREAMS_BUN_ASLEEP,
+    STREAMS_BUN_TAKEN,
+} StreamsBunSleep;
+
+static StreamsBunSleep streams_bun_sleep(JSObject *internal, void **source)
+{
+    if (!source && internal->class_id != JS_CLASS_OBJECT)
+        return STREAMS_BUN_ASLEEP;
+    void *found = Bun__Bindgen__BlobInternalReadableStreamSource__fromJS(lk_peek(JS_MKPTR(JS_TAG_OBJECT, internal)));
+    if (found) {
+        if (source)
+            *source = found;
+        return STREAMS_BUN_ASLEEP;
+    }
+    for (StreamsBunRealm *realm = streams_bun_runtime(lk_thread_runtime->rt)->realms; realm; realm = realm->next)
+        if (JS_IsObject(realm->taken) && JS_VALUE_GET_OBJ(realm->taken) == internal)
+            return STREAMS_BUN_TAKEN;
+    return STREAMS_BUN_AWAKE;
+}
+
+/// `bodyFactsOf(source)` of readable.ts.
+LkValue streamsBodyFactsOfSource(JSContext *ctx, LkCallFrame *frame)
+{
+    void *source = Bun__Bindgen__BlobInternalReadableStreamSource__fromJS(streams_bun_argument(frame, 0));
+    return lk_own(ctx, js_int32(source ? Bun__ByteBlobLoader__bodyFacts(source) : 0));
 }
 
 /// A field that nothing has assigned to is one of the prototype of the class, not of the object.
@@ -396,6 +464,9 @@ static StreamsBunTag streams_bun_tag_of_handle(LkValue handle, void **source)
 /// A stream that has failed is one of JavaScript: its error is there, the native source does not have it.
 static StreamsBunTag streams_bun_tag(JSObject *internal, void **source)
 {
+    const StreamsBunSleep sleep = streams_bun_sleep(internal, source);
+    if (sleep != STREAMS_BUN_AWAKE)
+        return sleep == STREAMS_BUN_ASLEEP ? STREAMS_BUN_BLOB : STREAMS_BUN_JAVASCRIPT;
     return streams_bun_state(internal) == 'e' ? STREAMS_BUN_JAVASCRIPT : streams_bun_tag_of_handle(streams_bun_handle(internal), source);
 }
 
@@ -417,6 +488,15 @@ static LkValue streams_bun_call(JSContext *ctx, StreamsBunEntry entry, uint32_t 
     return lk_call(ctx, lk_peek(*place), LK_UNDEFINED, argc, argv);
 }
 
+/// The internal part of a stream for whoever changes it, awake. NULL for any other value, and after an exception.
+static JSObject *streams_bun_awaken(JSContext *ctx, LkValue stream)
+{
+    JSObject *internal = streams_bun_internal(stream);
+    if (!internal || streams_bun_sleep(internal, NULL) == STREAMS_BUN_AWAKE)
+        return internal;
+    return streams_bun_call(ctx, STREAMS_BUN_ENTRY_awaken, 1, &stream) == LK_EMPTY ? NULL : streams_bun_internal(stream);
+}
+
 int32_t ReadableStreamTag__taggedStream(LkValue value, void **source)
 {
     JSObject *internal = streams_bun_internal(value);
@@ -429,6 +509,9 @@ int32_t ReadableStreamTag__unstarted(LkValue value, void **source)
     JSObject *internal = streams_bun_internal(value);
     if (!internal)
         return STREAMS_BUN_NO_STREAM;
+    const StreamsBunSleep sleep = streams_bun_sleep(internal, source);
+    if (sleep != STREAMS_BUN_AWAKE)
+        return sleep == STREAMS_BUN_ASLEEP ? STREAMS_BUN_BLOB : STREAMS_BUN_JAVASCRIPT;
     return streams_bun_is_unstarted(internal) ? streams_bun_tag(internal, source) : STREAMS_BUN_JAVASCRIPT;
 }
 
@@ -489,13 +572,19 @@ bool Bun__Bindgen__isReadableStream(LkValue value)
 bool ReadableStream__isDisturbed(LkValue stream, JSContext *ctx)
 {
     JSObject *internal = streams_bun_internal(stream);
-    return internal && streams_bun_flag(internal, STREAMS_BUN_NAME_isDisturbed);
+    if (!internal)
+        return false;
+    const StreamsBunSleep sleep = streams_bun_sleep(internal, NULL);
+    return sleep == STREAMS_BUN_AWAKE ? streams_bun_flag(internal, STREAMS_BUN_NAME_isDisturbed) : sleep == STREAMS_BUN_TAKEN;
 }
 
 bool ReadableStream__isLocked(LkValue stream, JSContext *ctx)
 {
     JSObject *internal = streams_bun_internal(stream);
-    return internal && streams_bun_is_locked(internal);
+    if (!internal)
+        return false;
+    const StreamsBunSleep sleep = streams_bun_sleep(internal, NULL);
+    return sleep == STREAMS_BUN_AWAKE ? streams_bun_is_locked(internal) : sleep == STREAMS_BUN_TAKEN;
 }
 
 void ReadableStream__cancel(LkValue stream, JSContext *ctx)
@@ -519,39 +608,42 @@ void ReadableStream__error(LkValue stream, JSContext *ctx, LkValue reason)
 uint8_t ReadableStream__bodyFacts(LkValue stream)
 {
     JSObject *internal = streams_bun_internal(stream);
-    return internal ? streams_bun_number(internal, STREAMS_BUN_NAME_bodyFacts) : 0;
+    void *source;
+    if (!internal)
+        return 0;
+    const StreamsBunSleep sleep = streams_bun_sleep(internal, &source);
+    if (sleep != STREAMS_BUN_AWAKE)
+        return sleep == STREAMS_BUN_ASLEEP ? Bun__ByteBlobLoader__bodyFacts(source) : 0;
+    return streams_bun_number(internal, STREAMS_BUN_NAME_bodyFacts);
 }
 
 void ReadableStream__setBodyFacts(LkValue stream, uint8_t facts)
 {
     JSObject *internal = streams_bun_internal(stream);
-    if (internal)
+    void *source;
+    if (!internal)
+        return;
+    const StreamsBunSleep sleep = streams_bun_sleep(internal, &source);
+    if (sleep == STREAMS_BUN_AWAKE)
         streams_bun_set_field(internal, STREAMS_BUN_NAME_bodyFacts, js_int32(facts));
+    else if (sleep == STREAMS_BUN_ASLEEP)
+        Bun__ByteBlobLoader__setBodyFacts(source, facts);
 }
 
 /// The queue was empty when the stream was closed, so no byte can come out of it.
 bool ReadableStream__isClosedUnread(LkValue stream, JSContext *ctx)
 {
     JSObject *internal = streams_bun_internal(stream);
-    return internal && streams_bun_state(internal) == 'c' && !streams_bun_flag(internal, STREAMS_BUN_NAME_isDisturbed) && !streams_bun_is_locked(internal);
+    return internal && streams_bun_sleep(internal, NULL) == STREAMS_BUN_AWAKE && streams_bun_state(internal) == 'c' && !streams_bun_flag(internal, STREAMS_BUN_NAME_isDisturbed) && !streams_bun_is_locked(internal);
 }
 
 /// LK_EMPTY unless the stream has failed.
 LkValue ReadableStream__storedError(LkValue stream)
 {
     JSObject *internal = streams_bun_internal(stream);
-    if (!internal || streams_bun_state(internal) != 'e')
+    if (!internal || streams_bun_sleep(internal, NULL) != STREAMS_BUN_AWAKE || streams_bun_state(internal) != 'e')
         return LK_EMPTY;
     return lk_own_runtime(lk_thread_runtime, js_dup(streams_bun_field(internal, STREAMS_BUN_NAME_storedError)));
-}
-
-void ReadableStream__markConsumedAsBody(LkValue stream, JSContext *ctx)
-{
-    JSObject *internal = streams_bun_internal(stream);
-    if (!internal)
-        return;
-    streams_bun_set_field(internal, STREAMS_BUN_NAME_isDisturbed, JS_TRUE);
-    streams_bun_set_field(internal, STREAMS_BUN_NAME_taker, js_int32(STREAMS_BUN_TAKEN_AS_BODY));
 }
 
 /// Lets go of what is pending for a caller that has no way to fail. A termination stays.
@@ -561,9 +653,41 @@ static void streams_bun_forget_exception(JSContext *ctx)
         JSGlobalObject__tryTakeException(ctx);
 }
 
+/// A stream that sleeps is never awake again for Rust: the mark of taken bytes takes the place of its source, which dies with that.
+static bool streams_bun_take_sleeper(LkValue stream)
+{
+    JSObject *facade = streams_bun_object(stream);
+    JSObject *internal = streams_bun_internal(stream);
+    const StreamsBunSleep sleep = internal ? streams_bun_sleep(internal, NULL) : STREAMS_BUN_AWAKE;
+    if (sleep != STREAMS_BUN_ASLEEP)
+        return sleep == STREAMS_BUN_TAKEN;
+    for (StreamsBunRealm *realm = streams_bun_runtime(lk_thread_runtime->rt)->realms; realm; realm = realm->next) {
+        JSProperty *property;
+        JSShapeProperty *shape = JS_IsObject(realm->taken) ? find_own_property(&property, facade, realm->brand) : NULL;
+        if (!shape || (shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
+            continue;
+        js_write_value(list_entry(lk_thread_runtime->rt->context_list.next, JSContext, link), facade, property, js_dup(realm->taken));
+        return true;
+    }
+    return false;
+}
+
+void ReadableStream__markConsumedAsBody(LkValue stream, JSContext *ctx)
+{
+    JSObject *internal = streams_bun_awaken(ctx, stream);
+    if (!internal) {
+        streams_bun_forget_exception(ctx);
+        return;
+    }
+    streams_bun_set_field(internal, STREAMS_BUN_NAME_isDisturbed, JS_TRUE);
+    streams_bun_set_field(internal, STREAMS_BUN_NAME_taker, js_int32(STREAMS_BUN_TAKEN_AS_BODY));
+}
+
 /// The stream is marked first: Rust has its bytes, whatever becomes of the call.
 void ReadableStream__closeConsumedAsBody(LkValue stream, JSContext *ctx)
 {
+    if (streams_bun_take_sleeper(stream))
+        return;
     ReadableStream__markConsumedAsBody(stream, ctx);
     if (streams_bun_internal(stream) && streams_bun_call(ctx, STREAMS_BUN_ENTRY_closeConsumed, 1, &stream) == LK_EMPTY)
         streams_bun_forget_exception(ctx);
@@ -577,7 +701,9 @@ static bool streams_bun_has_locked_stream(LkValue handle)
 /// Locks a stream for a native sink that reads its source. Returns false and changes nothing if it was started or locked.
 bool ReadableStream__tryLockNative(LkValue stream, JSContext *ctx)
 {
-    JSObject *internal = streams_bun_internal(stream);
+    JSObject *internal = streams_bun_awaken(ctx, stream);
+    if (!internal)
+        streams_bun_forget_exception(ctx);
     if (!internal || !streams_bun_is_unstarted(internal))
         return false;
     streams_bun_set_field(internal, STREAMS_BUN_NAME_isDisturbed, JS_TRUE);
@@ -629,8 +755,24 @@ LkValue ReadableStream__textDecodeFrom(JSContext *ctx, LkValue source)
     return streams_bun_call(ctx, STREAMS_BUN_ENTRY_textStream, 1, &source);
 }
 
+/// A stream that sleeps, LK_EMPTY without an exception if there can be none: only bytes that are all there can sleep, and only a stream that keeps no async context.
+static LkValue streams_bun_create_asleep(JSContext *ctx, LkValue handle)
+{
+    StreamsBunRealm *realm = streams_bun_realm(ctx);
+    if (!JS_IsObject(realm->sleeper) || !JS_IsUndefined(ctx->rt->async_context) || !Bun__Bindgen__BlobInternalReadableStreamSource__fromJS(handle))
+        return LK_EMPTY;
+    JSShape *shape = JS_VALUE_GET_OBJ(realm->sleeper)->shape;
+    if (!shape->is_hashed || shape->prop_count != 1)
+        return LK_EMPTY;
+    JSValue internal = lk_dup(handle);
+    return lk_own(ctx, js_new_object_of_values(ctx, shape, &internal));
+}
+
 LkValue ZigGlobalObject__createNativeReadableStream(JSContext *ctx, LkValue handle)
 {
+    LkValue asleep = streams_bun_create_asleep(ctx, handle);
+    if (asleep != LK_EMPTY || JS_HasException(ctx))
+        return asleep;
     return streams_bun_call(ctx, STREAMS_BUN_ENTRY_createNativeStream, 2, (LkValue[]){ handle, LK_FALSE });
 }
 
@@ -687,7 +829,9 @@ STREAMS_BUN_FUNCTION(FormData)
 /// Hands the native source of an unstarted stream to a `Readable` of node:stream. `undefined`: there is none to hand over.
 LkValue jsFunctionTransferToNativeReadableStream(JSContext *ctx, LkCallFrame *frame)
 {
-    JSObject *internal = streams_bun_internal(streams_bun_argument(frame, 0));
+    JSObject *internal = streams_bun_awaken(ctx, streams_bun_argument(frame, 0));
+    if (!internal && JS_HasException(ctx))
+        return LK_EMPTY;
     if (!internal || !streams_bun_is_unstarted(internal))
         return LK_UNDEFINED;
     JSObject *native = JS_VALUE_GET_OBJ(streams_bun_field(internal, STREAMS_BUN_NAME_native));
