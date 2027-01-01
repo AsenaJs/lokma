@@ -118,9 +118,9 @@ static bool test_mock_is_object(LkValue value)
 
 static bool test_mock_is_function(const JSObject *p)
 {
-    if (p->class_id == JS_CLASS_PROXY)
+    if (js_class_of(p) == JS_CLASS_PROXY)
         return p->u.proxy_data->is_func;
-    return p->class_id == JS_CLASS_BYTECODE_FUNCTION || lk_thread_runtime->rt->class_array[p->class_id].call != NULL;
+    return js_class_of(p) == JS_CLASS_BYTECODE_FUNCTION || lk_thread_runtime->rt->class_array[js_class_of(p)].call != NULL;
 }
 
 static JSAtom test_mock_atom(JSContext *ctx, LkValue key)
@@ -186,7 +186,7 @@ static LkValue test_mock_state_of(LkValue value)
         return LK_EMPTY;
     JSObject *p = test_mock_object(value);
     JSAtom key = test_mock_runtime()->state_key;
-    if (p->class_id != lk_thread_runtime->host_function_class || key == JS_ATOM_NULL)
+    if (js_class_of(p) != lk_thread_runtime->host_function_class || key == JS_ATOM_NULL)
         return LK_EMPTY;
     JSProperty *property;
     JSShapeProperty *shape = find_own_property(&property, p, key);
@@ -407,12 +407,12 @@ static bool test_mock_is_slot_of_engine(JSContext *ctx, JSObject *p, JSAtom atom
 {
     uint32_t index;
     if (JS_AtomIsArrayIndex(ctx, &index, atom)) {
-        return is_typed_array(p->class_id)
-            || (p->class_id == JS_CLASS_STRING && index < js_string_obj_get_length(ctx, JS_MKPTR(JS_TAG_OBJECT, p)));
+        return is_typed_array(js_class_of(p))
+            || (js_class_of(p) == JS_CLASS_STRING && index < js_string_obj_get_length(ctx, JS_MKPTR(JS_TAG_OBJECT, p)));
     }
     if (atom == JS_ATOM_length)
-        return p->class_id == JS_CLASS_ARRAY || p->class_id == JS_CLASS_STRING;
-    return atom == JS_ATOM_lastIndex && p->class_id == JS_CLASS_REGEXP;
+        return js_class_of(p) == JS_CLASS_ARRAY || js_class_of(p) == JS_CLASS_STRING;
+    return atom == JS_ATOM_lastIndex && js_class_of(p) == JS_CLASS_REGEXP;
 }
 
 /// Writes the property whatever its attributes are and whether or not the object is extensible, as `putDirect` of
@@ -434,7 +434,7 @@ static void test_mock_force(JSContext *ctx, JSValueConst object, JSAtom atom, JS
             return;
         shape->flags |= JS_PROP_CONFIGURABLE;
     }
-    bool was_extensible = p->extensible;
+    bool was_extensible = js_is_extensible(p);
     p->extensible = true;
     test_mock_define(ctx, object, atom, value, getter, setter, attributes);
     p->extensible = was_extensible;
@@ -529,7 +529,7 @@ bool JSMock__isPlainFunction(LkValue value)
 {
     if (!test_mock_is_object(value) || !js_class_has_bytecode(test_mock_object(value)->class_id))
         return false;
-    return !JSC__JSValue__isClass(value, test_mock_object(value)->u.func.function_bytecode->realm);
+    return !JSC__JSValue__isClass(value, js_code_realm(js_object_code(test_mock_object(value))));
 }
 
 LkValue JSMock__construct(JSContext *ctx, LkValue constructor, const LkValue *arguments, size_t count, LkValue new_target)
@@ -562,8 +562,8 @@ LkValue JSMock__spyTarget(JSContext *ctx, LkValue object, LkValue key)
 
 static bool test_mock_is_builtin_function(JSValueConst value)
 {
-    return JS_IsObject(value) && js_class_has_bytecode(JS_VALUE_GET_OBJ(value)->class_id)
-        && JS_VALUE_GET_OBJ(value)->u.func.function_bytecode->is_builtin;
+    return JS_IsObject(value) && js_class_has_bytecode(js_class_of(JS_VALUE_GET_OBJ(value)))
+        && js_code_is(js_object_code(JS_VALUE_GET_OBJ(value)), JSCodeFlag_builtin);
 }
 
 /// Only a getter of Bun's own modules is read. A getter of the program or a native one must not run here.
@@ -598,7 +598,7 @@ uint8_t JSMock__lookupProperty(JSContext *ctx, LkValue object, LkValue key, uint
     }
     JSValue holder = JS_DupValue(ctx, lk_decode(object));
     for (bool is_own = true; JS_IsObject(holder); is_own = false) {
-        if (!is_own && JS_VALUE_GET_OBJ(holder)->class_id == JS_CLASS_PROXY) {
+        if (!is_own && js_class_of(JS_VALUE_GET_OBJ(holder)) == JS_CLASS_PROXY) {
             if (JS_HasProperty(ctx, holder, atom) > 0)
                 found = 1 | 4;
             break;
@@ -610,7 +610,7 @@ uint8_t JSMock__lookupProperty(JSContext *ctx, LkValue object, LkValue key, uint
         if (has) {
             *attributes = test_mock_attributes(descriptor.flags);
             found = 1 | (is_own ? 2 : 0) | (descriptor.flags & JS_PROP_GETSET ? 0 : 4);
-            if (!(descriptor.flags & JS_PROP_GETSET) && JS_VALUE_GET_OBJ(holder)->class_id != JS_CLASS_MODULE_NS)
+            if (!(descriptor.flags & JS_PROP_GETSET) && js_class_of(JS_VALUE_GET_OBJ(holder)) != JS_CLASS_MODULE_NS)
                 *value = lk_own(ctx, JS_DupValue(ctx, descriptor.value));
             test_mock_free_descriptor(ctx, &descriptor);
             break;

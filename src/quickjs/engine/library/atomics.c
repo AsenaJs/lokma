@@ -27,21 +27,21 @@ static JSObject *js_atomics_get_buf(JSContext *ctx,
         goto fail;
     p = JS_VALUE_GET_OBJ(obj);
     if (is_waitable)
-        err = (p->class_id != JS_CLASS_INT32_ARRAY &&
-               p->class_id != JS_CLASS_BIG_INT64_ARRAY);
+        err = (js_class_of(p) != JS_CLASS_INT32_ARRAY &&
+               js_class_of(p) != JS_CLASS_BIG_INT64_ARRAY);
     else
-        err = !(p->class_id >= JS_CLASS_INT8_ARRAY &&
-                p->class_id <= JS_CLASS_BIG_UINT64_ARRAY);
+        err = !(js_class_of(p) >= JS_CLASS_INT8_ARRAY &&
+                js_class_of(p) <= JS_CLASS_BIG_UINT64_ARRAY);
     if (err) {
     fail:
         JS_ThrowTypeError(ctx, "%s",
-                          !JS_IsObject(obj) || !is_typed_array(JS_VALUE_GET_OBJ(obj)->class_id) ? "Argument needs to be a typed array." :
+                          !JS_IsObject(obj) || !is_typed_array(js_class_of(JS_VALUE_GET_OBJ(obj))) ? "Argument needs to be a typed array." :
                           is_waitable ? "Typed array argument must be an Int32Array or BigInt64Array." :
                           "Typed array argument must be an Int8Array, Int16Array, Int32Array, Uint8Array, Uint16Array, Uint32Array, BigInt64Array, or BigUint64Array.");
         return NULL;
     }
-    ta = p->u.typed_array;
-    abuf = ta->buffer->u.array_buffer;
+    ta = js_fields(p, typed_array);
+    abuf = js_fields(ta->buffer, array_buffer);
     if (!abuf->shared) {
         if (is_waitable == 2) {
             JS_ThrowTypeError(ctx, "not a SharedArrayBuffer TypedArray");
@@ -56,7 +56,7 @@ static JSObject *js_atomics_get_buf(JSContext *ctx,
         return NULL;
     }
     /* if the array buffer is detached, p->u.array.count = 0 */
-    if (idx >= p->u.array.count) {
+    if (idx >= js_elements_length(p)) {
         JS_ThrowRangeError(ctx, "out-of-bounds access");
         return NULL;
     }
@@ -79,7 +79,7 @@ static JSValue js_atomics_op(JSContext *ctx,
     p = js_atomics_get_buf(ctx, argv[0], argv[1], NULL, &idx, 0);
     if (!p)
         return JS_EXCEPTION;
-    size_log2 = typed_array_size_log2(p->class_id);
+    size_log2 = typed_array_size_log2(js_class_of(p));
     rep_val = 0;
     if (op == ATOMICS_OP_LOAD) {
         v = 0;
@@ -108,10 +108,10 @@ static JSValue js_atomics_op(JSContext *ctx,
    }
 
     /* check if an evil .valueOf has resized or detached the array */
-    if (idx >= p->u.array.count)
+    if (idx >= js_elements_length(p))
         return JS_ThrowRangeError(ctx, "out-of-bounds access");
 
-    ptr = p->u.array.u.uint8_ptr + ((uintptr_t)idx << size_log2);
+    ptr = ((uint8_t *)js_view_memory(p)) + ((uintptr_t)idx << size_log2);
 
    switch(op | (size_log2 << 3)) {
 
@@ -180,7 +180,7 @@ static JSValue js_atomics_op(JSContext *ctx,
         abort();
     }
 
-    switch(p->class_id) {
+    switch(js_class_of(p)) {
     case JS_CLASS_INT8_ARRAY:
         a = (int8_t)a;
         goto done;
@@ -225,7 +225,7 @@ static JSValue js_atomics_store(JSContext *ctx,
     p = js_atomics_get_buf(ctx, argv[0], argv[1], NULL, &idx, 0);
     if (!p)
         return JS_EXCEPTION;
-    size_log2 = typed_array_size_log2(p->class_id);
+    size_log2 = typed_array_size_log2(js_class_of(p));
     if (size_log2 == 3) {
         int64_t v64;
         ret = JS_ToBigIntFree(ctx, js_dup(argv[2]));
@@ -236,11 +236,11 @@ static JSValue js_atomics_store(JSContext *ctx,
             return JS_EXCEPTION;
         }
         /* check if an evil .valueOf has resized or detached the array */
-        if (idx >= p->u.array.count) {
+        if (idx >= js_elements_length(p)) {
             JS_FreeValue(ctx, ret);
             return JS_ThrowRangeError(ctx, "out-of-bounds access");
         }
-        ptr = p->u.array.u.uint8_ptr + ((uintptr_t)idx << size_log2);
+        ptr = ((uint8_t *)js_view_memory(p)) + ((uintptr_t)idx << size_log2);
         atomic_store((_Atomic uint64_t *)ptr, v64);
     } else {
         uint32_t v;
@@ -253,11 +253,11 @@ static JSValue js_atomics_store(JSContext *ctx,
             return JS_EXCEPTION;
         }
         /* check if an evil .valueOf has resized or detached the array */
-        if (idx >= p->u.array.count) {
+        if (idx >= js_elements_length(p)) {
             JS_FreeValue(ctx, ret);
             return JS_ThrowRangeError(ctx, "out-of-bounds access");
         }
-        ptr = p->u.array.u.uint8_ptr + ((uintptr_t)idx << size_log2);
+        ptr = ((uint8_t *)js_view_memory(p)) + ((uintptr_t)idx << size_log2);
         switch(size_log2) {
         case 0:
             atomic_store((_Atomic uint8_t *)ptr, v);
@@ -343,7 +343,7 @@ static JSValue js_atomics_wait(JSContext *ctx,
     p = js_atomics_get_buf(ctx, argv[0], argv[1], NULL, &idx, 2);
     if (!p)
         return JS_EXCEPTION;
-    size_log2 = typed_array_size_log2(p->class_id);
+    size_log2 = typed_array_size_log2(js_class_of(p));
     if (size_log2 == 3) {
         if (JS_ToBigInt64(ctx, &v, argv[2]))
             return JS_EXCEPTION;
@@ -364,10 +364,10 @@ static JSValue js_atomics_wait(JSContext *ctx,
         return JS_ThrowTypeError(ctx, "cannot block in this thread");
 
     /* check if an evil .valueOf has resized or detached the array */
-    if (idx >= p->u.array.count)
+    if (idx >= js_elements_length(p))
         return JS_ThrowRangeError(ctx, "out-of-bounds access");
 
-    ptr = p->u.array.u.uint8_ptr + ((uintptr_t)idx << size_log2);
+    ptr = ((uint8_t *)js_view_memory(p)) + ((uintptr_t)idx << size_log2);
 
     /* XXX: inefficient if large number of waiters, should hash on
        'ptr' value */
@@ -473,7 +473,7 @@ static JSValue js_atomics_notify(JSContext *ctx,
     p = js_atomics_get_buf(ctx, argv[0], argv[1], &abuf, &idx, 1);
     if (!p)
         return JS_EXCEPTION;
-    size_log2 = typed_array_size_log2(p->class_id);
+    size_log2 = typed_array_size_log2(js_class_of(p));
 
     if (JS_IsUndefined(argv[2])) {
         count = INT32_MAX;
@@ -483,12 +483,12 @@ static JSValue js_atomics_notify(JSContext *ctx,
     }
 
     /* check if an evil .valueOf has resized or detached the array */
-    if (idx >= p->u.array.count)
+    if (idx >= js_elements_length(p))
         return JS_ThrowRangeError(ctx, "out-of-bounds access");
 
     n = 0;
     if (abuf->shared && count > 0) {
-        ptr = p->u.array.u.uint8_ptr + ((uintptr_t)idx << size_log2);
+        ptr = ((uint8_t *)js_view_memory(p)) + ((uintptr_t)idx << size_log2);
 
         js_mutex_lock(&js_atomics_mutex);
         init_list_head(&waiter_list);

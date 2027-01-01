@@ -37,20 +37,6 @@ static inline __attribute__((always_inline)) JSValue js_call_directly(JSContext 
     return js_call_held(ctx, func_obj, this_obj, argc, argv);
 }
 
-JSValue JS_Call(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
-                int argc, JSValueConst *argv)
-{
-    return js_call_directly(ctx, func_obj, this_obj, argc, argv);
-}
-
-static JSValue JS_CallFree(JSContext *ctx, JSValue func_obj, JSValueConst this_obj,
-                           int argc, JSValueConst *argv)
-{
-    JSValue res = JS_Call(ctx, func_obj, this_obj, argc, argv);
-    JS_FreeValue(ctx, func_obj);
-    return res;
-}
-
 /* warning: the refcount of the context is not incremented. Return
    NULL in case of exception (case of revoked proxy only) */
 static JSContext *JS_GetFunctionRealm(JSContext *ctx, JSValueConst func_obj)
@@ -78,11 +64,11 @@ static JSContext *JS_GetFunctionRealm(JSContext *ctx, JSValueConst func_obj)
                     JS_ThrowTypeErrorRevokedProxy(ctx);
                     return NULL;
                 }
-                func_obj = s->target;
+                func_obj = WriteBarrier_get(&s->target);
             }
             break;
         case JS_CLASS_BOUND_FUNCTION:
-            func_obj = p->u.bound_function->func_obj;
+            func_obj = WriteBarrier_get(&p->u.bound_function->func_obj);
             break;
         default:
             return ctx;
@@ -171,41 +157,5 @@ static JSValue JS_CallConstructorInternal(JSContext *ctx,
             return obj;
         }
     }
-}
-
-JSValue JS_CallConstructor2(JSContext *ctx, JSValueConst func_obj,
-                            JSValueConst new_target,
-                            int argc, JSValueConst *argv)
-{
-    JSValue held = js_dup(func_obj);
-    JSValue ret = JS_CallConstructorInternal(ctx, func_obj, new_target,
-                                             argc, argv,
-                                             JS_CALL_FLAG_COPY_ARGV);
-    JS_FreeValue(ctx, held);
-    return ret;
-}
-
-JSValue JS_CallConstructor(JSContext *ctx, JSValueConst func_obj,
-                           int argc, JSValueConst *argv)
-{
-    return JS_CallConstructor2(ctx, func_obj, func_obj, argc, argv);
-}
-
-JSValue JS_Invoke(JSContext *ctx, JSValueConst this_val, JSAtom atom,
-                  int argc, JSValueConst *argv)
-{
-    JSValue func_obj;
-    func_obj = JS_GetProperty(ctx, this_val, atom);
-    if (JS_IsException(func_obj))
-        return func_obj;
-    return JS_CallFree(ctx, func_obj, this_val, argc, argv);
-}
-
-static JSValue JS_InvokeFree(JSContext *ctx, JSValue this_val, JSAtom atom,
-                             int argc, JSValueConst *argv)
-{
-    JSValue res = JS_Invoke(ctx, this_val, atom, argc, argv);
-    JS_FreeValue(ctx, this_val);
-    return res;
 }
 

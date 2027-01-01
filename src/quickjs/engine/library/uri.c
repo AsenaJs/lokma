@@ -27,9 +27,9 @@ static int JS_PRINTF_FORMAT_ATTR(2, 3) js_throw_URIError(JSContext *ctx, JS_PRIN
 static int hex_decode(JSContext *ctx, JSString *p, int k) {
     int c;
 
-    if (k >= p->len || string_get(p, k) != '%')
+    if (k >= js_text_length(p) || string_get(p, k) != '%')
         return js_throw_URIError(ctx, "expecting %%");
-    if (k + 2 >= p->len || (c = string_get_hex(p, k + 1, 2)) < 0)
+    if (k + 2 >= js_text_length(p) || (c = string_get_hex(p, k + 1, 2)) < 0)
         return js_throw_URIError(ctx, "expecting hex digit");
 
     return c;
@@ -51,7 +51,7 @@ static JSValue js_global_decodeURI(JSContext *ctx, JSValueConst this_val,
     string_buffer_init(ctx, b, 0);
 
     p = JS_VALUE_GET_STRING(str);
-    for (k = 0; k < p->len;) {
+    for (k = 0; k < js_text_length(p);) {
         if (js_poll_round(ctx, round++))
             goto fail;
         c = string_get(p, k);
@@ -164,8 +164,8 @@ static JSValue js_global_encodeURI(JSContext *ctx, JSValueConst this_val,
         return str;
 
     p = JS_VALUE_GET_STRING(str);
-    string_buffer_init(ctx, b, p->len);
-    for (k = 0; k < p->len;) {
+    string_buffer_init(ctx, b, js_text_length(p));
+    for (k = 0; k < js_text_length(p);) {
         if (js_poll_round(ctx, round++))
             goto fail;
         c = string_get(p, k);
@@ -177,7 +177,7 @@ static JSValue js_global_encodeURI(JSContext *ctx, JSValueConst this_val,
                 js_throw_URIError(ctx, "invalid character");
                 goto fail;
             } else if (is_hi_surrogate(c)) {
-                if (k >= p->len) {
+                if (k >= js_text_length(p)) {
                     js_throw_URIError(ctx, "expecting surrogate pair");
                     goto fail;
                 }
@@ -230,8 +230,8 @@ static JSValue js_global_escape(JSContext *ctx, JSValueConst this_val,
         return str;
 
     p = JS_VALUE_GET_STRING(str);
-    string_buffer_init(ctx, b, p->len);
-    for (i = 0, len = p->len; i < len; i++) {
+    string_buffer_init(ctx, b, js_text_length(p));
+    for (i = 0, len = js_text_length(p); i < len; i++) {
         if (js_poll_round(ctx, i)) {
             JS_FreeValue(ctx, str);
             string_buffer_free(b);
@@ -263,7 +263,7 @@ static JSValue js_global_unescape(JSContext *ctx, JSValueConst this_val,
 
     string_buffer_init(ctx, b, 0);
     p = JS_VALUE_GET_STRING(str);
-    for (i = 0, len = p->len; i < len; i++) {
+    for (i = 0, len = js_text_length(p); i < len; i++) {
         if (js_poll_round(ctx, round++)) {
             JS_FreeValue(ctx, str);
             string_buffer_free(b);

@@ -33,7 +33,7 @@ static inline Structure *StructureID_tryDecode(StructureID id)
     return offset < blockSize || offset >= sizeOfStructureHeap ? NULL : (Structure *)(startOfStructureHeap + offset);
 }
 static inline StructureID StructureID_encode(const Structure *s) { return (StructureID)(uintptr_t)s; }
-static inline Structure *JSCell_structure(const JSCell *c) { return StructureID_decode(c->structureID); }
+static inline Structure *JSCell_structure(const JSCell *c) { return StructureID_decode(__atomic_load_n(&c->structureID, __ATOMIC_RELAXED)); }
 
 /// IndexingType.h, bit by bit.
 enum {
@@ -78,7 +78,7 @@ static inline JSValue *JSObject_locationForOffset(JSObject *o, PropertyOffset of
 }
 
 /// PropertyTable: a cell with one block of its own (`indexVector`): an index of 8 or 32 bits a place, open addressing, and behind it the entries in the order of birth. Compact (the lowest bit of
-/// `indexVector`) while names and offsets fit into 255; then the entries are the small ones. A place of the index is 0 or the number of an entry, from 1 on; a removed entry stays with the name 0
+/// `indexVector`) while names, offsets and growth capacity fit into 255; then the entries are the small ones. A place of the index is 0 or the number of an entry, from 1 on; a removed entry stays with the name 0
 /// until the table is made anew. The table holds a count of each name. Offsets that were removed are given out again, the last one first.
 typedef struct PropertyTableEntry { JSAtom key; PropertyOffset offset; uint8_t attributes; } PropertyTableEntry;
 typedef struct CompactPropertyTableEntry { JSAtom key; uint8_t offset, attributes; } CompactPropertyTableEntry;
@@ -270,17 +270,20 @@ PropertyOffset Structure_addPropertyWithoutTransition(VM *vm, Structure *s, JSAt
 PropertyOffset Structure_removePropertyWithoutTransition(VM *vm, Structure *s, JSAtom name, StructureChangeFunc *func, void *opaque_);
 PropertyOffset Structure_attributeChangeWithoutTransition(VM *vm, Structure *s, JSAtom name, uint32_t attributes, StructureChangeFunc *func, void *opaque_);
 bool Structure_canFlattenForCaching(const Structure *s);
-/// The only object with this dictionary gets its values packed, and the structure is an ordinary one again, the same one.
+/// The only object with this dictionary gets its values packed if uncacheable (a cacheable dictionary keeps its offsets), and the structure is an ordinary one again, the same one.
 Structure *Structure_flattenDictionaryStructure(VM *vm, Structure *s, JSObject *object);
 
 /// Watching a value: for every offset at most one set, made here, fired by didReplaceProperty. NULL for invalidOffset.
+/// `fire` ensures an invalidated set exists at `offset` (precluding later watches, as when caching replacements or checking Replacement conditions);
+/// `didReplaceProperty` fires only an existing watched set without allocating on unwatched offsets.
 WatchpointSet *Structure_ensurePropertyReplacementWatchpointSet(VM *vm, Structure *s, PropertyOffset offset);
 WatchpointSet *Structure_propertyReplacementWatchpointSet(Structure *s, PropertyOffset offset);
 WatchpointSet *Structure_firePropertyReplacementWatchpointSet(VM *vm, Structure *s, PropertyOffset offset, const char *reason);
+void Structure_didReplacePropertySlow(VM *vm, Structure *s, PropertyOffset offset);
 static inline void Structure_didReplaceProperty(VM *vm, Structure *s, PropertyOffset offset)
 {
     if (Structure_hasAnyOfBitFieldFlags(s, Structure_isWatchingReplacement))
-        Structure_firePropertyReplacementWatchpointSet(vm, s, offset, "Property did get replaced");
+        Structure_didReplacePropertySlow(vm, s, offset);
 }
 /// `toString` and `valueOf`, for whoever keeps what they lead to.
 void Structure_startWatchingInternalPropertiesIfNecessary(VM *vm, Structure *s);
@@ -343,36 +346,17 @@ JSCell **JSModuleEnvironment_moduleRecordSlot(JSModuleEnvironment *e);
 /// holds that module's JSModuleEnvironment (weakly) and the ScopeOffset of the variable, and reads through both each time; ValueEmpty there is a variable before its declaration and throws.
 /// `mock.module` for a module that others have already imported writes into the slot of that environment. If it changes which environment a name leads to, it fires `bindingsWatchpointSet`, the one
 /// field that JavaScriptCore has not got: there a binding never moves.
-typedef struct JSModuleNamespaceObject { JSObject object; struct ModuleExportMap *exports; JSCell *moduleRecord; bool isDeferred; InlineWatchpointSet bindingsWatchpointSet; } JSModuleNamespaceObject;
+/// `hasESModuleMarker`: somebody has set `__esModule`, which is no export, and it reads as true.
+typedef struct JSModuleNamespaceObject { JSObject object; struct ModuleExportMap *exports; JSCell *moduleRecord; bool isDeferred, hasESModuleMarker; InlineWatchpointSet bindingsWatchpointSet; } JSModuleNamespaceObject;
 /// AbstractModuleRecord, JSModuleRecord: cells. A variable of a module is always (environment, ScopeOffset): the environment of the module that declares it, and the place that the SymbolTable of that
 /// environment has for its local name. An import has no slot of its own and shares none: resolveImport() walks to the record that declares it, and what is kept is that pair. So today's
 /// JSVarRef that two modules and a namespace object hold together goes away.
-typedef enum ModuleResolutionType { Resolution_Resolved, Resolution_NotFound, Resolution_Ambiguous, Resolution_Error } ModuleResolutionType;
-typedef struct ModuleResolution { ModuleResolutionType type; struct AbstractModuleRecord *moduleRecord; JSAtom localName; } ModuleResolution;
-typedef enum ExportEntryType { ExportEntry_Local, ExportEntry_Indirect, ExportEntry_Namespace } ExportEntryType;
-typedef struct ExportEntry { uint8_t type; uint32_t requestedModule; JSAtom exportName, localName, importName; } ExportEntry;
-typedef enum ImportEntryType { ImportEntry_Single, ImportEntry_Namespace } ImportEntryType;
-typedef struct ImportEntry { uint8_t type, phase; uint32_t requestedModule; JSAtom importName, localName; } ImportEntry;
-typedef struct ModuleRequest { JSAtom specifier; void *attributes; WriteBarrier module; } ModuleRequest;
-typedef struct AbstractModuleRecord {
-    JSObject object;
-    JSAtom moduleKey;
-    struct { ExportEntry *entries; uint32_t count; } exportEntries;
-    struct { ImportEntry *entries; uint32_t count; } importEntries;
-    struct { uint32_t *requestedModules; uint32_t count; } starExportEntries;
-    struct { ModuleRequest *requests; uint32_t count; } requestedModules;
-    /// JSModuleNamespaceObject, made at the first question; the second for `import defer`.
-    WriteBarrier moduleNamespaceObject, deferredNamespaceObject;
-    /// JSModuleEnvironment, from linking on.
-    WriteBarrier moduleEnvironment;
-    /// What is found stays found; emptied when `mock.module` changes a binding.
-    struct ModuleResolutionCache *resolutionCache;
-} AbstractModuleRecord;
-typedef struct JSModuleRecord { AbstractModuleRecord record; WriteBarrier moduleProgramExecutable; bool hasTLA; } JSModuleRecord;
-ModuleResolution AbstractModuleRecord_resolveExport(JSGlobalObject *ctx, AbstractModuleRecord *m, JSAtom exportName), AbstractModuleRecord_resolveImport(JSGlobalObject *ctx, AbstractModuleRecord *m, JSAtom localName);
-JSModuleNamespaceObject *AbstractModuleRecord_getModuleNamespace(JSGlobalObject *ctx, AbstractModuleRecord *m);
-/// The environment with a slot for each declared name (functions are made, `let` and the like are ValueEmpty), and a check that every import resolves. No instruction runs yet.
-bool JSModuleRecord_instantiateDeclarations(JSGlobalObject *ctx, JSModuleRecord *m);
+/// Field of AbstractModuleRecord: a module that waits (top-level await) is a generator whose object is its record, and get_internal_field finds both where every JSInternalFieldObject has its own.
+enum { AbstractModuleRecord_State, AbstractModuleRecord_Frame, AbstractModuleRecord_numberOfInternalFields };
+/// `moduleEnvironment`: JSModuleEnvironment, from linking on. The tables of requests, imports and exports, the state of the evaluation and the namespace objects are the fields of the engine's
+/// JSModuleDef, which is this cell and begins with JSModuleRecord (engine/core/head.c): one truth for the parser, the linker and the collector.
+typedef struct AbstractModuleRecord { JSObject object; JSValue internalFields[AbstractModuleRecord_numberOfInternalFields]; WriteBarrier moduleEnvironment; } AbstractModuleRecord;
+typedef struct JSModuleRecord { AbstractModuleRecord record; } JSModuleRecord;
 /// The pair behind a resolution. False if the environment has not got the name, which is a mistake after linking.
 bool JSModuleEnvironment_lookup(JSModuleEnvironment *e, JSAtom localName, uint32_t *scopeOffset);
 JSValue *JSLexicalEnvironment_variableAt(JSLexicalEnvironment *e, uint32_t scopeOffset);
@@ -491,6 +475,7 @@ struct StructureRareData {
     PropertyOffset maxOffset, transitionOffset;
     /// The second is a TriState, TriState_Indeterminate at first.
     uint32_t activeReplacementWatchpointSet : 30, cachedHasDefaultToPrimitiveFastAndNonObservable : 2;
+    uint64_t cachedPropertyNamesEpoch;
 };
 
 /// JSInternalFieldObjectImpl: generators, iterators, proxies, wrappers. DFG reads and writes a field by its number, with a barrier. JSPromise and DateInstance are not of this kind.
@@ -498,6 +483,7 @@ typedef struct JSInternalFieldObject { JSObject object; JSValue internalFields[]
 /// JSWrapperObject (Number, String, Boolean, Symbol, BigInt objects), JSArrayIterator, JSStringIterator (its index is -1 once it is done), JSMapIterator, JSSetIterator, JSIteratorHelper.
 /// A field that is written by nobody at the birth has the value of `initialValues` of its class: numbers 0, null, or ValueEmpty for `Storage`.
 enum { JSWrapperObject_WrappedValue, JSWrapperObject_numberOfInternalFields };
+enum { JSDisposableStack_State, JSDisposableStack_Capability, JSDisposableStack_numberOfInternalFields, JSAsyncDisposableStack_numberOfInternalFields = JSDisposableStack_numberOfInternalFields };
 enum { JSArrayIterator_Index, JSArrayIterator_IteratedObject, JSArrayIterator_Kind, JSArrayIterator_numberOfInternalFields };
 enum { JSStringIterator_Index, JSStringIterator_IteratedString, JSStringIterator_numberOfInternalFields };
 enum { JSMapIterator_Entry, JSMapIterator_IteratedObject, JSMapIterator_Storage, JSMapIterator_Kind, JSMapIterator_numberOfInternalFields };
@@ -529,9 +515,11 @@ typedef struct JSAsyncFromSyncIterator { JSObject object; uint64_t syncIteratorA
 /// what to do for the next step, in every tier, so an exit between next, done and value finds the same one. They live as long as the runtime.
 typedef enum FastSentinel {
     fastArrayValuesSentinel, fastArrayKeysSentinel, fastArrayEntriesSentinel, fastMapKeysSentinel, fastMapValuesSentinel, fastMapEntriesSentinel, fastSetValuesSentinel, fastSetEntriesSentinel,
-    fastAsyncGeneratorSentinel, numberOfFastSentinels
+    fastAsyncGeneratorSentinel, fastArraySentinel, fastStringSentinel, numberOfFastSentinels
 } FastSentinel;
 JSCell *VM_fastSentinel(VM *vm, FastSentinel which);
+/// Bodies in JSFunction.c.
+bool JSValue_isCallable(JSValue v), JSValue_isConstructor(JSValue v);
 /// ProxyObject: the fields Target and Handler, then where the handler keeps each trap, one byte: an offset, ProxyHandlerOffset_hasNoTrap or ..._needsFullLookup.
 enum { ProxyObject_Target, ProxyObject_Handler, ProxyObject_numberOfInternalFields };
 typedef enum HandlerTrap {
@@ -654,6 +642,8 @@ typedef struct JSBigInt { JSCell cell; uint32_t length, hash; uint64_t data[]; }
 /// high + low (the new ones), divided by 2^53.
 typedef struct WeakRandom { uint32_t seed; uint64_t low, high; } WeakRandom;
 WeakRandom *JSGlobalObject_weakRandom(JSGlobalObject *ctx);
+void WeakRandom_setSeed(WeakRandom *random, uint32_t seed);
+uint64_t WeakRandom_advance(WeakRandom *random);
 
 /// Caches of the VM that nodes read. HasOwnPropertyCache is emptied behind every collection; NumericStrings loses its cells behind a full one, but for those of 0 to 9, and keeps the letters.
 typedef struct NumericStrings_StringWithJSString { StringImpl *value; JSString *jsString; } NumericStrings_StringWithJSString;
