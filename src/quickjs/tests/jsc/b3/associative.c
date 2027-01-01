@@ -96,8 +96,60 @@ static void checkBalance(B3Type type, B3Opcode op)
     Arena_end(&arena);
 }
 
+static void checkWrappedProduct(void)
+{
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    B3Procedure_addBlock(p, 1);
+    B3Value *source = constant(p, B3_Int32, 17);
+    B3Value *x = append(p, B3Procedure_add(p, B3Kind_make(B3_Opaque), B3_Int32, NULL, 1, &source));
+    B3Value *factor = constant(p, B3_Int32, 65536);
+    B3Value *root = binary(p, B3_Mul, binary(p, B3_Mul, x, factor), factor);
+    append(p, B3Procedure_add(p, B3Kind_make(B3_Return), B3_Void, NULL, 1, &root));
+    B3Run before = execute(p);
+    B3_check(B3_optimizeAssociativeExpressionTrees(p), "missed absorbing zero after Int32 wrap");
+    B3Run after = execute(p);
+    B3_check(B3Run_isSame(&before, &after) && !after.result && !depth(root, B3_Mul), "incorrect wrapped product");
+    cases++;
+    Arena_end(&arena);
+}
+
+static void checkPairs(B3Opcode op)
+{
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    B3BasicBlock *block = B3Procedure_addBlock(p, 1);
+    B3Value *root = NULL;
+    for (int i = 1; i <= 4; i++) {
+        B3Value *source = constant(p, B3_Int64, INT64_MIN + i);
+        B3Value *x = append(p, B3Procedure_add(p, B3Kind_make(B3_Opaque), B3_Int64, NULL, 1, &source));
+        B3Value *a = binary(p, B3_Shl, x, constant(p, B3_Int32, 7));
+        B3Value *b = binary(p, B3_ZShr, x, constant(p, B3_Int32, 57));
+        B3Value *c = binary(p, B3_Shl, x, constant(p, B3_Int32, i));
+        B3Value *d = binary(p, B3_ZShr, x, constant(p, B3_Int32, 64 - i));
+        B3Value *group = binary(p, op, binary(p, op, a, c), binary(p, op, b, d));
+        group = binary(p, op, group, i % 2 ? a : b);
+        root = root ? binary(p, op, root, group) : group;
+    }
+    append(p, B3Procedure_add(p, B3Kind_make(B3_Return), B3_Void, NULL, 1, &root));
+    B3Run before = execute(p);
+    B3_check(B3_optimizeAssociativeExpressionTrees(p), "multiple pairs did not fold");
+    B3Run after = execute(p);
+    unsigned rotations = 0;
+    Vector_for(&block->values, i)
+        rotations += block->values.data[i]->kind.opcode == B3_RotR;
+    B3_check(B3Run_isSame(&before, &after) && rotations == 8, "incorrect rotate pairing");
+    cases++;
+    Arena_end(&arena);
+}
+
 int main(void)
 {
+    checkPairs(B3_BitOr);
+    checkPairs(B3_BitXor);
+    checkWrappedProduct();
     static const int64_t values[] = { 0, 1, -1, INT32_MIN, INT32_MAX, INT64_MIN, INT64_MAX, INT64_C(0x55aa55aaaa55aa55) };
     static const B3Opcode ops[] = { B3_Add, B3_Mul, B3_BitAnd, B3_BitOr, B3_BitXor };
     for (int width = 32; width <= 64; width *= 2) {

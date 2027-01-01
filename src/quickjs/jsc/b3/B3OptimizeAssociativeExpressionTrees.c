@@ -3,7 +3,7 @@
 #include "B3Lowering.h"
 
 typedef Vector(B3Value *) Leaves;
-typedef struct AssociativeTrees { B3Procedure *proc; Arena scratch; B3InsertionSet insertionSet; uint32_t *useCounts; } AssociativeTrees;
+typedef struct AssociativeTrees { Arena scratch; B3InsertionSet insertionSet; uint32_t *useCounts; } AssociativeTrees;
 
 static bool isAssociative(B3Opcode o) { return o == B3_Add || o == B3_Mul || o == B3_BitAnd || o == B3_BitOr || o == B3_BitXor; }
 
@@ -42,43 +42,64 @@ static void emitValue(AssociativeTrees *t, B3Opcode o, B3Value *v, uint32_t numS
         Vector_append(&t->scratch, results, v);
 }
 
+typedef struct Shift {
+    uint32_t base, amount, slot;
+    bool left;
+} Shift;
+
+static int byShift(const void *a, const void *b)
+{
+    const Shift *x = a, *y = b;
+    if (x->base != y->base)
+        return x->base < y->base ? -1 : 1;
+    if (x->amount != y->amount)
+        return x->amount < y->amount ? -1 : 1;
+    if (x->left != y->left)
+        return x->left ? -1 : 1;
+    return (x->slot > y->slot) - (x->slot < y->slot);
+}
+
 /// BitOr or BitXor of Shl(value, N) and ZShr(value, M) with N + M = width is RotR(value, M).
 static bool foldRotates(AssociativeTrees *t, const B3Value *root, uint32_t index, Leaves *leaves)
 {
     if ((root->kind.opcode != B3_BitXor && root->kind.opcode != B3_BitOr) || leaves->size < 2)
         return false;
     uint32_t width = root->type == B3_Int32 ? 32 : 64;
-    bool folded = false;
-    BitVector isDone = { 0 };
-    Vector_for(leaves, first) {
-        const B3Value *head = leaves->data[first];
-        if (!head || head->kind.opcode != B3_Shl || !B3Value_hasInt32(head->child[1]) || BitVector_set(&t->scratch, &isDone, head->child[0]->index))
+    Vector(Shift) shifts = { 0 };
+    uint32_t leftCount = 0;
+    Vector_for(leaves, i) {
+        B3Value *v = leaves->data[i];
+        bool left = v->kind.opcode == B3_Shl;
+        if ((!left && v->kind.opcode != B3_ZShr) || !B3Value_hasInt32(v->child[1]))
             continue;
-        B3Value *base = head->child[0];
-        Vector(uint32_t) zshrIndices = { 0 };
-        Vector_for(leaves, i) {
-            const B3Value *leaf = leaves->data[i];
-            if (leaf && leaf->kind.opcode == B3_ZShr && leaf->child[0] == base && B3Value_hasInt32(leaf->child[1]))
-                Vector_append(&t->scratch, &zshrIndices, i);
+        uint32_t amount = (uint32_t)B3Value_asInt32(v->child[1]) & (width - 1);
+        if (!amount)
+            continue;
+        Shift shift = { v->child[0]->index, left ? width - amount : amount, i, left };
+        Vector_append(&t->scratch, &shifts, shift);
+        leftCount += left;
+    }
+    if (!leftCount || leftCount == shifts.size)
+        return false;
+    qsort(shifts.data, shifts.size, sizeof *shifts.data, byShift);
+    bool folded = false;
+    for (uint32_t first = 0; first < shifts.size;) {
+        Shift group = shifts.data[first];
+        uint32_t end = first + 1;
+        while (end < shifts.size && shifts.data[end].base == group.base && shifts.data[end].amount == group.amount)
+            end++;
+        uint32_t right = first;
+        while (right < end && shifts.data[right].left)
+            right++;
+        for (uint32_t left = first; right < end && shifts.data[left].left; left++, right++) {
+            uint32_t slot = shifts.data[left].slot;
+            B3Value *base = leaves->data[slot]->child[0];
+            B3Value *amount = insertConstant(t, index, root->origin, B3_Int32, group.amount);
+            leaves->data[slot] = B3InsertionSet_insertNew(&t->insertionSet, index, B3Kind_make(B3_RotR), root->origin, base, amount, NULL);
+            leaves->data[shifts.data[right].slot] = NULL;
+            folded = true;
         }
-        for (uint32_t i = first; i < leaves->size; i++) {
-            const B3Value *shl = leaves->data[i];
-            if (!shl || shl->kind.opcode != B3_Shl || shl->child[0] != base || !B3Value_hasInt32(shl->child[1]))
-                continue;
-            uint32_t n = (uint32_t)B3Value_asInt32(shl->child[1]) & (width - 1);
-            for (uint32_t k = 0; n && k < zshrIndices.size; k++) {
-                uint32_t m = (uint32_t)B3Value_asInt32(leaves->data[zshrIndices.data[k]]->child[1]) & (width - 1);
-                if (n + m != width)
-                    continue;
-                B3Value *amount = insertConstant(t, index, root->origin, B3_Int32, m);
-                leaves->data[i] = B3InsertionSet_insertNew(&t->insertionSet, index, B3Kind_make(B3_RotR), root->origin, base, amount, NULL);
-                leaves->data[zshrIndices.data[k]] = NULL;
-                zshrIndices.data[k] = Vector_last(&zshrIndices);
-                Vector_removeLast(&zshrIndices);
-                folded = true;
-                break;
-            }
-        }
+        first = end;
     }
     uint32_t size = 0;
     Vector_for(leaves, i) {
@@ -120,6 +141,8 @@ static bool optimizeRootedTree(AssociativeTrees *t, B3Value *root, uint32_t inde
         else
             Vector_append(&t->scratch, &leaves, v);
     }
+    if (root->type == B3_Int32)
+        constant = (int32_t)constant;
     if (isAbsorbingElement(o, constant)) {
         B3Value_replaceWithIdentity(root, insertConstant(t, index, root->origin, root->type, constant));
         return true;
@@ -152,7 +175,7 @@ static bool optimizeRootedTree(AssociativeTrees *t, B3Value *root, uint32_t inde
 bool B3_optimizeAssociativeExpressionTrees(B3Procedure *p)
 {
     B3PhaseScope_begin(p, "optimizeAssociativeExpressionTrees");
-    AssociativeTrees t = { .proc = p };
+    AssociativeTrees t = { 0 };
     Arena_begin(&t.scratch);
     B3InsertionSet_init(&t.insertionSet, p);
     B3Procedure_resetValueOwners(p);
