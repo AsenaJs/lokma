@@ -27,8 +27,8 @@ static struct HelperThreadPool {
     Lock lock;
     Condition clientBecameIdle, threadEnded;
     Worker *workers;
-    uint32_t forkWaiters;
-    bool activeSubmissions, wakeDeferred;
+    uint32_t forkWaiters, activeSubmissions, pausedSubmissions;
+    bool wakeDeferred;
     HelperThreadClass nextMinimum;
     uint32_t workerCount, workerCapacity;
     HelperThreadClient *clients;
@@ -41,7 +41,7 @@ static struct HelperThreadPool {
 } pool;
 static _Atomic uint32_t numberOfEnteredVMs;
 static _Thread_local uint32_t enteredVMsOnThread, forkGeneration;
-static _Thread_local bool submitting;
+static _Thread_local uint32_t submissionDepth;
 
 static inline void requirePoolInvariant(bool condition)
 {
@@ -359,7 +359,7 @@ static void wakeWorkers(void)
     do {
         if (pool.isChangingHost)
             return;
-        if (pool.forkWaiters || pool.activeSubmissions) {
+        if (pool.forkWaiters) {
             pool.wakeDeferred = true;
             return;
         }
@@ -369,7 +369,8 @@ static void wakeWorkers(void)
             return;
         HelperThreadPoolHost host = pool.host;
         uint32_t generation = forkGeneration;
-        pool.activeSubmissions = submitting = true;
+        pool.activeSubmissions++;
+        submissionDepth++;
         Lock_unlock(&pool.lock);
         while (requests) {
             Worker *worker = requests;
@@ -381,7 +382,8 @@ static void wakeWorkers(void)
             }
         }
         Lock_lock(&pool.lock);
-        pool.activeSubmissions = submitting = false;
+        pool.activeSubmissions--;
+        submissionDepth--;
         if (pool.isChangingHost || pool.forkWaiters)
             Condition_notifyAll(&pool.threadEnded);
     } while (pool.wakeDeferred);
@@ -528,11 +530,13 @@ void HelperThreadPool_prepareFork(void)
     ensurePool();
     Lock_lock(&pool.lock);
     pool.forkWaiters++;
-    while (pool.activeSubmissions && !submitting)
+    pool.pausedSubmissions += submissionDepth;
+    while (pool.activeSubmissions > pool.pausedSubmissions)
         Condition_wait(&pool.threadEnded, &pool.lock);
 }
 void HelperThreadPool_parentAfterFork(void)
 {
+    pool.pausedSubmissions -= submissionDepth;
     if (!--pool.forkWaiters && pool.wakeDeferred)
         wakeWorkers();
     Lock_unlock(&pool.lock);
@@ -550,7 +554,8 @@ void HelperThreadPool_childAfterFork(void)
     pool.running = pool.blocked = 0;
     pool.threadWasRefused = pool.isChangingHost = false;
     pool.forkWaiters = 0;
-    pool.activeSubmissions = pool.wakeDeferred = submitting = false;
+    pool.activeSubmissions = pool.pausedSubmissions = submissionDepth = 0;
+    pool.wakeDeferred = false;
     forkGeneration++;
     atomic_store_explicit(&numberOfEnteredVMs, enteredVMsOnThread, memory_order_relaxed);
     Lock_unlock(&pool.lock);

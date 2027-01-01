@@ -37,7 +37,9 @@ typedef struct HelperThreadStatistics {
 } HelperThreadStatistics;
 HelperThreadStatistics HelperThreadPool_statistics(void);
 
-/// Between these two nobody holds the lock of the pool and no thread begins or ends.
+/// Prepare drains host submissions and holds the pool lock until the parent or child hook.
+/// Register host queue fork handlers before the first plan so prepare runs before the host locks its queue.
+/// A host request must enqueue asynchronously without taking client locks held by the caller or fork handlers.
 void HelperThreadPool_prepareFork(void), HelperThreadPool_parentAfterFork(void);
 /// No worker, no demand.
 void HelperThreadPool_childAfterFork(void);
