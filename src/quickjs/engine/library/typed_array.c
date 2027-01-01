@@ -1722,18 +1722,11 @@ static JSValue js_typed_array_indexOf(JSContext *ctx, JSValueConst this_val,
         inc = 1;
     }
 
-    /* if the array was detached, no need to go further (but no
-       exception is raised) */
-    if (typed_array_is_oob(p) || len > js_elements_length(p)) {
-        /* "includes" scans all the properties, so "undefined" can match */
-        if (special == special_includes) {
-            if (JS_IsUndefined(argv[0]))
-                if (k < typed_array_length(p))
-                    res = 0;
-            goto done;
-        }
-        // lastIndexOf scans downward; a shrunk buffer only means fewer matches
-        if (special != special_lastIndexOf || typed_array_is_oob(p))
+    bool out_of_bounds = typed_array_is_oob(p);
+    if (out_of_bounds || len > js_elements_length(p)) {
+        if (special == special_includes && JS_IsUndefined(argv[0]))
+            return js_bool(k < len);
+        if (out_of_bounds)
             goto done;
     }
 
@@ -1804,7 +1797,7 @@ static JSValue js_typed_array_indexOf(JSContext *ctx, JSValueConst this_val,
     case JS_CLASS_UINT8_ARRAY:
         if (is_int && (uint8_t)v64 == v64) {
             const uint8_t *pv, *pp;
-            uint16_t v;
+            uint8_t v;
         scan8:
             pv = ((uint8_t *)js_view_memory(p));
             v = v64;
