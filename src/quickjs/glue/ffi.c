@@ -268,10 +268,10 @@ static bool ffi_bytes(JSValueConst value, bool views_only, uint8_t **data, size_
     JSObject *object = JS_VALUE_GET_OBJ(value);
     *data = NULL;
     *length = 0;
-    bool is_data_view = object->class_id == JS_CLASS_DATAVIEW;
-    if (is_typed_array(object->class_id) || is_data_view) {
-        JSTypedArray *view = object->u.typed_array;
-        JSArrayBuffer *storage = view->buffer->u.array_buffer;
+    bool is_data_view = js_class_of(object) == JS_CLASS_DATAVIEW;
+    if (is_typed_array(js_class_of(object)) || is_data_view) {
+        JSTypedArray *view = js_fields(object, typed_array);
+        JSArrayBuffer *storage = js_fields(view->buffer, array_buffer);
         if (storage->detached)
             return true;
         size_t available = storage->byte_length;
@@ -282,15 +282,15 @@ static bool ffi_bytes(JSValueConst value, bool views_only, uint8_t **data, size_
         } else {
             if (typed_array_is_oob(object))
                 return true;
-            *length = view->track_rab ? (size_t)object->u.array.count << typed_array_size_log2(object->class_id) : view->length;
+            *length = view->track_rab ? (size_t)js_elements_length(object) << typed_array_size_log2(js_class_of(object)) : view->length;
         }
         *data = storage->data + view->offset;
         return true;
     }
-    if (views_only || (object->class_id != JS_CLASS_ARRAY_BUFFER && object->class_id != JS_CLASS_SHARED_ARRAY_BUFFER))
+    if (views_only || (js_class_of(object) != JS_CLASS_ARRAY_BUFFER && js_class_of(object) != JS_CLASS_SHARED_ARRAY_BUFFER))
         return false;
-    *data = object->u.array_buffer->data;
-    *length = object->u.array_buffer->byte_length;
+    *data = js_fields(object, array_buffer)->data;
+    *length = js_fields(object, array_buffer)->byte_length;
     return true;
 }
 

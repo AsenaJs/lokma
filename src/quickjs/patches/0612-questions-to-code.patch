@@ -1,0 +1,982 @@
+--- /dev/null
++++ b/doors_code_today.h
+@@ -0,0 +1,197 @@
++/// Door 3, questions to code, with the bodies for quickjs-ng's own core. `docs/lokma-jit/borders/doors.h` is the contract for the new one, with the same names.
++///
++/// JSCode is the text of one function in one realm, or of a program, an `eval` or a module: today JSFunctionBytecode, later FunctionExecutable with its UnlinkedFunctionExecutable.
++/// Nobody outside of the core reads a field of it. All that a door gives back is borrowed and lives as long as the code.
++///
++/// | question | door |
++/// |---|---|
++/// | the code of a function, of a value | `js_function_code`, `js_object_code`, `js_value_code`, back with `js_code_value` |
++/// | what it is | `js_code_is`, `js_code_kind`, `js_code_is_class_constructor`, `js_code_default_constructor`, `js_code_awaits` |
++/// | where it comes from | `js_code_name`, `js_code_file`, `js_code_script`, `js_code_line`, `js_code_column`, `js_code_realm` |
++/// | its text | `js_code_text`, `js_code_text_length`, `js_code_whole_text`, `js_code_text_value` |
++/// | the place of a throw or a call | `js_code_position`, `js_code_has_positions`, `js_walk_has_position`; what stands there: `js_walk_is_at`, `js_walk_is_in_try`, `js_walk_returns_result` |
++/// | | those that look at more than one instruction are in `doors_listing_today.h`, behind the table of instructions |
++/// | functions inside of it | `js_code_next_inner` |
++/// | its variables | `js_code_argument_count`, `js_code_variable_count`, `js_code_captured_count`, `js_code_captured_name` |
++/// | what the host has hung on it | `js_code_host_value`, `js_code_set_host_value` |
++/// | changes, before it runs | `js_code_set_file`, `js_code_set_script`, `js_code_drop_text`, `js_code_mark_builtin` |
++/// | the stack code of the parser | `js_listing_…`: for `glue/uses.c` and its like, which read a whole program before it runs. On the new core a function keeps it until its first call |
++#ifndef LOKMA_DOORS_CODE_TODAY_H
++#define LOKMA_DOORS_CODE_TODAY_H
++
++typedef JSFunctionBytecode JSCode;
++
++/// NULL for a function that no script declares, and for anything that is no function.
++JS_DOOR JSCode *js_function_code(JSValueConst function) { return JS_GetFunctionBytecode(function); }
++/// Of an object whose class has code (js_class_has_bytecode).
++JS_DOOR JSCode *js_object_code(const JSObject *function) { return function->u.func.function_bytecode; }
++/// Code by itself, as compiling gives it (JS_TAG_FUNCTION_BYTECODE). NULL for any other value, a function too.
++JS_DOOR JSCode *js_value_code(JSValueConst value) { return JS_VALUE_GET_TAG(value) == JS_TAG_FUNCTION_BYTECODE ? JS_VALUE_GET_PTR(value) : NULL; }
++JS_DOOR JSValue js_code_value(const JSCode *code) { return JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, (JSCode *)code); }
++
++/// `prototype`: the function gets a property of that name as an object at its birth. A generator gets another one and has the flag not.
++/// `mayUse…` is what an `eval` in the code may write. mayUseSuperProperty also tells a method or class from a plain function.
++typedef enum JSCodeFlag {
++    JSCodeFlag_strict, JSCodeFlag_builtin, JSCodeFlag_prototype, JSCodeFlag_derivedConstructor,
++    JSCodeFlag_mayUseNewTarget, JSCodeFlag_mayUseSuperCall, JSCodeFlag_mayUseSuperProperty, JSCodeFlag_mayUseArguments
++} JSCodeFlag;
++JS_DOOR bool js_code_is(const JSCode *code, JSCodeFlag flag)
++{
++    switch (flag) {
++    case JSCodeFlag_strict: return code->is_strict_mode;
++    case JSCodeFlag_builtin: return code->is_builtin;
++    case JSCodeFlag_prototype: return code->has_prototype;
++    case JSCodeFlag_derivedConstructor: return code->is_derived_class_constructor;
++    case JSCodeFlag_mayUseNewTarget: return code->new_target_allowed;
++    case JSCodeFlag_mayUseSuperCall: return code->super_call_allowed;
++    case JSCodeFlag_mayUseSuperProperty: return code->super_allowed;
++    case JSCodeFlag_mayUseArguments: return code->arguments_allowed;
++    }
++    abort();
++}
++/// JS_FUNC_NORMAL, _GENERATOR, _ASYNC or _ASYNC_GENERATOR.
++JS_DOOR int js_code_kind(const JSCode *code) { return code->func_kind; }
++
++/// The name in the text, JS_ATOM_NULL or the empty one without; JS_ATOM__eval_ for the code of a script, a module or an `eval`.
++JS_DOOR JSAtom js_code_name(const JSCode *code) { return code->func_name; }
++JS_DOOR JSAtom js_code_file(const JSCode *code) { return code->filename; }
++/// The text that it was compiled out of, for the doors alone. With `has_place` another text lies in the same field.
++JS_DOOR JSSourceText *js_code_kept_text(const JSCode *code) { return code->has_place ? NULL : code->text; }
++/// The script or module that it belongs to. The code of `eval` and `new Function` belongs to the one that made it.
++JS_DOOR JSAtom js_code_script(const JSCode *code)
++{
++    const JSSourceText *text = js_code_kept_text(code);
++    return text && text->script != JS_ATOM_NULL ? text->script : code->filename;
++}
++/// Where it begins, from 1 on. A line of 0 or less: the code has no place that anybody should see.
++JS_DOOR int js_code_line(const JSCode *code) { return code->line_num; }
++JS_DOOR int js_code_column(const JSCode *code) { return code->col_num; }
++JS_DOOR JSContext *js_code_realm(const JSCode *code) { return code->realm; }
++
++/// The text of the function in UTF-8, NULL if it was left out or lies with the host. It does not end with a zero.
++JS_DOOR const char *js_code_text(const JSCode *code) { return code->source; }
++JS_DOOR size_t js_code_text_length(const JSCode *code) { return code->source_len; }
++/// The text of the whole script that the function was compiled out of; js_code_text() lies in it. NULL if it was not kept.
++JS_DOOR const char *js_code_whole_text(const JSCode *code, size_t *length)
++{
++    const JSSourceText *text = js_code_kept_text(code);
++    *length = text ? text->len : 0;
++    return text ? text->buf : NULL;
++}
++/// The text for Function.prototype.toString, owned; undefined if there is none to show, as for a function of the built-in library.
++JS_DOOR JSValue js_code_text_value(JSContext *ctx, const JSCode *code)
++{
++    if (code->source && !code->is_builtin)
++        return JS_NewStringLen(ctx, code->source, code->source_len);
++    if (code->has_place)
++        return js_sub_string(ctx, code->program, code->source_pos, code->source_pos + code->source_len);
++    return JS_UNDEFINED;
++}
++
++/// Line and column of an instruction, by js_walk_position().
++JS_DOOR int js_code_position(JSContext *ctx, const JSCode *code, uint32_t position, int *column) { return find_line_num(ctx, (JSCode *)code, position, column); }
++/// The code says more than where it begins.
++JS_DOOR bool js_code_has_positions(const JSCode *code) { return js_pc2line_len(code); }
++/// Where in its code the frame of a function that waits stands, for js_code_position(). The frame must have run.
++JS_DOOR uint32_t js_frame_position(const CallFrame *frame, const JSCode *code) { return frame->cur_pc - code->byte_code_buf - 1; }
++/// The function has begun: js_walk_position() is one of its instructions. For a walk that has `code`.
++JS_DOOR bool js_walk_has_position(const JSWalk *walk) { return walk->pc && walk->pc > walk->code->byte_code_buf; }
++
++/// What the function of a walk does at this moment.
++typedef enum JSStep { JSStep_getVariable, JSStep_putVariable, JSStep_in } JSStep;
++/// JSStep_getVariable and _putVariable: of a global variable called `name`. False for a walk without code or position.
++JS_DOOR_FAR bool js_walk_is_at(const JSWalk *walk, JSStep step, JSAtom name)
++{
++    if (!walk->code || !walk->pc)
++        return false;
++    ptrdiff_t behind = walk->pc - walk->code->byte_code_buf;
++    switch (step) {
++    case JSStep_getVariable: return behind >= 5 && walk->pc[-5] == OP_get_var && get_u32(walk->pc - 4) == name;
++    case JSStep_putVariable: return behind >= 5 && walk->pc[-5] == OP_put_var && get_u32(walk->pc - 4) == name;
++    case JSStep_in: return behind > 0 && walk->pc[-1] == OP_in;
++    }
++    abort();
++}
++
++/// The functions that stand directly in it, NULL behind the last one. Begins with a cursor of 0. A function of an image that nobody has called yet shows none.
++JS_DOOR JSCode *js_code_next_inner(const JSCode *code, uint32_t *cursor)
++{
++    while (*cursor < (uint32_t)code->cpool_count) {
++        JSCode *inner = js_value_code(code->cpool[(*cursor)++]);
++        if (inner)
++            return inner;
++    }
++    return NULL;
++}
++
++/// Parameters up to a rest one, also those with a default. Function.length is another number.
++JS_DOOR int js_code_argument_count(const JSCode *code) { return code->arg_count; }
++JS_DOOR int js_code_variable_count(const JSCode *code) { return code->var_count; }
++/// The variables of functions around it that it uses, or a function inside of it.
++JS_DOOR int js_code_captured_count(const JSCode *code) { return code->closure_var_count; }
++/// JS_ATOM_NULL for a function of an image that nobody has called yet.
++JS_DOOR JSAtom js_code_captured_name(const JSCode *code, int index) { return code->closure_var ? code->closure_var[index].var_name : JS_ATOM_NULL; }
++
++/// A value that the host has compiled into the code, for node:vm and a `//# sourceURL`, or anything else that happens to be its last constant: ask what it is. Undefined without one.
++JS_DOOR JSValue js_code_host_value(const JSCode *code) { return code->cpool_count ? code->cpool[code->cpool_count - 1] : JS_UNDEFINED; }
++/// Only for code that has one already.
++JS_DOOR void js_code_set_host_value(JSContext *ctx, JSCode *code, JSValue owned) { set_value(ctx, &code->cpool[code->cpool_count - 1], owned); }
++
++/// Of this function alone, not of those inside of it. So with all doors that change something.
++JS_DOOR void js_code_set_file(JSContext *ctx, JSCode *code, JSAtom file)
++{
++    JSAtom before = code->filename;
++    code->filename = JS_DupAtom(ctx, file);
++    JS_FreeAtom(ctx, before);
++}
++/// For all functions of the same text at once. Nothing happens if a script is known already, or if no text was kept.
++JS_DOOR void js_code_set_script(JSContext *ctx, JSCode *code, JSAtom script)
++{
++    JSSourceText *text = js_code_kept_text(code);
++    if (text && text->script == JS_ATOM_NULL)
++        text->script = JS_DupAtom(ctx, script);
++}
++/// For code that has its own text (js_code_text).
++JS_DOOR void js_code_drop_text(JSRuntime *rt, JSCode *code)
++{
++    assert(!code->has_place);
++    js_free_source_text(rt, code->text);
++    code->text = NULL;
++    code->source = NULL;
++    code->source_len = 0;
++}
++JS_DOOR void js_code_mark_builtin(JSCode *code) { code->is_builtin = true; }
++
++/// Memory of the listing and the constants, and of the tables beside them, in bytes. A text counts for each function in it. For heap snapshots.
++JS_DOOR size_t js_code_size(const JSCode *code) { return sizeof(*code) + (js_is_unread(code) ? 0 : code->byte_code_len) + code->cpool_count * sizeof(JSValue) + js_parts_size(code->parts); }
++JS_DOOR size_t js_code_tables_size(const JSCode *code)
++{
++    if (js_is_unread(code) || code->parts)
++        return 0;
++    return (code->arg_count + code->var_count) * sizeof(JSVarDef) + code->closure_var_count * sizeof(JSClosureVar) + (code->in_image ? 0 : code->source_len + js_pc2line_len(code));
++}
++/// A constant belongs to the function that was compiled, not to a listing that the core has made out of it.
++JS_DOOR int js_code_own_constant_count(const JSCode *code) { return code->parts ? 0 : code->cpool_count; }
++
++JS_DOOR const uint8_t *js_listing_bytes(const JSCode *code) { return code->byte_code_buf; }
++JS_DOOR int js_listing_length(const JSCode *code) { return code->byte_code_len; }
++JS_DOOR int js_listing_stack_size(const JSCode *code) { return code->stack_size; }
++JS_DOOR int js_listing_constant_count(const JSCode *code) { return code->cpool_count; }
++JS_DOOR JSValue js_listing_constant(const JSCode *code, uint32_t index) { return code->cpool[index]; }
++JS_DOOR const JSValue *js_listing_constants(const JSCode *code) { return code->cpool; }
++JS_DOOR const JSClosureVar *js_listing_captured(const JSCode *code, int index) { return code->closure_var ? &code->closure_var[index] : NULL; }
++/// The arguments, behind them the variables. NULL if they were left out.
++JS_DOOR const JSVarDef *js_listing_variables(const JSCode *code) { return code->vardefs; }
++/// Which text belongs to which instruction, for the errors that name an expression (js_find_source_range).
++JS_DOOR const uint8_t *js_listing_ranges(const JSCode *code, int *length)
++{
++    *length = code->ranges_len;
++    return *length ? code->pc2line_buf + js_pc2line_len(code) : NULL;
++}
++/// The table of lines and columns, as js_code_position() reads it. For dumps.
++JS_DOOR const uint8_t *js_listing_positions(const JSCode *code, int *length)
++{
++    *length = js_pc2line_len(code);
++    return code->pc2line_buf;
++}
++#endif
+--- /dev/null
++++ b/doors_listing_today.h
+@@ -0,0 +1,113 @@
++/// The part of door 3 (doors_code_today.h) that goes over the instructions of a function. `parser/functions.c` includes it, when the table of the instructions is there.
++///
++/// On the new core none of these reads instructions: a constructor is in `UnlinkedFunctionExecutable.constructorKind`, a `try` in the handlers of the CodeBlock, an `await` in the
++/// UnlinkedCodeBlock, and a function that has made a tail call has no frame any more.
++#ifndef LOKMA_DOORS_LISTING_TODAY_H
++#define LOKMA_DOORS_LISTING_TODAY_H
++
++/// The function of a walk stands in the body of a `try` that has a `catch`. One that has only a `finally` counts too, as it did before this door.
++JS_DOOR_FAR bool js_walk_is_in_try(const JSWalk *walk)
++{
++    if (!walk->code || !walk->pc)
++        return false;
++    const uint8_t *bytes = walk->code->byte_code_buf;
++    int length = walk->code->byte_code_len;
++    if (walk->pc <= bytes || walk->pc > bytes + length)
++        return false;
++    int target = (int)(walk->pc - bytes);
++    for (int at = 0; at < length; at += short_opcode_info(bytes[at]).size) {
++        if (bytes[at] != OP_catch)
++            continue;
++        int64_t handler = (int64_t)at + 1 + (int32_t)get_u32(bytes + at + 1);
++        if (at < target && target <= handler && handler + 5 < length && !(bytes[handler] == OP_gosub && bytes[handler + 5] == OP_throw))
++            return true;
++    }
++    return false;
++}
++
++/// Whether the instruction at `pc` hands on the value on top, directly or behind jumps. `pc` may be inside of an instruction: the answer means nothing then, but nothing outside of the
++/// code is read.
++JS_DOOR_FAR bool js_listing_returns_at(const JSCode *code, int64_t pc)
++{
++    const uint8_t *bytes = code->byte_code_buf;
++    const int64_t length = code->byte_code_len;
++    for (int jumps = 0; jumps < 8 && pc >= 0 && pc < length; jumps++) {
++        if (bytes[pc] == OP_goto && pc + 5 <= length)
++            pc += 1 + (int64_t)(int32_t)get_u32(bytes + pc + 1);
++        else if (bytes[pc] == OP_goto16 && pc + 3 <= length)
++            pc += 1 + (int16_t)get_u16(bytes + pc + 1);
++        else if (bytes[pc] == OP_goto8 && pc + 2 <= length)
++            pc += 1 + (int8_t)bytes[pc + 1];
++        else
++            return bytes[pc] == OP_return;
++    }
++    return false;
++}
++
++/// The function of a walk waits for a call and returns what that gives, whether it is a tail call or not. `return new C(...list)` is none: that is an `OP_apply` with an operand that is not 0.
++/// Only a function that has called one can be asked: the one on top runs the instruction that it is at. A call leaves `cur_pc` behind itself, `OP_apply` at its operand.
++JS_DOOR_FAR bool js_walk_returns_result(const JSWalk *walk)
++{
++    const JSCode *code = walk->code;
++    if (!code || !walk->pc)
++        return false;
++    const uint8_t *bytes = code->byte_code_buf;
++    int at = walk->pc - bytes;
++    if (at < 1 || at > code->byte_code_len)
++        return false;
++    bool may_be_tail_call = at >= 3 && (bytes[at - 3] == OP_tail_call || bytes[at - 3] == OP_tail_call_method);
++    bool may_be_apply = bytes[at - 1] == OP_apply && js_listing_returns_at(code, at + 2);
++    if (!may_be_tail_call && !may_be_apply && !js_listing_returns_at(code, at))
++        return false;
++    int last = OP_invalid;
++    int start = 0;
++    int end = 0;
++    while (end < at) {
++        start = end;
++        last = bytes[start];
++        end = start + short_opcode_info(last).size;
++    }
++    if (last == OP_apply)
++        return start + 1 == at && !get_u16(bytes + at) && js_listing_returns_at(code, end);
++    if (end != at)
++        return false;
++    if (last == OP_tail_call || last == OP_tail_call_method)
++        return true;
++    return (last == OP_call || last == OP_call_method || (last >= OP_call0 && last <= OP_call3)) && js_listing_returns_at(code, end);
++}
++
++/// The constructor of a class, written or not.
++JS_DOOR_FAR bool js_code_is_class_constructor(const JSCode *code)
++{
++    for (int at = 0; at < code->byte_code_len; at += short_opcode_info(code->byte_code_buf[at]).size)
++        if (code->byte_code_buf[at] == OP_check_ctor || code->byte_code_buf[at] == OP_init_ctor)
++            return true;
++    return false;
++}
++typedef enum JSDefaultConstructor { JSDefaultConstructor_none, JSDefaultConstructor_base, JSDefaultConstructor_derived } JSDefaultConstructor;
++/// The constructor of a class that writes none. What makes a constructor one is behind the variables that the engine sets first.
++JS_DOOR_FAR JSDefaultConstructor js_code_default_constructor(const JSCode *code)
++{
++    enum { FIRST_INSTRUCTIONS = 8 };
++    if (code->func_kind != JS_FUNC_NORMAL || js_pc2line_len(code))
++        return JSDefaultConstructor_none;
++    uint32_t pc = 0;
++    for (int i = 0; i < FIRST_INSTRUCTIONS && pc < code->byte_code_len; i++) {
++        int op = code->byte_code_buf[pc];
++        if (op == OP_init_ctor)
++            return JSDefaultConstructor_derived;
++        if (op == OP_check_ctor)
++            return JSDefaultConstructor_base;
++        pc += short_opcode_info(op).size;
++    }
++    return JSDefaultConstructor_none;
++}
++/// There is an `await` in it. None of a function inside of it.
++JS_DOOR_FAR bool js_code_awaits(const JSCode *code)
++{
++    for (int at = 0; at < code->byte_code_len; at += short_opcode_info(code->byte_code_buf[at]).size)
++        if (code->byte_code_buf[at] == OP_await)
++            return true;
++    return false;
++}
++#endif
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -19417,12 +19417,12 @@
+     }
+ 
+     if (js_class_has_bytecode(js_class_of(p))) {
+-        JSFunctionBytecode *b = p->u.func.function_bytecode;
++        JSCode *b = js_object_code(p);
+         JSVarRef **var_refs;
+-        if (b->closure_var_count) {
++        if (js_code_captured_count(b)) {
+             var_refs = p->u.func.var_refs;
+             printf(" Closure:");
+-            for(i = 0; i < b->closure_var_count; i++) {
++            for(i = 0; i < js_code_captured_count(b); i++) {
+                 printf(" ");
+                 JS_DumpValue(rt, var_refs[i]->value);
+             }
+@@ -19539,10 +19539,10 @@
+         break;
+     case JS_TAG_FUNCTION_BYTECODE:
+         {
+-            JSFunctionBytecode *b = JS_VALUE_GET_PTR(val);
++            JSCode *b = JS_VALUE_GET_PTR(val);
+             char buf[ATOM_GET_STR_BUF_SIZE];
+-            if (b->func_name) {
+-                printf("[bytecode %s]", JS_AtomGetStrRT(rt, buf, sizeof(buf), b->func_name));
++            if (js_code_name(b)) {
++                printf("[bytecode %s]", JS_AtomGetStrRT(rt, buf, sizeof(buf), js_code_name(b)));
+             } else {
+                 printf("[bytecode (anonymous)]");
+             }
+@@ -21401,8 +21401,8 @@
+ static JSValue js_throw_type_error(JSContext *ctx, JSValueConst this_val,
+                                    int argc, JSValueConst *argv)
+ {
+-    JSFunctionBytecode *b = JS_GetFunctionBytecode(this_val);
+-    if (!b || b->is_strict_mode || !b->has_prototype) {
++    JSCode *b = js_function_code(this_val);
++    if (!b || js_code_is(b, JSCodeFlag_strict) || !js_code_is(b, JSCodeFlag_prototype)) {
+         return JS_ThrowTypeError(ctx, "invalid property access");
+     }
+     return JS_UNDEFINED;
+@@ -21411,21 +21411,20 @@
+ static JSValue js_function_proto_fileName(JSContext *ctx,
+                                           JSValueConst this_val)
+ {
+-    JSFunctionBytecode *b = JS_GetFunctionBytecode(this_val);
++    JSCode *b = js_function_code(this_val);
+     if (b) {
+-        return JS_AtomToString(ctx, b->filename);
++        return JS_AtomToString(ctx, js_code_file(b));
+     }
+     return JS_UNDEFINED;
+ }
+ 
+-static JSValue js_function_proto_int32(JSContext *ctx,
++static JSValue js_function_proto_place(JSContext *ctx,
+                                        JSValueConst this_val,
+-                                       int magic)
++                                       int is_column)
+ {
+-    JSFunctionBytecode *b = JS_GetFunctionBytecode(this_val);
++    JSCode *b = js_function_code(this_val);
+     if (b) {
+-        int *field = (int *) ((char *)b + magic);
+-        return js_int32(*field);
++        return js_int32(is_column ? js_code_column(b) : js_code_line(b));
+     }
+     return JS_UNDEFINED;
+ }
+@@ -28343,7 +28342,7 @@
+ 
+ /// The instruction that an error comes from, and the text of its expression when the function has one.
+ typedef struct JSThrowSite {
+-    JSFunctionBytecode *b;
++    JSCode *b;
+     uint32_t pc;
+     int op;
+     bool in_function;
+@@ -28351,20 +28350,23 @@
+     int text_len;
+ } JSThrowSite;
+ 
+-static bool js_find_source_range(JSFunctionBytecode *b, uint32_t pc,
++static bool js_find_source_range(JSCode *b, uint32_t pc,
+                                  JSThrowSite *site)
+ {
+     const uint8_t *p, *p_end;
+     uint32_t entry_pc, start, len, val, found_pc, found_start, found_len;
+     int32_t diff;
+     int ret;
++    size_t whole_len;
++    int ranges_len;
++    const char *whole = js_code_whole_text(b, &whole_len);
++    p = js_listing_ranges(b, &ranges_len);
+ 
+-    if (!b->text || !b->ranges_len)
++    if (!whole || !ranges_len)
+         return false;
+-    p = b->pc2line_buf + js_pc2line_len(b);
+-    p_end = p + b->ranges_len;
++    p_end = p + ranges_len;
+     entry_pc = 0;
+-    start = b->source ? b->source - b->text->buf : 0;
++    start = js_code_text(b) ? js_code_text(b) - whole : 0;
+     found_pc = found_start = found_len = 0;
+     while (p < p_end) {
+         ret = get_leb128(&val, p, p_end);
+@@ -28387,19 +28389,19 @@
+         found_start = start;
+         found_len = len;
+     }
+-    if (!found_len || found_pc >= b->byte_code_len ||
+-        pc >= found_pc + short_opcode_info(b->byte_code_buf[found_pc]).size ||
+-        found_start > b->text->len || found_len > b->text->len - found_start)
++    if (!found_len || found_pc >= js_listing_length(b) ||
++        pc >= found_pc + short_opcode_info(js_listing_bytes(b)[found_pc]).size ||
++        found_start > whole_len || found_len > whole_len - found_start)
+         return false;
+     site->pc = found_pc;
+-    site->text = b->text->buf + found_start;
++    site->text = whole + found_start;
+     site->text_len = found_len;
+     return true;
+ }
+ 
+ static bool js_find_throw_site(JSContext *ctx, JSThrowSite *site)
+ {
+-    JSFunctionBytecode *b;
++    JSCode *b;
+     uint32_t pc, pos, size;
+ 
+     memset(site, 0, sizeof(*site));
+@@ -28410,18 +28412,18 @@
+     if (!b || !walk.pc)
+         return false;
+     pc = js_walk_position(&walk);
+-    if (pc >= b->byte_code_len)
++    if (pc >= js_listing_length(b))
+         return false;
+     site->b = b;
+     if (!js_find_source_range(b, pc, site)) {
+-        for (pos = 0; pos < b->byte_code_len; pos += size) {
+-            size = short_opcode_info(b->byte_code_buf[pos]).size;
++        for (pos = 0; pos < js_listing_length(b); pos += size) {
++            size = short_opcode_info(js_listing_bytes(b)[pos]).size;
+             if (pc < pos + size)
+                 break;
+         }
+         site->pc = pos;
+     }
+-    site->op = b->byte_code_buf[site->pc];
++    site->op = js_listing_bytes(b)[site->pc];
+     return true;
+ }
+ 
+@@ -28450,7 +28452,7 @@
+ /// The instructions before the one that threw, to name an operand of a function that has no text.
+ typedef struct JSOperandReader {
+     JSContext *ctx;
+-    JSFunctionBytecode *b;
++    JSCode *b;
+     DynBuf *out;
+     int count;
+     uint32_t pc[JS_OPERAND_WINDOW];
+@@ -28483,7 +28485,7 @@
+ static void js_start_operand_reader(JSContext *ctx, JSOperandReader *r,
+                                     const JSThrowSite *site, DynBuf *out)
+ {
+-    const uint8_t *code = site->b->byte_code_buf;
++    const uint8_t *code = js_listing_bytes(site->b);
+     uint32_t pos = 0, target;
+     int skip = 0, i = 0, diff, operand;
+ 
+@@ -28493,7 +28495,7 @@
+     r->count = 0;
+     while (pos <= site->pc) {
+         r->pc[i++ % JS_OPERAND_WINDOW] = pos;
+-        pos += short_opcode_info(site->b->byte_code_buf[pos]).size;
++        pos += short_opcode_info(js_listing_bytes(site->b)[pos]).size;
+     }
+     r->count = min_int(i, JS_OPERAND_WINDOW);
+     if (i > JS_OPERAND_WINDOW) {
+@@ -28538,7 +28540,7 @@
+     int diff;
+ 
+     while (!r->is_target[at] && --at >= 0) {
+-        const uint8_t *pc = r->b->byte_code_buf + r->pc[at];
++        const uint8_t *pc = js_listing_bytes(r->b) + r->pc[at];
+         const JSOpCode *oi = &short_opcode_info(*pc);
+         if (js_jump_operand(pc, &diff))
+             return -1;
+@@ -28595,21 +28597,21 @@
+ /// Writes the expression that pushed a value, as far as the instructions tell it: names, properties and calls.
+ static bool js_put_operand(JSOperandReader *r, int at, int depth)
+ {
+-    JSFunctionBytecode *b = r->b;
++    JSCode *b = r->b;
+     const uint8_t *pc;
+     int op, slot, idx;
+ 
+     at = js_find_operand(r, at, depth, &slot);
+     if (at < 0)
+         return false;
+-    pc = b->byte_code_buf + r->pc[at];
++    pc = js_listing_bytes(b) + r->pc[at];
+     op = *pc;
+     switch(op) {
+     case OP_get_loc:
+     case OP_get_loc_check:
+         idx = get_u16(pc + 1);
+     local:
+-        return js_put_atom_name(r, b->vardefs[b->arg_count + idx].var_name);
++        return js_put_atom_name(r, js_listing_variables(b)[js_code_argument_count(b) + idx].var_name);
+     case OP_get_loc8:
+         idx = pc[1];
+         goto local;
+@@ -28625,7 +28627,7 @@
+     case OP_get_arg:
+         idx = get_u16(pc + 1);
+     arg:
+-        return js_put_atom_name(r, b->vardefs[idx].var_name);
++        return js_put_atom_name(r, js_listing_variables(b)[idx].var_name);
+     case OP_get_arg0:
+     case OP_get_arg1:
+     case OP_get_arg2:
+@@ -28636,7 +28638,7 @@
+     case OP_get_var_ref_check:
+         idx = get_u16(pc + 1);
+     var_ref:
+-        return js_put_atom_name(r, b->closure_var[idx].var_name);
++        return js_put_atom_name(r, js_listing_captured(b, idx)->var_name);
+     case OP_get_var_ref0:
+     case OP_get_var_ref1:
+     case OP_get_var_ref2:
+@@ -28750,7 +28752,7 @@
+         pos = js_find_operand(r, at, depth, &slot);
+         if (pos < 0)
+             goto fail;
+-        switch (r->b->byte_code_buf[r->pc[pos]]) {
++        switch (js_listing_bytes(r->b)[r->pc[pos]]) {
+         case OP_get_loc: case OP_get_loc_check: case OP_get_loc8:
+         case OP_get_loc0: case OP_get_loc1: case OP_get_loc2: case OP_get_loc3: case OP_get_loc0_loc1:
+         case OP_get_arg: case OP_get_arg0: case OP_get_arg1: case OP_get_arg2: case OP_get_arg3:
+@@ -28789,7 +28791,7 @@
+         return true;
+     }
+     js_start_operand_reader(ctx, &reader, site, out);
+-    pc = site->b->byte_code_buf + site->pc;
++    pc = js_listing_bytes(site->b) + site->pc;
+     at = reader.count - 1;
+     switch(site->op) {
+     case OP_call:
+@@ -29014,7 +29016,7 @@
+     if (site.b && site.in_function && site.op == OP_call_constructor)
+         return JS_ThrowTypeError(ctx, "Type error");
+     if (site.b && !site.in_function && site.op == OP_for_of_start &&
+-        site.b->byte_code_buf[site.pc + 1] == OP_drop)
++        js_listing_bytes(site.b)[site.pc + 1] == OP_drop)
+         return JS_ThrowTypeErrorNotAFunction(ctx, JS_UNDEFINED);
+     if (JS_IsObject(val))
+         return JS_ThrowTypeError(ctx, "{} is not iterable");
+@@ -29206,13 +29208,13 @@
+ /// such as `o.x` in `({ a: o.x } = value)` reads properties of other objects before.
+ static JSAtom js_first_destructured_property(const JSThrowSite *site)
+ {
+-    const uint8_t *code = site->b->byte_code_buf;
++    const uint8_t *code = js_listing_bytes(site->b);
+     uint32_t pos = site->pc;
+     int i, diff, pop_count, depth = 0;
+ 
+     for (i = 0; i < 32; i++) {
+         pos += short_opcode_info(code[pos]).size;
+-        if (pos >= site->b->byte_code_len || js_jump_operand(code + pos, &diff))
++        if (pos >= js_listing_length(site->b) || js_jump_operand(code + pos, &diff))
+             break;
+         switch(code[pos]) {
+         case OP_get_field:
+@@ -29292,7 +29294,7 @@
+ 
+     js_find_throw_site(ctx, &site);
+     if (js_starts_destructuring(&site)) {
+-        const uint8_t *next = site.b->byte_code_buf + site.pc + 1;
++        const uint8_t *next = js_listing_bytes(site.b) + site.pc + 1;
+         if (*next != OP_put_loc && *next != OP_put_loc8 &&
+             !(*next >= OP_put_loc0 && *next <= OP_put_loc3))
+             return js_throw_destructuring(ctx, &site);
+@@ -39639,16 +39641,16 @@
+     JS_REF_COUNT_INC(b);
+     p->u.func.home_object = NULL;
+     p->u.func.var_refs = NULL;
+-    if (b->closure_var_count) {
+-        var_refs = js_mallocz(ctx, sizeof(var_refs[0]) * b->closure_var_count);
++    if (js_code_captured_count(b)) {
++        var_refs = js_mallocz(ctx, sizeof(var_refs[0]) * js_code_captured_count(b));
+         if (!var_refs)
+             goto fail;
+         p->u.func.var_refs = var_refs;
+ 
+         /* create the global variables. The other variables are
+            imported from other modules */
+-        for(i = 0; i < b->closure_var_count; i++) {
+-            JSClosureVar *cv = &b->closure_var[i];
++        for(i = 0; i < js_code_captured_count(b); i++) {
++            const JSClosureVar *cv = js_listing_captured(b, i);
+             JSVarRef *var_ref;
+             if (cv->closure_type == JS_CLOSURE_MODULE_DECL) {
+                 var_ref = js_create_module_var(ctx, cv->is_lexical);
+@@ -39996,9 +39998,9 @@
+ /* return JS_ATOM_NULL if the name cannot be found. Only works with
+    not striped bytecode functions. */
+ /// The script or module that a function belongs to. The code of `eval` and `new Function` belongs to the one that made it.
+-static JSAtom js_script_of(const JSFunctionBytecode *b)
++static JSAtom js_script_of(const JSCode *b)
+ {
+-    return b->text && b->text->script != JS_ATOM_NULL ? b->text->script : b->filename;
++    return js_code_script(b);
+ }
+ 
+ /// The script or module whose code runs. JS_ATOM_NULL if there is none: a timer calls `eval` itself, or code of the host does. Only a function that has called another one can
+@@ -40011,7 +40013,7 @@
+     for (JSWalk walk = js_walk_begin(rt); walk.frame; js_walk_next(&walk), has_called = true) {
+         if (!walk.code)
+             continue;
+-        int role = rt->role_of_frame ? rt->role_of_frame(&walk) : walk.code->is_builtin ? JS_FRAME_OF_HOST : JS_FRAME_OF_SCRIPT;
++        int role = rt->role_of_frame ? rt->role_of_frame(&walk) : js_code_is(walk.code, JSCodeFlag_builtin) ? JS_FRAME_OF_HOST : JS_FRAME_OF_SCRIPT;
+         if (role == JS_FRAME_HAS_LEFT && has_called)
+             continue;
+         return role == JS_FRAME_OF_HOST ? JS_ATOM_NULL : JS_DupAtom(ctx, js_script_of(walk.code));
+@@ -41990,7 +41992,7 @@
+                            const JSClosureVar *closure_var, int closure_var_count,
+                            const JSValue *cpool, uint32_t cpool_count,
+                            const char *source, int line_num,
+-                           const LabelSlot *label_slots, JSFunctionBytecode *b,
++                           const LabelSlot *label_slots, JSCode *b,
+                            int start_pos)
+ {
+     const JSOpCode *oi;
+@@ -42055,7 +42057,7 @@
+         if (source) {
+             if (b) {
+                 int col1;
+-                line1 = find_line_num(ctx, b, pos, &col1) - line_num + 1;
++                line1 = js_code_position(ctx, b, pos, &col1) - line_num + 1;
+             } else if (op == OP_source_loc) {
+                 line1 = get_u32(tab + pos + 1) - line_num + 1;
+             }
+@@ -42265,26 +42267,26 @@
+ // and only works for pass3 bytecode
+ static __maybe_unused void dump_single_byte_code(JSContext *ctx,
+                                                  const uint8_t *pc,
+-                                                 JSFunctionBytecode *b,
++                                                 JSCode *b,
+                                                  int start_pos)
+ {
+-    JSVarDef *args, *vars;
++    const JSVarDef *args, *vars;
+ 
+-    args = vars = b->vardefs;
++    args = vars = js_listing_variables(b);
+     if (vars)
+-        vars = &vars[b->arg_count];
++        vars = &vars[js_code_argument_count(b)];
+ 
+     dump_byte_code(ctx, /*pass*/3, pc, short_opcode_info(*pc).size,
+-                   args, b->arg_count, vars, b->var_count,
+-                   b->closure_var, b->closure_var_count,
+-                   b->cpool, b->cpool_count,
+-                   NULL, b->line_num,
++                   args, js_code_argument_count(b), vars, js_code_variable_count(b),
++                   js_listing_captured(b, 0), js_code_captured_count(b),
++                   js_listing_constants(b), js_listing_constant_count(b),
++                   NULL, js_code_line(b),
+                    NULL, b, start_pos);
+ }
+ 
+-static __maybe_unused void print_func_name(JSFunctionBytecode *b)
++static __maybe_unused void print_func_name(JSCode *b)
+ {
+-    print_lines(b->source, 0, 1);
++    print_lines(js_code_text(b), 0, 1);
+ }
+ 
+ static __maybe_unused void dump_pc2line(JSContext *ctx,
+@@ -42343,33 +42345,33 @@
+     printf("invalid pc2line encode pos=%d\n", (int)(p - buf));
+ }
+ 
+-static __maybe_unused void js_dump_function_bytecode(JSContext *ctx, JSFunctionBytecode *b)
++static __maybe_unused void js_dump_function_bytecode(JSContext *ctx, JSCode *b)
+ {
+     int i;
+     char atom_buf[ATOM_GET_STR_BUF_SIZE];
+     const char *str;
+     const uint8_t *op;
+ 
+-    if (b->filename != JS_ATOM_NULL) {
+-        str = JS_AtomGetStr(ctx, atom_buf, sizeof(atom_buf), b->filename);
+-        printf("%s:%d:%d: ", str, b->line_num, b->col_num);
++    if (js_code_file(b) != JS_ATOM_NULL) {
++        str = JS_AtomGetStr(ctx, atom_buf, sizeof(atom_buf), js_code_file(b));
++        printf("%s:%d:%d: ", str, js_code_line(b), js_code_column(b));
+     }
+ 
+-    str = JS_AtomGetStr(ctx, atom_buf, sizeof(atom_buf), b->func_name);
+-    printf("function: %s%s\n", &"*"[b->func_kind != JS_FUNC_GENERATOR], str);
+-    printf("  mode: %s\n", b->is_strict_mode ? "strict" : "sloppy");
+-    if (b->arg_count && b->vardefs) {
++    str = JS_AtomGetStr(ctx, atom_buf, sizeof(atom_buf), js_code_name(b));
++    printf("function: %s%s\n", &"*"[js_code_kind(b) != JS_FUNC_GENERATOR], str);
++    printf("  mode: %s\n", js_code_is(b, JSCodeFlag_strict) ? "strict" : "sloppy");
++    if (js_code_argument_count(b) && js_listing_variables(b)) {
+         printf("  args:");
+-        for(i = 0; i < b->arg_count; i++) {
++        for(i = 0; i < js_code_argument_count(b); i++) {
+             printf(" %s", JS_AtomGetStr(ctx, atom_buf, sizeof(atom_buf),
+-                                        b->vardefs[i].var_name));
++                                        js_listing_variables(b)[i].var_name));
+         }
+         printf("\n");
+     }
+-    if (b->var_count && b->vardefs) {
++    if (js_code_variable_count(b) && js_listing_variables(b)) {
+         printf("  locals:\n");
+-        for(i = 0; i < b->var_count; i++) {
+-            JSVarDef *vd = &b->vardefs[b->arg_count + i];
++        for(i = 0; i < js_code_variable_count(b); i++) {
++            const JSVarDef *vd = &js_listing_variables(b)[js_code_argument_count(b) + i];
+             printf("%5d: %s %s", i,
+                    vd->var_kind == JS_VAR_CATCH ? "catch" :
+                    (vd->var_kind == JS_VAR_FUNCTION_DECL ||
+@@ -42382,10 +42384,10 @@
+             printf("\n");
+         }
+     }
+-    if (b->closure_var_count) {
++    if (js_code_captured_count(b)) {
+         printf("  closure vars:\n");
+-        for(i = 0; i < b->closure_var_count; i++) {
+-            JSClosureVar *cv = &b->closure_var[i];
++        for(i = 0; i < js_code_captured_count(b); i++) {
++            const JSClosureVar *cv = js_listing_captured(b, i);
+             printf("%5d: %s %s",
+                    i,
+                    cv->is_const ? "const" :
+@@ -42422,26 +42424,28 @@
+             }
+         }
+     }
+-    printf("  stack_size: %d\n", b->stack_size);
+-    printf("  byte_code_len: %d\n", b->byte_code_len);
+-    op = b->byte_code_buf;
+-    for (i = 0; op < &b->byte_code_buf[b->byte_code_len]; i++)
++    printf("  stack_size: %d\n", js_listing_stack_size(b));
++    printf("  byte_code_len: %d\n", js_listing_length(b));
++    op = js_listing_bytes(b);
++    for (i = 0; op < &js_listing_bytes(b)[js_listing_length(b)]; i++)
+         op += short_opcode_info(*op).size;
+     printf("  opcodes: %d\n", i);
+-    dump_byte_code(ctx, 3, b->byte_code_buf, b->byte_code_len,
+-                   b->vardefs, b->arg_count,
+-                   b->vardefs ? b->vardefs + b->arg_count : NULL, b->var_count,
+-                   b->closure_var, b->closure_var_count,
+-                   b->cpool, b->cpool_count,
+-                   b->source, b->line_num, NULL, b, 0);
++    dump_byte_code(ctx, 3, js_listing_bytes(b), js_listing_length(b),
++                   js_listing_variables(b), js_code_argument_count(b),
++                   js_listing_variables(b) ? js_listing_variables(b) + js_code_argument_count(b) : NULL, js_code_variable_count(b),
++                   js_listing_captured(b, 0), js_code_captured_count(b),
++                   js_listing_constants(b), js_listing_constant_count(b),
++                   js_code_text(b), js_code_line(b), NULL, b, 0);
+ #ifdef ENABLE_DUMPS // JS_DUMP_BYTECODE_PC2LINE
+-    if (check_dump_flag(ctx->rt, JS_DUMP_BYTECODE_PC2LINE))
+-        dump_pc2line(ctx, b->pc2line_buf, js_pc2line_len(b), b->line_num, b->col_num);
++    if (check_dump_flag(ctx->rt, JS_DUMP_BYTECODE_PC2LINE)) {
++        const uint8_t *positions = js_listing_positions(b, &i);
++        dump_pc2line(ctx, positions, i, js_code_line(b), js_code_column(b));
++    }
+ #endif
+     printf("\n");
+ }
+ #endif
+-
++#include "doors_listing_today.h"
+ #ifndef QJS_DISABLE_PARSER
+ 
+ static int add_closure_var(JSContext *ctx, JSFunctionDef *s,
+@@ -47475,7 +47479,7 @@
+     int err, eval_type;
+     JSValue fun_obj, ret_val;
+     CallFrame *sf;
+-    JSFunctionBytecode *b;
++    JSCode *b;
+     JSFunctionDef *fd;
+     JSModuleDef *m;
+     bool is_strict_mode;
+@@ -47496,8 +47500,8 @@
+         assert(JS_IsObject(function));
+         p = JS_VALUE_GET_OBJ(function);
+         assert(js_class_has_bytecode(js_class_of(p)));
+-        b = p->u.func.function_bytecode;
+-        is_strict_mode = b->is_strict_mode;
++        b = js_object_code(p);
++        is_strict_mode = js_code_is(b, JSCodeFlag_strict);
+     } else {
+         sf = NULL;
+         b = NULL;
+@@ -47521,10 +47525,10 @@
+     fd->has_this_binding = (eval_type != JS_EVAL_TYPE_DIRECT);
+     fd->backtrace_barrier = ((flags & JS_EVAL_FLAG_BACKTRACE_BARRIER) != 0);
+     if (eval_type == JS_EVAL_TYPE_DIRECT) {
+-        fd->new_target_allowed = b->new_target_allowed;
+-        fd->super_call_allowed = b->super_call_allowed;
+-        fd->super_allowed = b->super_allowed;
+-        fd->arguments_allowed = b->arguments_allowed;
++        fd->new_target_allowed = js_code_is(b, JSCodeFlag_mayUseNewTarget);
++        fd->super_call_allowed = js_code_is(b, JSCodeFlag_mayUseSuperCall);
++        fd->super_allowed = js_code_is(b, JSCodeFlag_mayUseSuperProperty);
++        fd->arguments_allowed = js_code_is(b, JSCodeFlag_mayUseArguments);
+     } else {
+         fd->new_target_allowed = false;
+         fd->super_call_allowed = false;
+@@ -51130,13 +51134,13 @@
+ static bool js_is_a_literal_of_a_builtin(JSContext *ctx, JSValueConst desc)
+ {
+     CallFrame *frame = js_top_frame(ctx->rt);
+-    JSFunctionBytecode *b = NULL;
++    JSCode *b = NULL;
+ 
+-    if (frame && !JS_GetFunctionBytecode(js_frame_function(frame)))
++    if (frame && !js_function_code(js_frame_function(frame)))
+         frame = js_caller_frame(frame);
+     if (frame)
+-        b = JS_GetFunctionBytecode(js_frame_function(frame));
+-    return b && b->is_builtin && JS_IsObject(desc)
++        b = js_function_code(js_frame_function(frame));
++    return b && js_code_is(b, JSCodeFlag_builtin) && JS_IsObject(desc)
+         && js_proto_of(JS_VALUE_GET_OBJ(desc)) == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]);
+ }
+ 
+@@ -52990,27 +52994,25 @@
+ 
+     p = JS_VALUE_GET_OBJ(this_val);
+     if (js_class_has_bytecode(js_class_of(p))) {
+-        JSFunctionBytecode *b = p->u.func.function_bytecode;
++        JSCode *b = js_object_code(p);
+         /* `b->source` must be pure ASCII or UTF-8 encoded */
+         JSPlace place;
+-        if (b->source && !b->is_builtin)
+-            return JS_NewStringLen(ctx, b->source, b->source_len);
+-        if (b->has_place)
+-            return js_sub_string(ctx, b->program, b->source_pos,
+-                                 b->source_pos + b->source_len);
++        JSValue text = js_code_text_value(ctx, b);
++        if (!JS_IsUndefined(text))
++            return text;
+         if (js_find_own(ctx, p, JS_ATOM_name, &place) && (place.attributes & JS_PROP_TMASK) == JS_PROP_NORMAL &&
+             JS_IsString(js_place_get(p, place)))
+             name = js_dup(js_place_get(p, place));
+         else
+             name = js_empty_string(ctx->rt);
+-        if (!b->is_builtin) {
+-            if (b->super_allowed && js_has_flag(p, JSObjectFlag_constructor)) {
++        if (!js_code_is(b, JSCodeFlag_builtin)) {
++            if (js_code_is(b, JSCodeFlag_mayUseSuperProperty) && js_has_flag(p, JSObjectFlag_constructor)) {
+                 bool is_anonymous = JS_VALUE_GET_TAG(name) == JS_TAG_STRING &&
+                                     js_text_length(JS_VALUE_GET_STRING(name)) == 0;
+                 suff = is_anonymous ? "{ [bytecode] }" : " { [bytecode] }";
+                 return JS_ConcatString3(ctx, "class ", name, suff);
+             }
+-            func_kind = b->func_kind;
++            func_kind = js_code_kind(b);
+             suff = "() { [bytecode] }";
+         }
+     }
+@@ -53063,10 +53065,8 @@
+     JS_CFUNC_DEF(&builtin[JS_ATOM_toString], 0, js_function_toString ),
+     JS_CFUNC_DEF(&builtin[JS_ATOM_Symbol_hasInstance], 1, js_function_hasInstance ),
+     JS_CGETSET_DEF(&builtin[JS_ATOM_fileName], js_function_proto_fileName, NULL ),
+-    JS_CGETSET_MAGIC_DEF(&builtin[JS_ATOM_lineNumber], js_function_proto_int32, NULL,
+-                         offsetof(JSFunctionBytecode, line_num)),
+-    JS_CGETSET_MAGIC_DEF(&builtin[JS_ATOM_columnNumber], js_function_proto_int32, NULL,
+-                         offsetof(JSFunctionBytecode, col_num)),
++    JS_CGETSET_MAGIC_DEF(&builtin[JS_ATOM_lineNumber], js_function_proto_place, NULL, 0),
++    JS_CGETSET_MAGIC_DEF(&builtin[JS_ATOM_columnNumber], js_function_proto_place, NULL, 1),
+ };
+ 
+ /* Error class */
+@@ -76146,7 +76146,7 @@
+         JSObject *f = JS_VALUE_GET_OBJ(p->prop[i].u.value);
+         if (!js_class_has_bytecode(js_class_of(f)) || JS_REF_COUNT(f) != 1 || !f->u.func.var_refs)
+             continue;
+-        for (int k = 0; k < f->u.func.function_bytecode->closure_var_count; k++) {
++        for (int k = 0; k < js_code_captured_count(js_object_code(f)); k++) {
+             JSVarRef *variable = f->u.func.var_refs[k];
+             if (!variable || !JS_IsObject(*variable->pvalue) || JS_VALUE_GET_OBJ(*variable->pvalue) != p)
+                 continue;
+@@ -76512,7 +76512,7 @@
+     // object and only runs correctly through js_async_function_call().
+     if (!p || js_class_of(p) == JS_CLASS_C_FUNCTION_DATA ||
+         (js_class_of(p) == JS_CLASS_BYTECODE_FUNCTION &&
+-         p->u.func.function_bytecode->func_kind != JS_FUNC_NORMAL)) {
++         js_code_kind(js_object_code(p)) != JS_FUNC_NORMAL)) {
+         csd->func = JS_UNDEFINED;
+     } else {
+         csd->func = js_dup(walk->function);
+@@ -76528,13 +76528,13 @@
+         csd->func_name = JS_NULL;
+ 
+     if (!p || js_class_has_bytecode(js_class_of(p))) {
+-        JSFunctionBytecode *b = walk->code;
++        JSCode *b = walk->code;
+         int line_num1, col_num1;
+         line_num1 = find_line_num(ctx, b, js_walk_position(walk), &col_num1);
+         csd->native = false;
+         csd->line_num = line_num1;
+         csd->col_num = col_num1;
+-        csd->filename = JS_AtomToString(ctx, b->filename);
++        csd->filename = JS_AtomToString(ctx, js_code_file(b));
+         if (JS_IsException(csd->filename)) {
+             csd->filename = JS_NULL;
+             if (!js_is_stopped(ctx))
+--- a/doors.h
++++ b/doors.h
+@@ -22,4 +22,5 @@
+ #ifndef LOKMA_ENGINE_DOORS_H
+ #define LOKMA_ENGINE_DOORS_H
+ #include "doors_today.h"
++#include "doors_code_today.h"
+ #endif
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -17,19 +17,19 @@
+ operators/bigint.c	shared	16834
+ operators/numbers.c	shared	18673
+ operators/operators.c	shared	19755
+-arguments/arguments.c	core	21433
+-interpreter/interpreter.c	core	23069
+-calls/calls.c	core	26605
+-calls/coroutines.c	core	26816
+-parser/parser.c	shared	27891
+-parser/modules.c	shared	38276
+-parser/functions.c	shared	41214
+-parser/code.c	shared	42445
+-image/eval.c	shared	47389
+-image/image.c	shared	47772
+-library/lists.c	shared	50597
+-library/object.c	shared	51062
+-library/function.c	shared	52580
++arguments/arguments.c	core	21432
++interpreter/interpreter.c	core	23068
++calls/calls.c	core	26604
++calls/coroutines.c	core	26815
++parser/parser.c	shared	27890
++parser/modules.c	shared	38278
++parser/functions.c	shared	41216
++parser/code.c	shared	42449
++image/eval.c	shared	47393
++image/image.c	shared	47776
++library/lists.c	shared	50601
++library/object.c	shared	51066
++library/function.c	shared	52584
+ library/error.c	shared	53072
+ library/array.c	shared	53382
+ library/iterator.c	shared	55574

@@ -32,7 +32,7 @@ typedef struct UsesPlainValue {
 } UsesPlainValue;
 
 typedef struct UsesPlainPlace {
-    JSFunctionBytecode *code;
+    JSCode *code;
     uint32_t position;
 } UsesPlainPlace;
 
@@ -118,7 +118,7 @@ typedef struct UsesPlainFrame UsesPlainFrame;
 struct UsesPlainFrame {
     UsesPlainFrame *parent;
     UsesPlainFrame *next;
-    JSFunctionBytecode *code;
+    JSCode *code;
     UsesPlainValue *locals;
     UsesPlainValue *own;
     UsesPlainValue **captured;
@@ -391,7 +391,7 @@ static void uses_plain_open(UsesPlainReader *reader, UsesPlainFrame *frame)
     reader->opens_frames = true;
     while ((frame = reader->frames_to_open)) {
         reader->frames_to_open = frame->next_to_open;
-        for (int i = 0; i < frame->code->arg_count; i++)
+        for (int i = 0; i < js_code_argument_count(frame->code); i++)
             uses_plain_assign(reader, &frame->locals[i], uses_plain_other());
     }
     reader->opens_frames = false;
@@ -699,7 +699,7 @@ static void uses_plain_rearrange(UsesPlainWalk *walk, int count, const char *ord
 
 static void uses_plain_arrive(UsesPlainWalk *walk, int position, int extra)
 {
-    if (position < 0 || position >= walk->frame->code->byte_code_len) {
+    if (position < 0 || position >= js_listing_length(walk->frame->code)) {
         walk->reader->lost = "a jump leaves the function";
         return;
     }
@@ -856,7 +856,7 @@ static void uses_plain_take_arguments(UsesPlainWalk *walk, int count, UsesPlainV
     int place_of_options = uses_plain_place_of_options(reader, function);
     for (int i = count - 1; i >= 0; i--) {
         value = uses_plain_pop(walk);
-        if (called && i < called->code->arg_count)
+        if (called && i < js_code_argument_count(called->code))
             uses_plain_assign(reader, &called->locals[i], value);
         if (takes_options && i == place_of_options)
             uses_plain_note_options(reader, function, value);
@@ -866,7 +866,7 @@ static void uses_plain_take_arguments(UsesPlainWalk *walk, int count, UsesPlainV
         if ((!called || called->reads_all_arguments) && !is_read_only)
             uses_plain_let_go(reader, value);
     }
-    for (int i = count; called && i < called->code->arg_count; i++)
+    for (int i = count; called && i < js_code_argument_count(called->code); i++)
         uses_plain_assign(reader, &called->locals[i], uses_plain_plain());
 }
 
@@ -955,7 +955,7 @@ static UsesPlainValue uses_plain_function(UsesPlainWalk *walk, JSValueConst code
 
 static UsesPlainValue *uses_plain_local(UsesPlainWalk *walk, int index, bool is_argument)
 {
-    return &walk->frame->locals[is_argument ? index : walk->frame->code->arg_count + index];
+    return &walk->frame->locals[is_argument ? index : js_code_argument_count(walk->frame->code) + index];
 }
 
 static UsesPlainValue *uses_plain_captured(UsesPlainWalk *walk, int index)
@@ -1014,13 +1014,13 @@ static int32_t uses_plain_offset(const uint8_t *at, int format)
 /// asked for twice in a row, since a value that is not a function of the program is not known.
 static void uses_plain_check_constructor(UsesPlainWalk *walk, int position, UsesPlainValue object)
 {
-    const JSFunctionBytecode *code = walk->frame->code;
-    const uint8_t *at = code->byte_code_buf + position;
+    const JSCode *code = walk->frame->code;
+    const uint8_t *at = js_listing_bytes(code) + position;
     if (get_u32(at + 1) != JS_ATOM_constructor)
         return;
     int next = position + short_opcode_info(at[0]).size;
-    bool is_twice = next < code->byte_code_len && (code->byte_code_buf[next] == OP_get_field || code->byte_code_buf[next] == OP_get_field2)
-        && get_u32(code->byte_code_buf + next + 1) == JS_ATOM_constructor;
+    bool is_twice = next < js_listing_length(code) && (js_listing_bytes(code)[next] == OP_get_field || js_listing_bytes(code)[next] == OP_get_field2)
+        && get_u32(js_listing_bytes(code) + next + 1) == JS_ATOM_constructor;
     if (object.kind == USES_PLAIN_FUNCTION || is_twice)
         uses_plain_runs_text(walk->reader, "the constructor of a function");
 }
@@ -1030,8 +1030,8 @@ static void uses_plain_check_constructor(UsesPlainWalk *walk, int position, Uses
 static bool uses_plain_step(UsesPlainWalk *walk, int position)
 {
     UsesPlainReader *reader = walk->reader;
-    JSFunctionBytecode *code = walk->frame->code;
-    const uint8_t *at = code->byte_code_buf + position;
+    JSCode *code = walk->frame->code;
+    const uint8_t *at = js_listing_bytes(code) + position;
     int operation = at[0];
     reader->here = (UsesPlainPlace){ code, position };
     const JSOpCode *shape = &short_opcode_info(operation);
@@ -1075,28 +1075,28 @@ static bool uses_plain_step(UsesPlainWalk *walk, int position)
         uses_plain_push(walk, uses_plain_plain());
         return true;
     case OP_fclosure:
-        uses_plain_push(walk, uses_plain_function(walk, code->cpool[get_u32(at + 1)]));
+        uses_plain_push(walk, uses_plain_function(walk, js_listing_constant(code, get_u32(at + 1))));
         return true;
     case OP_fclosure8:
-        uses_plain_push(walk, uses_plain_function(walk, code->cpool[at[1]]));
+        uses_plain_push(walk, uses_plain_function(walk, js_listing_constant(code, at[1])));
         return true;
 
     case OP_push_atom_value:
         uses_plain_push(walk, uses_plain_text(reader, get_u32(at + 1)));
         return true;
     case OP_push_const:
-        uses_plain_push(walk, uses_plain_constant(reader, code->cpool[get_u32(at + 1)]));
+        uses_plain_push(walk, uses_plain_constant(reader, js_listing_constant(code, get_u32(at + 1))));
         return true;
     case OP_push_const8:
-        uses_plain_push(walk, uses_plain_constant(reader, code->cpool[at[1]]));
+        uses_plain_push(walk, uses_plain_constant(reader, js_listing_constant(code, at[1])));
         return true;
     case OP_push_this:
-        uses_plain_push(walk, code->is_strict_mode ? uses_plain_other() : uses_plain_path(USES_PLAIN_ROOT));
+        uses_plain_push(walk, js_code_is(code, JSCodeFlag_strict) ? uses_plain_other() : uses_plain_path(USES_PLAIN_ROOT));
         return true;
     case OP_special_object:
         if (at[1] == OP_SPECIAL_OBJECT_THIS_FUNC)
             uses_plain_open(reader, walk->frame);
-        for (int i = 0; at[1] == OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS && i < code->arg_count; i++)
+        for (int i = 0; at[1] == OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS && i < js_code_argument_count(code); i++)
             uses_plain_assign(reader, uses_plain_local(walk, i, true), uses_plain_other());
         uses_plain_push(walk, at[1] == OP_SPECIAL_OBJECT_IMPORT_META ? uses_plain_path(USES_PLAIN_META) : uses_plain_other());
         return true;
@@ -1171,14 +1171,9 @@ static bool uses_plain_step(UsesPlainWalk *walk, int position)
         return true;
     case OP_get_super_value:
         key = uses_plain_pop(walk);
+        uses_plain_read_computed(walk, uses_plain_pop(walk), key, &value);
         uses_plain_let_go(reader, uses_plain_pop(walk));
-        uses_plain_let_go(reader, uses_plain_pop(walk));
-        if (key.kind == USES_PLAIN_TEXT && uses_plain_method_named(reader, reader->texts[key.index]) >= 0) {
-            uses_plain_push(walk, (UsesPlainValue){ USES_PLAIN_METHOD, uses_plain_method_named(reader, reader->texts[key.index]) });
-            return true;
-        }
-        uses_plain_let_go(reader, key);
-        uses_plain_push(walk, uses_plain_other());
+        uses_plain_push(walk, value);
         return true;
     case OP_in:
         object = uses_plain_pop(walk);
@@ -1438,8 +1433,8 @@ static bool uses_plain_step(UsesPlainWalk *walk, int position)
 
 static void uses_plain_walk_function(UsesPlainReader *reader, UsesPlainFrame *frame)
 {
-    int length = frame->code->byte_code_len;
-    int capacity = frame->code->stack_size + 8;
+    int length = js_listing_length(frame->code);
+    int capacity = js_listing_stack_size(frame->code) + 8;
     UsesPlainWalk walk = {
         .reader = reader,
         .frame = frame,
@@ -1450,7 +1445,7 @@ static void uses_plain_walk_function(UsesPlainReader *reader, UsesPlainFrame *fr
     };
     bool *is_target = uses_plain_allocate(length, sizeof(bool));
     for (int position = 0; position < length;) {
-        const uint8_t *at = frame->code->byte_code_buf + position;
+        const uint8_t *at = js_listing_bytes(frame->code) + position;
         const JSOpCode *shape = &short_opcode_info(at[0]);
         if (shape->fmt == OP_FMT_label || shape->fmt == OP_FMT_label8 || shape->fmt == OP_FMT_label16 || shape->fmt == OP_FMT_atom_label_u8) {
             int target = position + uses_plain_offset(at, shape->fmt);
@@ -1465,7 +1460,7 @@ static void uses_plain_walk_function(UsesPlainReader *reader, UsesPlainFrame *fr
         walk.now.depth = walk.at[position].depth;
         memcpy(walk.now.stack, walk.at[position].stack, walk.now.depth * sizeof(UsesPlainValue));
         while (uses_plain_step(&walk, position) && !reader->lost) {
-            position += short_opcode_info(frame->code->byte_code_buf[position]).size;
+            position += short_opcode_info(js_listing_bytes(frame->code)[position]).size;
             if (position >= length) {
                 reader->lost = "a function has no end";
             } else if (is_target[position]) {
@@ -1484,16 +1479,16 @@ static void uses_plain_walk_function(UsesPlainReader *reader, UsesPlainFrame *fr
     free(walk.now.stack);
 }
 
-static UsesPlainFrame *uses_plain_add_frame(UsesPlainReader *reader, UsesPlainFrame *parent, JSFunctionBytecode *code)
+static UsesPlainFrame *uses_plain_add_frame(UsesPlainReader *reader, UsesPlainFrame *parent, JSCode *code)
 {
     UsesPlainFrame *frame = uses_plain_allocate(1, sizeof(*frame));
     frame->parent = parent;
     frame->code = code;
-    frame->locals = uses_plain_allocate(code->arg_count + code->var_count, sizeof(UsesPlainValue));
-    frame->own = uses_plain_allocate(code->closure_var_count, sizeof(UsesPlainValue));
-    frame->captured = uses_plain_allocate(code->closure_var_count, sizeof(UsesPlainValue *));
-    for (int position = 0; position < code->byte_code_len; position += short_opcode_info(code->byte_code_buf[position]).size) {
-        const uint8_t *at = code->byte_code_buf + position;
+    frame->locals = uses_plain_allocate(js_code_argument_count(code) + js_code_variable_count(code), sizeof(UsesPlainValue));
+    frame->own = uses_plain_allocate(js_code_captured_count(code), sizeof(UsesPlainValue));
+    frame->captured = uses_plain_allocate(js_code_captured_count(code), sizeof(UsesPlainValue *));
+    for (int position = 0; position < js_listing_length(code); position += short_opcode_info(js_listing_bytes(code)[position]).size) {
+        const uint8_t *at = js_listing_bytes(code) + position;
         bool makes_arguments = at[0] == OP_special_object && (at[1] == OP_SPECIAL_OBJECT_ARGUMENTS || at[1] == OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS);
         frame->reads_all_arguments |= at[0] == OP_rest || makes_arguments;
     }
@@ -1505,13 +1500,13 @@ static UsesPlainFrame *uses_plain_add_frame(UsesPlainReader *reader, UsesPlainFr
     }
     frame->index = reader->frame_count;
     reader->frames[reader->frame_count++] = frame;
-    for (int i = 0; i < code->closure_var_count; i++) {
-        const JSClosureVar *variable = &code->closure_var[i];
+    for (int i = 0; i < js_code_captured_count(code); i++) {
+        const JSClosureVar *variable = js_listing_captured(code, i);
         frame->captured[i] = &frame->own[i];
         if (variable->closure_type != JS_CLOSURE_MODULE_DECL)
             frame->own[i] = uses_plain_other();
         if (parent && variable->closure_type == JS_CLOSURE_LOCAL)
-            frame->captured[i] = &parent->locals[parent->code->arg_count + variable->var_idx];
+            frame->captured[i] = &parent->locals[js_code_argument_count(parent->code) + variable->var_idx];
         else if (parent && variable->closure_type == JS_CLOSURE_ARG)
             frame->captured[i] = &parent->locals[variable->var_idx];
         else if (parent)
@@ -1522,16 +1517,16 @@ static UsesPlainFrame *uses_plain_add_frame(UsesPlainReader *reader, UsesPlainFr
     else
         reader->first = frame;
     reader->last = frame;
-    for (int i = 0; i < code->cpool_count; i++)
-        if (JS_VALUE_GET_TAG(code->cpool[i]) == JS_TAG_FUNCTION_BYTECODE)
-            uses_plain_add_frame(reader, frame, JS_VALUE_GET_PTR(code->cpool[i]));
+    for (int i = 0; i < js_listing_constant_count(code); i++)
+        if (js_value_code(js_listing_constant(code, i)))
+            uses_plain_add_frame(reader, frame, js_value_code(js_listing_constant(code, i)));
     return frame;
 }
 
 static void uses_plain_report_at(UsesPlainReader *reader, UsesPlainPlace at, LkUseKind kind, const char *name, size_t length, LkUseFunction *use, void *opaque)
 {
     int column = 0;
-    int line = at.code ? find_line_num(reader->ctx, at.code, at.position, &column) : 0;
+    int line = at.code ? js_code_position(reader->ctx, at.code, at.position, &column) : 0;
     use(opaque, kind, name, length, line > 0 ? line : 0, line > 0 ? column : 0);
 }
 
@@ -1718,9 +1713,9 @@ static void uses_plain_report(UsesPlainReader *reader, LkUseFunction *use, void 
     for (uint32_t i = 0; i < reader->text_count; i++)
         uses_plain_report_atom(reader, reader->texts[i], LK_USE_TEXT, (UsesPlainPlace){ 0 }, use, opaque);
     for (UsesPlainFrame *frame = reader->first; frame; frame = frame->next)
-        for (int i = 0; i < frame->code->cpool_count; i++)
-            if (JS_IsArray(frame->code->cpool[i]))
-                uses_plain_report_texts(reader, frame->code->cpool[i], 0, use, opaque);
+        for (int i = 0; i < js_listing_constant_count(frame->code); i++)
+            if (JS_IsArray(js_listing_constant(frame->code, i)))
+                uses_plain_report_texts(reader, js_listing_constant(frame->code, i), 0, use, opaque);
 }
 
 static void uses_plain_free(UsesPlainReader *reader)
@@ -1767,7 +1762,7 @@ static void uses_plain_add_named_root(UsesPlainReader *reader, const char *name)
 static void uses_plain_mark_wrapper(UsesPlainReader *reader)
 {
     UsesPlainFrame *wrapper = reader->first->next;
-    if (!wrapper || wrapper->parent != reader->first || wrapper->code->arg_count < 3)
+    if (!wrapper || wrapper->parent != reader->first || js_code_argument_count(wrapper->code) < 3)
         return;
     wrapper->locals[1] = uses_plain_path(USES_PLAIN_REQUIRE);
     wrapper->locals[2] = uses_plain_path(USES_PLAIN_MODULE);
@@ -1814,7 +1809,7 @@ static void uses_plain_mark_imports_of_process(UsesPlainReader *reader, const JS
 
 /// Without a `definition` the code is a script. Reads until nothing new is found: a variable may get its value after the
 /// function that reads it.
-static void uses_plain_read(UsesPlainReader *reader, JSFunctionBytecode *code, const JSModuleDef *definition)
+static void uses_plain_read(UsesPlainReader *reader, JSCode *code, const JSModuleDef *definition)
 {
     for (int i = 0; i < USES_PLAIN_ATOM_COUNT; i++)
         reader->atoms[i] = JS_NewAtom(reader->ctx, uses_plain_atom_texts[i]);
@@ -1853,7 +1848,7 @@ bool lk_compiled_uses_plain(JSContext *ctx, const uint8_t *bytes, size_t length,
     UsesPlainReader reader = { .ctx = ctx };
     for (int i = 0; is_module && i < definition->req_module_entries_count; i++)
         uses_plain_add_module(&reader, definition->req_module_entries[i].module_name, (UsesPlainPlace){ 0 });
-    uses_plain_read(&reader, JS_VALUE_GET_PTR(is_module ? definition->func_obj : read), definition);
+    uses_plain_read(&reader, JS_VALUE_GET_PTR(is_module ? WriteBarrier_get(&definition->func_obj) : read), definition);
     uses_plain_report(&reader, use, opaque);
     uses_plain_free(&reader);
     if (is_module)

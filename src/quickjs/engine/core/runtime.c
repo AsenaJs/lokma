@@ -175,16 +175,6 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
     return NULL;
 }
 
-void *JS_GetRuntimeOpaque(JSRuntime *rt)
-{
-    return rt->user_opaque;
-}
-
-void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque)
-{
-    rt->user_opaque = opaque;
-}
-
 void JS_SetLocaleSupport(JSRuntime *rt, JSTimeZoneNameFunc *func)
 {
     rt->time_zone_name = func;
@@ -316,11 +306,6 @@ static const JSMallocFunctions def_malloc_funcs = {
 };
 #endif // QJS_FREERTOS
 
-JSRuntime *JS_NewRuntime(void)
-{
-    return JS_NewRuntime3(NULL);
-}
-
 JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque)
 {
     JSRuntimeOptions options = {
@@ -416,12 +401,9 @@ static inline JSAsyncFunctionData *js_async_handler_of(const JSJobEntry *e)
 /// Takes out what a job of an async function goes on with. From here on the function may wait again. Whoever runs the job holds the value
 /// until the step is over and the function is let go of: if it dies with that, the job of a FinalizationRegistry comes after all that
 /// the step has queued.
-static inline JSValue js_async_take_value(JSAsyncFunctionData *s)
+static inline JSValue js_async_take_value(JSRuntime *rt, JSAsyncFunctionData *s)
 {
-    JSValue value = s->job.argv[0];
-    s->job.argv[0] = JS_UNDEFINED;
-    s->job.async_context = JS_UNDEFINED;
-    return value;
+    return WriteBarrier_take(rt, &s->job.argv[0]);
 }
 
 /// The end of a job that is in no list any more and does not run: all that it holds but its context. A job inside of an async function
@@ -429,21 +411,22 @@ static inline JSValue js_async_take_value(JSAsyncFunctionData *s)
 static void js_free_job(JSRuntime *rt, JSJobEntry *e)
 {
     JSAsyncFunctionData *waiting = js_async_handler_of(e);
-    JSValue async_context = e->async_context;
+    WriteBarrier async_context, value;
 
+    WriteBarrier_move(&async_context, &e->async_context);
     if (waiting) {
-        JSValue value = e->argv[0];
-        e->argv[0] = JS_UNDEFINED;
-        e->async_context = JS_UNDEFINED;
+        WriteBarrier_move(&value, &e->argv[0]);
+        WriteBarrier_initialize(&e->argv[0], JS_UNDEFINED);
+        WriteBarrier_initialize(&e->async_context, JS_UNDEFINED);
         e->link.prev = e->link.next = NULL;
-        JS_FreeValueRT(rt, value);
-        JS_FreeValueRT(rt, async_context);
+        WriteBarrier_destroy(rt, &value);
+        WriteBarrier_destroy(rt, &async_context);
         js_async_function_free(rt, waiting);
         return;
     }
     for (int i = 0; i < e->argc; i++)
-        JS_FreeValueRT(rt, e->argv[i]);
-    JS_FreeValueRT(rt, async_context);
+        WriteBarrier_destroy(rt, &e->argv[i]);
+    WriteBarrier_destroy(rt, &async_context);
     js_free_rt(rt, e);
 }
 
@@ -454,8 +437,8 @@ static void js_mark_job(JSRuntime *rt, JSJobEntry *e, JS_MarkFunc *mark_func)
     if (waiting)
         mark_func(rt, &waiting->header);
     for (int i = 0; i < e->argc; i++)
-        JS_MarkValue(rt, e->argv[i], mark_func);
-    JS_MarkValue(rt, e->async_context, mark_func);
+        WriteBarrier_mark(rt, &e->argv[i], mark_func);
+    WriteBarrier_mark(rt, &e->async_context, mark_func);
 }
 
 /* return 0 if OK, < 0 if exception */
@@ -470,14 +453,16 @@ static int js_try_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
 
     assert(!rt->in_free);
 
-    e = js_malloc_rt(rt, sizeof(*e) + argc * sizeof(JSValue));
+    if (unlikely(argc < 0))
+        return -1;
+    e = js_malloc_rt(rt, sizeof(*e) + WriteBarrier_jobBytes(argc));
     if (!e)
         return -1;
     e->job_func = job_func;
-    e->async_context = js_dup(async_context);
+    WriteBarrier_initialize(&e->async_context, async_context);
     e->argc = argc;
     for(i = 0; i < argc; i++) {
-        e->argv[i] = js_dup(argv[i]);
+        WriteBarrier_initialize(&e->argv[i], argv[i]);
     }
     if (ctx->holds_jobs) {
         e->ctx = ctx;
@@ -486,17 +471,8 @@ static int js_try_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
         e->ctx = JS_DupContext(ctx);
         list_add_tail(&e->link, &rt->job_list);
     }
+    js_job_queued(rt, e);
     return 0;
-}
-
-static int js_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
-                          int argc, JSValueConst *argv,
-                          JSValueConst async_context)
-{
-    if (likely(js_try_enqueue_job(ctx, job_func, argc, argv, async_context) == 0))
-        return 0;
-    JS_ThrowOutOfMemory(ctx);
-    return -1;
 }
 
 /// Puts the oldest job that `ctx` holds in front of all that wait. False if it holds none.
@@ -524,22 +500,9 @@ static inline void js_hold_jobs(JSContext *ctx)
     ctx->rt->has_held_jobs = true;
 }
 
-int JS_EnqueueJob(JSContext *ctx, JSJobFunc *job_func,
-                  int argc, JSValueConst *argv)
-{
-    return js_enqueue_job(ctx, job_func, argc, argv, ctx->rt->async_context);
-}
-
 JSValue JS_GetAsyncContext(JSRuntime *rt)
 {
     return js_dup(rt->async_context);
-}
-
-void JS_SetAsyncContext(JSRuntime *rt, JSValue async_context)
-{
-    JSValue previous = rt->async_context;
-    rt->async_context = async_context;
-    JS_FreeValueRT(rt, previous);
 }
 
 bool JS_IsJobPending(JSRuntime *rt)
@@ -553,6 +516,15 @@ JSContext *JS_GetPendingJobContext(JSRuntime *rt)
         return list_entry(rt->job_list.next, JSJobEntry, link)->ctx;
     }
     return NULL;
+}
+
+/// Ends the hold that a job had of its realm. Gives the realm if it is still there, else NULL. On the new core a Weak of the realm answers that: made
+/// before the protection ends, asked after it, and true until a marking has found nobody who holds the realm.
+static JSContext *js_realm_let_go(JSContext *ctx)
+{
+    bool is_kept = JS_REF_COUNT(ctx) > 1;
+    JS_FreeContext(ctx);
+    return is_kept ? ctx : NULL;
 }
 
 /* return < 0 if exception, 0 if no job pending, 1 if a job was
@@ -576,19 +548,21 @@ int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx)
     list_del(&e->link);
     ctx = e->ctx;
     previous = rt->async_context;
-    rt->async_context = e->async_context;
+    rt->async_context = WriteBarrier_take(rt, &e->async_context);
     waiting = js_async_handler_of(e);
     if (waiting) {
-        JSValue value = js_async_take_value(waiting);
+        JSValue value = js_async_take_value(rt, waiting);
         ret = js_async_step(ctx, waiting, js_dup(value)) ? 1 : -1;
         JS_SetAsyncContext(rt, previous);
         js_async_function_free(rt, waiting);
         JS_FreeValueRT(rt, value);
     } else {
-        res = e->job_func(e->ctx, e->argc, vc(e->argv));
+        for(i = 0; i < e->argc; i++)
+            WriteBarrier_protect(rt, &e->argv[i]);
+        res = WriteBarrier_callJob(ctx, e->job_func, e->argc, e->argv);
         JS_SetAsyncContext(rt, previous);
         for(i = 0; i < e->argc; i++)
-            JS_FreeValue(ctx, e->argv[i]);
+            WriteBarrier_release(rt, &e->argv[i]);
         if (JS_IsException(res))
             ret = -1;
         else
@@ -598,8 +572,7 @@ int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx)
     }
     if (unlikely(JS_HasException(ctx)))
         ret = -1;
-    *pctx = JS_REF_COUNT(ctx) > 1 ? ctx : NULL;
-    JS_FreeContext(ctx);
+    *pctx = js_realm_let_go(ctx);
     return ret;
 }
 

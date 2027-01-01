@@ -1,5 +1,6 @@
 import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { includes, jscFiles, type JscFile } from "../../../src/quickjs/tools/jsc-files.ts";
 import type { Config } from "../config.ts";
 import { defineFlag, depBuildDir, groupCompileFlags, type Dependency } from "../source.ts";
 import { boringssl } from "./boringssl.ts";
@@ -64,6 +65,13 @@ function hasPlans(cfg: Config): boolean {
   return (cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64)) || (cfg.darwin && cfg.arm64);
 }
 
+/** The files of the port with the tiers that this build has. Those of a tier that is off are not compiled. */
+function filesOfPort(cfg: Config): JscFile[] {
+  if (cfg.core !== "jsc") return [];
+  if (!cfg.x64 && !cfg.arm64) throw new Error("core=jsc is written for x64 and arm64");
+  return jscFiles(resolve(cfg.cwd, directory), cfg.x64 ? "x64" : "arm64", false).filter(({ tier }) => tier === "");
+}
+
 function definesOf(cfg: Config): Record<string, string | number | true> {
   return {
     _GNU_SOURCE: true,
@@ -71,8 +79,9 @@ function definesOf(cfg: Config): Record<string, string | number | true> {
     ...versionsOfDependencies(cfg),
     ...(cfg.debug ? { BUN_DEBUG: 1 } : {}),
     ...(cfg.ffi ? {} : { BUN_DISABLE_FFI: 1 }),
-    ...(hasJit(cfg) ? { LOKMA_JIT: true, T2_IS_ON: jitIsOnBySwitch(cfg) ? 0 : 1, J2_IS_ON: hasSecondCompiler(cfg) ? 1 : 0 } : {}),
-    ...(hasPlans(cfg) ? { LOKMA_PLANS: true, P_IS_ON: 1 } : {}),
+    ...(cfg.core === "jsc" ? { LOKMA_CORE: 1, LOKMA_JSVALUE64: true } : {}),
+    ...(cfg.core === "today" && hasJit(cfg) ? { LOKMA_JIT: true, T2_IS_ON: jitIsOnBySwitch(cfg) ? 0 : 1, J2_IS_ON: hasSecondCompiler(cfg) ? 1 : 0 } : {}),
+    ...(cfg.core === "today" && hasPlans(cfg) ? { LOKMA_PLANS: true, P_IS_ON: 1 } : {}),
     ...(cfg.windows ? { WIN32_LEAN_AND_MEAN: true, _WIN32_WINNT: 0x0601 } : {}),
   };
 }
@@ -86,15 +95,22 @@ export const quickjs: Dependency = {
   build: cfg => ({
     kind: "direct",
     sources: [
-      { path: "lokma.c", implicitInputs: [join(cfg.codegenDir, "ErrorCode.generated.h")] },
+      {
+        path: "lokma.c",
+        implicitInputs: [
+          join(cfg.codegenDir, "ErrorCode.generated.h"),
+          ...(cfg.core === "jsc" ? [resolve(cfg.cwd, directory, "jsc/engine.c")] : []),
+        ],
+      },
       "regexp.c",
       { path: "pack_starter.c", implicitInputs: packs(cfg) ? [packStarter(cfg)] : [] },
       ...["dtoa.c", "libregexp.c", "libunicode.c"].map(name => join("engine", name)),
     ],
-    includes: [".", cfg.codegenDir],
+    includes: [".", cfg.codegenDir, ...(cfg.core === "jsc" ? ["jsc/borders"] : [])],
     headers: { "units.h": includesOfUnits(cfg) },
     defines: { ...definesOf(cfg), ...(packs(cfg) ? { LOKMA_PACK_STARTER: packStarter(cfg) } : {}) },
     cflags: ["-funsigned-char", "-w", "-mno-implicit-float"],
+    groups: cfg.core === "jsc" ? [{ name: "jsc-core", sources: filesOfPort(cfg).map(({ path, cflags }) => ({ path, cflags })), includes, cflags: ["-std=gnu23", "-funsigned-char", "-w", "-D_GNU_SOURCE", "-DLOKMA_CORE=1"] }] : [],
     steps: [...bytecodeSteps(cfg), ...packSteps(cfg)],
   }),
 

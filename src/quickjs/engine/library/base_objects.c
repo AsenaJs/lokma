@@ -14,7 +14,7 @@ static int JS_AddIntrinsicBasicObjects(JSContext *ctx)
                                     countof(js_object_proto_funcs) + 1);
     if (JS_IsException(ctx->class_proto[JS_CLASS_OBJECT]))
         return -1;
-    JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT])->has_immutable_prototype = true;
+    js_set_flag(JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]), JSObjectFlag_immutablePrototype, true);
 
     /* 2 more properties: caller and arguments */
     ctx->function_proto = JS_NewCFunction3(ctx, js_function_proto, "", 0,
@@ -54,38 +54,18 @@ static int JS_AddIntrinsicBasicObjects(JSContext *ctx)
     ctx->class_proto[JS_CLASS_ARRAY] =
         JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_OBJECT],
                                JS_CLASS_ARRAY);
-    ctx->std_array_prototype = true;
+    js_begin_untouched(ctx, Untouched_arrayPrototype);
 
-    static const JSShapeProperty array_props[] = {
-        {.atom=JS_ATOM_length,          .flags=JS_PROP_WRITABLE|JS_PROP_LENGTH},
-    };
-    static const JSShapeProperty arguments_props[] = {
-        {.atom=JS_ATOM_length,          .flags=JS_PROP_WRITABLE|JS_PROP_CONFIGURABLE},
-        {.atom=JS_ATOM_Symbol_iterator, .flags=JS_PROP_WRITABLE|JS_PROP_CONFIGURABLE},
-        {.atom=JS_ATOM_callee,          .flags=JS_PROP_GETSET},
-    };
-    static const JSShapeProperty mapped_arguments_props[] = {
-        {.atom=JS_ATOM_length,          .flags=JS_PROP_WRITABLE|JS_PROP_CONFIGURABLE},
-        {.atom=JS_ATOM_Symbol_iterator, .flags=JS_PROP_WRITABLE|JS_PROP_CONFIGURABLE},
-        {.atom=JS_ATOM_callee,          .flags=JS_PROP_WRITABLE|JS_PROP_CONFIGURABLE},
-    };
-    if (js_new_shape_with(ctx, &ctx->array_shape,
-                          ctx->class_proto[JS_CLASS_ARRAY],
-                          countof(array_props), array_props)) {
+    static const JSAtom array_names[] = { JS_ATOM_length };
+    static const uint32_t array_attributes[] = { JS_PROP_WRITABLE | JS_PROP_LENGTH };
+    static const JSAtom arguments_names[] = { JS_ATOM_length, JS_ATOM_Symbol_iterator, JS_ATOM_callee };
+    static const uint32_t arguments_attributes[] = { JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_PROP_GETSET };
+    static const uint32_t mapped_arguments_attributes[] = { JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE };
+    if (js_ready_make(ctx, Ready_array, ctx->class_proto[JS_CLASS_ARRAY], array_names, array_attributes, countof(array_names))
+        || js_ready_make(ctx, Ready_arguments, ctx->class_proto[JS_CLASS_OBJECT], arguments_names, arguments_attributes, countof(arguments_names))
+        || js_ready_make(ctx, Ready_mappedArguments, ctx->class_proto[JS_CLASS_OBJECT], arguments_names, mapped_arguments_attributes,
+                         countof(arguments_names)))
         return -1;
-    }
-    if (js_new_shape_with(ctx, &ctx->arguments_shape,
-                          ctx->class_proto[JS_CLASS_OBJECT],
-                          countof(arguments_props), arguments_props)) {
-        return -1;
-    }
-    if (js_new_shape_with(ctx, &ctx->mapped_arguments_shape,
-                          ctx->class_proto[JS_CLASS_OBJECT],
-                          countof(mapped_arguments_props), mapped_arguments_props)) {
-        return -1;
-    }
-    ctx->arguments_shape->answers_names = 1;
-    ctx->mapped_arguments_shape->answers_names = 1;
 
     return js_made_all(ctx, count);
 }
@@ -135,25 +115,18 @@ int JS_AddIntrinsicBaseObjects(JSContext *ctx)
         return -1;
     ctx->function_ctor = obj1;
 
-    if (!ctx->object_shape) {
+    if (!js_ready_structure(ctx, Ready_object)) {
         JSValue sample = JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_OBJECT], JS_CLASS_OBJECT);
         if (JS_IsException(sample))
             return -1;
-        ctx->object_shape = js_dup_shape(JS_VALUE_GET_OBJ(sample)->shape);
-        if (!ctx->object_shape->is_hashed)
-            js_keep_shape(ctx->rt, ctx->object_shape);
+        js_ready_object_from(ctx, JS_VALUE_GET_OBJ(sample));
         JS_FreeValue(ctx, sample);
     }
-    if (!ctx->function_shape) {
-        static const JSShapeProperty function_props[] = {
-            {.atom=JS_ATOM_length,          .flags=JS_PROP_CONFIGURABLE},
-            {.atom=JS_ATOM_name,            .flags=JS_PROP_CONFIGURABLE},
-        };
-        if (js_new_shape_with(ctx, &ctx->function_shape,
-                              ctx->function_proto,
-                              countof(function_props), function_props)) {
+    if (!js_ready_structure(ctx, Ready_function)) {
+        static const JSAtom function_names[] = { JS_ATOM_length, JS_ATOM_name };
+        static const uint32_t function_attributes[] = { JS_PROP_CONFIGURABLE, JS_PROP_CONFIGURABLE };
+        if (js_ready_make(ctx, Ready_function, ctx->function_proto, function_names, function_attributes, countof(function_names)))
             return -1;
-        }
     }
 
     /* Error */
@@ -295,11 +268,11 @@ int JS_AddIntrinsicBaseObjects(JSContext *ctx)
         JS_GetProperty(ctx, ctx->class_proto[JS_CLASS_ARRAY_ITERATOR], JS_ATOM_next);
     if (JS_IsException(ctx->array_iterator_next))
         return -1;
-    JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY])->is_prototype = true;
-    JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY_ITERATOR])->is_prototype = true;
-    JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ITERATOR])->is_prototype = true;
-    JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT])->is_prototype = true;
-    ctx->std_array_iterator = true;
+    js_set_flag(JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]), JSObjectFlag_prototype, true);
+    js_set_flag(JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY_ITERATOR]), JSObjectFlag_prototype, true);
+    js_set_flag(JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ITERATOR]), JSObjectFlag_prototype, true);
+    js_set_flag(JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]), JSObjectFlag_prototype, true);
+    js_begin_untouched(ctx, Untouched_arrayIteratorProtocol);
 
     /* parseFloat and parseInteger must be defined before Number
        because of the Number.parseFloat and Number.parseInteger
