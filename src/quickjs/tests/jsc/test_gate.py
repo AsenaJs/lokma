@@ -21,6 +21,13 @@ def copy_fixture(source, root):
 
 
 class GateTests(unittest.TestCase):
+    def test_megamorphic_selection(self):
+        for path in ("jsc/runtime/MegamorphicCache.c", "jsc/runtime/MegamorphicCache.h",
+                     "jsc/borders/inline_cache.h", "tests/jsc/runtime/megamorphic.c",
+                     "tests/jsc/runtime/megamorphic.sh"):
+            with self.subTest(path=path):
+                self.assertIn("runtime/megamorphic", SELECT(["src/quickjs/" + path]))
+
     def test_selection(self):
         paths = ["src/quickjs/jsc/jit/RegisterSet.c", "src/quickjs/tests/jsc/register_set.c"]
         expected = {"register_set", "b3/stackmap_params"}

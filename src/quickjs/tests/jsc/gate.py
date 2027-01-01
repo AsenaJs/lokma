@@ -108,6 +108,7 @@ def registry(changed):
 
     add("heap_poison", "heap/* borders/heap")
     add("parallel_marking", "heap/* borders/heap runtime/HelperThreadPool")
+    add("runtime/megamorphic", "runtime/MegamorphicCache borders/inline_cache")
     add("class_table", "runtime/ClassID runtime/ClassTable runtime/JSCell runtime/classes runtime/InternalFunction heap/MarkedSpace borders/value borders/layout borders/heap")
     add("vm_layout", "runtime/VM runtime/VMAccessors llint/LowLevelInterpreter borders/frame borders/heap")
     add("vm_trap_tiers", "runtime/VMTraps runtime/VMTrapsSignals")
