@@ -113,7 +113,7 @@ static void marksInspect(MarksLook *l, void *cell)
 {
     Heap *h = l->heap;
     AddressMap named = { 0 };
-    SlotVisitor v = { .heap = h, .verifier = &named, .scope = CollectionScope_Full, .markingVersion = h->visitor.markingVersion, .currentCell = cell };
+    SlotVisitor v = { .heap = h, .opaqueRoots = &(ConcurrentPtrHashSet){ 0 }, .verifier = &named, .scope = CollectionScope_Full, .markingVersion = h->visitor.markingVersion, .currentCell = cell };
     const ClassInfo *info = JSCell_classInfo(cell);
     info->methodTable.visitChildren(cell, &v);
     AddressMap_add(&named, (uintptr_t)cell)->count = 1;
@@ -122,7 +122,7 @@ static void marksInspect(MarksLook *l, void *cell)
     marksCells++;
     marksScan(l, 0, cell, HeapCell_cellSize(cell));
     AddressMap_clear(&named);
-    AddressMap_clear(&v.opaqueRoots);
+    ConcurrentPtrHashSet_clear(v.opaqueRoots);
     MarkStack_clear(&v.collectorStack);
     MarkStack_clear(&v.mutatorStack);
 }
