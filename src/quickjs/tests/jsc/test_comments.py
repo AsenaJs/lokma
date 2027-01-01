@@ -28,6 +28,34 @@ class ShellComments(unittest.TestCase):
             self.check_script("int n;\n/* Copyright 2024 Example */", [(2, "/* Copyright 2024 Example */")], suffix)
             self.check_script("// SPDX-License-Identifier: MIT\n// licence note", [(2, "// licence note")], suffix)
 
+    def test_leading_script_notice(self):
+        for suffix in (".js", ".mjs", ".ts"):
+            self.check_script("#!/usr/bin/env node\n// SPDX-License-Identifier: MIT\nconst n = 1;", suffix=suffix)
+            self.check_script("#!/usr/bin/env node\n// license note", [(2, "// license note")], suffix)
+
+    def test_license_declarations(self):
+        for suffix in (".c", ".js"):
+            self.check_script("/* Licensed under the Apache License, Version 2.0 */\n", suffix=suffix)
+            self.check_script("// Licensed under the MIT License.\n", suffix=suffix)
+            self.check_script("// Licensed under review\n", [(1, "// Licensed under review")], suffix)
+            self.check_script("int n; // Licensed under the MIT License.", [(1, "// Licensed under the MIT License.")], suffix)
+
+    def test_spread_regexp(self):
+        for suffix in (".js", ".mjs", ".ts"):
+            self.check_script(r"async function f() { return [...await /\//.exec(s)]; }", suffix=suffix)
+            self.check_script(r"const items = [.../\//.exec(s)]; // note", [(1, "// note")], suffix)
+
+    def test_contextual_of(self):
+        self.check_script("const of = 4; const x = of / 2; // note", [(1, "// note")], ".js")
+        self.check_script(r"for (const x of /\//.exec(s)) {}", suffix=".js")
+        self.check_script(r"for await (const x of /\//.exec(s)) {}", suffix=".mjs")
+        self.check_script("for (const of of arr) { use(of / 2); // note\n}", [(1, "// note")], ".js")
+
+    def test_digit_separators(self):
+        self.check_script("int a = 1'000; /* note */ int b = 2'000;", [(1, "/* note */")], ".c")
+        self.check_script("int a = 0xA'B; /* note */ int b = 0xC'D;", [(1, "/* note */")], ".h")
+        self.check_script("int a = 1'000; int b = '/';", suffix=".c")
+
     def test_keyword_properties(self):
         for suffix in (".js", ".mjs", ".ts"):
             self.check_script("const a = obj.return / d; // note", [(1, "// note")], suffix)

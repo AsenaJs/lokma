@@ -83,6 +83,17 @@ class Files(unittest.TestCase):
             self.assertIn(f"{target}: 1 files, 1 of them for a program", log)
         return self.out / f"objects-{target}"
 
+    def test_disabled_tier(self):
+        self.source.write_text("extern int operation(void); int example(void) { return operation(); }\n")
+        tier = self.jsc / "dfg"
+        tier.mkdir()
+        (tier / "Example.c").write_text("int operation(void) { return 1; }\n")
+        out = self.check(error="only disabled tiers")
+        self.assertEqual((out / "disabled").read_text(), "operation\n")
+        self.source.write_text("int example(void) { return 1; }\n")
+        run = subprocess.run(["sh", self.script, "x64"], env=dict(os.environ, OUT=str(self.out)), capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+
     def test_weak_test_only_definitions(self):
         self.source.write_text("extern int dump(void); extern int data; int example(void) { return dump() + data; }\n")
         weak = "__attribute__((weak)) int dump(void) { return 1; } __attribute__((weak)) int data = 1;\n"

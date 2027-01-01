@@ -4,19 +4,20 @@ Allowed: doc comments (`///`, `//!`, `/** */`), the first line of a script (`#!`
 import io, pathlib, re, shlex, sys, tokenize
 
 top = pathlib.Path(__file__).resolve().parents[2]
-C = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*', re.S)
-JS_TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*.*?\*/|//[^\n]*|\+\+|--|[\w$]+|\s+|.', re.S)
+C = re.compile(r"\b(?:0[xX][\da-fA-F]+(?:'[\da-fA-F]+)+|\d+(?:'\d+)+)|" r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*', re.S)
+JS_TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*.*?\*/|//[^\n]*|\.\.\.|\+\+|--|[\w$]+|\s+|.', re.S)
 JS_REGEXP = re.compile(r"/(?![/*])(?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*")
 JS_TEMPLATE = re.compile(r"\\.|\$\{|`|[^\\`$]+|.", re.S)
 HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:[^ \t;&|()<>'"\\]|\\.|'[^']*'|"(?:\\.|[^"\\])*")+)""")
 
 
-def js_comments(text):
+def js_comments(text, pos):
     substitutions = []
     template = False
     expression = True
     after_dot = False
-    pos = 0
+    parentheses = []
+    previous = before = ""
     while pos < len(text):
         if template:
             token = JS_TEMPLATE.match(text, pos)
@@ -51,10 +52,16 @@ def js_comments(text):
             else:
                 substitutions.pop()
                 template = True
+        if word == "(":
+            parentheses.append(previous == "for" or (previous == "await" and before == "for"))
+        elif word == ")" and parentheses:
+            parentheses.pop()
         if word not in ("++", "--"):
-            keyword = not after_dot and word in ("return", "throw", "case", "yield", "await", "typeof", "void", "delete", "in", "of")
-            expression = keyword or word in "=(:,;!&|?{[~^%*<>+-/"
+            keyword = not after_dot and word in ("return", "throw", "case", "yield", "await", "typeof", "void", "delete", "in")
+            for_of = word == "of" and not after_dot and parentheses and parentheses[-1] and not expression
+            expression = keyword or for_of or word == "..." or word in "=(:,;!&|?{[~^%*<>+-/"
         after_dot = word == "."
+        before, previous = previous, word
 
 
 def shell_comments(text):
@@ -145,6 +152,8 @@ def shell_comments(text):
 def notice(word):
     body = word[2:-2] if word.startswith("/*") else word[2:]
     body = body.strip().lstrip("*").lstrip()
+    if re.match(r"Licen[cs]ed under (?:the )?(?:Apache Licen[cs]e(?:,? Version)? 2\.0|MIT Licen[cs]e|(?:2|3)-Clause BSD Licen[cs]e)\b", body, re.I):
+        return True
     identifier = r"[A-Za-z0-9][A-Za-z0-9.+-]*"
     if re.fullmatch(rf"SPDX-License-Identifier:[ \t]*\(*{identifier}\)*(?:[ \t]+(?:AND|OR|WITH)[ \t]+\(*{identifier}\)*)*", body):
         return True
@@ -158,8 +167,9 @@ def notice(word):
 def found_in(path):
     text = path.read_text(errors="replace")
     if path.suffix in (".c", ".h", ".def", ".ts", ".js", ".mjs"):
-        tokens = js_comments(text) if path.suffix in (".js", ".ts", ".mjs") else C.finditer(text)
-        header = 0
+        javascript = path.suffix in (".js", ".ts", ".mjs")
+        header = len(text.partition("\n")[0]) if javascript and text.startswith("#!") else 0
+        tokens = js_comments(text, header) if javascript else C.finditer(text)
         for each in tokens:
             word = each[0]
             if not word.startswith(("//", "/*")):
