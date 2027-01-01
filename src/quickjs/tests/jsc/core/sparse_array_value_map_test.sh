@@ -4,21 +4,19 @@ here=$(cd "$(dirname "$0")" && pwd)
 quickjs=$(cd "$here/../../.." && pwd)
 : "${LOKMA:?source tools/env.sh first}"
 limited=${LIMITED:-$LOKMA/tools/limited}
-build=${1:-}
-own=
-out=
-cleanup() {
-  [ -z "$out" ] || rm -rf "$out"
-  [ -z "$own" ] || rm -rf "$own"
-}
-trap cleanup EXIT
-if [ -z "$build" ]; then
-  own=$(mktemp -d "${TMPDIR:-/tmp}/sparse-map-build.XXXXXX")
-  own=$(cd "$own" && pwd)
-  build=$own
-  python3 "$quickjs/tools/jsc/build.py" "$build" --kind="${KIND:-test}" --jobs="${JOBS:-3}"
+if [ "$#" -ne 1 ] || [ ! -f "$1/link.json" ] || [ ! -f "$1/standins.o" ]; then
+  echo "usage: $0 CORE_BUILD_DIR (integrated JSC test core with beforeBirth, link.json and standins.o)" >&2
+  exit 2
+fi
+build=$1
+set -f
+set -- ${EVERY_LIST-7 1}
+if [ "$#" -eq 0 ]; then
+  echo "EVERY_LIST must contain at least one collection interval" >&2
+  exit 2
 fi
 out=$(mktemp -d "${TMPDIR:-/tmp}/sparse-map-test.XXXXXX")
+trap 'rm -rf "$out"' EXIT
 out=$(cd "$out" && pwd)
 python3 - "$quickjs" "$build" "$out" "$limited" <<'EOF'
 import json, subprocess, sys
@@ -37,6 +35,6 @@ EOF
 export LIMIT_SYMBOLS=1
 export ASAN_OPTIONS="detect_leaks=1:detect_stack_use_after_return=0${ASAN_OPTIONS:+:$ASAN_OPTIONS}"
 export UBSAN_OPTIONS="print_stacktrace=1${UBSAN_OPTIONS:+:$UBSAN_OPTIONS}"
-for every in ${EVERY_LIST:-7 1}; do
+for every do
   EVERY=$every "$limited" run "$out/sparse_array_value_map_test"
 done

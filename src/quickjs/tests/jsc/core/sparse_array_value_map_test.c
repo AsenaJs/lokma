@@ -33,7 +33,13 @@ void beforeBirth(VM *vm)
     birthsUntilCollection = collectEvery - 1;
     uint32_t every = collectEvery;
     collectEvery = 0;
-    Heap_collectNow(vm, ++totalCollections % 4 ? CollectionScope_Eden : CollectionScope_Full);
+    Heap *heap = VM_heap(vm);
+    CollectionScope scope = totalCollections % 4 == 3 ? CollectionScope_Full : CollectionScope_Eden;
+    uint64_t *completed = scope == CollectionScope_Full ? &heap->fullCollections : &heap->edenCollections;
+    uint64_t before = *completed;
+    Heap_collectNow(vm, scope);
+    CHECK(*completed == before + 1);
+    totalCollections++;
     collectEvery = every;
 }
 
@@ -279,6 +285,20 @@ static __attribute__((noinline)) void measureExtraMemoryLifecycle(VM *vm, size_t
     Heap_unprotectCell(vm, &m->cell);
 }
 
+static __attribute__((noinline)) size_t installYoungMap(JSContext *ctx, JSObject *oldArr)
+{
+    CHECK(!Butterfly_arrayStorage(oldArr->butterfly)->sparseMap);
+    CHECK(oldArr->cell.cellState == PossiblyBlack);
+    for (uint32_t i = 0; i < 200; i++)
+        CHECK(JSObject_putByIndex(ctx, oldArr, 200000u + i, JSValue_fromInt32((int32_t)i)) == PropertyRefusal_None);
+    SparseArrayValueMap *youngMap = Butterfly_arrayStorage(oldArr->butterfly)->sparseMap;
+    CHECK(youngMap && !Heap_isMarked(&youngMap->cell));
+    size_t youngMapBytes = (size_t)youngMap->capacity * sizeof(SparseArrayEntry);
+    CHECK(youngMapBytes >= 512 * sizeof(SparseArrayEntry));
+    CHECK(oldArr->cell.cellState == PossiblyGrey);
+    return youngMapBytes;
+}
+
 static void checkExtraMemoryAndDestroy(JSContext *ctx)
 {
     enum { count = 80 };
@@ -310,20 +330,18 @@ static void checkExtraMemoryAndDestroy(JSContext *ctx)
     JSObject *oldArr = (JSObject *)JSValue_asCell(oldArrVal);
     Heap_protectCell(vm, &oldArr->cell);
     JS_FreeValue(ctx, oldArrVal);
+    JSObject_convertToArrayStorage(vm, oldArr);
     wipeStack();
     Heap_collectNow(vm, CollectionScope_Full);
     CHECK(Heap_isMarked(&oldArr->cell));
     size_t extraBeforeYoungMap = h->extraMemorySize;
-    for (uint32_t i = 0; i < 200; i++)
-        CHECK(JSObject_putByIndex(ctx, oldArr, 200000u + i, JSValue_fromInt32((int32_t)i)) == PropertyRefusal_None);
-    SparseArrayValueMap *youngMap = Butterfly_arrayStorage(oldArr->butterfly)->sparseMap;
-    CHECK(youngMap && !Heap_isMarked(&youngMap->cell));
-    size_t youngMapBytes = (size_t)youngMap->capacity * sizeof(SparseArrayEntry);
-    CHECK(youngMapBytes >= 512 * sizeof(SparseArrayEntry));
+    size_t youngMapBytes = installYoungMap(ctx, oldArr);
     CHECK(h->extraMemorySize == extraBeforeYoungMap);
     wipeStack();
     Heap_collectNow(vm, CollectionScope_Eden);
-    CHECK(Heap_isMarked(&youngMap->cell));
+    SparseArrayValueMap *youngMap = Butterfly_arrayStorage(oldArr->butterfly)->sparseMap;
+    CHECK(youngMap && isCellMarked(vm, youngMap));
+    CHECK(youngMap->size == 200);
     CHECK(h->extraMemorySize >= extraBeforeYoungMap + youngMapBytes);
     CHECK(h->extraMemorySize - extraBeforeYoungMap < youngMapBytes * 2);
     Heap_unprotectCell(vm, &oldArr->cell);
@@ -369,7 +387,10 @@ static void checkJSStress(JSContext *ctx)
         "  sum += c[150000].keep;"
         "}"
         "sum;";
+    uint32_t before = totalCollections;
     JSValue result = JS_Eval(ctx, script, sizeof script - 1, "sparse_stress.js", JS_EVAL_TYPE_GLOBAL);
+    collectEvery = 0;
+    CHECK(totalCollections - before >= 4);
     CHECK(!JS_IsException(result) && JSValue_isInt32(result));
     int32_t expected = 0;
     for (int32_t r = 0; r < 40; r++)
@@ -408,9 +429,13 @@ int main(void)
     checkExtraMemoryAndDestroy(ctx);
 
     const char *every = getenv("EVERY");
-    collectEvery = every ? (uint32_t)atoi(every) : 7;
+    if (!every)
+        every = "7";
+    CHECK(*every && strspn(every, "0123456789") == strlen(every));
+    unsigned long interval = strtoul(every, NULL, 10);
+    CHECK(interval && interval <= UINT32_MAX);
+    collectEvery = (uint32_t)interval;
     checkJSStress(ctx);
-    collectEvery = 0;
 
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
