@@ -1349,6 +1349,11 @@ static void makeNodesAndBlocks(Reader *r)
     }
     if (r->failed)
         return;
+    uint64_t totalOperands = (uint64_t)g->operands.arguments + (uint64_t)g->operands.locals + (uint64_t)g->operands.tmps;
+    if (totalOperands > UINT32_MAX / sizeof(DFGAbstractValue)) {
+        fail(r, "operand counts in range");
+        return;
+    }
     Vector_for(&blocks, i) {
         uint32_t index = blocks.data[i];
         if (g->blocks.size <= index)
@@ -1415,9 +1420,24 @@ static void countArguments(Reader *r)
 {
     const char *before = r->p;
     uint32_t count = 1;
-    if (eat(r, "  Argument formats for") || eat(r, "  Arguments for")) {
-        for (; *r->p && *r->p != '\n'; r->p++)
-            count += *r->p == ',';
+    const char *end = r->p + strcspn(r->p, "\n");
+    const char *payload = NULL;
+    if (eat(r, "  Argument formats for entrypoint index: ")) {
+        const char *sep = strstr(r->p, " : ");
+        if (sep && sep < end)
+            payload = sep + 3;
+    } else if (eat(r, "  Arguments for block")) {
+        const char *sep = strstr(r->p, ": ");
+        if (sep && sep < end)
+            payload = sep + 2;
+    }
+    if (payload) {
+        if (payload >= end)
+            count = 0;
+        else {
+            for (const char *p = payload; p < end; p++)
+                count += *p == ',';
+        }
     }
     r->g->operands.arguments = count;
     r->p = before;

@@ -933,6 +933,53 @@ static void readerRegressions(void *x, void *y)
     CHECK(DFG_readGraph(&arena, dupBlock, err, sizeof err) == NULL);
     CHECK(strstr(err, "line 17:") != NULL);
 
+    DFGGraph zeroArgSsa;
+    DFGGraph_init(&zeroArgSsa, &arena);
+    zeroArgSsa.form = DFG_SSA;
+    zeroArgSsa.operands = (DFGOperandCounts){ 0, 0, 0 };
+    Vector_append(&arena, &zeroArgSsa.argumentFormats, (DFGFlushFormat *)NULL);
+    const char *zeroArgSsaDump = DFGGraph_toText(&zeroArgSsa, "z0");
+    DFGGraph *parsedZeroSsa = DFG_readGraph(&arena, zeroArgSsaDump, err, sizeof err);
+    CHECK(parsedZeroSsa != NULL);
+    CHECK_EQ(parsedZeroSsa->operands.arguments, 0u);
+    CHECK_EQ(parsedZeroSsa->argumentFormats.size, 1u);
+    sameText(DFGGraph_toText(parsedZeroSsa, "z0"), zeroArgSsaDump);
+
+    DFGGraph zeroArgCps;
+    DFGGraph_init(&zeroArgCps, &arena);
+    zeroArgCps.operands = (DFGOperandCounts){ 0, 0, 0 };
+    DFGBasicBlock *zb = DFGBasicBlock_new(&zeroArgCps, 7 << 2, 1.0f);
+    zb->index = 0;
+    zb->isReachable = true;
+    Vector_append(&arena, &zeroArgCps.blocks, zb);
+    Vector_append(&arena, &zeroArgCps.roots, zb);
+    Vector_append(&arena, &zeroArgCps.rootToArguments, (__typeof__(*zeroArgCps.rootToArguments.data)){ zb, NULL });
+    const char *zeroArgCpsDump = DFGGraph_toText(&zeroArgCps, "z1");
+    DFGGraph *parsedZeroCps = DFG_readGraph(&arena, zeroArgCpsDump, err, sizeof err);
+    CHECK(parsedZeroCps != NULL);
+    CHECK_EQ(parsedZeroCps->operands.arguments, 0u);
+    CHECK_EQ(parsedZeroCps->rootToArguments.size, 1u);
+    sameText(DFGGraph_toText(parsedZeroCps, "z1"), zeroArgCpsDump);
+
+    const char *overflowOperands =
+        "\nDFG for bad:\n"
+        "  Fixpoint state: BeforeFixpoint; Form: LoadStore; Unification state: LocallyUnified; Ref count state: EverythingIsLive\n"
+        "\n"
+        "Block #0 (bc#7):\n"
+        "  Predecessors:\n"
+        "  Successors: <invalid>\n"
+        "  States: StructuresAreWatched, CurrentlyCFAUnreachable\n"
+        "  Vars Before: <empty>\n"
+        "  Intersected Vars Before: <empty>\n"
+        "  Var Links: loc2147483647:D@0 tmp2147483647:D@0\n"
+        "   D@0:< 1:->\tJSConstant(JS|PureInt, Int32: 1, Effects:?, bc#7, ExitValid)\n"
+        "  States: InvalidBranchDirection, StructuresAreWatched\n"
+        "  Vars After: <empty>\n"
+        "  Var Links: \n"
+        "\n"
+        "GC Values:\n";
+    CHECK(DFG_readGraph(&arena, overflowOperands, err, sizeof err) == NULL);
+
     Arena_end(&arena);
 }
 
