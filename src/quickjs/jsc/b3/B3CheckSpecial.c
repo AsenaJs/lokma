@@ -68,6 +68,11 @@ static void B3CheckSpecial_forEachArg(AirSpecial *base, AirInst *i, AirArgCallba
     B3StackmapSpecial_forEachArgImpl(B3CheckSpecial_ignoredArgs(s, i), i, mode, firstRecoverableIndex, f, data, each.defArgWidth);
 }
 
+static bool B3CheckSpecial_hasUnrecoverableResult(AirOpcode opcode)
+{
+    return airOpcodeRules[opcode] == AirRule_BranchAtomicStrongCAS || opcode == Air_BranchMul32 || opcode == Air_BranchMul64;
+}
+
 static bool B3CheckSpecial_isValid(AirSpecial *base, AirInst *i)
 {
     const B3CheckSpecial *s = (const B3CheckSpecial *)base;
@@ -78,7 +83,17 @@ static bool B3CheckSpecial_isValid(AirSpecial *base, AirInst *i)
     if (children < ignored.numIgnoredB3Args || i->numArgs - ignored.numIgnoredAirArgs != children - ignored.numIgnoredB3Args)
         return false;
     AirInst hidden = B3CheckSpecial_hiddenBranch(s, i);
-    return AirInst_isValidForm(&hidden) && B3StackmapSpecial_isValidImpl(base, ignored, i);
+    if (!AirInst_isValidForm(&hidden))
+        return false;
+    if (B3CheckSpecial_hasUnrecoverableResult((AirOpcode)s->opcode)) {
+        uint32_t resultIndex = airOpcodeRules[s->opcode] == AirRule_BranchAtomicStrongCAS ? 1 : hidden.numArgs - 1;
+        const AirArg *result = &AirInst_args(&hidden)[resultIndex];
+        for (uint32_t n = ignored.numIgnoredAirArgs; n < i->numArgs; ++n) {
+            if (AirArg_equals(result, &AirInst_args(i)[n]))
+                return false;
+        }
+    }
+    return B3StackmapSpecial_isValidImpl(base, ignored, i);
 }
 
 static bool B3CheckSpecial_admitsStack(AirSpecial *base, AirInst *i, uint32_t argIndex)
@@ -246,6 +261,8 @@ static const AirSpecialType B3CheckSpecial_checkSpecialType = {
 AirSpecial *AirCode_checkSpecial(AirCode *c, AirOpcode branchOpcode, bool branchEffects, uint32_t numArgs, B3StackmapSpecialRoleMode role)
 {
     B3_check((unsigned)branchOpcode < AirOpcode_count && (airOpcodeAttributes[branchOpcode] & AirAttribute_branch), "a check has to hide a branch");
+    if (B3CheckSpecial_hasUnrecoverableResult(branchOpcode))
+        role = RoleMode_ForceLateUse;
     uint64_t key = (uint64_t)branchOpcode | (uint64_t)branchEffects << 16 | (uint64_t)role << 24 | (uint64_t)numArgs << 32;
     uint64_t *known = HashMap_find(&c->checkSpecials, key);
     if (known)

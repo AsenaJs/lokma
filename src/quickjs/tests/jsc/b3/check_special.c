@@ -131,14 +131,37 @@ static void testCAS(AirCode *code)
     B3Procedure *p = code->proc;
     B3Value *x = B3Procedure_addIntConstant(p, NULL, B3_Int32, 7);
     B3Value *check = B3Procedure_add(p, B3Kind_make(B3_Check), B3_Void, NULL, 1, &x);
+    B3StackmapValue_append(p, (B3StackmapValue *)check, x, B3ValueRep_make(B3ValueRep_WarmAny));
     AirArg mem = AirArg_addr(AirTmp_fromReg(regT2), 8);
     AirInst branch = AirInst_of(code, Air_BranchAtomicStrongCAS32, check, AirArg_statusCond(Failure), reg(X86_eax), reg(regT1), mem);
     AirSpecial *s = AirCode_checkSpecialForBranch(code, &branch);
-    AirInst inst = AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_statusCond(Failure), reg(X86_eax), reg(regT1), mem);
+    AirInst inst = AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_statusCond(Failure), reg(X86_eax), reg(regT1), mem, reg(regT3));
     assert(s->type->isValid(s, &inst));
+    AirArgRole last = AirArg_Scratch;
+    s->type->forEachArg(s, &inst, saveLastRole, &last);
+    assert(last == AirArg_LateColdUse);
+    AirInst_args(&inst)[5] = reg(X86_eax);
+    assert(!s->type->isValid(s, &inst));
+    AirInst_args(&inst)[5] = reg(regT3);
     unsigned defs = 0;
     s->type->forEachArg(s, &inst, visitCAS, &defs);
     assert(defs == 3);
+}
+
+static void testMultiply(AirCode *code)
+{
+    B3Procedure *p = code->proc;
+    B3Value *x = B3Procedure_addIntConstant(p, NULL, B3_Int64, 7);
+    B3Value *check = B3Procedure_add(p, B3Kind_make(B3_CheckMul), B3_Int64, NULL, 2, (B3Value *[]){ x, x });
+    B3StackmapValue_append(p, (B3StackmapValue *)check, x, B3ValueRep_make(B3ValueRep_WarmAny));
+    AirSpecial *s = AirCode_checkSpecial(code, Air_BranchMul64, false, 3, RoleMode_SameAsRep);
+    AirInst inst = AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_resCond(Overflow), reg(regT1), reg(regT0), reg(regT1));
+    assert(s->type->isValid(s, &inst));
+    AirArgRole last = AirArg_Scratch;
+    s->type->forEachArg(s, &inst, saveLastRole, &last);
+    assert(last == AirArg_LateColdUse);
+    AirInst_args(&inst)[4] = reg(regT0);
+    assert(!s->type->isValid(s, &inst));
 }
 
 static void testCall(AirCode *code)
@@ -189,6 +212,7 @@ int main(void)
     testAddressRecovery(code, Air_BranchAdd64, true, regT0);
     testAddressRecovery(code, Air_BranchSub32, false, regT0);
     testCAS(code);
+    testMultiply(code);
     testCall(code);
     Arena_end(&arena);
     return 0;
