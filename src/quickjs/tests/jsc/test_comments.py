@@ -22,6 +22,12 @@ class ShellComments(unittest.TestCase):
         for suffix in (".js", ".ts", ".mjs"):
             self.check_script("const x = /* note */ 1;\nf( // note\n1);", [(1, "/* note */"), (2, "// note")], suffix)
 
+    def test_regular_expressions(self):
+        for suffix in (".js", ".ts", ".mjs"):
+            self.check_script(r"const slash = /\//; const path = /[//]/;", suffix=suffix)
+            self.check_script(r"function f() { return /\//; } // note", [(1, "// note")], suffix)
+            self.check_script("let ratio = a / b; // note", [(1, "// note")], suffix)
+
     def test_comments_at_word_boundaries(self):
         self.check_script(
             "#!/bin/sh\necho ok # explanation\n  # full line\ntrue;# after operator\n"

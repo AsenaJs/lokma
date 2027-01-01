@@ -5,6 +5,7 @@ import io, pathlib, re, shlex, sys, tokenize
 
 top = pathlib.Path(__file__).resolve().parents[2]
 C = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*', re.S)
+JS = re.compile(C.pattern + r"|(?:^|[=(:,;!&|?{}\[~^%*<>+-]|\b(?:return|throw|case|yield|await|typeof|void|delete|in|of))\s*/(?![/*])(?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*", re.S | re.M)
 HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:[^ \t;&|()<>'"\\]|\\.|'[^']*'|"(?:\\.|[^"\\])*")+)""")
 
 
@@ -96,7 +97,8 @@ def shell_comments(text):
 def found_in(path):
     text = path.read_text(errors="replace")
     if path.suffix in (".c", ".h", ".def", ".ts", ".js", ".mjs"):
-        for each in C.finditer(text):
+        tokens = JS if path.suffix in (".js", ".ts", ".mjs") else C
+        for each in tokens.finditer(text):
             word = each[0]
             if word.startswith(("//", "/*")) and not word.startswith(("///", "//!", "/**")) and not re.search("copyright|licen[cs]e|SPDX", word, re.I):
                 yield text.count("\n", 0, each.start()) + 1, word

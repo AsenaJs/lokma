@@ -53,7 +53,7 @@ class Files(unittest.TestCase):
                 with self.subTest(host=host, target=target):
                     out = self.check(target)
                     flags = (self.out / "flags").read_text()
-                    if native == target:
+                    if native == target and os.uname().sysname == "Linux":
                         self.assertNotIn("--target=", flags)
                     else:
                         self.assertIn(f"--target={arch}-unknown-linux-gnu", flags)

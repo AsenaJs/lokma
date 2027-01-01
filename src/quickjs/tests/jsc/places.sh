@@ -7,7 +7,7 @@ cd "$top"
 include=$(clang -print-resource-dir)/include
 export CPATH="$include"
 status=0
-"$LOKMA/tools/limited" free python3 tools/doors-left.py --quick --count > "$out/places.txt" || status=$?
+"$LOKMA/tools/limited" free python3 tools/doors-left.py --engine-wasm --count > "$out/places.txt" || status=$?
 [ "$status" -le 1 ] || { echo "error: access scan failed ($status)" >&2; exit "$status"; }
 python3 - "$out/places.txt" "$here/places.tsv" "${1:-}" "$status" <<'END'
 import re, sys
@@ -28,6 +28,6 @@ if sys.argv[3] == "--write":
     open(sys.argv[2], "w").write("file\tplaces\n" + "".join(f"{name}\t{count}\n" for name, count in sorted(now.items())))
 allowed = dict(line.rstrip("\n").split("\t") for line in open(sys.argv[2]).readlines()[1:])
 more = [f"error: {name} has {count} places that are not behind a door, {allowed.get(name, 0)} are allowed" for name, count in sorted(now.items()) if count > int(allowed.get(name, 0))]
-print("\n".join(more) or f"{sum(now.values())} places are left in the engine, none more than allowed")
+print("\n".join(more) or f"{sum(now.values())} places are left in the engine and WebAssembly, none more than allowed")
 sys.exit(bool(more))
 END
