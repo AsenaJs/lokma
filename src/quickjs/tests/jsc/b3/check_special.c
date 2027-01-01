@@ -1,0 +1,89 @@
+#include "../../../jsc/b3/B3Internal.h"
+#include "../../../jsc/assembler/AssemblerBuffer.h"
+#include <assert.h>
+
+static AirArg reg(Reg r) { return AirArg_tmp(AirTmp_fromReg(r)); }
+
+static void exitGenerator(MacroAssembler *jit, const B3StackmapGenerationParams *params, void *data)
+{
+    assert(jit->buffer.size && params->numReps == 1);
+    assert(params->reps[0].kind == B3ValueRep_Register && params->reps[0].reg == regT0);
+    ++*(unsigned *)data;
+}
+
+static void testCheck(AirCode *code, AirOpcode opcode)
+{
+    B3Procedure *p = code->proc;
+    B3Type type = opcode == Air_BranchAdd64 ? B3_Int64 : B3_Int32;
+    B3Value *x = B3Procedure_addIntConstant(p, NULL, type, 7);
+    B3Value *check = B3Procedure_add(p, B3Kind_make(B3_CheckAdd), type, NULL, 2, (B3Value *[]){ x, x });
+    B3StackmapValue *stackmap = (B3StackmapValue *)check;
+    B3StackmapValue_append(p, stackmap, x, B3ValueRep_reg(regT0));
+    unsigned exits = 0;
+    B3StackmapValue_setGenerator(stackmap, exitGenerator, &exits);
+    AirSpecial *s = AirCode_checkSpecial(code, opcode, false, 3, RoleMode_ForceLateUseUnlessRecoverable);
+    assert(s == AirCode_checkSpecial(code, opcode, false, 3, RoleMode_ForceLateUseUnlessRecoverable));
+    assert(s != AirCode_checkSpecial(code, opcode, true, 3, RoleMode_ForceLateUseUnlessRecoverable));
+    AirInst inst = AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_resCond(Overflow), reg(regT0), reg(regT0), reg(regT0));
+    assert(s->type->isValid(s, &inst));
+    AirInst shortInst = AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_resCond(Overflow), reg(regT0));
+    assert(!s->type->isValid(s, &shortInst));
+    code->frameSize = 96;
+    B3StackmapValue_setConstraint(p, stackmap, 2, B3ValueRep_stackArgument(64));
+    AirInst_args(&inst)[4] = AirArg_extendedOffsetAddr(-32);
+    assert(s->type->isValid(s, &inst));
+    assert(!s->type->admitsStack(s, &inst, 4));
+    assert(s->type->admitsExtendedOffsetAddr(s, &inst, 4));
+    assert(!s->type->admitsExtendedOffsetAddr(s, &inst, 3));
+    B3StackmapValue_setConstraint(p, stackmap, 2, B3ValueRep_reg(regT0));
+    AirInst_args(&inst)[4] = reg(regT1);
+    assert(!s->type->isValid(s, &inst));
+    AirInst_args(&inst)[4] = reg(regT0);
+    MacroAssembler *jit = MacroAssembler_new(code->arena);
+    AirGenerationContext context = { .code = code };
+    Jump result = s->type->generate(s, &inst, jit, &context);
+    assert(!Jump_isSet(result) && context.latePaths.size == 1 && !exits);
+    uint32_t size = jit->buffer.size;
+    AirLatePath path = context.latePaths.data[0];
+    path.run(jit, &context, path.data);
+    assert(size && jit->buffer.size > size && exits == 1);
+}
+
+static void testCall(AirCode *code)
+{
+    AirSpecial *s = AirCode_cCallSpecial(code);
+    assert(s == AirCode_cCallSpecial(code));
+    AirInst inst = AirInst_of(code, Air_Patch, NULL, AirArg_special(s), reg(regT3), reg(returnValueGPR),
+        reg(returnValueGPR2), reg(returnValueFPR), reg(argumentGPR0));
+    assert(s->type->isValid(s, &inst));
+    AirInst_args(&inst)[2] = reg(returnValueGPR2);
+    assert(!s->type->isValid(s, &inst));
+    AirInst_args(&inst)[2] = reg(returnValueGPR);
+    RegisterSet killed = s->type->extraClobberedRegs(s, &inst);
+    assert(killed.bits & RegisterSet_bit(nonPreservedNonArgumentGPR0));
+    assert(!(killed.bits & (RegisterSet_bit(returnValueGPR) | RegisterSet_bit(returnValueGPR2) | RegisterSet_bit(returnValueFPR))));
+    assert(!killed.upper);
+    AirInst_args(&inst)[5] = reg(nonPreservedNonArgumentGPR0);
+    assert(!s->type->isValid(s, &inst));
+    AirInst_args(&inst)[5] = reg(argumentGPR0);
+    MacroAssembler *jit = MacroAssembler_new(code->arena);
+    AirGenerationContext context = { .code = code };
+    s->type->generate(s, &inst, jit, &context);
+    MacroAssembler *expected = MacroAssembler_new(code->arena);
+    call_r(expected, regT3);
+    assert(jit->buffer.size && jit->buffer.size == expected->buffer.size);
+    assert(!memcmp(jit->buffer.data, expected->buffer.data, jit->buffer.size));
+}
+
+int main(void)
+{
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    AirCode *code = AirCode_new(p);
+    testCheck(code, Air_BranchAdd32);
+    testCheck(code, Air_BranchAdd64);
+    testCall(code);
+    Arena_end(&arena);
+    return 0;
+}

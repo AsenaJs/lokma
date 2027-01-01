@@ -1,0 +1,20 @@
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+b3=$root/jsc/b3
+air=$b3/air
+wtf=$root/jsc/wtf
+asm=$root/jsc/assembler
+jit=$root/jsc/jit
+out=$(mktemp -d "$TMPDIR/b3-checks.XXXXXX")
+trap 'rm -f "$out/test"; rmdir "$out"' EXIT
+"$LOKMA/tools/limited" free nice clang -std=c23 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -I"$root/jsc/borders" -I"$jit" -I"$asm" -I"$b3" "$here/check_special.c" "$b3/B3CheckSpecial.c" \
+    "$b3/B3StackmapSpecial.c" "$b3/B3StackmapValue.c" "$air/AirCCallSpecial.c" "$b3/B3Procedure.c" "$b3/B3Value.c" "$b3/B3Dump.c" \
+    "$b3/B3Effects.c" "$air/AirDump.c" "$air/AirCode.c" "$air/AirArg.c" "$air/AirInst.c" "$air/AirInstGenerate.c" "$air/AirOpcodeGenerated.c" \
+    "$asm/AbstractMacroAssembler.c" "$asm/MacroAssemblerX86_64.c" "$asm/X86Assembler.c" "$asm/MacroAssemblerEmit.c" \
+    "$asm/MacroAssemblerVector.c" "$jit/SelectScratchGPR.c" "$jit/RegisterSet.c" "$root/jsc/runtime/OptionsDefaults.c" \
+    "$wtf/Arena.c" "$wtf/Vector.c" "$wtf/HashMap.c" -lm -o "$out/test"
+test "$(nm -g --defined-only "$out/test" | awk '$3 == "selectScratchGPR" { n++ } END { print n+0 }')" -eq 1
+"$LOKMA/tools/limited" run "$out/test"
