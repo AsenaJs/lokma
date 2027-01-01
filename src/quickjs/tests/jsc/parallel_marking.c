@@ -9,7 +9,9 @@ typedef struct MarkingTestCell {
 
 static Heap *markingTestHeap;
 static MarkingTestCell *markingTestCells[cells];
-static _Atomic unsigned markingTestVisits[cells], markingTestHelperVisits;
+static _Atomic unsigned markingTestVisits[cells];
+static _Atomic bool markingTestHelperVisited;
+static Condition markingTestStarted;
 
 Heap *VM_heap(VM *vm) { return *(Heap **)vm; }
 
@@ -18,8 +20,18 @@ static void markingTestVisit(JSCell *cell, SlotVisitor *v)
     MarkingTestCell *node = (MarkingTestCell *)cell;
     if (!v->verifier) {
         atomic_fetch_add(&markingTestVisits[node->index], 1);
-        if (v != &v->heap->visitor)
-            atomic_fetch_add(&markingTestHelperVisits, 1);
+        ParallelMarkers *m = &v->heap->markers;
+        if (m->visitorCount && !atomic_load(&markingTestHelperVisited)) {
+            Lock_lock(&m->markingMutex);
+            if (v != &v->heap->visitor) {
+                atomic_store(&markingTestHelperVisited, true);
+                Condition_notifyOne(&markingTestStarted);
+            } else if (m->sharedCollectorMarkStack.size || m->numberOfActiveParallelMarkers) {
+                while (!atomic_load(&markingTestHelperVisited))
+                    RELEASE_ASSERT(Condition_waitFor(&markingTestStarted, &m->markingMutex, 5));
+            }
+            Lock_unlock(&m->markingMutex);
+        }
     }
     SlotVisitor_appendCell(v, node->child);
     SlotVisitor_appendCell(v, node->shared);
@@ -34,15 +46,17 @@ const ClassInfo *JSCell_classInfo(const JSCell *cell)
     return &info;
 }
 
-static void markingTestRun(unsigned markers)
+static void markingTestRun(unsigned markers, unsigned capacity)
 {
     VM *vm = (VM *)&markingTestHeap;
     Options.numberOfGCMarkers = markers;
+    HelperThreadPool_setHost(&(HelperThreadPoolHost){ .maxConcurrency = capacity });
+    unsigned helpers = markers - 1 < capacity ? markers - 1 : capacity;
     Heap *h = markingTestHeap = Heap_create(vm, HeapType_Small);
     Heap_setStackOrigin(vm, NULL);
     h->maxEdenSize = SIZE_MAX / 2;
     size_t bytes = 0;
-    markingTestHelperVisits = 0;
+    markingTestHelperVisited = false;
     for (unsigned i = 0; i < cells; i++) {
         MarkingTestCell *node = Heap_allocate(vm, i % 257 ? sizeof *node : 9000,
             (CellAttributes){ DoesNotNeedDestruction, HeapCell_JSCell }, AllocationFailureMode_Assert);
@@ -60,18 +74,23 @@ static void markingTestRun(unsigned markers)
     for (unsigned round = 0; round < 3; round++) {
         Options.numberOfGCMarkers = round == 1 ? 1 : markers;
         Heap_collectNow(vm, CollectionScope_Full);
-        RELEASE_ASSERT(h->markers.visitorCount == Options.numberOfGCMarkers - 1);
+        RELEASE_ASSERT(h->markers.visitorCount == (round == 1 ? 0 : helpers));
         RELEASE_ASSERT(h->totalBytesVisited == bytes && h->extraMemorySize == 3 * cells);
         for (unsigned i = 0; i < cells; i++) {
             RELEASE_ASSERT(Heap_isMarked(markingTestCells[i]));
             RELEASE_ASSERT(atomic_exchange(&markingTestVisits[i], 0) == 1);
             RELEASE_ASSERT(SlotVisitor_containsOpaqueRoot(&h->visitor, &markingTestCells[i % roots]));
         }
+        for (unsigned i = 0; i < roots; i++)
+            Heap_writeBarrierOwner(vm, &markingTestCells[i]->head);
+        RELEASE_ASSERT(h->mutatorMarkStack.size == roots);
         Heap_collectNow(vm, CollectionScope_Eden);
+        for (unsigned i = 0; i < cells; i++)
+            RELEASE_ASSERT(atomic_exchange(&markingTestVisits[i], 0) == (i < roots));
         RELEASE_ASSERT(h->totalBytesVisited == bytes && h->extraMemorySize == 3 * cells);
         RELEASE_ASSERT(SlotVisitor_containsOpaqueRoot(&h->visitor, markingTestCells));
     }
-    RELEASE_ASSERT((markingTestHelperVisits != 0) == (markers > 1));
+    RELEASE_ASSERT(markingTestHelperVisited == (helpers > 0));
     for (unsigned i = 0; i < roots; i++)
         Heap_unprotectCell(vm, &markingTestCells[i]->head);
     Heap_collectNow(vm, CollectionScope_Full);
@@ -83,6 +102,9 @@ static void markingTestRun(unsigned markers)
 int main(void)
 {
     Options.verifyGC = Options.verifyHeap = true;
-    markingTestRun(1);
-    markingTestRun(4);
+    markingTestRun(1, 3);
+    markingTestRun(4, 0);
+    markingTestRun(4, 1);
+    markingTestRun(4, 3);
+    HelperThreadPool_setHost(NULL);
 }
