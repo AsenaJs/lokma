@@ -192,6 +192,22 @@ static void testForms(void *a, void *b)
     CHECK(AirInst_shouldTryAliasingDef(&sum) == 2 && AirInst_isValidForm(&sum) && !AirInst_isValidForm(&difference));
     CPUFeatures_mask = 0;
 #else
+    VALID(I(LoadPair64, AirArg_addr(base, -512), gp(0), gp(1)));
+    INVALID(I(LoadPair64, AirArg_addr(base, -520), gp(0), gp(1)));
+    VALID(I(StorePair64, gp(0), gp(1), AirArg_addr(base, 504)));
+    INVALID(I(StorePair64, gp(0), gp(1), AirArg_addr(base, 512)));
+    VALID(I(LoadPair32, AirArg_addr(base, 252), gp(0), gp(1)));
+    INVALID(I(LoadPair32, AirArg_addr(base, 256), gp(0), gp(1)));
+    VALID(I(StorePair32, gp(0), gp(1), AirArg_addr(base, -256)));
+    INVALID(I(StorePair32, gp(0), gp(1), AirArg_addr(base, -2)));
+    VALID(I(LoadPairDouble, AirArg_addr(base, 504), fp(0), fp(1)));
+    INVALID(I(LoadPairDouble, AirArg_addr(base, 4), fp(0), fp(1)));
+    VALID(I(StorePairDouble, fp(0), fp(1), AirArg_addr(base, -512)));
+    INVALID(I(StorePairDouble, fp(0), fp(1), AirArg_addr(base, 512)));
+    VALID(I(LoadPairFloat, AirArg_addr(base, -256), fp(0), fp(1)));
+    INVALID(I(LoadPairFloat, AirArg_addr(base, -260), fp(0), fp(1)));
+    VALID(I(StorePairFloat, fp(0), fp(1), AirArg_addr(base, 252)));
+    INVALID(I(StorePairFloat, fp(0), fp(1), AirArg_addr(base, 256)));
     INVALID(I(Move, AirArg_index(base, index, TimesEight, 1000, AirArgExtend_None), gp(1)));
     VALID(I(Move, AirArg_index(base, index, TimesEight, 0, AirArgExtend_None), gp(1)));
     INVALID(I(Move32, AirArg_index(base, index, TimesEight, 0, AirArgExtend_None), gp(1)));
@@ -353,7 +369,14 @@ static void testCode(void *a, void *b)
     AirCode_setNumEntrypoints(c, 1);
     AirCode_setEntrypoints(c, 1, &TO(3));
     AirCode_resetReachability(c);
-    CHECK(!c->blocks.data[0] && !c->blocks.data[1] && c->blocks.data[3] == blocks[3]);
+    CHECK(c->blocks.data[0] == blocks[3] && !blocks[3]->index && !c->blocks.data[1] && !c->blocks.data[3]);
+    CHECK(c->entrypoints.data[0].block == blocks[3]);
+    AirBasicBlock *exitBlock = AirCode_addBlock(c, 1);
+    AirBasicBlock_setSuccessor(blocks[3], (AirFrequentedBlock){ exitBlock, FrequencyClass_Normal });
+    AirCode_resetReachability(c);
+    cfg = AirCode_cfg(c);
+    dom = Dominators_new(&arena, &cfg);
+    CHECK(Dominators_idom(dom, exitBlock->index) == 0);
     Arena_end(&arena);
 }
 

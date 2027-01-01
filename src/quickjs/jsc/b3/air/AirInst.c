@@ -374,6 +374,19 @@ static bool isValidWasmBoundsCheck(const AirInst *i)
     return i->numArgs == 2 || args[2].kind == AirArg_Tmp;
 }
 
+static bool validMemoryOperand(AirOpcode opcode, const AirArg *arg, Width width)
+{
+    switch (opcode) {
+    case Air_LoadPair32: case Air_StorePair32: case Air_LoadPairFloat: case Air_StorePairFloat:
+    case Air_LoadPair64: case Air_StorePair64: case Air_LoadPairDouble: case Air_StorePairDouble: {
+        int32_t bytes = 1 << (width - 1);
+        return AirTmp_isGP(arg->base) && !(arg->offset % bytes) && arg->offset >= -64 * bytes && arg->offset <= 63 * bytes;
+    }
+    default:
+        return AirArg_isValidFormForWidth(arg, width);
+    }
+}
+
 bool AirInst_isValidForm(const AirInst *i)
 {
     if (i->opcode >= AirOpcode_count)
@@ -409,7 +422,7 @@ bool AirInst_isValidForm(const AirInst *i)
         if (args[n].kind == AirArg_Stack && isUseAddr(overload, n) && (!args[n].slot || AirStackSlot_isSpill(args[n].slot)))
             return false;
         bool memory = args[n].kind == AirArg_Index || (args[n].kind == AirArg_Addr && !isUseAddr(overload, n));
-        if (memory ? !AirArg_isValidFormForWidth(&args[n], (Width)(operand >> 5)) : !AirArg_isValidForm(&args[n]))
+        if (memory ? !validMemoryOperand((AirOpcode)i->opcode, &args[n], (Width)(operand >> 5)) : !AirArg_isValidForm(&args[n]))
             return false;
     }
     return !(flags & AirFormFlag_custom) || isRuleKept(i, (AirRule)airOpcodeRules[i->opcode]);

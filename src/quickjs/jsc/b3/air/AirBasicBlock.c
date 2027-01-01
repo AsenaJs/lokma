@@ -88,6 +88,12 @@ void AirCode_resetReachability(AirCode *c)
         if (block && !BitVector_get(&w.seen, i))
             c->blocks.data[i] = NULL;
     }
+    if (c->entrypoints.size && !c->blocks.data[0]) {
+        AirBasicBlock *root = c->entrypoints.data[0].block;
+        c->blocks.data[root->index] = NULL;
+        root->index = 0;
+        c->blocks.data[0] = root;
+    }
 }
 
 static uint32_t cfgNumNodes(const void *graph) { return ((const AirCode *)graph)->blocks.size; }
