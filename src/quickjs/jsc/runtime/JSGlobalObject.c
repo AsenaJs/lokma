@@ -11,6 +11,13 @@ Structure *JSGlobalObject_calleeStructure(JSGlobalObject *ctx) { return ctx->cal
 JSCallee *JSGlobalObject_zombieFrameCallee(JSGlobalObject *ctx) { return ctx->zombieFrameCallee; }
 WeakRandom *JSGlobalObject_weakRandom(JSGlobalObject *ctx) { return &ctx->weakRandom; }
 
+void js_promise_intrinsics_ready(JSContext *ctx)
+{
+    ctx->std_promise_then = !ctx->holds_jobs;
+    ctx->std_promise_species = !ctx->holds_jobs;
+    ctx->std_promise_resolve = !ctx->holds_jobs;
+}
+
 /// The shared half writes these fields without a barrier. So a marked realm shows them again in every round, as a root does.
 static void visitFields(JSContext *ctx, SlotVisitor *v)
 {
