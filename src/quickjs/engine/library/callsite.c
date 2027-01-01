@@ -74,7 +74,7 @@ static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, const JSWa
     // object and only runs correctly through js_async_function_call().
     if (!p || js_class_of(p) == JS_CLASS_C_FUNCTION_DATA ||
         (js_class_of(p) == JS_CLASS_BYTECODE_FUNCTION &&
-         p->u.func.function_bytecode->func_kind != JS_FUNC_NORMAL)) {
+         js_code_kind(js_object_code(p)) != JS_FUNC_NORMAL)) {
         csd->func = JS_UNDEFINED;
     } else {
         csd->func = js_dup(walk->function);
@@ -90,13 +90,13 @@ static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, const JSWa
         csd->func_name = JS_NULL;
 
     if (!p || js_class_has_bytecode(js_class_of(p))) {
-        JSFunctionBytecode *b = walk->code;
+        JSCode *b = walk->code;
         int line_num1, col_num1;
         line_num1 = find_line_num(ctx, b, js_walk_position(walk), &col_num1);
         csd->native = false;
         csd->line_num = line_num1;
         csd->col_num = col_num1;
-        csd->filename = JS_AtomToString(ctx, b->filename);
+        csd->filename = JS_AtomToString(ctx, js_code_file(b));
         if (JS_IsException(csd->filename)) {
             csd->filename = JS_NULL;
             if (!js_is_stopped(ctx))

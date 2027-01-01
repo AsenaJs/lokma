@@ -805,7 +805,7 @@ static JSContext *collections_realm_of_function(JSObject *object)
         case JS_CLASS_GENERATOR_FUNCTION:
         case JS_CLASS_ASYNC_FUNCTION:
         case JS_CLASS_ASYNC_GENERATOR_FUNCTION:
-            return object->u.func.function_bytecode->realm;
+            return js_code_realm(js_object_code(object));
         case JS_CLASS_BOUND_FUNCTION:
             target = WriteBarrier_get(&js_fields(object, bound_function)->func_obj);
             break;

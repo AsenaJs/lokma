@@ -69,13 +69,13 @@ static JSValue JS_ToObjectFree(JSContext *ctx, JSValue val)
 static bool js_is_a_literal_of_a_builtin(JSContext *ctx, JSValueConst desc)
 {
     CallFrame *frame = js_top_frame(ctx->rt);
-    JSFunctionBytecode *b = NULL;
+    JSCode *b = NULL;
 
-    if (frame && !JS_GetFunctionBytecode(js_frame_function(frame)))
+    if (frame && !js_function_code(js_frame_function(frame)))
         frame = js_caller_frame(frame);
     if (frame)
-        b = JS_GetFunctionBytecode(js_frame_function(frame));
-    return b && b->is_builtin && JS_IsObject(desc)
+        b = js_function_code(js_frame_function(frame));
+    return b && js_code_is(b, JSCodeFlag_builtin) && JS_IsObject(desc)
         && js_proto_of(JS_VALUE_GET_OBJ(desc)) == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]);
 }
 

@@ -400,9 +400,9 @@ static JSContext *test_runner_realm_of(JSRuntime *rt, JSObject *object)
             return js_fields(object, cfunc).realm;
         if (js_class_of(object) == runtime->host_function_class)
             return ((LkHostFunctionData *)js_fields(object, opaque))->realm;
-        JSFunctionBytecode *code = JS_GetFunctionBytecode(test_runner_value(object));
+        JSCode *code = js_function_code(test_runner_value(object));
         if (code)
-            return code->realm;
+            return js_code_realm(code);
         JSContext *realm = test_runner_realm_of_object_prototype(rt, object);
         if (realm)
             return realm;
@@ -547,20 +547,20 @@ static bool test_runner_is_text(JSValueConst v)
 
 /// The name in the text of a class. The engine keeps it nowhere else once a static member is called `name`. Undefined for
 /// any other function, and for a class without one.
-static JSValue test_runner_declared_class_name(JSContext *ctx, const JSFunctionBytecode *code)
+static JSValue test_runner_declared_class_name(JSContext *ctx, const JSCode *code)
 {
     static const char keyword[] = "class", heritage[] = "extends";
     size_t start = sizeof(keyword) - 1;
-    if (!code || !code->source || code->source_len <= start || memcmp(code->source, keyword, start) || !lre_is_space((uint8_t)code->source[start]))
+    if (!code || !js_code_text(code) || js_code_text_length(code) <= start || memcmp(js_code_text(code), keyword, start) || !lre_is_space((uint8_t)js_code_text(code)[start]))
         return JS_UNDEFINED;
-    while (start < code->source_len && lre_is_space((uint8_t)code->source[start]))
+    while (start < js_code_text_length(code) && lre_is_space((uint8_t)js_code_text(code)[start]))
         start++;
     size_t end = start;
-    while (end < code->source_len && ((uint8_t)code->source[end] >= 0x80 || lre_is_id_continue_byte(code->source[end])))
+    while (end < js_code_text_length(code) && ((uint8_t)js_code_text(code)[end] >= 0x80 || lre_is_id_continue_byte(js_code_text(code)[end])))
         end++;
-    if (end == start || (end - start == sizeof(heritage) - 1 && !memcmp(code->source + start, heritage, end - start)))
+    if (end == start || (end - start == sizeof(heritage) - 1 && !memcmp(js_code_text(code) + start, heritage, end - start)))
         return JS_UNDEFINED;
-    return lk_new_utf8(ctx, code->source + start, end - start);
+    return lk_new_utf8(ctx, js_code_text(code) + start, end - start);
 }
 
 /// The name that a function shows in an inspector: `displayName`, or the one that it was declared with. A static member `name`,
@@ -576,9 +576,9 @@ static JSValue test_runner_function_name(JSContext *ctx, JSObject *function)
     if (test_runner_is_text(name))
         return name;
     JS_FreeValue(ctx, name);
-    const JSFunctionBytecode *code = JS_GetFunctionBytecode(test_runner_value(function));
-    if (code && code->func_name != JS_ATOM_NULL && code->func_name != JS_ATOM_empty_string)
-        return JS_AtomToString(ctx, code->func_name);
+    const JSCode *code = js_function_code(test_runner_value(function));
+    if (code && js_code_name(code) != JS_ATOM_NULL && js_code_name(code) != JS_ATOM_empty_string)
+        return JS_AtomToString(ctx, js_code_name(code));
     name = test_runner_declared_class_name(ctx, code);
     if (!JS_IsUndefined(name))
         return name;

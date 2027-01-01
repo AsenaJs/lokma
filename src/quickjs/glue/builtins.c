@@ -756,7 +756,7 @@ static bool builtins_unlock_prototype(JSContext *ctx, JSObject *object)
 static bool builtins_remove_prototype(JSContext *ctx, JSValueConst function)
 {
     JSObject *object = JS_VALUE_GET_OBJ(function);
-    if (js_class_of(object) != JS_CLASS_BYTECODE_FUNCTION || object->u.func.function_bytecode->source)
+    if (js_class_of(object) != JS_CLASS_BYTECODE_FUNCTION || js_code_text(js_object_code(object)))
         return true;
     JSProperty *property;
     JSShapeProperty *shape = find_own_property(&property, object, JS_ATOM_prototype);
@@ -973,21 +973,19 @@ static JSValueConst builtins_binding(JSContext *ctx, LkBinding binding)
 /// from other functions by it.
 static void builtins_drop_source(JSContext *ctx, JSValueConst function)
 {
-    if (JS_VALUE_GET_TAG(function) != JS_TAG_FUNCTION_BYTECODE)
+    JSCode *code = js_value_code(function);
+    if (!code)
         return;
-    JSFunctionBytecode *code = JS_VALUE_GET_PTR(function);
-    if (code->source && code->func_kind == JS_FUNC_NORMAL && strncmp(code->source, "class", 5) != 0) {
-        js_free_source_text(ctx->rt, code->text);
-        code->text = NULL;
-        code->source = NULL;
-        code->source_len = 0;
+    if (js_code_text(code) && js_code_kind(code) == JS_FUNC_NORMAL && strncmp(js_code_text(code), "class", 5) != 0) {
+        js_code_drop_text(ctx->rt, code);
     }
 #ifdef JS_READ_OBJ_BUILTIN
-    if (!code->source)
-        code->is_builtin = true;
+    if (!js_code_text(code))
+        js_code_mark_builtin(code);
 #endif
-    for (int i = 0; i < code->cpool_count; i++)
-        builtins_drop_source(ctx, code->cpool[i]);
+    uint32_t cursor = 0;
+    for (JSCode *inner; (inner = js_code_next_inner(code, &cursor));)
+        builtins_drop_source(ctx, js_code_value(inner));
 }
 
 LkValue lk_async_context_is_always_tracked(JSContext *ctx, LkCallFrame *frame)

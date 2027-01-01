@@ -335,12 +335,9 @@ static int lint_plugins_materialize_required(JSContext *ctx, JSValueConst object
     return 0;
 }
 
-static JSFunctionBytecode *lint_plugins_bytecode(JSValueConst function)
+static JSCode *lint_plugins_bytecode(JSValueConst function)
 {
-    if (JS_VALUE_GET_TAG(function) != JS_TAG_OBJECT)
-        return NULL;
-    JSObject *native = JS_VALUE_GET_OBJ(function);
-    return js_class_has_bytecode(js_class_of(native)) ? native->u.func.function_bytecode : NULL;
+    return js_function_code(function);
 }
 
 /// Whether it is a file of the program that runs, not one of Bun's own.
@@ -350,30 +347,12 @@ static bool lint_plugins_is_file_of_user(const char *file)
     return (file[0] == '/' || !strncmp(file, "file:", 5)) && !(length >= 6 && !strcmp(file + length - 6, "[eval]"));
 }
 
-static bool lint_plugins_is_of_user(JSContext *ctx, const JSFunctionBytecode *bytecode)
+static bool lint_plugins_is_of_user(JSContext *ctx, const JSCode *bytecode)
 {
-    const char *file = bytecode ? JS_AtomToCString(ctx, bytecode->filename) : NULL;
+    const char *file = bytecode ? JS_AtomToCString(ctx, js_code_file(bytecode)) : NULL;
     bool is_of_user = file && lint_plugins_is_file_of_user(file);
     JS_FreeCString(ctx, file);
     return is_of_user;
-}
-
-/// Whether the instruction before `pc` is in the body of a `try` that has a `catch`.
-static bool lint_plugins_is_in_try(const JSFunctionBytecode *bytecode, const uint8_t *pc)
-{
-    const uint8_t *code = bytecode->byte_code_buf;
-    int length = bytecode->byte_code_len;
-    if (!pc || pc <= code || pc > code + length)
-        return false;
-    int target = (int)(pc - code);
-    for (int at = 0; at < length; at += short_opcode_info(code[at]).size) {
-        if (code[at] != OP_catch)
-            continue;
-        int64_t handler = (int64_t)at + 1 + (int32_t)get_u32(code + at + 1);
-        if (at < target && target <= handler && handler + 5 < length && !(code[handler] == OP_gosub && code[handler + 5] == OP_throw))
-            return true;
-    }
-    return false;
 }
 
 static JSValue lint_plugins_is_loading_changed(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
@@ -385,7 +364,7 @@ static JSValue lint_plugins_is_caught(JSContext *ctx, JSValueConst this_value, i
 {
     bool is_caught = lint_plugins_state(ctx)->imports;
     for (JSWalk walk = js_walk_begin(ctx->rt); walk.frame && !is_caught; js_walk_next(&walk))
-        is_caught = lint_plugins_is_of_user(ctx, walk.code) && lint_plugins_is_in_try(walk.code, walk.pc);
+        is_caught = lint_plugins_is_of_user(ctx, walk.code) && js_walk_is_in_try(&walk);
     return JS_NewBool(ctx, is_caught);
 }
 
@@ -396,15 +375,15 @@ static JSValue lint_plugins_is_loading(JSContext *ctx, JSValueConst this_value, 
         return JS_EXCEPTION;
     bool is_loading = false;
     for (JSWalk walk = js_walk_begin(ctx->rt); walk.frame && !is_loading; js_walk_next(&walk))
-        is_loading = walk.code && walk.code->arg_count >= 5 && walk.code->filename == file;
+        is_loading = walk.code && js_code_argument_count(walk.code) >= 5 && js_code_file(walk.code) == file;
     JS_FreeAtom(ctx, file);
     return JS_NewBool(ctx, is_loading);
 }
 
 static JSValue lint_plugins_is_of_known_package(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
-    JSFunctionBytecode *bytecode = lint_plugins_bytecode(argv[0]);
-    const char *file = bytecode ? JS_AtomToCString(ctx, bytecode->filename) : NULL;
+    JSCode *bytecode = lint_plugins_bytecode(argv[0]);
+    const char *file = bytecode ? JS_AtomToCString(ctx, js_code_file(bytecode)) : NULL;
     bool is_known = file && Bun__Lint__isInKnownPackage((const uint8_t *)file, strlen(file));
     JS_FreeCString(ctx, file);
     return JS_NewBool(ctx, is_known);
@@ -412,7 +391,7 @@ static JSValue lint_plugins_is_of_known_package(JSContext *ctx, JSValueConst thi
 
 static JSValue lint_plugins_texts_of_callees(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
-    JSFunctionBytecode *last = lint_plugins_bytecode(argv[0]);
+    JSCode *last = lint_plugins_bytecode(argv[0]);
     JSValue callees = JS_NewArray(ctx);
     uint32_t count = 0;
     for (JSWalk walk = js_walk_begin(ctx->rt); walk.frame && !JS_IsException(callees); js_walk_next(&walk)) {

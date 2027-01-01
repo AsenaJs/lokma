@@ -87,7 +87,7 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     int err, eval_type;
     JSValue fun_obj, ret_val;
     CallFrame *sf;
-    JSFunctionBytecode *b;
+    JSCode *b;
     JSFunctionDef *fd;
     JSModuleDef *m;
     bool is_strict_mode;
@@ -108,8 +108,8 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
         assert(JS_IsObject(function));
         p = JS_VALUE_GET_OBJ(function);
         assert(js_class_has_bytecode(js_class_of(p)));
-        b = p->u.func.function_bytecode;
-        is_strict_mode = b->is_strict_mode;
+        b = js_object_code(p);
+        is_strict_mode = js_code_is(b, JSCodeFlag_strict);
     } else {
         sf = NULL;
         b = NULL;
@@ -133,10 +133,10 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     fd->has_this_binding = (eval_type != JS_EVAL_TYPE_DIRECT);
     fd->backtrace_barrier = ((flags & JS_EVAL_FLAG_BACKTRACE_BARRIER) != 0);
     if (eval_type == JS_EVAL_TYPE_DIRECT) {
-        fd->new_target_allowed = b->new_target_allowed;
-        fd->super_call_allowed = b->super_call_allowed;
-        fd->super_allowed = b->super_allowed;
-        fd->arguments_allowed = b->arguments_allowed;
+        fd->new_target_allowed = js_code_is(b, JSCodeFlag_mayUseNewTarget);
+        fd->super_call_allowed = js_code_is(b, JSCodeFlag_mayUseSuperCall);
+        fd->super_allowed = js_code_is(b, JSCodeFlag_mayUseSuperProperty);
+        fd->arguments_allowed = js_code_is(b, JSCodeFlag_mayUseArguments);
     } else {
         fd->new_target_allowed = false;
         fd->super_call_allowed = false;

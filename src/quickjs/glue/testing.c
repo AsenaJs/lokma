@@ -111,7 +111,7 @@ static LkValue testing_collect(JSContext *ctx, LkCallFrame *frame)
 /// This engine only interprets, which JavaScriptCore calls "LLInt". `undefined` for what is no function of the program.
 static LkValue testing_tier(JSContext *ctx, LkCallFrame *frame)
 {
-    return JS_GetFunctionBytecode(lk_decode(testing_argument(frame, 0))) ? lk_own(ctx, JS_NewString(ctx, "LLInt")) : LK_UNDEFINED;
+    return js_function_code(lk_decode(testing_argument(frame, 0))) ? lk_own(ctx, JS_NewString(ctx, "LLInt")) : LK_UNDEFINED;
 }
 
 static LkValue testing_object(JSContext *ctx, JSValueConst prototype, const TestingFunction *functions, size_t count, int flags)

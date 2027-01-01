@@ -995,18 +995,16 @@ static ModuleEntry *module_entry_get_source(JSContext *ctx, ModuleState *state, 
     return entry;
 }
 
-static JSFunctionBytecode *module_bytecode(JSModuleDef *definition)
+static JSCode *module_bytecode(const JSModuleDef *definition)
 {
-    if (JS_VALUE_GET_TAG(WriteBarrier_get(&definition->func_obj)) == JS_TAG_FUNCTION_BYTECODE)
-        return JS_VALUE_GET_PTR(WriteBarrier_get(&definition->func_obj));
-    if (JS_VALUE_GET_TAG(WriteBarrier_get(&definition->func_obj)) == JS_TAG_OBJECT)
-        return JS_VALUE_GET_OBJ(WriteBarrier_get(&definition->func_obj))->u.func.function_bytecode;
-    return NULL;
+    JSValueConst function = WriteBarrier_get(&definition->func_obj);
+    JSCode *code = js_value_code(function);
+    return code ? code : js_function_code(function);
 }
 
 static void module_rename_to(JSContext *ctx, JSModuleDef *definition, JSAtom renamed)
 {
-    JSFunctionBytecode *bytecode = module_bytecode(definition);
+    JSCode *bytecode = module_bytecode(definition);
     if (bytecode)
         lk_compiled_rename(ctx, bytecode, definition->module_name, renamed);
     JS_FreeAtom(ctx, definition->module_name);
@@ -2463,7 +2461,7 @@ static int module_parameter_count(JSValueConst function)
 {
     if (JS_GetClassID(function) != JS_CLASS_BYTECODE_FUNCTION)
         return 0;
-    return JS_VALUE_GET_OBJ(function)->u.func.function_bytecode->arg_count;
+    return js_code_argument_count(js_object_code(JS_VALUE_GET_OBJ(function)));
 }
 
 static bool module_define_global(JSContext *ctx, const char *name, JSValue value)
@@ -3136,7 +3134,7 @@ static bool module_getter_is_ours(JSContext *ctx, const JSObject *getter)
     if (js_class_of(getter) == JS_CLASS_C_FUNCTION || js_class_of(getter) == JS_CLASS_C_FUNCTION_DATA || js_class_of(getter) == JS_CLASS_C_CLOSURE
         || js_class_of(getter) == lk_runtime(ctx)->host_function_class)
         return true;
-    return js_class_has_bytecode(js_class_of(getter)) && getter->u.func.function_bytecode->is_builtin;
+    return js_class_has_bytecode(js_class_of(getter)) && js_code_is(js_object_code(getter), JSCodeFlag_builtin);
 }
 
 /// Whether `holder` has the property itself. Looking runs no code, so a proxy counts as having none.
@@ -4706,15 +4704,11 @@ static void module_load_advance(JSContext *ctx, ModuleState *state, ModuleLoad *
 /// of the variable of a local export, not the name of the export entry.
 static bool module_default_is_named(const JSModuleDef *definition, JSAtom name)
 {
-    const JSFunctionBytecode *code = NULL;
-    if (JS_VALUE_GET_TAG(WriteBarrier_get(&definition->func_obj)) == JS_TAG_FUNCTION_BYTECODE)
-        code = JS_VALUE_GET_PTR(WriteBarrier_get(&definition->func_obj));
-    else if (JS_IsObject(WriteBarrier_get(&definition->func_obj)) && js_class_has_bytecode(js_class_of(JS_VALUE_GET_OBJ(WriteBarrier_get(&definition->func_obj)))))
-        code = JS_VALUE_GET_OBJ(WriteBarrier_get(&definition->func_obj))->u.func.function_bytecode;
+    const JSCode *code = module_bytecode(definition);
     for (int i = 0; code && i < definition->export_entries_count; i++) {
         const JSExportEntry *exported = &definition->export_entries[i];
         if (exported->export_name == JS_ATOM_default && exported->export_type == JS_EXPORT_TYPE_LOCAL)
-            return exported->u.local.var_idx >= 0 && exported->u.local.var_idx < code->closure_var_count && code->closure_var[exported->u.local.var_idx].var_name == name;
+            return exported->u.local.var_idx >= 0 && exported->u.local.var_idx < js_code_captured_count(code) && js_code_captured_name(code, exported->u.local.var_idx) == name;
     }
     return false;
 }
@@ -6186,28 +6180,28 @@ static void module_drop_old_metas(JSContext *ctx, ModuleState *state)
 /// object or written to it, so a new one is the same to a script.
 static JSValue module_old_import_meta(JSContext *ctx, JSValueConst function, bool is_before_body, void *opaque)
 {
-    const JSFunctionBytecode *code = is_before_body ? NULL : JS_GetFunctionBytecode(function);
+    const JSCode *code = is_before_body ? NULL : js_function_code(function);
     ModuleState *state = module_state(ctx);
     if (!code || !state->has_let_go)
         return JS_UNDEFINED;
-    const char *name = JS_AtomToCString(ctx, code->filename);
+    const char *name = JS_AtomToCString(ctx, js_code_file(code));
     if (!name)
         return JS_EXCEPTION;
     size_t length = strlen(name), shown = lk_module_key_length(name, length);
-    bool is_gone = shown < length && !js_find_loaded_module_by_name(ctx, code->filename);
+    bool is_gone = shown < length && !js_find_loaded_module_by_name(ctx, js_code_file(code));
     JSValue key = is_gone ? JS_NewStringLen(ctx, name, shown) : JS_UNDEFINED;
     JS_FreeCString(ctx, name);
     if (!is_gone)
         return key;
     for (int i = 0; i < state->old_meta_count; i++) {
-        if (state->old_metas[i].name == code->filename) {
+        if (state->old_metas[i].name == js_code_file(code)) {
             JS_FreeValue(ctx, key);
             return js_dup(state->old_metas[i].meta);
         }
     }
     JSValue meta = JS_IsException(key) ? key : lk_module_import_meta(ctx, key);
     JS_FreeValue(ctx, key);
-    if (!JS_IsException(meta) && !module_add_old_meta(ctx, state, code->filename, meta)) {
+    if (!JS_IsException(meta) && !module_add_old_meta(ctx, state, js_code_file(code), meta)) {
         JS_FreeValue(ctx, meta);
         return JS_EXCEPTION;
     }
@@ -7631,8 +7625,8 @@ static int module_line_of_await(JSContext *ctx, JSModuleDef *definition, int *co
     *column = 0;
     if (!body || !body->is_active || !body->func_state.frame.cur_pc)
         return 0;
-    JSFunctionBytecode *bytecode = module_bytecode(definition);
-    return find_line_num(ctx, bytecode, body->func_state.frame.cur_pc - bytecode->byte_code_buf - 1, column);
+    JSCode *bytecode = module_bytecode(definition);
+    return js_code_position(ctx, bytecode, js_frame_position(&body->func_state.frame, bytecode), column);
 }
 
 static bool module_entry_is_settled(ModuleEntry *entry)

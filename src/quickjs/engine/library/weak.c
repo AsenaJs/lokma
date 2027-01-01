@@ -443,7 +443,7 @@ static int js_find_self_holders(JSObject *p, JSSelfHolder *holders, int most)
         JSObject *f = JS_VALUE_GET_OBJ(p->prop[i].u.value);
         if (!js_class_has_bytecode(js_class_of(f)) || JS_REF_COUNT(f) != 1 || !f->u.func.var_refs)
             continue;
-        for (int k = 0; k < f->u.func.function_bytecode->closure_var_count; k++) {
+        for (int k = 0; k < js_code_captured_count(js_object_code(f)); k++) {
             JSVarRef *variable = f->u.func.var_refs[k];
             if (!variable || !JS_IsObject(*variable->pvalue) || JS_VALUE_GET_OBJ(*variable->pvalue) != p)
                 continue;
