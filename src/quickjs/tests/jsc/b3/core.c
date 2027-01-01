@@ -309,12 +309,18 @@ static void readerCases(B3Procedure *p)
     CHECK(read && read->variables.size == 2 && read->variables.data[0]->type == B3_Tuple && read->variables.data[1]->type == (B3_Tuple | 1));
     const char *bad[] = {
         "", "unrelated", "Opt Level: 2x\n", "Opt Level: 256\n", "Opt Level: 2\nb3  Pinned registers: [<none>]\n",
-        "Opt Level: 2\nb3  Variables:\nb3      Int32 var10000001\n", "Opt Level: 2\nb3  Stack slots:\nb3      stack10000001\n"
+        "Opt Level: 2\nb3  Variables:\nb3      Int32 var10000001\n"
     };
     for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
         at = bad[i];
         CHECK(!B3Reader_read(p->arena, &at, &error));
     }
+    at = "Opt Level: 2\nb3  Stack slots:\nb3      stack0: byteSize = 8, offsetFromFP = -8, kind = Locked\n";
+    read = B3Reader_read(p->arena, &at, &error);
+    CHECK(read && !*at && read->code->stackSlots.size == 1);
+    at = "Opt Level: 2\nb3  Stack slots:\nb3      stack10000001: byteSize = 8, offsetFromFP = -8, kind = Locked\n";
+    error = NULL;
+    CHECK(!B3Reader_read(p->arena, &at, &error) && error && !strcmp(error, "a smaller slot number"));
 }
 
 static void multiEntry(B3Procedure *p)
