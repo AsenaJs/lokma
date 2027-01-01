@@ -1,0 +1,84 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -60065,6 +60065,7 @@
+     return ret;
+ }
+ 
++#ifndef LOKMA_CORE
+ /* xorshift* random number generator by Marsaglia */
+ static uint64_t xorshift64star(uint64_t *pstate)
+ {
+@@ -60077,9 +60078,11 @@
+     return x * 0x2545F4914F6CDD1D;
+ }
+ 
++#endif
+ static JSValue js_math_random(JSContext *ctx, JSValueConst this_val,
+                               int argc, JSValueConst *argv)
+ {
++#ifndef LOKMA_CORE
+     JSFloat64Union u;
+     uint64_t v;
+ 
+@@ -60087,6 +60090,9 @@
+     /* 1.0 <= u.d < 2 */
+     u.u64 = ((uint64_t)0x3ff << 52) | (v >> 12);
+     return js_float64(u.d - 1.0);
++#else
++    return js_float64(js_random_number(ctx));
++#endif
+ }
+ 
+ /* use local wrappers for math functions to
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -52,26 +52,26 @@
+ library/number.c	shared	57291
+ library/string.c	shared	57654
+ library/math.c	shared	59615
+-library/regexp.c	shared	60287
+-library/json.c	shared	62669
+-library/reflect.c	shared	63732
+-library/proxy.c	shared	63911
+-library/symbol.c	shared	65006
+-core/weak_keys.c	core	65137
+-library/map.c	shared	65312
+-library/generator.c	shared	66938
+-library/promise.c	shared	67630
+-library/async.c	shared	69283
+-library/uri.c	shared	69640
+-library/date.c	shared	69931
+-library/bigint_object.c	shared	71182
+-library/base_objects.c	shared	71443
+-library/typed_array.c	shared	71841
+-library/atomics.c	shared	75211
+-library/performance.c	shared	75765
+-library/weak.c	shared	75915
+-core/weak_dead.c	core	76335
+-library/callsite.c	shared	76645
+-library/domexception.c	shared	76841
+-library/base64.c	shared	77073
+-library/end.c	shared	78121
++library/regexp.c	shared	60293
++library/json.c	shared	62675
++library/reflect.c	shared	63738
++library/proxy.c	shared	63917
++library/symbol.c	shared	65012
++core/weak_keys.c	core	65143
++library/map.c	shared	65318
++library/generator.c	shared	66944
++library/promise.c	shared	67636
++library/async.c	shared	69289
++library/uri.c	shared	69646
++library/date.c	shared	69937
++library/bigint_object.c	shared	71188
++library/base_objects.c	shared	71449
++library/typed_array.c	shared	71847
++library/atomics.c	shared	75217
++library/performance.c	shared	75771
++library/weak.c	shared	75921
++core/weak_dead.c	core	76341
++library/callsite.c	shared	76651
++library/domexception.c	shared	76847
++library/base64.c	shared	77079
++library/end.c	shared	78127
