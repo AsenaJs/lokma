@@ -8,7 +8,9 @@
 enum { workers = 8, keys = 8192 };
 static struct {
     ConcurrentPtrHashSet set;
-    pthread_barrier_t start;
+    Lock lock;
+    Condition start;
+    unsigned ready;
     unsigned char keys[keys];
     unsigned char missing[keys];
     _Atomic unsigned wins[keys];
@@ -18,8 +20,12 @@ static void *concurrentPtrTest_insert(void *arg)
 {
     unsigned id = *(unsigned *)arg;
     ConcurrentPtrHashSet *set = &concurrentPtrTest.set;
-    int rc = pthread_barrier_wait(&concurrentPtrTest.start);
-    CHECK(!rc || rc == PTHREAD_BARRIER_SERIAL_THREAD);
+    Lock_lock(&concurrentPtrTest.lock);
+    if (++concurrentPtrTest.ready == workers)
+        Condition_notifyAll(&concurrentPtrTest.start);
+    while (concurrentPtrTest.ready < workers)
+        Condition_wait(&concurrentPtrTest.start, &concurrentPtrTest.lock);
+    Lock_unlock(&concurrentPtrTest.lock);
     for (unsigned i = 0; i < keys; i++) {
         unsigned index = (i + id * (keys / workers)) % keys;
         void *key = &concurrentPtrTest.keys[index];
@@ -37,8 +43,8 @@ int main(void)
     ConcurrentPtrHashSet *set = &concurrentPtrTest.set;
     ConcurrentPtrHashSet_deleteOldTables(set);
     ConcurrentPtrHashSet_clear(set);
-    CHECK(!pthread_barrier_init(&concurrentPtrTest.start, NULL, workers));
     for (unsigned round = 0; round < 4; round++) {
+        concurrentPtrTest.ready = 0;
         pthread_t threads[workers];
         unsigned ids[workers];
         CHECK(!ConcurrentPtrHashSet_contains(set, concurrentPtrTest.keys));
@@ -58,5 +64,4 @@ int main(void)
         }
         ConcurrentPtrHashSet_clear(set);
     }
-    CHECK(!pthread_barrier_destroy(&concurrentPtrTest.start));
 }
