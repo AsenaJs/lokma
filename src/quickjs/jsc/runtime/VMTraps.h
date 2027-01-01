@@ -77,6 +77,7 @@ void VM_clearException(VM *vm);
 bool VM_tryClearException(VM *vm);
 /// The host has taken the stop: the runtime may be entered again.
 void VM_clearTerminationRequest(VM *vm);
+JSValue VM_takeExceptionForHost(JSGlobalObject *ctx);
 
 void throwStackOverflowError(JSGlobalObject *ctx), throwOutOfMemoryError(JSGlobalObject *ctx);
 
