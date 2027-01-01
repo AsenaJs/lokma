@@ -216,6 +216,47 @@ static void reifyOne(void *opaque_, JSAtom name, const JSCFunctionListEntry *ent
         r->failed = !makeStaticProperty(r->ctx, r->object, name, entry);
 }
 
+typedef struct StaticOrder { VM *vm; const PropertyTable *source; PropertyTable *ordered; } StaticOrder;
+
+static void appendStaticKey(void *opaque_, JSAtom name, const JSCFunctionListEntry *entry)
+{
+    (void)entry;
+    StaticOrder *order = opaque_;
+    uint8_t attributes;
+    PropertyOffset offset = PropertyTable_get(order->source, name, &attributes);
+    if (offset != invalidOffset)
+        PropertyTable_add(order->vm, order->ordered, (PropertyTableEntry){ name, offset, attributes });
+}
+
+static void appendRemainingKeys(StaticOrder *order)
+{
+    PropertyTableEntry entry;
+    uint8_t attributes;
+    for (uint32_t cursor = 0; PropertyTable_next(order->source, &cursor, &entry);) {
+        if (PropertyTable_get(order->ordered, entry.key, &attributes) == invalidOffset)
+            PropertyTable_add(order->vm, order->ordered, entry);
+    }
+    for (uint32_t i = 0; i < order->source->deletedOffsetCount; i++)
+        PropertyTable_addDeletedOffset(order->ordered, order->source->deletedOffsets[i]);
+}
+
+static void finishReification(VM *vm, Structure *s)
+{
+    Heap_incrementDeferralDepth(vm);
+    const PropertyTable *source = Structure_propertyTableForWalk(vm, s);
+    if (source && source->keyCount > 1) {
+        StaticOrder order = { vm, source, PropertyTable_create(vm, source->keyCount) };
+        Structure_forEachStaticEntry(s, appendStaticKey, &order);
+        appendRemainingKeys(&order);
+        Lock_lock(&s->lock);
+        __atomic_store_n(&s->propertyTableUnsafe, order.ordered, __ATOMIC_RELEASE);
+        Heap_writeBarrier(vm, &s->cell, JSValue_fromCell(order.ordered));
+        Lock_unlock(&s->lock);
+    }
+    __atomic_fetch_or(&s->bitField, Structure_staticPropertiesReified, __ATOMIC_RELEASE);
+    Heap_decrementDeferralDepthAndGCIfNeeded(vm);
+}
+
 void JSObject_reifyAllStaticProperties(JSGlobalObject *ctx, JSObject *o)
 {
     Structure *s = structureOf(o);
@@ -229,8 +270,8 @@ void JSObject_reifyAllStaticProperties(JSGlobalObject *ctx, JSObject *o)
         Structure_fireDeferred(r.vm, s, &deferred);
     }
     Structure_forEachStaticEntry(structureOf(o), reifyOne, &r);
-    if (!r.failed)
-        __atomic_fetch_or(&structureOf(o)->bitField, Structure_staticPropertiesReified, __ATOMIC_RELAXED);
+    if (!r.failed && !threw(o))
+        finishReification(r.vm, structureOf(o));
 }
 
 bool JSObject_getOwnPropertySlot(JSGlobalObject *ctx, JSObject *o, JSAtom name, PropertySlot *slot)
@@ -400,6 +441,13 @@ PropertyRefusal JSObject_putOrdinary(JSGlobalObject *ctx, JSObject *o, JSAtom na
                 slot->customSetter = (const void *)setter;
             return setter(ctx, isAccessor ? receiver : JSValue_fromCell(at), value, name) ? PropertyRefusal_None : PropertyRefusal_Threw;
         }
+        if (isOrdinary && at == o && structureOf(o) == before && !(Structure_typeInfo(before).flags & OverridesGetOwnPropertySlot)
+            && own.propertyType == PropertySlot_Value && own.isCacheable && own.cachedOffset != invalidOffset) {
+            Structure_didReplaceProperty(vm, structureOf(o), own.cachedOffset);
+            putDirectOffset(vm, o, own.cachedOffset, value);
+            noteSlot(slot, PutPropertySlot_ExistingProperty, o, own.cachedOffset);
+            return PropertyRefusal_None;
+        }
         break;
     }
     if (isOrdinary) {
@@ -500,13 +548,13 @@ PropertyRefusal JSObject_defineOwnPropertyOrdinary(JSGlobalObject *ctx, JSObject
     return PropertyRefusal_None;
 }
 
-static double numberOf(JSValue v) { return JSValue_isInt32(v) ? JSValue_asInt32(v) : JSValue_asDouble(v); }
+static double NamedProperties_numberOf(JSValue v) { return JSValue_isInt32(v) ? JSValue_asInt32(v) : JSValue_asDouble(v); }
 static bool sameValue(JSValue a, JSValue b)
 {
     if (a == b)
         return true;
     if (JSValue_isNumber(a) && JSValue_isNumber(b)) {
-        double x = numberOf(a), y = numberOf(b);
+        double x = NamedProperties_numberOf(a), y = NamedProperties_numberOf(b);
         return x != x ? y != y : x == y && signbit(x) == signbit(y);
     }
     return JSValue_isCell(a) && JSValue_isCell(b) && JSCell_sameText(JSValue_asCell(a), JSValue_asCell(b));
@@ -531,6 +579,8 @@ bool JSObject_deletePropertyOrdinary(JSGlobalObject *ctx, JSObject *o, JSAtom na
     uint32_t attributes = 0;
     if (Structure_hasNonReifiedStaticProperties(s) && Structure_findPropertyHashEntry(s, name, &attributes)) {
         JSObject_reifyAllStaticProperties(ctx, o);
+        if (threw(o))
+            return false;
         s = structureOf(o);
         answer.isCacheable = false;
     }
@@ -608,7 +658,11 @@ bool JSObject_getOwnPropertyNames(JSGlobalObject *ctx, JSObject *o, const OwnPro
 static void changeAll(JSGlobalObject *ctx, JSObject *o, TransitionKind kind)
 {
     JSObject_reifyAllStaticProperties(ctx, o);
+    if (threw(o))
+        return;
     JSObject_prepareElementsFor(ctx, o, kind);
+    if (threw(o))
+        return;
     Structure *s = structureOf(o);
     VM *vm = MarkedBlock_blockFor(s)->vm;
     if (kind == Freeze ? Structure_isFrozen(vm, s) : kind == Seal ? Structure_isSealed(vm, s) : !Structure_isStructureExtensible(s))

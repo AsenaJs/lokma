@@ -5,13 +5,7 @@
 #include "JSString.h"
 #include "StructureInternals.h"
 #include "frame.h"
-enum {
-    __JS_ATOM_NULL,
-#define DEF(name, str) JS_ATOM_##name,
-#include "quickjs-atom.h"
-#undef DEF
-    JS_ATOM_END
-};
+#include "PropertyAtoms.h"
 
 static bool isObject(JSValue v) { return JSValue_isCell(v) && JSValue_asCell(v)->type >= ObjectType; }
 static bool isText(JSValue v) { return JSValue_isCell(v) && JSValue_asCell(v)->type == StringType; }
@@ -33,7 +27,7 @@ static JSObject *synthesizePrototype(JSGlobalObject *ctx, JSValue base)
 static JSValue ownPropertyOfText(JSGlobalObject *ctx, JSString *s, JSAtom uid)
 {
     uint32_t length = JSString_length(s);
-    if (uid == JS_ATOM_length)
+    if (uid == PropertyAtom_length)
         return JSValue_fromInt32((int32_t)length);
     if (!JSAtom_isInt(uid) || (uid & ~JSAtom_tagInt) >= length)
         return ValueEmpty;
@@ -56,7 +50,7 @@ JSValue JSValue_get(JSGlobalObject *ctx, JSValue base, JSAtom uid, JSValue thisV
                 PropertySlot_disableCaching(slot);
                 if (value == ValueException)
                     return value;
-                slot->attributes = DontDelete | ReadOnly | (uid == JS_ATOM_length ? DontEnum : 0);
+                slot->attributes = DontDelete | ReadOnly | (uid == PropertyAtom_length ? DontEnum : 0);
                 slot->propertyType = PropertySlot_Value;
                 return slot->value = value;
             }
@@ -90,7 +84,7 @@ bool JSValue_put(JSGlobalObject *ctx, JSValue base, JSAtom uid, JSValue value, J
         JSGlobalObject_throwNotAnObject(ctx, base, uid);
         return false;
     }
-    if (!isText(base) || uid != JS_ATOM_length) {
+    if (!isText(base) || uid != PropertyAtom_length) {
         if (!JSAtom_isInt(uid))
             refusal = JSObject_put(ctx, o, uid, value, thisValue, slot);
         else
@@ -105,10 +99,10 @@ bool JSObject_mightBeSpecialProperty(VM *vm, uint8_t type, JSAtom name)
 {
     (void)vm;
     if (type == ArrayType || type == DerivedArrayType)
-        return name == JS_ATOM_length || JSAtom_isInt(name);
+        return name == PropertyAtom_length || JSAtom_isInt(name);
     if (type == JSFunctionType)
-        return name == JS_ATOM_length || name == JS_ATOM_name || name == JS_ATOM_prototype;
+        return name == PropertyAtom_length || name == PropertyAtom_name || name == PropertyAtom_prototype;
     if (type == RegExpObjectType)
-        return name == JS_ATOM_lastIndex;
+        return name == PropertyAtom_lastIndex;
     return true;
 }

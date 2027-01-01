@@ -108,7 +108,8 @@ void js_class_set_exotic(JSRuntime *rt, int classID, const JSClassExoticMethods 
 {
     const ClassTableEntry *entry = ClassTable_entry(&rt->classes, (JSClassID)classID);
     RELEASE_ASSERT(entry && entry->info == &ProxyObject_info);
-    ProxyObject_exoticMethods = methods;
+    const JSClassExoticMethods *expected = NULL;
+    RELEASE_ASSERT(methods && (atomic_compare_exchange_strong(&ProxyObject_exoticMethods, &expected, methods) || expected == methods));
 }
 const JSClassExoticMethods *ClassInfo_exoticMethods(const ClassInfo *info)
 {

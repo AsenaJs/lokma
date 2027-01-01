@@ -2,13 +2,7 @@
 #include "quickjs.h"
 #include "PropertySlot.h"
 #include "StructureInternals.h"
-enum {
-    __JS_ATOM_NULL,
-#define DEF(name, str) JS_ATOM_##name,
-#include "quickjs-atom.h"
-#undef DEF
-    JS_ATOM_END
-};
+#include "PropertyAtoms.h"
 
 /// A table with the names of one runtime. `index`: the number of a row, from 1 on, by the hash of its name. It never changes once it can be found.
 typedef struct ResolvedTable { const HashTable *table; JSAtom *names; uint16_t *index; uint32_t mask; StaticPropertyBits bits; } ResolvedTable;
@@ -270,7 +264,7 @@ uint32_t attributesOfStaticEntry(const JSCFunctionListEntry *entry, JSAtom name)
 {
     uint32_t flags = entry->prop_flags, attributes = 0;
     if (entry->def_type == JS_DEF_CFUNC || entry->def_type == JS_DEF_ALIAS)
-        flags = name == JS_ATOM_Symbol_toPrimitive ? JS_PROP_CONFIGURABLE : name == JS_ATOM_Symbol_hasInstance ? 0 : flags;
+        flags = name == PropertyAtom_Symbol_toPrimitive ? JS_PROP_CONFIGURABLE : name == PropertyAtom_Symbol_hasInstance ? 0 : flags;
     bool isAccessor = entry->def_type == JS_DEF_CGETSET || entry->def_type == JS_DEF_CGETSET_MAGIC;
     if (isAccessor)
         attributes |= Accessor;
