@@ -86,6 +86,11 @@ static void StructureRareDataCaches_clearCachedSpecialProperty(StructureRareData
     if (e->value != StructureRareDataCaches_gaveUp)
         __atomic_store_n(&e->value, ValueEmpty, __ATOMIC_RELAXED);
 }
+void StructureRareData_clearSpecialPropertyCache(StructureRareData *r)
+{
+    for (uint32_t i = 0; i < numberOfCachedSpecialPropertyKeys; i++)
+        StructureRareDataCaches_clearCachedSpecialProperty(r, i);
+}
 void StructureRareData_destroySpecialPropertyCache(StructureRareData *r)
 {
     for (uint32_t i = 0; r->specialPropertyCache && i < numberOfCachedSpecialPropertyKeys; i++)

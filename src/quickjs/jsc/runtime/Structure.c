@@ -158,18 +158,26 @@ static void checkTableAgainstOffset(const Structure *s, const PropertyTable *tab
 
 static void checkOffsetConsistencyLocked(const Structure *s)
 {
+#if ASSERT_ENABLED
     const PropertyTable *table = propertyTableOrNull(s);
     if (table)
         checkTableAgainstOffset(s, table);
     else
         ASSERT(!Structure_hasAnyOfBitFieldFlags(s, Structure_isPinnedPropertyTable));
+#else
+    (void)s;
+#endif
 }
 
 static void checkOffsetConsistency(Structure *s)
 {
+#if ASSERT_ENABLED
     Lock_lock(&s->lock);
     checkOffsetConsistencyLocked(s);
     Lock_unlock(&s->lock);
+#else
+    (void)s;
+#endif
 }
 
 /// StructureTransitionTable. A map belongs to one structure, holds its structures weakly, and hangs in the list of the heap.
@@ -186,11 +194,15 @@ static inline uint64_t createKey(uint64_t pointer, uint32_t attributes, Transiti
     return pointer | (uint64_t)attributes << 48 | (uint64_t)kind << 56;
 }
 
-static uint64_t createKeyFromStructure(const Structure *s)
+static uint64_t createKeyFromStructureWithKind(const Structure *s, TransitionKind kind)
 {
-    TransitionKind kind = Structure_transitionKind(s);
     uint64_t pointer = kind != ChangePrototype ? __atomic_load_n(&s->transitionPropertyName, __ATOMIC_ACQUIRE) : s->prototype == ValueNull ? 0 : s->prototype;
     return createKey(pointer, s->transitionPropertyAttributes, kind);
+}
+
+static uint64_t createKeyFromStructure(const Structure *s)
+{
+    return createKeyFromStructureWithKind(s, Structure_transitionKind(s));
 }
 
 static inline uint32_t hashOfKey(uint64_t key)
@@ -204,9 +216,16 @@ static Structure *trySingleTransition(const Structure *s)
     return s->transitionTable & usingSingleSlotFlag ? (Structure *)(s->transitionTable & ~(uintptr_t)usingSingleSlotFlag) : NULL;
 }
 
-static bool isValidTransitionFrom(const Structure *parent, const Structure *child)
+static bool isValidTransitionFrom(const Structure *parent, const Structure *child, TransitionKind *kindOut)
 {
-    return child && Structure_previousID(child) == parent && Structure_transitionKind(child) != Transition_Unknown;
+    if (!child || Structure_previousID(child) != parent)
+        return false;
+    TransitionKind kind = Structure_transitionKind(child);
+    if (kind == Transition_Unknown)
+        return false;
+    if (kindOut)
+        *kindOut = kind;
+    return true;
 }
 
 static Structure *getTransition(const Structure *s, uint64_t pointer, uint32_t attributes, TransitionKind kind)
@@ -214,13 +233,14 @@ static Structure *getTransition(const Structure *s, uint64_t pointer, uint32_t a
     uint64_t key = createKey(pointer, attributes, kind);
     if (s->transitionTable & usingSingleSlotFlag) {
         Structure *transition = trySingleTransition(s);
-        return isValidTransitionFrom(s, transition) && createKeyFromStructure(transition) == key ? transition : NULL;
+        TransitionKind childKind = Transition_Unknown;
+        return isValidTransitionFrom(s, transition, &childKind) && createKeyFromStructureWithKind(transition, childKind) == key ? transition : NULL;
     }
     const TransitionMap *map = (const TransitionMap *)s->transitionTable;
     for (uint32_t i = hashOfKey(key) & map->mask;; i = (i + 1) & map->mask) {
         if (map->places[i].key == key) {
             Structure *transition = map->places[i].structure;
-            return isValidTransitionFrom(s, transition) ? transition : NULL;
+            return isValidTransitionFrom(s, transition, NULL) ? transition : NULL;
         }
         if (!map->places[i].key)
             return NULL;
@@ -264,11 +284,23 @@ static void reconcileMap(VM *vm, WeakGCHashTable *table)
     }
 }
 
+static void clearTransitionTable(VM *vm, Structure *s)
+{
+    if (!(s->transitionTable & usingSingleSlotFlag)) {
+        TransitionMap *map = (TransitionMap *)s->transitionTable;
+        Heap_unregisterWeakGCHashTable(vm, &map->weak);
+        free(map->places);
+        free(map);
+    }
+    s->transitionTable = usingSingleSlotFlag;
+}
+
 static void addTransition(VM *vm, Structure *s, Structure *transition)
 {
     if (s->transitionTable & usingSingleSlotFlag) {
         Structure *existing = trySingleTransition(s);
-        if (!isValidTransitionFrom(s, existing)) {
+        TransitionKind existingKind = Transition_Unknown;
+        if (!isValidTransitionFrom(s, existing, &existingKind)) {
             s->transitionTable = (uintptr_t)transition | usingSingleSlotFlag;
             Heap_writeBarrier(vm, &s->cell, JSValue_fromCell(transition));
             return;
@@ -278,7 +310,7 @@ static void addTransition(VM *vm, Structure *s, Structure *transition)
         map->places = fastZeroedMalloc(8 * sizeof *map->places);
         map->weak.reconcile = reconcileMap;
         Heap_registerWeakGCHashTable(vm, &map->weak);
-        setInMap(map, createKeyFromStructure(existing), existing);
+        setInMap(map, createKeyFromStructureWithKind(existing, existingKind), existing);
         s->transitionTable = (uintptr_t)map;
     }
     setInMap((TransitionMap *)s->transitionTable, createKeyFromStructure(transition), transition);
@@ -610,10 +642,31 @@ static void pinForCaching(VM *vm, Structure *s, PropertyTable *table)
     setTransitionPropertyName(vm, s, 0);
 }
 
+__attribute__((weak)) void StructureRareData_clearCachedPropertyNameEnumerator(StructureRareData *rareData);
+__attribute__((weak)) void StructureRareData_clearSpecialPropertyCache(StructureRareData *rareData);
+
+static void invalidateRareDataCaches(Structure *s)
+{
+    StructureRareData *rareData = Structure_tryRareData(s);
+    if (!rareData)
+        return;
+    if (StructureRareData_clearCachedPropertyNameEnumerator)
+        StructureRareData_clearCachedPropertyNameEnumerator(rareData);
+    else
+        __atomic_store_n(&rareData->cachedPropertyNameEnumeratorAndFlag, 0, __ATOMIC_RELEASE);
+    for (uint32_t i = 0; i < numberOfCachedPropertyNames; i++)
+        __atomic_store_n(&rareData->cachedPropertyNames[i], NULL, __ATOMIC_RELEASE);
+    if (StructureRareData_clearSpecialPropertyCache)
+        StructureRareData_clearSpecialPropertyCache(rareData);
+    else
+        rareData->cachedHasDefaultToPrimitiveFastAndNonObservable = TriState_Indeterminate;
+}
+
 static void pin(VM *vm, Structure *s, PropertyTable *table)
 {
     setBits(s, Structure_isPinnedPropertyTable, true);
     setPropertyTable(vm, s, table);
+    clearTransitionTable(vm, s);
     setTransitionKind(s, Transition_Unknown);
     clearPreviousID(s);
     setTransitionPropertyName(vm, s, 0);
@@ -839,6 +892,7 @@ static PropertyTable *beginChange(VM *vm, Structure *s, bool shouldPin)
         pin(vm, s, table);
     else
         setPropertyTable(vm, s, table);
+    invalidateRareDataCaches(s);
     checkOffsetConsistencyLocked(s);
     return table;
 }
@@ -1095,7 +1149,13 @@ Structure *Structure_changePrototypeTransition(VM *vm, Structure *s, JSValue pro
     }
     Heap_incrementDeferralDepth(vm);
     Structure *transition = createFromPrevious(vm, s, 0, deferred);
-    pinLocked(vm, transition, copyPropertyTableForPinning(vm, s));
+    PropertyTable *table = copyPropertyTableForPinning(vm, s);
+    if (shouldChain) {
+        Lock_lock(&transition->lock);
+        pinForCaching(vm, transition, table);
+        Lock_unlock(&transition->lock);
+    } else
+        pinLocked(vm, transition, table);
     WriteBarrier_setSlot(vm, &transition->prototype, &transition->cell, prototype);
     setTransitionKind(transition, ChangePrototype);
     Structure_setMaxOffset(vm, transition, Structure_maxOffset(s));
@@ -1643,12 +1703,7 @@ void Structure_destroy(VM *vm, JSCell *cell)
     setTransitionPropertyName(vm, s, 0);
     if (Structure_isBrandedStructure(s))
         JS_FreeAtomRT(vm, ((BrandedStructure *)s)->brand);
-    if (!(s->transitionTable & usingSingleSlotFlag)) {
-        TransitionMap *map = (TransitionMap *)s->transitionTable;
-        Heap_unregisterWeakGCHashTable(vm, &map->weak);
-        free(map->places);
-        free(map);
-    }
+    clearTransitionTable(vm, s);
     destroyInlineWatchpointSet(&s->transitionWatchpointSet);
 }
 
@@ -1682,7 +1737,6 @@ static void visitRareData(JSCell *cell, SlotVisitor *v)
     }
 }
 
-__attribute__((weak)) void StructureRareData_clearCachedPropertyNameEnumerator(StructureRareData *rareData);
 /// Of StructureRareDataCaches.c. A program without that file keeps no special properties.
 __attribute__((weak)) void StructureRareData_destroySpecialPropertyCache(StructureRareData *rareData);
 __attribute__((weak)) void StructureRareData_reconcileWeakReferencesAtGCEnd(VM *vm, CollectionScope scope);

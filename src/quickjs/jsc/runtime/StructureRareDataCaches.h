@@ -23,7 +23,8 @@ JSCellButterfly *Structure_cachedPropertyNames(const Structure *s, CachedPropert
 /// To be called with each list of own names that was worked out for `o`: the first time the structure only learns that somebody asks, the second time it keeps them.
 void JSObject_noteOwnPropertyNames(VM *vm, JSObject *o, CachedPropertyNamesKind kind, const JSValue *names, uint32_t count);
 
-/// For StructureRareData_destroy(), and for the pass End_structureRareData in every collection.
+/// For StructureRareData_destroy(), in-place structure mutations, and for the pass End_structureRareData in every collection.
+void StructureRareData_clearSpecialPropertyCache(StructureRareData *r);
 void StructureRareData_destroySpecialPropertyCache(StructureRareData *r);
 void StructureRareData_reconcileWeakReferencesAtGCEnd(VM *vm, CollectionScope scope);
 /// StructureSpaces.c.
