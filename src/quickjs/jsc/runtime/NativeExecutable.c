@@ -348,8 +348,20 @@ void js_replace_c_function(JSRuntime *rt, JSValueConst object, JSCFunction *func
     JSFunction *f = (JSFunction *)(void *)JSValue_asCell(object);
     const NativeExecutable *old = (const NativeExecutable *)(const void *)JSFunction_executable(f);
     ASSERT(old->cell.type == NativeExecutableType);
-    HostFunctionKey key = HostFunctionKey_forCFunction((void *)func, old->name, old->length, (JSCFunctionEnum)old->cproto, old->magic);
+    HostFunctionKey key = keyOf(old);
+    key.target = (void *)func;
     replaceExecutable(rt, f, VM_getHostFunction((JSGlobalObject *)(void *)f->scopeChain, &key, NULL, NoIntrinsic, NULL, old->readsArguments));
+}
+static NativeFunction *constructorFor(const HostFunctionKey *key)
+{
+    switch (key->cproto) {
+    case JS_CFUNC_constructor: case JS_CFUNC_constructor_or_func:
+        return callGeneric;
+    case JS_CFUNC_constructor_magic: case JS_CFUNC_constructor_or_func_magic:
+        return callWithMagic;
+    default:
+        return key->function;
+    }
 }
 void JSFunction_setNativeConstructor(JSGlobalObject *ctx, JSFunction *f, bool constructs)
 {
@@ -358,7 +370,7 @@ void JSFunction_setNativeConstructor(JSGlobalObject *ctx, JSFunction *f, bool co
     if (NativeExecutable_isConstructor(old) == constructs)
         return;
     HostFunctionKey key = keyOf(old);
-    key.constructor = !constructs ? callHostFunctionAsConstructor : key.function == callConstructorWithoutNew ? HostFunctionKey_forCFunction(key.target, key.name, key.length, (JSCFunctionEnum)key.cproto, key.magic).constructor : key.function;
+    key.constructor = constructs ? constructorFor(&key) : callHostFunctionAsConstructor;
     replaceExecutable(ctx->rt, f, VM_getHostFunction(ctx, &key, VM_thunkGeneratorForIntrinsic(NativeExecutable_intrinsic(old)), NativeExecutable_intrinsic(old), old->signature, old->readsArguments));
 }
 
@@ -371,7 +383,16 @@ ADAPTER(runStdFunction)
 ADAPTER(runClosure)
 {
     JSNativeClosure *f = (JSNativeClosure *)(void *)callee(ctx);
-    return f->target(ctx, thisValue, argc, ARGUMENTS, f->magic, f->opaque);
+    if (f->length <= UINT8_MAX || argc >= f->length)
+        return f->target(ctx, thisValue, argc, ARGUMENTS, f->magic, f->opaque);
+    JSValue *args = js_malloc(ctx, f->length * sizeof *args);
+    if (!args)
+        return ValueException;
+    for (int i = 0; i < f->length; i++)
+        args[i] = i < argc ? argv[i] : ValueUndefined;
+    JSValue result = f->target(ctx, thisValue, argc, args, f->magic, f->opaque);
+    js_free(ctx, args);
+    return result;
 }
 void JSNativeStdFunction_visitChildren(JSCell *cell, SlotVisitor *v)
 {
@@ -421,6 +442,8 @@ static JSValue finishFunction(JSContext *ctx, JSFunction *f, JSAtom name, int le
 static JSAtom atomOfName(JSContext *ctx, const char *name) { return name && *name ? JS_NewAtom(ctx, name) : ScopeAtom_empty_string; }
 JSValue JS_NewCFunctionData2(JSContext *ctx, JSCFunctionData *func, const char *name, int length, int magic, int data_len, JSValueConst *data)
 {
+    if (data_len < 0 || (size_t)data_len > (SIZE_MAX - sizeof(JSNativeStdFunction)) / sizeof(JSValue))
+        return JS_ThrowOutOfMemory(ctx);
     JSAtom atom = atomOfName(ctx, name);
     if (!atom)
         return ValueException;
@@ -450,7 +473,7 @@ JSValue JS_NewCClosure(JSContext *ctx, JSCClosure *func, const char *name, JSCCl
     const Structure *s = structureOf(ctx, JS_CLASS_C_CLOSURE);
     LocalAllocator *allocator = &NativeFunctions_of(ctx->rt)->closures.localAllocator;
     JSNativeClosure *f = LocalAllocator_allocate(ctx->rt, allocator, allocator->freeList.cellSize, AllocationFailureMode_Assert);
-    *f = (JSNativeClosure){ .target = func, .opaque = opaque, .finalize = opaque_finalize, .magic = (uint16_t)magic };
+    *f = (JSNativeClosure){ .target = func, .opaque = opaque, .finalize = opaque_finalize, .magic = (uint16_t)magic, .length = (uint16_t)length };
     beginFunction(ctx, &f->function, e, s);
     JSCell_finishCreation(ctx->rt, f);
     Heap_protectCell(ctx->rt, &f->function.object.cell);

@@ -33,7 +33,7 @@ typedef struct JSNativeClosure {
     JSCClosure *target;
     void *opaque;
     JSCClosureFinalizerFunc *finalize;
-    uint16_t magic;
+    uint16_t magic, length;
 } JSNativeClosure;
 void JSNativeStdFunction_visitChildren(JSCell *cell, SlotVisitor *v), JSNativeClosure_destroy(VM *vm, JSCell *cell);
 
