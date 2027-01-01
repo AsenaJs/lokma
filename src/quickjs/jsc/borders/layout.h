@@ -78,7 +78,7 @@ static inline JSValue *JSObject_locationForOffset(JSObject *o, PropertyOffset of
 }
 
 /// PropertyTable: a cell with one block of its own (`indexVector`): an index of 8 or 32 bits a place, open addressing, and behind it the entries in the order of birth. Compact (the lowest bit of
-/// `indexVector`) while names and offsets fit into 255; then the entries are the small ones. A place of the index is 0 or the number of an entry, from 1 on; a removed entry stays with the name 0
+/// `indexVector`) while names, offsets and growth capacity fit into 255; then the entries are the small ones. A place of the index is 0 or the number of an entry, from 1 on; a removed entry stays with the name 0
 /// until the table is made anew. The table holds a count of each name. Offsets that were removed are given out again, the last one first.
 typedef struct PropertyTableEntry { JSAtom key; PropertyOffset offset; uint8_t attributes; } PropertyTableEntry;
 typedef struct CompactPropertyTableEntry { JSAtom key; uint8_t offset, attributes; } CompactPropertyTableEntry;
@@ -270,17 +270,20 @@ PropertyOffset Structure_addPropertyWithoutTransition(VM *vm, Structure *s, JSAt
 PropertyOffset Structure_removePropertyWithoutTransition(VM *vm, Structure *s, JSAtom name, StructureChangeFunc *func, void *opaque_);
 PropertyOffset Structure_attributeChangeWithoutTransition(VM *vm, Structure *s, JSAtom name, uint32_t attributes, StructureChangeFunc *func, void *opaque_);
 bool Structure_canFlattenForCaching(const Structure *s);
-/// The only object with this dictionary gets its values packed, and the structure is an ordinary one again, the same one.
+/// The only object with this dictionary gets its values packed if uncacheable (a cacheable dictionary keeps its offsets), and the structure is an ordinary one again, the same one.
 Structure *Structure_flattenDictionaryStructure(VM *vm, Structure *s, JSObject *object);
 
 /// Watching a value: for every offset at most one set, made here, fired by didReplaceProperty. NULL for invalidOffset.
+/// `fire` ensures an invalidated set exists at `offset` (precluding later watches, as when caching replacements or checking Replacement conditions);
+/// `didReplaceProperty` fires only an existing watched set without allocating on unwatched offsets.
 WatchpointSet *Structure_ensurePropertyReplacementWatchpointSet(VM *vm, Structure *s, PropertyOffset offset);
 WatchpointSet *Structure_propertyReplacementWatchpointSet(Structure *s, PropertyOffset offset);
 WatchpointSet *Structure_firePropertyReplacementWatchpointSet(VM *vm, Structure *s, PropertyOffset offset, const char *reason);
+void Structure_didReplacePropertySlow(VM *vm, Structure *s, PropertyOffset offset);
 static inline void Structure_didReplaceProperty(VM *vm, Structure *s, PropertyOffset offset)
 {
     if (Structure_hasAnyOfBitFieldFlags(s, Structure_isWatchingReplacement))
-        Structure_firePropertyReplacementWatchpointSet(vm, s, offset, "Property did get replaced");
+        Structure_didReplacePropertySlow(vm, s, offset);
 }
 /// `toString` and `valueOf`, for whoever keeps what they lead to.
 void Structure_startWatchingInternalPropertiesIfNecessary(VM *vm, Structure *s);
@@ -472,6 +475,7 @@ struct StructureRareData {
     PropertyOffset maxOffset, transitionOffset;
     /// The second is a TriState, TriState_Indeterminate at first.
     uint32_t activeReplacementWatchpointSet : 30, cachedHasDefaultToPrimitiveFastAndNonObservable : 2;
+    uint64_t cachedPropertyNamesEpoch;
 };
 
 /// JSInternalFieldObjectImpl: generators, iterators, proxies, wrappers. DFG reads and writes a field by its number, with a barrier. JSPromise and DateInstance are not of this kind.
