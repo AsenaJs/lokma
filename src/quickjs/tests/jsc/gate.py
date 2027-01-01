@@ -105,6 +105,7 @@ def registry(changed):
     add("static_property_order", "runtime/JSObjectProperties runtime/PropertyTable runtime/Structure runtime/StructureInternals runtime/PropertySlot runtime/PropertyMethods borders/layout borders/inline_cache wtf/Lock")
     add("register_set", "jit/RegisterSet borders/assembler")
     add("select_scratch_gpr", "jit/SelectScratchGPR borders/assembler")
+    add("link_buffer", "assembler/LinkBuffer assembler/JITOperationList jit/ExecutableAllocator borders/assembler borders/operations")
     add("concurrent_ptr_hash_set", "wtf/ConcurrentPtrHashSet")
     add("vector", "wtf/Vector borders/wtf")
     add("wtf", "wtf/Arena wtf/BitVector wtf/HashMap wtf/Lock wtf/Threading wtf/Signals borders/wtf")
