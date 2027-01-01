@@ -160,3 +160,66 @@
         else delete Number.prototype.length;
     }
 })();
+
+(function () {
+    const marker = {};
+    for (const index of [0, 1, 2147483647, 2147483648, 4294967294, 4294967295, 4294967296, 9007199254740990]) {
+        const key = String(index);
+        const receiver = { length: index + 1, [key]: marker };
+        if (Array.prototype.indexOf.call(receiver, marker, index) !== index)
+            throw new Error("Incorrect index " + key);
+        if (!Array.prototype.includes.call(receiver, marker, index))
+            throw new Error("Missing value " + key);
+        Array.prototype.fill.call(receiver, 3, index);
+        if (receiver[key] !== 3 || Object.keys(receiver).length !== 2)
+            throw new Error("Incorrect write " + key);
+        Object.defineProperty(receiver, key, { get() { throw marker; } });
+        let thrown;
+        try {
+            Array.prototype.pop.call(receiver);
+        } catch (error) {
+            thrown = error;
+        }
+        if (thrown !== marker || receiver.length !== index + 1)
+            throw new Error("Lost getter exception " + key);
+        Object.defineProperty(receiver, key, { value: marker });
+        if (Array.prototype.pop.call(receiver) !== marker || key in receiver || receiver.length !== index)
+            throw new Error("Incorrect deletion " + key);
+    }
+})();
+
+(function () {
+    const proxy = new Proxy(new Proxy([3, 4], {}), {});
+    const plain = new Proxy({ 0: 9, length: 1 }, {});
+    const result = [].concat(proxy, plain);
+    if (result.length !== 3 || result[0] !== 3 || result[1] !== 4 || result[2] !== plain)
+        throw new Error("Proxy array classification");
+    const pair = Proxy.revocable([], {});
+    pair.revoke();
+    let error;
+    try {
+        [].concat(new Proxy(pair.proxy, { get() { return undefined; } }));
+    } catch (e) {
+        error = e;
+    }
+    if (!(error instanceof TypeError)) throw new Error("Revoked proxy accepted");
+
+    const marker = {};
+    const input = [marker];
+    const target = new Proxy({}, {
+        defineProperty(object, key, descriptor) {
+            if (key !== "0" || descriptor.value !== marker || !descriptor.configurable ||
+                !descriptor.enumerable || !descriptor.writable)
+                throw new Error("Unexpected element descriptor");
+            throw marker;
+        }
+    });
+    input.constructor = { [Symbol.species]: function () { return target; } };
+    error = undefined;
+    try {
+        input.map(value => value);
+    } catch (e) {
+        error = e;
+    }
+    if (error !== marker) throw new Error("Lost defineProperty exception");
+})();
