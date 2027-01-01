@@ -50,6 +50,7 @@ static JSBoundFunction *newBoundFunction(VM *vm, JSGlobalObject *ctx, NativeExec
     f->boundArgsLength = argc;
     f->canConstruct = TriState_unknown;
     f->isTainted = false;
+    ensureStillAlive(structure);
     ensureStillAlive(target);
     ensureStillAlive(name);
     return JSCell_finishCreation(vm, f);
@@ -77,10 +78,8 @@ static Structure *getBoundFunctionStructure(VM *vm, JSGlobalObject *ctx, JSObjec
         FunctionRareData_setBoundFunctionStructure(vm, JSFunction_ensureRareData(vm, f), result);
     return result;
 }
-JSBoundFunction *JSBoundFunction_create(VM *vm, JSGlobalObject *ctx, JSObject *targetFunction, JSValue boundThis, const JSValue *args, uint32_t argc, double length, JSString *nameMayBeNull)
+static JSBoundFunction *createWithStructure(VM *vm, JSGlobalObject *ctx, Structure *structure, JSObject *targetFunction, JSValue boundThis, const JSValue *args, uint32_t argc, double length, JSString *nameMayBeNull)
 {
-    if (nameMayBeNull && !JSString_value(ctx, nameMayBeNull))
-        return NULL;
     JSValue embedded[JSBoundFunction_maxEmbeddedArgs] = { ValueEmpty, ValueEmpty, ValueEmpty };
     if (argc <= JSBoundFunction_maxEmbeddedArgs) {
         for (uint32_t i = 0; i < argc; i++)
@@ -97,8 +96,14 @@ JSBoundFunction *JSBoundFunction_create(VM *vm, JSGlobalObject *ctx, JSObject *t
         embedded[0] = JSValue_fromCell(JSCell_finishCreation(vm, many));
     }
     NativeExecutable *executable = VM_getBoundFunction(vm, ctx, targetFunction->cell.type == JSFunctionType);
+    return newBoundFunction(vm, ctx, executable, structure, targetFunction, boundThis, argc, embedded, length, nameMayBeNull);
+}
+JSBoundFunction *JSBoundFunction_create(VM *vm, JSGlobalObject *ctx, JSObject *targetFunction, JSValue boundThis, const JSValue *args, uint32_t argc, double length, JSString *nameMayBeNull)
+{
+    if (nameMayBeNull && !JSString_value(ctx, nameMayBeNull))
+        return NULL;
     Structure *structure = getBoundFunctionStructure(vm, ctx, targetFunction);
-    return structure ? newBoundFunction(vm, ctx, executable, structure, targetFunction, boundThis, argc, embedded, length, nameMayBeNull) : NULL;
+    return structure ? createWithStructure(vm, ctx, structure, targetFunction, boundThis, args, argc, length, nameMayBeNull) : NULL;
 }
 JSBoundFunction *JSBoundFunction_createRaw(VM *vm, JSGlobalObject *ctx, JSFunction *targetFunction, uint32_t boundArgsLength, JSValue boundThis, JSValue arg0, JSValue arg1, JSValue arg2)
 {
@@ -108,8 +113,11 @@ JSBoundFunction *JSBoundFunction_createRaw(VM *vm, JSGlobalObject *ctx, JSFuncti
 JSBoundFunction *JSBoundFunction_bind(JSGlobalObject *ctx, JSObject *targetFunction, JSValue boundThis, const JSValue *args, uint32_t argc)
 {
     VM *vm = VM_ofCell(targetFunction);
+    Structure *structure = getBoundFunctionStructure(vm, ctx, targetFunction);
+    if (!structure)
+        return NULL;
     if (targetFunction->cell.type == JSFunctionType && JSFunction_canAssumeNameAndLengthAreOriginal((JSFunction *)targetFunction))
-        return JSBoundFunction_create(vm, ctx, targetFunction, boundThis, args, argc, NAN, NULL);
+        return createWithStructure(vm, ctx, structure, targetFunction, boundThis, args, argc, NAN, NULL);
     double length = 0;
     PropertySlot slot;
     PropertySlot_init(&slot);
@@ -133,7 +141,9 @@ JSBoundFunction *JSBoundFunction_bind(JSGlobalObject *ctx, JSObject *targetFunct
     if (name == ValueException)
         return NULL;
     JSString *text = (JSString *)JSValue_asCell(name);
-    return JSBoundFunction_create(vm, ctx, targetFunction, boundThis, args, argc, length, text);
+    if (!JSString_value(ctx, text))
+        return NULL;
+    return createWithStructure(vm, ctx, structure, targetFunction, boundThis, args, argc, length, text);
 }
 JSValue JSBoundFunction_boundArg(const JSBoundFunction *f, uint32_t index)
 {

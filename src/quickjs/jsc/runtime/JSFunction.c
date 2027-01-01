@@ -398,7 +398,7 @@ void RealmScopeStructures_visit(JSGlobalObject *ctx, SlotVisitor *v)
 {
     RealmScopeStructures *r = JSGlobalObject_scopeStructures(ctx);
     const void *cells[] = { r->activation, r->moduleEnvironment, r->withScope, r->strictEvalActivation, r->directArguments, r->scopedArguments, r->clonedArguments, r->arrayProtoValuesFunction,
-        r->throwTypeErrorArgumentsCalleeGetterSetter, r->boundFunction, r->generator, r->asyncGenerator, r->asyncFunctionGenerator };
+        r->throwTypeErrorArgumentsCalleeGetterSetter, r->boundFunction, r->generator, r->asyncGenerator, r->asyncFunctionGenerator, r->iteratorResult };
     for (size_t i = 0; i < sizeof cells / sizeof *cells + numberOfFunctionStructures; i++) {
         const void *cell = i < numberOfFunctionStructures ? r->functions[i] : cells[i - numberOfFunctionStructures];
         if (cell)

@@ -31,15 +31,37 @@ static JSValue callBody(VM *vm, JSObject *generator, int32_t state, JSValue valu
     return result;
 }
 
+extern const ClassInfo JSFinalObject_info;
+extern const TypeInfo JSFinalObject_typeInfo;
+enum { iteratorResultObjectValuePropertyOffset, iteratorResultObjectDonePropertyOffset };
+static Structure *iteratorResultStructure(VM *vm, JSGlobalObject *ctx)
+{
+    RealmScopeStructures *r = JSGlobalObject_scopeStructures(ctx);
+    if (r->iteratorResult)
+        return r->iteratorResult;
+    Structure *s = Structure_create(vm, ctx, JSValue_fromCell(JSGlobalObject_objectPrototype(ctx)), JSFinalObject_typeInfo, &JSFinalObject_info, 0, 2);
+    PropertyOffset valueOffset = Structure_addPropertyWithoutTransition(vm, s, ScopeAtom_value, 0, NULL, NULL);
+    PropertyOffset doneOffset = Structure_addPropertyWithoutTransition(vm, s, ScopeAtom_done, 0, NULL, NULL);
+    assert(valueOffset == iteratorResultObjectValuePropertyOffset && doneOffset == iteratorResultObjectDonePropertyOffset);
+    (void)valueOffset;
+    (void)doneOffset;
+    r->iteratorResult = s;
+    Heap_writeBarrierOwner(vm, JSGlobalObject_cell(ctx));
+    return s;
+}
 JSObject *createIteratorResultObject(JSGlobalObject *ctx, JSValue value, bool done)
 {
-    JSObject *o = constructEmptyObject(ctx, JSGlobalObject_objectPrototype(ctx));
-    VM *vm = VM_ofCell(o);
-    JSObject_putDirect(vm, o, ScopeAtom_value, value, 0, NULL);
-    JSObject_putDirect(vm, o, ScopeAtom_done, done ? ValueTrue : ValueFalse, 0, NULL);
-    return o;
+    VM *vm = HeapCell_vm(JSGlobalObject_cell(ctx));
+    Structure *s = iteratorResultStructure(vm, ctx);
+    JSObject *o = Cell_allocate(vm, sizeof *o + 2 * sizeof(JSValue));
+    Cell_initialize(&o->cell, s);
+    o->butterfly = NULL;
+    JSValue *slots = JSObject_inlineStorage(o);
+    slots[iteratorResultObjectValuePropertyOffset] = value;
+    slots[iteratorResultObjectDonePropertyOffset] = done ? ValueTrue : ValueFalse;
+    ensureStillAlive(s);
+    return JSCell_finishCreation(vm, o);
 }
-enum { iteratorResultObjectValuePropertyOffset, iteratorResultObjectDonePropertyOffset };
 
 JSValue JSGenerator_resume(JSGlobalObject *ctx, JSValue thisValue, JSValue value, int32_t mode, bool *done)
 {
@@ -54,6 +76,10 @@ JSValue JSGenerator_resume(JSGlobalObject *ctx, JSValue thisValue, JSValue value
     if (state == JSGenerator_Executing) {
         throwTypeErrorWithText(ctx, "Generator is executing");
         return ValueException;
+    }
+    if (state == JSGenerator_Init && mode != JSGenerator_NormalMode) {
+        state = JSGenerator_Completed;
+        setState(generator, state);
     }
     if (state == JSGenerator_Completed) {
         if (mode == JSGenerator_ThrowMode) {
@@ -165,7 +191,7 @@ static int32_t resumeModeOf(JSObject *generator) { return JSValue_asInt32(get(ge
 static void settleDriverWithIteratorResult(VM *vm, JSObject *producer, JSValue value, bool done, JSObject *driver)
 {
     JSGlobalObject *realm = realmOf(producer);
-    if (!WatchpointSet_isStillValid(&JSGlobalObject_watchpoints(realm)->promiseThenWatchpointSet)) {
+    if (!WatchpointSet_isStillValid(&JSGlobalObject_watchpoints(realm)->promiseThenWatchpointSet) || !isDefinitelyNonThenable(JSGlobalObject_objectPrototype(realm), realm)) {
         JSPromise_resolveWithInternalMicrotask(realm, JSValue_fromCell(createIteratorResultObject(realm, value, done)), InternalMicrotask_AsyncGeneratorDriverResume, JSValue_fromCell(driver), *VM_asyncContext(vm));
         return;
     }
@@ -185,7 +211,6 @@ static void settleDriverWithIteratorResult(VM *vm, JSObject *producer, JSValue v
     queueStep(vm, realm, JSPromise_Fulfilled, JSValue_fromCell(result), InternalMicrotask_AsyncGeneratorDriverResume, JSValue_fromCell(driver));
 }
 
-static void asyncGeneratorDispatchSuspend(VM *vm, JSObject *generator, JSValue value);
 static void asyncGeneratorDrainQueue(VM *vm, JSObject *generator);
 
 static void asyncGeneratorCompleteStep(VM *vm, JSObject *generator, JSValue value, bool isThrow, bool done)
@@ -221,26 +246,57 @@ static void asyncGeneratorDrainQueue(VM *vm, JSObject *generator)
     }
     setState(generator, JSGenerator_Completed);
 }
+static void setReason(JSObject *generator, int32_t reason) { setState(generator, (JSGenerator_state(generator) & ~JSAsyncGenerator_reasonMask) | reason); }
 static void asyncGeneratorBodyCall(VM *vm, JSObject *generator, JSValue resumeValue, int32_t mode)
 {
-    int32_t state = JSGenerator_state(generator);
-    setState(generator, JSGenerator_Executing);
-    JSValue value = callBody(vm, generator, state >> JSAsyncGenerator_reasonShift, resumeValue, mode), error = ValueEmpty;
-    bool isThrow = value == ValueException;
-    if (isThrow && !VM_catchException(vm, &error))
-        return;
-    if (JSGenerator_state(generator) > 0 && !isThrow)
-        asyncGeneratorDispatchSuspend(vm, generator, value);
-    else {
-        setState(generator, JSAsyncGenerator_DrainingQueue);
-        asyncGeneratorCompleteStep(vm, generator, isThrow ? error : value, isThrow, true);
-        if (!hasException(vm))
-            asyncGeneratorDrainQueue(vm, generator);
-    }
-    if (!isThrow)
+    while (true) {
+        int32_t state = JSGenerator_state(generator);
+        setState(generator, JSGenerator_Executing);
+        JSValue value = callBody(vm, generator, state >> JSAsyncGenerator_reasonShift, resumeValue, mode), error = ValueEmpty;
+        bool isThrow = value == ValueException;
+        if (isThrow && !VM_catchException(vm, &error))
+            return;
+        if (JSGenerator_state(generator) <= 0 || isThrow) {
+            setState(generator, JSAsyncGenerator_DrainingQueue);
+            asyncGeneratorCompleteStep(vm, generator, isThrow ? error : value, isThrow, true);
+            if (!isThrow)
+                Heap_unprotect(vm, value);
+            if (!hasException(vm))
+                asyncGeneratorDrainQueue(vm, generator);
+            return;
+        }
+        if (value == JSValue_fromCell(VM_fastSentinel(vm, fastAsyncGeneratorSentinel))) {
+            Heap_unprotect(vm, value);
+            return;
+        }
+        int32_t reason = JSGenerator_state(generator) & JSAsyncGenerator_reasonMask;
+        if (reason != JSAsyncGenerator_YieldNoAwait) {
+            InternalMicrotask task = InternalMicrotask_AsyncGeneratorBodyCallNormal;
+            if (reason == JSAsyncGenerator_Yield) {
+                setReason(generator, JSAsyncGenerator_Await);
+                task = InternalMicrotask_AsyncGeneratorYieldAwaited;
+            }
+            JSPromise_resolveWithInternalMicrotaskForAsyncAwait(realmOf(generator), value, task, JSValue_fromCell(generator));
+            Heap_unprotect(vm, value);
+            return;
+        }
+        setReason(generator, JSAsyncGenerator_Await);
+        asyncGeneratorCompleteStep(vm, generator, value, false, false);
         Heap_unprotect(vm, value);
+        if (hasException(vm))
+            return;
+        if (JSAsyncGenerator_isQueueEmpty(generator)) {
+            setReason(generator, JSAsyncGenerator_Yield);
+            return;
+        }
+        resumeValue = get(generator, JSAsyncGenerator_ResumeValue);
+        mode = resumeModeOf(generator);
+        if (mode == JSGenerator_ReturnMode) {
+            JSPromise_resolveWithInternalMicrotaskForAsyncAwait(realmOf(generator), resumeValue, InternalMicrotask_AsyncGeneratorBodyCallReturn, JSValue_fromCell(generator));
+            return;
+        }
+    }
 }
-static void setReason(JSObject *generator, int32_t reason) { setState(generator, (JSGenerator_state(generator) & ~JSAsyncGenerator_reasonMask) | reason); }
 static void asyncGeneratorUnwrapYieldResumption(VM *vm, JSObject *generator, JSValue value, int32_t mode)
 {
     if (mode != JSGenerator_ReturnMode) {
@@ -262,24 +318,6 @@ static void asyncGeneratorYield(VM *vm, JSObject *generator, JSValue value)
         asyncGeneratorResume(vm, generator);
     else
         setReason(generator, JSAsyncGenerator_Yield);
-}
-static void asyncGeneratorDispatchSuspend(VM *vm, JSObject *generator, JSValue value)
-{
-    if (value == JSValue_fromCell(VM_fastSentinel(vm, fastAsyncGeneratorSentinel)))
-        return;
-    InternalMicrotask task = InternalMicrotask_AsyncGeneratorBodyCallNormal;
-    switch (JSGenerator_state(generator) & JSAsyncGenerator_reasonMask) {
-    case JSAsyncGenerator_YieldNoAwait:
-        asyncGeneratorYield(vm, generator, value);
-        return;
-    case JSAsyncGenerator_Yield:
-        setReason(generator, JSAsyncGenerator_Await);
-        task = InternalMicrotask_AsyncGeneratorYieldAwaited;
-        break;
-    case JSAsyncGenerator_Await:
-        break;
-    }
-    JSPromise_resolveWithInternalMicrotaskForAsyncAwait(realmOf(generator), value, task, JSValue_fromCell(generator));
 }
 
 static bool isReady(int32_t state) { return state == JSGenerator_Init || JSAsyncGenerator_isSuspendedYieldState(state); }
@@ -351,8 +389,20 @@ static JSObject *syncIteratorOf(const JSAsyncFromSyncIterator *i) { return (JSOb
 static JSValue getNamed(JSGlobalObject *ctx, JSValue base, JSAtom name) { return JSValue_get(ctx, base, name, base, NULL); }
 static void awaitAndContinue(VM *vm, JSGlobalObject *ctx, JSAsyncFromSyncIterator *iterator, JSObject *target, bool closeOnRejection, JSValue value, bool done)
 {
-    JSAsyncFromSyncIterator_setTarget(vm, iterator, &target->cell, closeOnRejection);
-    JSPromise_resolveWithInternalMicrotaskForAsyncAwait(ctx, value, done ? InternalMicrotask_AsyncFromSyncIteratorDone : InternalMicrotask_AsyncFromSyncIteratorContinue, JSValue_fromCell(iterator));
+    JSValue context;
+    if (!__atomic_load_n(&iterator->targetAndCloseOnRejection, __ATOMIC_RELAXED)) {
+        JSAsyncFromSyncIterator_setTarget(vm, iterator, &target->cell, closeOnRejection);
+        context = JSValue_fromCell(iterator);
+    } else {
+        JSSlimPromiseReaction *item = Cell_allocate(vm, sizeof *item);
+        Cell_initialize(&item->base.cell, VM_promises(vm)->slimReactionStructure);
+        item->base.promise = JSValue_fromCell(target);
+        item->handlerOrContext = JSValue_fromCell(iterator);
+        item->base.next = (uint64_t)(closeOnRejection ? 1 : 0) << JSPromise_flagsShift;
+        JSCell_finishCreation(vm, item);
+        context = JSValue_fromCell(item);
+    }
+    JSPromise_resolveWithInternalMicrotaskForAsyncAwait(ctx, value, done ? InternalMicrotask_AsyncFromSyncIteratorDone : InternalMicrotask_AsyncFromSyncIteratorContinue, context);
 }
 /// The value is not protected. After an exception the VM has one.
 static bool callSyncIteratorMethodAndExtract(VM *vm, JSGlobalObject *ctx, JSValue method, JSObject *syncIterator, JSValue argument, JSValue *value)
@@ -459,12 +509,28 @@ JSValue asyncFromSyncIteratorThrow(JSGlobalObject *ctx, JSAsyncFromSyncIterator 
     awaitAndContinue(vm, ctx, iterator, &promise->object, true, value, done);
     return result;
 }
-static void asyncFromSyncIteratorContinueOrDone(VM *vm, JSAsyncFromSyncIterator *iterator, JSValue result, uint8_t status, bool done)
+static void asyncFromSyncIteratorContinueOrDone(VM *vm, JSCell *contextCell, JSValue result, uint8_t status, bool done)
 {
+    JSAsyncFromSyncIterator *iterator;
+    JSObject *target;
+    bool closeOnRejection;
+    if (contextCell->type == JSSlimPromiseReactionType) {
+        JSSlimPromiseReaction *item = (JSSlimPromiseReaction *)(void *)contextCell;
+        if (!hasType(item->handlerOrContext, JSAsyncFromSyncIteratorType) || !isObjectValue(item->base.promise))
+            return;
+        iterator = (JSAsyncFromSyncIterator *)(void *)JSValue_asCell(item->handlerOrContext);
+        target = (JSObject *)JSValue_asCell(item->base.promise);
+        closeOnRejection = (item->base.next >> JSPromise_flagsShift) != 0;
+    } else {
+        iterator = (JSAsyncFromSyncIterator *)(void *)contextCell;
+        uint64_t packed = __atomic_load_n(&iterator->targetAndCloseOnRejection, __ATOMIC_RELAXED);
+        target = (JSObject *)(uintptr_t)(packed & pointerMask);
+        closeOnRejection = (packed >> JSPromise_flagsShift) != 0;
+        __atomic_store_n(&iterator->targetAndCloseOnRejection, 0, __ATOMIC_RELAXED);
+        if (!target)
+            return;
+    }
     JSGlobalObject *ctx = realmOf(&iterator->object);
-    JSObject *target = (JSObject *)(uintptr_t)(iterator->targetAndCloseOnRejection & pointerMask);
-    bool closeOnRejection = iterator->targetAndCloseOnRejection >> JSPromise_flagsShift;
-    iterator->targetAndCloseOnRejection = 0;
     if (status == JSPromise_Rejected) {
         if (!done && closeOnRejection) {
             JSValue self = JSValue_fromCell(syncIteratorOf(iterator)), method = getNamed(ctx, self, ScopeAtom_return), ignored;
@@ -536,32 +602,40 @@ static void runAwaitReturn(VM *vm, JSObject *generator, JSValue result, uint8_t 
 }
 bool runInternalMicrotaskOfCoroutines(JSGlobalObject *ctx, InternalMicrotask task, uint8_t payload, const JSValue *a)
 {
-    if (!isObjectValue(a[2]))
-        return false;
-    JSObject *context = (JSObject *)JSValue_asCell(a[2]);
-    bool isAsyncGenerator = context->cell.type == JSAsyncGeneratorType;
-    if (task == InternalMicrotask_AsyncGeneratorDriverResume && !isAsyncGenerator && context->cell.type != JSAsyncFunctionGeneratorType)
+    if (!JSValue_isCell(a[2]) || a[2] == ValueEmpty)
         return false;
     if (task < InternalMicrotask_AsyncFunctionResume || task > InternalMicrotask_AsyncGeneratorDriverResume)
+        return false;
+    JSCell *cell = JSValue_asCell(a[2]);
+    if (task == InternalMicrotask_AsyncFromSyncIteratorContinue || task == InternalMicrotask_AsyncFromSyncIteratorDone) {
+        if (cell->type != JSAsyncFromSyncIteratorType && cell->type != JSSlimPromiseReactionType)
+            return false;
+    } else if (task == InternalMicrotask_AsyncFunctionResume) {
+        if (cell->type != JSAsyncFunctionGeneratorType)
+            return false;
+    } else if (task == InternalMicrotask_AsyncGeneratorDriverResume) {
+        if (cell->type != JSAsyncGeneratorType && cell->type != JSAsyncFunctionGeneratorType)
+            return false;
+    } else if (cell->type != JSAsyncGeneratorType)
         return false;
     VM *vm = VM_ofCell(JSGlobalObject_promiseStructure(ctx));
     JSValue before = *VM_asyncContext(vm);
     Heap_protect(vm, before);
     *VM_asyncContext(vm) = a[3] == ValueEmpty ? ValueUndefined : a[3];
     if (task == InternalMicrotask_AsyncFunctionResume)
-        asyncFunctionGeneratorBodyCall(vm, context, a[1], modeForStatus(payload));
+        asyncFunctionGeneratorBodyCall(vm, (JSObject *)cell, a[1], modeForStatus(payload));
     else if (task == InternalMicrotask_AsyncFromSyncIteratorContinue || task == InternalMicrotask_AsyncFromSyncIteratorDone)
-        asyncFromSyncIteratorContinueOrDone(vm, (JSAsyncFromSyncIterator *)(void *)context, a[1], payload, task == InternalMicrotask_AsyncFromSyncIteratorDone);
+        asyncFromSyncIteratorContinueOrDone(vm, cell, a[1], payload, task == InternalMicrotask_AsyncFromSyncIteratorDone);
     else if (task == InternalMicrotask_AsyncGeneratorYieldAwaited && payload == JSPromise_Fulfilled)
-        asyncGeneratorYield(vm, context, a[1]);
+        asyncGeneratorYield(vm, (JSObject *)cell, a[1]);
     else if (task == InternalMicrotask_AsyncGeneratorBodyCallReturn && payload == JSPromise_Fulfilled)
-        asyncGeneratorBodyCall(vm, context, a[1], JSGenerator_ReturnMode);
+        asyncGeneratorBodyCall(vm, (JSObject *)cell, a[1], JSGenerator_ReturnMode);
     else if (task == InternalMicrotask_AsyncGeneratorAwaitReturn)
-        runAwaitReturn(vm, context, a[1], payload);
+        runAwaitReturn(vm, (JSObject *)cell, a[1], payload);
     else if (task == InternalMicrotask_AsyncGeneratorDriverResume)
-        runDriverResume(vm, context, a[1], payload);
+        runDriverResume(vm, (JSObject *)cell, a[1], payload);
     else
-        asyncGeneratorBodyCall(vm, context, a[1], modeForStatus(payload));
+        asyncGeneratorBodyCall(vm, (JSObject *)cell, a[1], modeForStatus(payload));
     *VM_asyncContext(vm) = before;
     Heap_unprotect(vm, before);
     return true;

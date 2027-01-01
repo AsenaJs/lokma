@@ -34,8 +34,6 @@ JSObject *createIteratorResultObject(JSGlobalObject *ctx, JSValue value, bool do
 /// The steps of the queue of jobs that belong to this file. False: the step is another's.
 bool runInternalMicrotaskOfCoroutines(JSGlobalObject *ctx, InternalMicrotask task, uint8_t payload, const JSValue *arguments);
 
-/// Asked of others. The interpreter (Births.c).
-JSObject *constructEmptyObject(JSGlobalObject *ctx, JSObject *prototype);
-/// The driver: the names `value`, `done`, `return` and `throw` are those of quickjs-atom.h.
+/// Asked of others. The driver: the names `value`, `done`, `return` and `throw` are those of quickjs-atom.h.
 JSValue *VM_asyncContext(VM *vm);
 #endif

@@ -43,6 +43,11 @@ typedef struct MockFunctionData {
     bool canConstruct;
     bool isCallable;
     bool hasOwnLength;
+    bool throwOnGetPrototype;
+    JSValue mutatePrototypeOnLengthRead;
+    int hasOwnLengthChecks;
+    int ownLengthReads;
+    int ownNameReads;
     JSValue ownLength;
     JSValue ownName;
     JSValue ownPrototype;
@@ -129,12 +134,16 @@ static JSValue (*g_syncThrowHandler)(JSGlobalObject *ctx, JSValue thisVal, uint3
 
 static bool g_failNextButterflyAlloc;
 static bool g_pendingTermination;
+static bool g_objectPrototypeNonThenable = true;
 static JSValue g_asyncContext;
 static JSCell g_sentinelCells[numberOfFastSentinels];
 
 const ClassInfo JSBoundFunction_info = { .className = "Function" };
+const ClassInfo JSFinalObject_info = { .className = "Object" };
+const TypeInfo JSFinalObject_typeInfo = { FinalObjectType, 0 };
 static const ClassInfo g_functionInfo = { .className = "Function" };
 static const ClassInfo g_objectInfo = { .className = "Object" };
+static const ClassInfo g_syncIteratorInfo = { .className = "SyncIterator" };
 static const ClassInfo g_arrayInfo = { .className = "Array" };
 static const ClassInfo g_generatorInfo = { .className = "Generator" };
 static const ClassInfo g_asyncGeneratorInfo = { .className = "AsyncGenerator" };
@@ -150,15 +159,15 @@ typedef struct MockArenaBlock {
     uint8_t data[blockSize - sizeof(MarkedBlockHeader)];
 } MockArenaBlock;
 
-static _Alignas(blockSize) MockArenaBlock g_cellBlock;
+static _Alignas(blockSize) uint8_t g_cellPool[4 * 1024 * 1024];
 static _Alignas(blockSize) MockArenaBlock g_structBlock;
 static size_t g_cellOffset;
 
 static void *arenaAllocCell(size_t size)
 {
     size = (size + 15) & ~(size_t)15;
-    assert(g_cellOffset + size <= sizeof g_cellBlock.data);
-    void *p = g_cellBlock.data + g_cellOffset;
+    assert(g_cellOffset + size <= sizeof g_cellPool);
+    void *p = g_cellPool + g_cellOffset;
     g_cellOffset += size;
     memset(p, 0, size);
     return p;
@@ -340,6 +349,26 @@ Structure *StructureCache_emptyStructureForPrototypeFromBaseStructure(JSGlobalOb
     return Structure_create(&g_vm, ctx, JSValue_fromCell(prototype), Structure_typeInfo(base), base->classInfo, Structure_indexingModeIncludingHistory(base), base->inlineCapacity);
 }
 
+PropertyOffset Structure_addPropertyWithoutTransition(VM *vm, Structure *s, JSAtom name, uint32_t attributes, StructureChangeFunc *func, void *opaque_)
+{
+    (void)vm;
+    (void)s;
+    (void)attributes;
+    (void)func;
+    (void)opaque_;
+    if (name == ScopeAtom_value)
+        return 0;
+    if (name == ScopeAtom_done)
+        return 1;
+    abort();
+}
+
+bool isDefinitelyNonThenable(JSObject *o, JSGlobalObject *ctx)
+{
+    assert(o == JSGlobalObject_objectPrototype(ctx));
+    return g_objectPrototypeNonThenable;
+}
+
 ExecutableMemoryHandle *boundFunctionCallGenerator(VM *vm)
 {
     (void)vm;
@@ -475,9 +504,15 @@ double JSFunction_originalLength(const JSFunction *f)
 
 JSValue JSObject_getPrototype(JSGlobalObject *ctx, JSObject *o)
 {
-    (void)ctx;
-    if (o->cell.type == JSFunctionType && !JSBoundFunction_is(&o->cell) && mockFnOf((JSFunction *)o)->customPrototype != ValueEmpty)
-        return mockFnOf((JSFunction *)o)->customPrototype;
+    if (o->cell.type == JSFunctionType && !JSBoundFunction_is(&o->cell)) {
+        MockFunctionData *m = mockFnOf((JSFunction *)o);
+        if (m->throwOnGetPrototype) {
+            JSGlobalObject_throwTypeError(ctx, "getPrototypeOf trap failed");
+            return ValueException;
+        }
+        if (m->customPrototype != ValueEmpty)
+            return m->customPrototype;
+    }
     return JSCell_structure(&o->cell)->prototype;
 }
 
@@ -502,7 +537,9 @@ bool JSObject_getOwnPropertySlot(JSGlobalObject *ctx, JSObject *o, JSAtom name, 
     if (name == ScopeAtom_length && o->cell.type == JSFunctionType) {
         if (JSBoundFunction_is(&o->cell))
             return true;
-        return mockFnOf((JSFunction *)o)->hasOwnLength;
+        MockFunctionData *m = mockFnOf((JSFunction *)o);
+        m->hasOwnLengthChecks++;
+        return m->hasOwnLength;
     }
     return false;
 }
@@ -529,21 +566,20 @@ JSValue JSValue_get(JSGlobalObject *ctx, JSValue base, JSAtom uid, JSValue thisV
     }
     if (o->cell.type == JSFunctionType) {
         MockFunctionData *m = mockFnOf((JSFunction *)o);
-        if (uid == ScopeAtom_length)
+        if (uid == ScopeAtom_length) {
+            m->ownLengthReads++;
+            if (m->mutatePrototypeOnLengthRead != ValueEmpty)
+                m->customPrototype = m->mutatePrototypeOnLengthRead;
             return m->ownLength;
-        if (uid == ScopeAtom_name)
+        }
+        if (uid == ScopeAtom_name) {
+            m->ownNameReads++;
             return m->ownName;
+        }
         if (uid == ScopeAtom_prototype)
             return m->ownPrototype;
     }
-    if (o->cell.type == ObjectType) {
-        MockObject *mo = (MockObject *)o;
-        if (uid == ScopeAtom_value)
-            return mo->inlineSlots[0];
-        if (uid == ScopeAtom_done)
-            return mo->inlineSlots[1];
-    }
-    if (o->cell.type == FinalObjectType) {
+    if (JSCell_structure(&o->cell)->classInfo == &g_syncIteratorInfo) {
         MockSyncIterator *it = (MockSyncIterator *)o;
         if (uid == ScopeAtom_next)
             return it->nextMethod;
@@ -551,6 +587,13 @@ JSValue JSValue_get(JSGlobalObject *ctx, JSValue base, JSAtom uid, JSValue thisV
             return it->returnMethod;
         if (uid == ScopeAtom_throw)
             return it->throwMethod;
+    }
+    if (o->cell.type == ObjectType || JSCell_structure(&o->cell)->classInfo == &JSFinalObject_info) {
+        JSValue *slots = JSObject_inlineStorage(o);
+        if (uid == ScopeAtom_value)
+            return slots[0];
+        if (uid == ScopeAtom_done)
+            return slots[1];
     }
     return ValueUndefined;
 }
@@ -562,18 +605,6 @@ JSObject *constructEmptyObject(JSGlobalObject *ctx, JSObject *prototype)
     MockObject *mo = arenaAllocCell(sizeof *mo);
     JSCell_initialize(&mo->object.cell, g_objectStructure);
     return &mo->object;
-}
-
-void JSObject_putDirect(VM *vm, JSObject *o, JSAtom name, JSValue value, uint32_t attributes, PutPropertySlot *slot)
-{
-    (void)vm;
-    (void)attributes;
-    (void)slot;
-    MockObject *mo = (MockObject *)o;
-    if (name == ScopeAtom_value)
-        mo->inlineSlots[0] = value;
-    else if (name == ScopeAtom_done)
-        mo->inlineSlots[1] = value;
 }
 
 int JSValue_toBoolean(JSGlobalObject *ctx, JSValue v)
@@ -813,13 +844,15 @@ JSValue JSC_call(JSGlobalObject *ctx, JSValue function, JSValue thisValue, uint3
 
 JSValue MicrotaskCallCache_call(MicrotaskCallCache *cache, JSGlobalObject *ctx, JSValue function, JSValue thisValue, JSCell *context, uint32_t argc, const JSValue *args)
 {
-    (void)cache;
-    (void)function;
-    (void)thisValue;
-    (void)context;
+    assert(cache == VM_microtaskCallCache(&g_vm));
     assert(argc == 4);
     assert(g_bodyHandler);
     JSObject *gen = (JSObject *)JSValue_asCell(args[0]);
+    assert(ctx == JSCell_structure(&gen->cell)->realm);
+    assert(context == &gen->cell);
+    assert(getCallData(function).type != CallData_None);
+    assert(function == JSInternalFieldObject_get((JSInternalFieldObject *)gen, JSGenerator_Next));
+    assert(thisValue == JSInternalFieldObject_get((JSInternalFieldObject *)gen, JSGenerator_This));
     int32_t state = JSValue_asInt32(args[1]);
     JSValue val = args[2];
     int32_t mode = JSValue_asInt32(args[3]);
@@ -841,6 +874,7 @@ static MockFunctionData *makeMockFunction(JSGlobalObject *realm, Structure *stru
     m->canConstruct = canConstruct;
     m->isCallable = true;
     m->hasOwnLength = true;
+    m->mutatePrototypeOnLengthRead = ValueEmpty;
     m->originalLength = length;
     m->originalName = makeString(name);
     m->ownLength = JSValue_fromDouble(length);
@@ -850,17 +884,25 @@ static MockFunctionData *makeMockFunction(JSGlobalObject *realm, Structure *stru
     return m;
 }
 
+static void setupGeneratorCallable(JSObject *gen)
+{
+    MockFunctionData *bodyFn = makeMockFunction(&g_ctx, g_ctx.scopeStructures.functions[FunctionStructure_Sloppy], "body", 4.0, true, false);
+    JSObject *receiver = constructEmptyObject(&g_ctx, g_ctx.objectPrototype);
+    JSInternalFieldObject_put(&g_vm, (JSInternalFieldObject *)gen, JSGenerator_Next, JSValue_fromCell(&bodyFn->fn.object.cell));
+    JSInternalFieldObject_put(&g_vm, (JSInternalFieldObject *)gen, JSGenerator_This, JSValue_fromCell(receiver));
+}
+
 static void initWorld(void)
 {
     memset(&g_vm, 0, sizeof g_vm);
     memset(&g_ctx, 0, sizeof g_ctx);
     memset(&g_otherCtx, 0, sizeof g_otherCtx);
-    g_cellBlock.header.vm = &g_vm;
     g_structBlock.header.vm = &g_vm;
     g_cellOffset = 0;
     g_structureCursor = 0;
     g_allocCount = 0;
     g_protectBalance = 0;
+    g_objectPrototypeNonThenable = true;
 
     structureIDBase = (uintptr_t)&g_structBlock - StructureID_encode((const Structure *)(const void *)&g_structBlock);
 
@@ -1067,9 +1109,28 @@ static void testBoundFunctions(void)
     JSBoundFunction *bNan = JSBoundFunction_bind(&g_ctx, &custom->fn.object, this1, NULL, 0);
     assert(JSBoundFunction_length(bNan) == 0.0);
 
+    custom->ownLength = JSValue_fromInt32(7);
     custom->hasOwnLength = false;
     JSBoundFunction *bNoLen = JSBoundFunction_bind(&g_ctx, &custom->fn.object, this1, NULL, 0);
     assert(JSBoundFunction_length(bNoLen) == 0.0);
+
+    JSObject *protoBefore = constructEmptyObject(&g_ctx, g_ctx.objectPrototype);
+    JSObject *protoAfter = constructEmptyObject(&g_ctx, g_ctx.objectPrototype);
+    Structure *customProtoFnStruct = Structure_create(&g_vm, &g_ctx, JSValue_fromCell(protoBefore), (TypeInfo){ JSFunctionType, 0 }, &g_functionInfo, 0, 0);
+
+    MockFunctionData *protoFail = makeMockFunction(&g_ctx, customProtoFnStruct, "pf", 2.0, false, true);
+    protoFail->throwOnGetPrototype = true;
+    assert(JSBoundFunction_bind(&g_ctx, &protoFail->fn.object, this1, NULL, 0) == NULL);
+    assert(g_typeErrorCount == 1);
+    assert(protoFail->hasOwnLengthChecks == 0 && protoFail->ownLengthReads == 0 && protoFail->ownNameReads == 0);
+    resetErrors();
+
+    MockFunctionData *protoOrder = makeMockFunction(&g_ctx, customProtoFnStruct, "po", 2.0, false, true);
+    protoOrder->customPrototype = JSValue_fromCell(protoBefore);
+    protoOrder->mutatePrototypeOnLengthRead = JSValue_fromCell(protoAfter);
+    JSBoundFunction *bProtoOrder = JSBoundFunction_bind(&g_ctx, &protoOrder->fn.object, this1, NULL, 0);
+    assert(bProtoOrder && protoOrder->ownLengthReads == 1 && protoOrder->ownNameReads == 1);
+    assert(JSCell_structure(&bProtoOrder->function.object.cell)->prototype == JSValue_fromCell(protoBefore));
 
     assert(JSBoundFunction_canSkipNameAndLengthMaterialization(&g_ctx, g_ctx.scopeStructures.functions[FunctionStructure_Sloppy]));
     assert(JSBoundFunction_canSkipNameAndLengthMaterialization(&g_ctx, g_ctx.scopeStructures.functions[FunctionStructure_Strict]));
@@ -1147,7 +1208,7 @@ static void testGeneratorsAndSubclassAndRealm(void)
 
     Structure *baseArrUndecided = Structure_create(&g_vm, &g_ctx, JSValue_fromCell(g_ctx.objectPrototype), (TypeInfo){ ArrayType, 0 }, &g_arrayInfo, UndecidedShape, 0);
     Structure *baseArrSlowPut = Structure_create(&g_vm, &g_ctx, JSValue_fromCell(g_ctx.objectPrototype), (TypeInfo){ ArrayType, 0 }, &g_arrayInfo, SlowPutArrayStorageShape, 0);
-    Structure *baseArrInline4 = Structure_create(&g_vm, &g_ctx, JSValue_fromCell(g_ctx.objectPrototype), (TypeInfo){ ArrayType, 0 }, &g_arrayInfo, UndecidedShape, 4);
+    Structure *baseArrInline4 = Structure_create(&g_vm, &g_ctx, JSValue_fromCell(g_ctx.objectPrototype), (TypeInfo){ ArrayType, 0 }, &g_arrayInfo, SlowPutArrayStorageShape, 4);
 
     MockFunctionData *subCtor = makeMockFunction(&g_ctx, g_ctx.scopeStructures.functions[FunctionStructure_Sloppy], "Sub", 0.0, true, true);
     JSObject *subProto = constructEmptyObject(&g_ctx, g_ctx.objectPrototype);
@@ -1244,6 +1305,7 @@ static void testSyncGeneratorResume(void)
     resetErrors();
 
     JSObject *gen = JSGenerator_create(&g_vm, JSGlobalObject_generatorStructure(&g_ctx), 2);
+    setupGeneratorCallable(gen);
     JSInternalFieldObject_put(&g_vm, (JSInternalFieldObject *)gen, JSGenerator_State, JSValue_fromInt32(JSGenerator_Executing));
     done = false;
     assert(JSGenerator_resume(&g_ctx, JSValue_fromCell(gen), ValueUndefined, JSGenerator_NormalMode, &done) == ValueException);
@@ -1278,12 +1340,22 @@ static void testSyncGeneratorResume(void)
     JSValue caught = ValueEmpty;
     assert(VM_catchException(&g_vm, &caught) && caught == JSValue_fromInt32(88));
 
+    JSObject *genInitRet = JSGenerator_create(&g_vm, JSGlobalObject_generatorStructure(&g_ctx), 0);
+    setupGeneratorCallable(genInitRet);
+    callsBefore = g_syncBodyCalls;
+    out = JSGenerator_resume(&g_ctx, JSValue_fromCell(genInitRet), JSValue_fromCell(retObj), JSGenerator_ReturnMode, &done);
+    assert(out == JSValue_fromCell(retObj) && done && JSGenerator_state(genInitRet) == JSGenerator_Completed && g_syncBodyCalls == callsBefore);
+    Heap_unprotect(&g_vm, out);
+
     JSObject *genThrow = JSGenerator_create(&g_vm, JSGlobalObject_generatorStructure(&g_ctx), 0);
+    setupGeneratorCallable(genThrow);
+    callsBefore = g_syncBodyCalls;
     assert(JSGenerator_resume(&g_ctx, JSValue_fromCell(genThrow), JSValue_fromInt32(77), JSGenerator_ThrowMode, &done) == ValueException);
-    assert(JSGenerator_state(genThrow) == JSGenerator_Completed);
+    assert(done && JSGenerator_state(genThrow) == JSGenerator_Completed && g_syncBodyCalls == callsBefore);
     assert(VM_catchException(&g_vm, &caught) && caught == JSValue_fromInt32(77));
 
     JSObject *genTerm = JSGenerator_create(&g_vm, JSGlobalObject_generatorStructure(&g_ctx), 0);
+    setupGeneratorCallable(genTerm);
     g_bodyHandler = terminatingBodyScript;
     assert(JSGenerator_resume(&g_ctx, JSValue_fromCell(genTerm), ValueUndefined, JSGenerator_NormalMode, &done) == ValueException);
     assert(JSGenerator_state(genTerm) == JSGenerator_Executing);
@@ -1323,12 +1395,35 @@ static JSValue asyncFnBodyScript(JSGlobalObject *ctx, JSObject *gen, int32_t sta
     return JSValue_fromInt32(42);
 }
 
+static int g_deepStepsRemaining;
+static int g_deepStepValue;
+
+static JSValue deepYieldNoAwaitScript(JSGlobalObject *ctx, JSObject *gen, int32_t state, JSValue val, int32_t mode)
+{
+    (void)ctx;
+    (void)val;
+    (void)mode;
+    if (state == 0) {
+        JSInternalFieldObject_put(&g_vm, (JSInternalFieldObject *)gen, JSGenerator_State, JSValue_fromInt32((1 << JSAsyncGenerator_reasonShift) | JSAsyncGenerator_Yield));
+        return JSValue_fromInt32(-1);
+    }
+    if (g_deepStepsRemaining > 0) {
+        g_deepStepsRemaining--;
+        int v = g_deepStepValue++;
+        JSInternalFieldObject_put(&g_vm, (JSInternalFieldObject *)gen, JSGenerator_State, JSValue_fromInt32((1 << JSAsyncGenerator_reasonShift) | JSAsyncGenerator_YieldNoAwait));
+        return JSValue_fromInt32(v);
+    }
+    return JSValue_fromInt32(g_deepStepValue++);
+}
+
+static int g_syncNextCounter;
+
 static JSValue syncNextOk(JSGlobalObject *ctx, JSValue thisVal, uint32_t argc, const JSValue *args)
 {
     (void)thisVal;
     (void)argc;
     (void)args;
-    JSObject *res = createIteratorResultObject(ctx, JSValue_fromInt32(55), false);
+    JSObject *res = createIteratorResultObject(ctx, JSValue_fromInt32(55 + g_syncNextCounter++), false);
     Heap_protect(&g_vm, JSValue_fromCell(res));
     return JSValue_fromCell(res);
 }
@@ -1338,6 +1433,15 @@ static void testAsyncCoroutinesAndQueue(void)
     resetErrors();
     g_microtaskCount = 0;
     g_awaitCount = 0;
+
+    JSObject *ir1 = createIteratorResultObject(&g_ctx, JSValue_fromInt32(12), false);
+    JSObject *ir2 = createIteratorResultObject(&g_ctx, JSValue_fromInt32(34), true);
+    assert(g_ctx.scopeStructures.iteratorResult != NULL);
+    assert(JSCell_structure(&ir1->cell) == g_ctx.scopeStructures.iteratorResult);
+    assert(JSCell_structure(&ir2->cell) == g_ctx.scopeStructures.iteratorResult);
+    assert(g_ctx.scopeStructures.iteratorResult->inlineCapacity == 2);
+    assert(JSObject_inlineStorage(ir1)[0] == JSValue_fromInt32(12) && JSObject_inlineStorage(ir1)[1] == ValueFalse);
+    assert(JSObject_inlineStorage(ir2)[0] == JSValue_fromInt32(34) && JSObject_inlineStorage(ir2)[1] == ValueTrue);
 
     JSObject *qGen = JSAsyncGenerator_create(&g_vm, JSGlobalObject_asyncGeneratorStructure(&g_ctx), 1);
     JSPromise *targets[4];
@@ -1372,71 +1476,111 @@ static void testAsyncCoroutinesAndQueue(void)
     JSValue pr = asyncGeneratorReturn(&g_ctx, JSValue_fromCell(agRet), JSValue_fromInt32(808));
     assert(JSGenerator_state(agRet) == JSAsyncGenerator_DrainingQueue && g_awaitCount == 1);
     assert(g_awaits[0].task == InternalMicrotask_AsyncGeneratorAwaitReturn);
-    JSValue microArgs[4] = { ValueUndefined, JSValue_fromInt32(808), g_awaits[0].context, JSValue_fromInt32(123) };
+    assert(g_awaits[0].resolution == JSValue_fromInt32(808) && g_awaits[0].context == JSValue_fromCell(agRet));
+    JSValue microArgs[4] = { ValueUndefined, g_awaits[0].resolution, g_awaits[0].context, JSValue_fromInt32(123) };
     g_asyncContext = JSValue_fromInt32(7);
     assert(runInternalMicrotaskOfCoroutines(&g_ctx, g_awaits[0].task, JSPromise_Fulfilled, microArgs));
     assert(g_asyncContext == JSValue_fromInt32(7));
     assert(JSGenerator_state(agRet) == JSGenerator_Completed);
     JSPromise *retPromise = (JSPromise *)JSValue_asCell(pr);
     assert(JSPromise_status(retPromise) == JSPromise_Fulfilled);
-    MockObject *retIter = (MockObject *)JSValue_asCell(JSPromise_result(retPromise));
-    assert(retIter->inlineSlots[0] == JSValue_fromInt32(808) && retIter->inlineSlots[1] == ValueTrue);
+    JSObject *retIter = (JSObject *)JSValue_asCell(JSPromise_result(retPromise));
+    assert(JSObject_inlineStorage(retIter)[0] == JSValue_fromInt32(808) && JSObject_inlineStorage(retIter)[1] == ValueTrue);
     Heap_unprotect(&g_vm, pr);
 
     g_bodyHandler = asyncGenBodyScript;
     g_awaitCount = 0;
     JSObject *ag = JSAsyncGenerator_create(&g_vm, JSGlobalObject_asyncGeneratorStructure(&g_ctx), 0);
+    setupGeneratorCallable(ag);
     JSValue p1 = asyncGeneratorNext(&g_ctx, JSValue_fromCell(ag), JSValue_fromInt32(1));
     JSPromise *pr1 = (JSPromise *)JSValue_asCell(p1);
     assert(JSPromise_status(pr1) == JSPromise_Fulfilled);
-    assert(((MockObject *)JSValue_asCell(JSPromise_result(pr1)))->inlineSlots[0] == JSValue_fromInt32(101));
-    assert(((MockObject *)JSValue_asCell(JSPromise_result(pr1)))->inlineSlots[1] == ValueFalse);
+    assert(JSObject_inlineStorage((JSObject *)JSValue_asCell(JSPromise_result(pr1)))[0] == JSValue_fromInt32(101));
+    assert(JSObject_inlineStorage((JSObject *)JSValue_asCell(JSPromise_result(pr1)))[1] == ValueFalse);
     assert(JSAsyncGenerator_isSuspendedYieldState(JSGenerator_state(ag)));
     Heap_unprotect(&g_vm, p1);
 
     JSValue p2 = asyncGeneratorNext(&g_ctx, JSValue_fromCell(ag), JSValue_fromInt32(2));
     assert(g_awaitCount == 1 && g_awaits[0].task == InternalMicrotask_AsyncGeneratorYieldAwaited);
+    assert(g_awaits[0].resolution == JSValue_fromInt32(202) && g_awaits[0].context == JSValue_fromCell(ag));
     JSValue p3 = asyncGeneratorNext(&g_ctx, JSValue_fromCell(ag), JSValue_fromInt32(3));
     JSValue p4 = asyncGeneratorNext(&g_ctx, JSValue_fromCell(ag), JSValue_fromInt32(4));
-    JSValue yieldArgs[4] = { ValueUndefined, JSValue_fromInt32(202), g_awaits[0].context, ValueUndefined };
-    assert(runInternalMicrotaskOfCoroutines(&g_ctx, InternalMicrotask_AsyncGeneratorYieldAwaited, JSPromise_Fulfilled, yieldArgs));
+    JSValue yieldArgs[4] = { ValueUndefined, g_awaits[0].resolution, g_awaits[0].context, ValueUndefined };
+    assert(runInternalMicrotaskOfCoroutines(&g_ctx, g_awaits[0].task, JSPromise_Fulfilled, yieldArgs));
     assert(JSPromise_status((JSPromise *)JSValue_asCell(p2)) == JSPromise_Fulfilled);
-    assert(((MockObject *)JSValue_asCell(JSPromise_result((JSPromise *)JSValue_asCell(p2))))->inlineSlots[0] == JSValue_fromInt32(202));
+    assert(JSObject_inlineStorage((JSObject *)JSValue_asCell(JSPromise_result((JSPromise *)JSValue_asCell(p2))))[0] == JSValue_fromInt32(202));
     assert(JSPromise_status((JSPromise *)JSValue_asCell(p3)) == JSPromise_Fulfilled);
-    assert(((MockObject *)JSValue_asCell(JSPromise_result((JSPromise *)JSValue_asCell(p3))))->inlineSlots[0] == JSValue_fromInt32(303));
-    assert(((MockObject *)JSValue_asCell(JSPromise_result((JSPromise *)JSValue_asCell(p3))))->inlineSlots[1] == ValueTrue);
+    assert(JSObject_inlineStorage((JSObject *)JSValue_asCell(JSPromise_result((JSPromise *)JSValue_asCell(p3))))[0] == JSValue_fromInt32(303));
+    assert(JSObject_inlineStorage((JSObject *)JSValue_asCell(JSPromise_result((JSPromise *)JSValue_asCell(p3))))[1] == ValueTrue);
     assert(JSPromise_status((JSPromise *)JSValue_asCell(p4)) == JSPromise_Fulfilled);
-    assert(((MockObject *)JSValue_asCell(JSPromise_result((JSPromise *)JSValue_asCell(p4))))->inlineSlots[0] == ValueUndefined);
-    assert(((MockObject *)JSValue_asCell(JSPromise_result((JSPromise *)JSValue_asCell(p4))))->inlineSlots[1] == ValueTrue);
+    assert(JSObject_inlineStorage((JSObject *)JSValue_asCell(JSPromise_result((JSPromise *)JSValue_asCell(p4))))[0] == ValueUndefined);
+    assert(JSObject_inlineStorage((JSObject *)JSValue_asCell(JSPromise_result((JSPromise *)JSValue_asCell(p4))))[1] == ValueTrue);
     assert(JSGenerator_state(ag) == JSGenerator_Completed);
     Heap_unprotect(&g_vm, p2);
     Heap_unprotect(&g_vm, p3);
     Heap_unprotect(&g_vm, p4);
 
+    enum { deepQueueCount = 5000 };
+    JSValue *deepPromises = malloc((deepQueueCount + 2) * sizeof *deepPromises);
+    assert(deepPromises);
+    g_bodyHandler = deepYieldNoAwaitScript;
+    g_deepStepsRemaining = deepQueueCount;
+    g_deepStepValue = 0;
+    g_awaitCount = 0;
+    JSObject *deepAg = JSAsyncGenerator_create(&g_vm, JSGlobalObject_asyncGeneratorStructure(&g_ctx), 0);
+    setupGeneratorCallable(deepAg);
+    deepPromises[0] = asyncGeneratorNext(&g_ctx, JSValue_fromCell(deepAg), ValueUndefined);
+    assert(g_awaitCount == 1 && g_awaits[0].task == InternalMicrotask_AsyncGeneratorYieldAwaited);
+    assert(g_awaits[0].resolution == JSValue_fromInt32(-1) && g_awaits[0].context == JSValue_fromCell(deepAg));
+    for (int i = 1; i <= deepQueueCount + 1; i++)
+        deepPromises[i] = asyncGeneratorNext(&g_ctx, JSValue_fromCell(deepAg), ValueUndefined);
+    JSValue deepYieldArgs[4] = { ValueUndefined, g_awaits[0].resolution, g_awaits[0].context, ValueUndefined };
+    assert(runInternalMicrotaskOfCoroutines(&g_ctx, g_awaits[0].task, JSPromise_Fulfilled, deepYieldArgs));
+    assert(JSGenerator_state(deepAg) == JSGenerator_Completed);
+    assert(JSObject_inlineStorage((JSObject *)JSValue_asCell(JSPromise_result((JSPromise *)JSValue_asCell(deepPromises[0]))))[0] == JSValue_fromInt32(-1));
+    for (int i = 1; i <= deepQueueCount; i++) {
+        JSPromise *dp = (JSPromise *)JSValue_asCell(deepPromises[i]);
+        assert(JSPromise_status(dp) == JSPromise_Fulfilled);
+        JSObject *iter = (JSObject *)JSValue_asCell(JSPromise_result(dp));
+        assert(JSObject_inlineStorage(iter)[0] == JSValue_fromInt32(i - 1));
+        assert(JSObject_inlineStorage(iter)[1] == ValueFalse);
+    }
+    JSPromise *lastDeep = (JSPromise *)JSValue_asCell(deepPromises[deepQueueCount + 1]);
+    assert(JSPromise_status(lastDeep) == JSPromise_Fulfilled);
+    assert(JSObject_inlineStorage((JSObject *)JSValue_asCell(JSPromise_result(lastDeep)))[0] == JSValue_fromInt32(deepQueueCount));
+    assert(JSObject_inlineStorage((JSObject *)JSValue_asCell(JSPromise_result(lastDeep)))[1] == ValueTrue);
+    for (int i = 0; i <= deepQueueCount + 1; i++)
+        Heap_unprotect(&g_vm, deepPromises[i]);
+    free(deepPromises);
+
     g_bodyHandler = asyncFnBodyScript;
     g_awaitCount = 0;
     JSObject *af = JSAsyncFunctionGenerator_create(&g_vm, JSGlobalObject_asyncFunctionGeneratorStructure(&g_ctx), 0);
+    setupGeneratorCallable(af);
     JSPromise *afPromise = JSPromise_create(&g_vm, g_ctx.promiseStructure);
     JSInternalFieldObject_put(&g_vm, (JSInternalFieldObject *)af, JSAsyncFunctionGenerator_Context, JSValue_fromCell(afPromise));
     asyncFunctionDrive(&g_ctx, af, JSValue_fromCell(VM_fastSentinel(&g_vm, fastAsyncGeneratorSentinel)));
     assert(g_awaitCount == 0);
     asyncFunctionDrive(&g_ctx, af, JSValue_fromInt32(1));
     assert(g_awaitCount == 1 && g_awaits[0].task == InternalMicrotask_AsyncFunctionResume);
-    JSValue afArgs1[4] = { ValueUndefined, JSValue_fromInt32(1), JSValue_fromCell(af), ValueUndefined };
-    assert(runInternalMicrotaskOfCoroutines(&g_ctx, InternalMicrotask_AsyncFunctionResume, JSPromise_Fulfilled, afArgs1));
-    assert(g_awaitCount == 2);
-    JSValue afArgs2[4] = { ValueUndefined, JSValue_fromInt32(2), JSValue_fromCell(af), ValueUndefined };
-    assert(runInternalMicrotaskOfCoroutines(&g_ctx, InternalMicrotask_AsyncFunctionResume, JSPromise_Fulfilled, afArgs2));
+    assert(g_awaits[0].resolution == JSValue_fromInt32(1) && g_awaits[0].context == JSValue_fromCell(af));
+    JSValue afArgs1[4] = { ValueUndefined, g_awaits[0].resolution, g_awaits[0].context, ValueUndefined };
+    assert(runInternalMicrotaskOfCoroutines(&g_ctx, g_awaits[0].task, JSPromise_Fulfilled, afArgs1));
+    assert(g_awaitCount == 2 && g_awaits[1].task == InternalMicrotask_AsyncFunctionResume);
+    assert(g_awaits[1].resolution == JSValue_fromInt32(2) && g_awaits[1].context == JSValue_fromCell(af));
+    JSValue afArgs2[4] = { ValueUndefined, g_awaits[1].resolution, g_awaits[1].context, ValueUndefined };
+    assert(runInternalMicrotaskOfCoroutines(&g_ctx, g_awaits[1].task, JSPromise_Fulfilled, afArgs2));
     assert(JSPromise_status(afPromise) == JSPromise_Fulfilled && JSPromise_result(afPromise) == JSValue_fromInt32(42));
 
     JSObject *afReject = JSAsyncFunctionGenerator_create(&g_vm, JSGlobalObject_asyncFunctionGeneratorStructure(&g_ctx), 0);
+    setupGeneratorCallable(afReject);
     JSPromise *afRejectPromise = JSPromise_create(&g_vm, g_ctx.promiseStructure);
     JSInternalFieldObject_put(&g_vm, (JSInternalFieldObject *)afReject, JSAsyncFunctionGenerator_Context, JSValue_fromCell(afRejectPromise));
     JSValue afRejArgs[4] = { ValueUndefined, JSValue_fromInt32(666), JSValue_fromCell(afReject), ValueUndefined };
     assert(runInternalMicrotaskOfCoroutines(&g_ctx, InternalMicrotask_AsyncFunctionResume, JSPromise_Rejected, afRejArgs));
     assert(JSPromise_status(afRejectPromise) == JSPromise_Rejected && JSPromise_result(afRejectPromise) == JSValue_fromInt32(666));
 
-    Structure *syncItStruct = Structure_create(&g_vm, &g_ctx, JSValue_fromCell(g_ctx.objectPrototype), (TypeInfo){ FinalObjectType, 0 }, &g_objectInfo, 0, 0);
+    Structure *syncItStruct = Structure_create(&g_vm, &g_ctx, JSValue_fromCell(g_ctx.objectPrototype), (TypeInfo){ FinalObjectType, 0 }, &g_syncIteratorInfo, 0, 0);
     MockSyncIterator *syncIt = arenaAllocCell(sizeof *syncIt);
     JSCell_initialize(&syncIt->object.cell, syncItStruct);
     MockFunctionData *nextFn = makeMockFunction(&g_ctx, g_ctx.scopeStructures.functions[FunctionStructure_Sloppy], "next", 0.0, true, false);
@@ -1444,6 +1588,7 @@ static void testAsyncCoroutinesAndQueue(void)
     syncIt->nextMethod = JSValue_fromCell(&nextFn->fn.object.cell);
     syncIt->returnMethod = JSValue_fromCell(&retFn->fn.object.cell);
     syncIt->throwMethod = ValueUndefined;
+    g_syncNextCounter = 0;
     g_syncNextHandler = syncNextOk;
     g_syncReturnHandler = NULL;
     g_syncThrowHandler = NULL;
@@ -1456,25 +1601,59 @@ static void testAsyncCoroutinesAndQueue(void)
     g_awaitCount = 0;
     JSValue np = asyncFromSyncIteratorNext(&g_ctx, afsi, ValueEmpty);
     assert(g_awaitCount == 1 && g_awaits[0].task == InternalMicrotask_AsyncFromSyncIteratorContinue);
-    JSValue contRej[4] = { ValueUndefined, JSValue_fromInt32(404), JSValue_fromCell(afsi), ValueUndefined };
-    assert(runInternalMicrotaskOfCoroutines(&g_ctx, InternalMicrotask_AsyncFromSyncIteratorContinue, JSPromise_Rejected, contRej));
+    assert(g_awaits[0].resolution == JSValue_fromInt32(55) && g_awaits[0].context == JSValue_fromCell(afsi));
+    JSValue contRej[4] = { ValueUndefined, JSValue_fromInt32(404), g_awaits[0].context, ValueUndefined };
+    assert(runInternalMicrotaskOfCoroutines(&g_ctx, g_awaits[0].task, JSPromise_Rejected, contRej));
     assert(syncIt->returnCalls == 1);
     assert(JSPromise_status((JSPromise *)JSValue_asCell(np)) == JSPromise_Rejected && JSPromise_result((JSPromise *)JSValue_asCell(np)) == JSValue_fromInt32(404));
     Heap_unprotect(&g_vm, np);
 
+    g_awaitCount = 0;
+    JSValue ov1 = asyncFromSyncIteratorNext(&g_ctx, afsi, ValueEmpty);
+    JSValue ov2 = asyncFromSyncIteratorNext(&g_ctx, afsi, ValueEmpty);
+    assert(g_awaitCount == 2);
+    assert(g_awaits[0].task == InternalMicrotask_AsyncFromSyncIteratorContinue && g_awaits[0].context == JSValue_fromCell(afsi));
+    assert(g_awaits[1].task == InternalMicrotask_AsyncFromSyncIteratorContinue && JSValue_asCell(g_awaits[1].context)->type == JSSlimPromiseReactionType);
+    JSValue ov2Args[4] = { ValueUndefined, g_awaits[1].resolution, g_awaits[1].context, ValueUndefined };
+    JSValue ov1Args[4] = { ValueUndefined, g_awaits[0].resolution, g_awaits[0].context, ValueUndefined };
+    assert(runInternalMicrotaskOfCoroutines(&g_ctx, g_awaits[1].task, JSPromise_Fulfilled, ov2Args));
+    assert(runInternalMicrotaskOfCoroutines(&g_ctx, g_awaits[0].task, JSPromise_Fulfilled, ov1Args));
+    assert(JSPromise_status((JSPromise *)JSValue_asCell(ov1)) == JSPromise_Fulfilled);
+    assert(JSObject_inlineStorage((JSObject *)JSValue_asCell(JSPromise_result((JSPromise *)JSValue_asCell(ov1))))[0] == JSValue_fromInt32(56));
+    assert(JSPromise_status((JSPromise *)JSValue_asCell(ov2)) == JSPromise_Fulfilled);
+    assert(JSObject_inlineStorage((JSObject *)JSValue_asCell(JSPromise_result((JSPromise *)JSValue_asCell(ov2))))[0] == JSValue_fromInt32(57));
+    Heap_unprotect(&g_vm, ov1);
+    Heap_unprotect(&g_vm, ov2);
+
+    g_awaitCount = 0;
+    JSValue ovRej1 = asyncFromSyncIteratorNext(&g_ctx, afsi, ValueEmpty);
+    JSValue ovRej2 = asyncFromSyncIteratorNext(&g_ctx, afsi, ValueEmpty);
+    assert(g_awaitCount == 2 && JSValue_asCell(g_awaits[1].context)->type == JSSlimPromiseReactionType);
+    int returnCallsBefore = syncIt->returnCalls;
+    JSValue ovRej2Args[4] = { ValueUndefined, JSValue_fromInt32(502), g_awaits[1].context, ValueUndefined };
+    JSValue ovRej1Args[4] = { ValueUndefined, g_awaits[0].resolution, g_awaits[0].context, ValueUndefined };
+    assert(runInternalMicrotaskOfCoroutines(&g_ctx, g_awaits[1].task, JSPromise_Rejected, ovRej2Args));
+    assert(syncIt->returnCalls == returnCallsBefore + 1);
+    assert(JSPromise_status((JSPromise *)JSValue_asCell(ovRej2)) == JSPromise_Rejected && JSPromise_result((JSPromise *)JSValue_asCell(ovRej2)) == JSValue_fromInt32(502));
+    assert(runInternalMicrotaskOfCoroutines(&g_ctx, g_awaits[0].task, JSPromise_Fulfilled, ovRej1Args));
+    assert(JSPromise_status((JSPromise *)JSValue_asCell(ovRej1)) == JSPromise_Fulfilled);
+    Heap_unprotect(&g_vm, ovRej1);
+    Heap_unprotect(&g_vm, ovRej2);
+
     JSValue tp = asyncFromSyncIteratorThrow(&g_ctx, afsi, JSValue_fromInt32(1));
-    assert(syncIt->returnCalls == 2);
+    assert(syncIt->returnCalls == returnCallsBefore + 2);
     assert(JSPromise_status((JSPromise *)JSValue_asCell(tp)) == JSPromise_Rejected);
     Heap_unprotect(&g_vm, tp);
 
     syncIt->returnMethod = ValueUndefined;
     JSValue rp = asyncFromSyncIteratorReturn(&g_ctx, afsi, JSValue_fromInt32(99));
     assert(JSPromise_status((JSPromise *)JSValue_asCell(rp)) == JSPromise_Fulfilled);
-    assert(((MockObject *)JSValue_asCell(JSPromise_result((JSPromise *)JSValue_asCell(rp))))->inlineSlots[0] == JSValue_fromInt32(99));
-    assert(((MockObject *)JSValue_asCell(JSPromise_result((JSPromise *)JSValue_asCell(rp))))->inlineSlots[1] == ValueTrue);
+    assert(JSObject_inlineStorage((JSObject *)JSValue_asCell(JSPromise_result((JSPromise *)JSValue_asCell(rp))))[0] == JSValue_fromInt32(99));
+    assert(JSObject_inlineStorage((JSObject *)JSValue_asCell(JSPromise_result((JSPromise *)JSValue_asCell(rp))))[1] == ValueTrue);
     Heap_unprotect(&g_vm, rp);
 
     g_microtaskCount = 0;
+    g_awaitCount = 0;
     JSObject *driver = JSAsyncFunctionGenerator_create(&g_vm, JSGlobalObject_asyncFunctionGeneratorStructure(&g_ctx), 0);
     JSObject *doneAg = JSAsyncGenerator_create(&g_vm, JSGlobalObject_asyncGeneratorStructure(&g_ctx), 0);
     JSInternalFieldObject_put(&g_vm, (JSInternalFieldObject *)doneAg, JSGenerator_State, JSValue_fromInt32(JSGenerator_Completed));
@@ -1485,6 +1664,12 @@ static void testAsyncCoroutinesAndQueue(void)
     sentinel = asyncIteratorNextWithDriver(&g_ctx, doneAg, driver, ValueEmpty);
     assert(sentinel == JSValue_fromCell(VM_fastSentinel(&g_vm, fastAsyncGeneratorSentinel)));
     assert(g_microtaskCount == 2 && g_microtasks[1].args[1] == cachedObj1);
+
+    g_objectPrototypeNonThenable = false;
+    sentinel = asyncIteratorNextWithDriver(&g_ctx, doneAg, driver, ValueEmpty);
+    assert(sentinel == JSValue_fromCell(VM_fastSentinel(&g_vm, fastAsyncGeneratorSentinel)));
+    assert(g_microtaskCount == 2 && g_awaitCount == 1 && g_awaits[0].task == InternalMicrotask_AsyncGeneratorDriverResume && g_awaits[0].context == JSValue_fromCell(driver));
+    g_objectPrototypeNonThenable = true;
 
     JSValue nonObjArgs[4] = { ValueUndefined, ValueUndefined, ValueUndefined, ValueUndefined };
     assert(!runInternalMicrotaskOfCoroutines(&g_ctx, InternalMicrotask_AsyncFunctionResume, JSPromise_Fulfilled, nonObjArgs));
