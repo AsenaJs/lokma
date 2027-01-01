@@ -83,4 +83,8 @@ async function runEdges() {
   if (wrong.length) throw new Error(said);
   return said;
 }
-runEdges();
+if (globalThis.process) globalThis.process.exitCode = 1;
+runEdges().then(result => {
+  if (globalThis.process) globalThis.process.exitCode = 0;
+  return result;
+});

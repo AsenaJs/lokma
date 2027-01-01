@@ -52,7 +52,9 @@ static void *marksCellAt(MarksLook *l, uintptr_t word)
 static const char *marksClass(const ClassInfo *info)
 {
 #define CLASS(name, ...) extern const ClassInfo name##_info __attribute__((weak)); if (info == &name##_info) return #name;
-#define HEIR(name, parent, text, ...) if (info->parentClass && info->parentClass == &parent##_info && !strcmp(info->className, text)) return #parent;
+#define HEIR(name, parent, text, visit, destructor, mode) \
+    if (info->parentClass && info->parentClass == &parent##_info && !strcmp(info->className, text) \
+        && (info->methodTable.destroy != NULL) == ((mode) != DoesNotNeedDestruction)) return #name;
 #include "../runtime/classes.def"
     return info->className;
 }

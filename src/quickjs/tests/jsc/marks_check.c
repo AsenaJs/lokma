@@ -56,9 +56,21 @@ static void check(VM *owner, CollectionScope scope)
         marksCheck(VM_heap(owner));
 }
 
+const ClassInfo JSFunctionWithFields_info = { .className = "Function" };
+
+static void checkClassIdentity(void)
+{
+    ClassInfo heir = { .className = "Function", .parentClass = &JSFunctionWithFields_info };
+    RELEASE_ASSERT(!strcmp(marksClass(&JSFunctionWithFields_info), "JSFunctionWithFields"));
+    RELEASE_ASSERT(!strcmp(marksClass(&heir), "JS_CLASS_C_FUNCTION_DATA"));
+    heir.methodTable.destroy = destroy;
+    RELEASE_ASSERT(!strcmp(marksClass(&heir), "JS_CLASS_C_CLOSURE"));
+}
+
 int main(int argc, char **argv)
 {
     RELEASE_ASSERT(argc == 2);
+    checkClassIdentity();
     heap = Heap_create(vm, HeapType_Small);
     Heap_setStackOrigin(vm, NULL);
     Heap_registerEndOfCollectionPass(End_updateAllocationLimits, check);

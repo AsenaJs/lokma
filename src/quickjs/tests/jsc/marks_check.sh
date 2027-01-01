@@ -15,3 +15,5 @@ grep -Fx $'TestCell\t40\tTestCell\tsomebody\t1' "$out/marks"
 grep -Fx $'TestCell\t48>0\tTestCell\tnobody\t1' "$out/marks"
 grep -Fx $'TestCell\t8192\tTestCell\tnobody\t1' "$out/marks"
 grep -Fx $'TestCell\t8200\t*\tnamed\t1' "$out/marks"
+verdict=$("$LOKMA/tools/limited" run bun "$src/tests/jsc/edges.js")
+test "$verdict" = "right: 63 kinds of edges"
