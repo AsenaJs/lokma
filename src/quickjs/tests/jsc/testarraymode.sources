@@ -1,0 +1,7 @@
+jsc/bytecode/SpeculatedType.c
+jsc/dfg/DFGUseKind.c
+jsc/dfg/DFGStructureAbstractValue.c
+jsc/dfg/DFGAbstractValue.c
+jsc/wtf/Arena.c
+jsc/wtf/Vector.c
+jsc/dfg/DFGArrayMode.c

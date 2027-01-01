@@ -482,18 +482,27 @@ static LkValue profile_json(const char *source, const char *file, BunString *mar
     return text;
 }
 
+static LkValue thread_cpu_ms(JSContext *context, LkCallFrame *frame)
+{
+    return lk_own(context, JS_NewFloat64(context, profiler_thread_cpu_ns() / 1e6));
+}
+
 static const char *const busy =
     "function hot(n) {\n"
     "  let x = 0;\n"
     "  for (let i = 0; i < n; i++) x += i % 7 + Math.abs(0);\n"
     "  return x;\n"
     "}\n"
-    "const end = Date.now() + 60;\n"
-    "while (Date.now() < end) hot(20000);\n"
+    "const end = threadCpuMs() + 60, deadline = Date.now() + 5000;\n"
+    "while (threadCpuMs() < end) {\n"
+    "  if (Date.now() > deadline) throw new Error('CPU profile workload timed out');\n"
+    "  hot(20000);\n"
+    "}\n"
     "spin();\n";
 
 static void cpu_profile(void)
 {
+    define("threadCpuMs", thread_cpu_ms, 0);
     define("spin", spin, 0);
     CHECK(!Bun__isCPUProfilerRunning() && lk_sampler == NULL);
     BunString markdown = { .tag = LK_BUN_STRING_EMPTY };
@@ -504,7 +513,17 @@ static void cpu_profile(void)
     js("globalThis.p = JSON.parse(json); globalThis.of = name => p.nodes.filter(n => n.callFrame.functionName === name);"
        "globalThis.hits = name => of(name).reduce((a, n) => a + n.hitCount, 0); 0");
     CHECK(holds("Object.keys(p).join() === 'nodes,startTime,endTime,samples,timeDeltas'"));
+    int before = failures;
     CHECK(holds("p.samples.length === p.timeDeltas.length && p.samples.length > 20 && p.endTime > p.startTime && p.startTime > 1e15"));
+    if (failures != before) {
+        LkValue values = js("`samples=${p?.samples?.length} timeDeltas=${p?.timeDeltas?.length} startTime=${p?.startTime} endTime=${p?.endTime}`");
+        const char *text = values == LK_EMPTY ? NULL : JS_ToCString(ctx, lk_decode(values));
+        printf("     CPU profile %s\n", text ? text : "values unavailable");
+        if (text)
+            JS_FreeCString(ctx, text);
+        else
+            JS_FreeValue(ctx, JS_GetException(ctx));
+    }
     CHECK(holds("p.nodes[0].callFrame.functionName === '(root)' && p.nodes.every((n, i) => n.id === i + 1)"));
     CHECK(holds("p.samples.every(id => p.nodes[id - 1]) && p.nodes.reduce((a, n) => a + n.hitCount, 0) === p.samples.length"));
     CHECK(holds("hits('hot') > p.samples.length / 4 && hits('spin') >= 1 && of('(module)').length === 1"));

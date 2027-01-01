@@ -1,0 +1,5 @@
+phase	what differs	place in WebKit	place in the fork	port follows
+resetReachability (all phases)	order of the predecessors of a block: the fork notes a block when it is taken out of the worklist, WebKit when it is put in	b3/B3BasicBlockUtils.h, recomputePredecessors	b3/B3BasicBlockUtils.h, recomputePredecessorsFromRoots	WebKit
+every dump	line "Policy:"	none	b3/B3Procedure.cpp, dump	WebKit
+every dump	origins behind a value ("D@1684624243"): the stock bun prints freed memory for some	none	none	left out
+eliminateCommonSubexpressions	a wider store that may trap does not overwrite a narrower one	b3/B3EliminateCommonSubexpressions.cpp, processMemoryAfterClobber, Store	the same, with !candidate->traps()	the fork

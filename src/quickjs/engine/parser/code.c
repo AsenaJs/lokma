@@ -1307,7 +1307,7 @@ static bool code_match(CodeContext *s, int pos, ...)
                 line_num = get_u32(tab + pos + 1);
                 col_num = get_u32(tab + pos + 5);
                 pos = pos_next;
-            } else if (op == OP_source_range) {
+            } else if (op == OP_source_range || op == OP_mark) {
                 pos = pos_next;
             } else {
                 break;
@@ -1573,10 +1573,40 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
     s->global_var_size = 0;
 }
 
-static int skip_dead_code(JSFunctionDef *s, const uint8_t *bc_buf, int bc_len,
-                          int pos, int *linep, int *colp)
+static void add_mark(JSFunctionDef *s, DynBuf *out, uint32_t operand)
 {
-    int op, len, label;
+    if (!JS_KEEPS_MARKS)
+        return;
+    assert(s->mark_count < s->mark_size);
+    s->marks[s->mark_count++] = (MarkSlot){ out->size, operand };
+}
+
+/// The mark that stays of an instruction that enters or leaves a scope.
+static JSMark scope_mark(int op)
+{
+    if (op == OP_enter_scope)
+        return JS_MARK_SCOPE_ENTER;
+    if (op == OP_leave_scope_jump)
+        return JS_MARK_SCOPE_LEAVE_JUMP;
+    if (op == OP_leave_scope_copy)
+        return JS_MARK_SCOPE_COPY;
+    if (op == OP_leave_scope_fresh)
+        return JS_MARK_SCOPE_FRESH;
+    assert(op == OP_leave_scope);
+    return JS_MARK_SCOPE_LEAVE;
+}
+
+static void add_scope_mark(JSFunctionDef *s, DynBuf *out, int op, int scope)
+{
+    add_mark(s, out, scope_mark(op) | (uint32_t)scope << 8);
+}
+
+/// With `out` the paired marks of the dead code are kept, while call marks whose call instruction is discarded are omitted or dropped.
+static int skip_dead_code(JSFunctionDef *s, const uint8_t *bc_buf, int bc_len,
+                          int pos, int *linep, int *colp, DynBuf *out,
+                          DynBuf *call_marks, bool *dropped_call_marks)
+{
+    int op, len, label, dead_calls = 0;
 
     for (; pos < bc_len; pos += len) {
         op = bc_buf[pos];
@@ -1589,6 +1619,28 @@ static int skip_dead_code(JSFunctionDef *s, const uint8_t *bc_buf, int bc_len,
             if (update_label(s, label, 0) > 0)
                 break;
             assert(s->label_slots[label].first_reloc == NULL);
+        } else if (op == OP_mark) {
+            if (out) {
+                uint32_t operand = get_u32(bc_buf + pos + 1);
+                uint32_t kind = js_source_mark(operand);
+                if (kind == JS_MARK_CALL) {
+                    dead_calls++;
+                } else if (kind == JS_MARK_CALL_END_INTERNAL) {
+                    if (dead_calls > 0) {
+                        dead_calls--;
+                    } else if (call_marks && !dbuf_error(call_marks) && call_marks->size >= 4) {
+                        call_marks->size -= 4;
+                        uint32_t idx = get_u32(call_marks->buf + call_marks->size);
+                        s->marks[idx].operand = JS_MARK_CALL_END_INTERNAL;
+                        if (dropped_call_marks)
+                            *dropped_call_marks = true;
+                    }
+                } else {
+                    add_mark(s, out, operand);
+                }
+            }
+        } else if (out && op >= OP_enter_scope && op <= OP_leave_scope_fresh) {
+            add_scope_mark(s, out, op, get_u16(bc_buf + pos + 1));
         } else {
             /* XXX: output a warning for unreachable code? */
             JSAtom atom;
@@ -1629,6 +1681,7 @@ static int get_label_pos(JSFunctionDef *s, int label)
                 pos += 9;
                 continue;
             case OP_label:
+            case OP_mark:
                 pos += 5;
                 continue;
             case OP_goto:
@@ -1682,14 +1735,22 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
     int pos, pos_next, bc_len, op, len, i, idx, line_num, col_num;
     uint8_t *bc_buf;
     JSAtom var_name;
-    DynBuf bc_out;
+    DynBuf bc_out, call_marks;
     CodeContext cc;
     uint32_t range_start = 0, range_end = 0;
     int scope;
+    bool dropped_call_marks = false;
+
+    if (s->mark_size) {
+        s->marks = js_malloc(ctx, sizeof(*s->marks) * s->mark_size);
+        if (!s->marks)
+            return -1;
+    }
 
     cc.bc_buf = bc_buf = s->byte_code.buf;
     cc.bc_len = bc_len = s->byte_code.size;
     js_dbuf_init(ctx, &bc_out);
+    js_dbuf_init(ctx, &call_marks);
 
     /* first pass for runtime checks (must be done before the
        variables are created) */
@@ -1748,6 +1809,21 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
             range_end = get_u32(bc_buf + pos + 5);
             s->source_range_size++;
             goto no_change;
+
+        case OP_mark:
+            {
+                uint32_t operand = get_u32(bc_buf + pos + 1);
+                uint32_t kind = js_source_mark(operand);
+                if (kind == JS_MARK_CALL_END_INTERNAL) {
+                    if (!dbuf_error(&call_marks) && call_marks.size >= 4)
+                        call_marks.size -= 4;
+                } else {
+                    if (kind == JS_MARK_CALL && JS_KEEPS_MARKS)
+                        dbuf_put_u32(&call_marks, (uint32_t)s->mark_count);
+                    add_mark(s, &bc_out, operand);
+                }
+            }
+            break;
 
         case OP_eval: /* convert scope index to adjusted variable index */
             {
@@ -1877,7 +1953,8 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
                 int col = -1;
                 dbuf_put(&bc_out, bc_buf + pos, len);
                 pos = skip_dead_code(s, bc_buf, bc_len, pos + len,
-                                     &line, &col);
+                                     &line, &col, &bc_out, &call_marks,
+                                     &dropped_call_marks);
                 pos_next = pos;
                 if (line < 0 || pos >= bc_len)
                     break;
@@ -1909,6 +1986,7 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
             {
                 int scope_idx, scope = get_u16(bc_buf + pos + 1);
 
+                add_scope_mark(s, &bc_out, op, scope);
                 if (scope == s->body_scope) {
                     instantiate_hoisted_definitions(ctx, s, &bc_out);
                 }
@@ -1942,9 +2020,13 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
             break;
 
         case OP_leave_scope:
+        case OP_leave_scope_jump:
+        case OP_leave_scope_copy:
+        case OP_leave_scope_fresh:
             {
                 int scope_idx, scope = get_u16(bc_buf + pos + 1);
 
+                add_scope_mark(s, &bc_out, op, scope);
                 if (scope == ARG_SCOPE_INDEX && s->has_parameter_expressions) {
                     copy_redeclared_parameters(ctx, s, &bc_out);
                     break;
@@ -2096,15 +2178,27 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
         }
     }
 
+    if (dropped_call_marks) {
+        int dst = 0;
+        for (int src = 0; src < s->mark_count; src++) {
+            if (s->marks[src].operand != JS_MARK_CALL_END_INTERNAL)
+                s->marks[dst++] = s->marks[src];
+        }
+        s->mark_count = dst;
+    }
+    bool call_marks_err = dbuf_error(&call_marks);
+    dbuf_free(&call_marks);
+
     /* set the new byte code */
     dbuf_free(&s->byte_code);
     s->byte_code = bc_out;
-    if (dbuf_error(&s->byte_code)) {
+    if (dbuf_error(&s->byte_code) || call_marks_err) {
         JS_ThrowOutOfMemory(ctx);
         return -1;
     }
     return 0;
  fail:
+    dbuf_free(&call_marks);
     /* continue the copy to keep the atom refcounts consistent */
     /* XXX: find a better solution ? */
     for (; pos < bc_len; pos = pos_next) {
@@ -2204,6 +2298,7 @@ static bool js_op_has_source_range(int op)
     case OP_get_array_el:
     case OP_get_array_el2:
     case OP_put_array_el:
+    case OP_get_super_value:
     case OP_get_private_field:
     case OP_put_private_field:
     case OP_check_brand:
@@ -2226,6 +2321,7 @@ static bool js_op_has_source_range(int op)
 static bool js_op_keeps_source_range(int op)
 {
     switch(op) {
+    case OP_dup3:
     case OP_insert2:
     case OP_insert3:
     case OP_insert4:
@@ -2624,7 +2720,7 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
                     add_pc2line_info(s, bc_out.size, line_num, col_num);
                     put_short_code(&bc_out, op + 1, argc);
                     pos_next = skip_dead_code(s, bc_buf, bc_len, cc.pos,
-                                              &line_num, &col_num);
+                                              &line_num, &col_num, NULL, NULL, NULL);
                     break;
                 }
                 add_pc2line_info(s, bc_out.size, line_num, col_num);
@@ -2637,7 +2733,7 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
         case OP_return_undef:
         case OP_return_async:
             pos_next = skip_dead_code(s, bc_buf, bc_len, pos_next,
-                                      &line_num, &col_num);
+                                      &line_num, &col_num, NULL, NULL, NULL);
             goto no_change;
 
         case OP_throw:
@@ -2645,7 +2741,7 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
             add_pc2line_info(s, bc_out.size, line_num, col_num);
             dbuf_put(&bc_out, bc_buf + pos, len);
             pos_next = skip_dead_code(s, bc_buf, bc_len, pos_next,
-                                      &line_num, &col_num);
+                                      &line_num, &col_num, NULL, NULL, NULL);
             break;
 
         case OP_goto:
@@ -2666,7 +2762,7 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
                     add_pc2line_info(s, bc_out.size, line_num, col_num);
                     dbuf_putc(&bc_out, op1);
                     pos_next = skip_dead_code(s, bc_buf, bc_len, pos_next,
-                                              &line_num, &col_num);
+                                              &line_num, &col_num, NULL, NULL, NULL);
                     break;
                 }
                 /* XXX: should duplicate single instructions followed by goto or return */
@@ -2714,7 +2810,7 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
             add_pc2line_info(s, bc_out.size, line_num, col_num);
             if (op == OP_goto) {
                 pos_next = skip_dead_code(s, bc_buf, bc_len, pos_next,
-                                          &line_num, &col_num);
+                                          &line_num, &col_num, NULL, NULL, NULL);
             }
             assert(label >= 0 && label < s->label_count);
             ls = &label_slots[label];
@@ -3396,6 +3492,8 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
     compute_source_ranges(s);
     js_free(ctx, s->source_loc_slots);
     s->source_loc_slots = NULL;
+    js_free(ctx, s->marks);
+    s->marks = NULL;
     js_free(ctx, s->source_range_slots);
     s->source_range_slots = NULL;
     /* set the new byte code */
@@ -4549,8 +4647,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
     fd->parameter_var_count = fd->var_count;
     if (fd->has_parameter_expressions) {
         /* the argument scope has no parent, hence we don't use pop_scope(s) */
-        emit_op(s, OP_leave_scope);
-        emit_u16(s, fd->scope_level);
+        emit_scope_op(s, OP_leave_scope, fd->scope_level);
 
         /* set the variable scope as the current scope */
         fd->scope_level = 0;
