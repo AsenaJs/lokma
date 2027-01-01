@@ -13,5 +13,6 @@ uint32_t sizeFrameForVarargsWithSpread(JSGlobalObject *ctx, CallFrame *callFrame
 /// Fills `length` places. A getter may run; after an exception the rest is not written.
 void loadVarargs(JSGlobalObject *ctx, JSValue *firstElementDest, JSValue arguments, uint32_t offset, uint32_t length);
 void setupVarargsFrameAndSetThis(JSGlobalObject *ctx, CallFrame *newCallFrame, JSValue thisValue, JSValue arguments, uint32_t firstVarArgOffset, uint32_t length);
+void loadVarargsWithSpread(JSValue *dest, const JSValue *values, uint32_t argc, const BitVector *bits);
 void setupVarargsFrameWithSpreadAndSetThis(CallFrame *newCallFrame, JSValue thisValue, const JSValue *values, uint32_t argc, const BitVector *bits, uint32_t length);
 #endif

@@ -86,19 +86,15 @@ uint32_t sizeFrameForVarargsWithSpread(JSGlobalObject *ctx, CallFrame *callFrame
 static JSValue quickly(const JSObject *object, uint32_t index)
 {
     uint8_t shape = object->cell.indexingTypeAndMisc & IndexingShapeMask;
-    if ((shape != Int32Shape && shape != ContiguousShape) || index >= ((const IndexingHeader *)(const void *)object->butterfly - 1)->publicLength)
+    if ((shape != Int32Shape && shape != DoubleShape && shape != ContiguousShape) || index >= ((const IndexingHeader *)(const void *)object->butterfly - 1)->publicLength)
         return ValueEmpty;
-    return ((const JSValue *)(const void *)object->butterfly)[index];
+    return Butterfly_valueOfSlot(shape, ((const JSValue *)(const void *)object->butterfly)[index]);
 }
 static JSValue holeless(JSValue value) { return value == ValueEmpty ? ValueUndefined : value; }
 /// JSCellButterfly::get. One that was made of a literal may hold plain doubles, with a NaN for a hole.
 static JSValue valueOfButterfly(const JSCellButterfly *from, uint32_t index)
 {
-    if ((from->cell.indexingTypeAndMisc & IndexingShapeMask) != DoubleShape)
-        return holeless(from->values[index]);
-    double number;
-    memcpy(&number, &from->values[index], sizeof number);
-    return number == number ? JSValue_fromDouble(number) : ValueUndefined;
+    return holeless(Butterfly_valueOfSlot(from->cell.indexingTypeAndMisc & IndexingShapeMask, from->values[index]));
 }
 void loadVarargs(JSGlobalObject *ctx, JSValue *firstElementDest, JSValue arguments, uint32_t offset, uint32_t length)
 {
@@ -135,9 +131,8 @@ void setupVarargsFrameAndSetThis(JSGlobalObject *ctx, CallFrame *newCallFrame, J
     newCallFrame->argumentCountIncludingThis = length + 1;
     newCallFrame->thisArgument = thisValue;
 }
-void setupVarargsFrameWithSpreadAndSetThis(CallFrame *newCallFrame, JSValue thisValue, const JSValue *values, uint32_t argc, const BitVector *bits, uint32_t length)
+void loadVarargsWithSpread(JSValue *dest, const JSValue *values, uint32_t argc, const BitVector *bits)
 {
-    JSValue *dest = firstArgument(newCallFrame);
     for (uint32_t i = 0; i < argc; i++) {
         JSValue value = values[-(ptrdiff_t)i];
         if (!BitVector_get(bits, i)) {
@@ -148,6 +143,10 @@ void setupVarargsFrameWithSpreadAndSetThis(CallFrame *newCallFrame, JSValue this
         for (uint32_t k = 0; k < from->header.publicLength; k++)
             *dest++ = valueOfButterfly(from, k);
     }
+}
+void setupVarargsFrameWithSpreadAndSetThis(CallFrame *newCallFrame, JSValue thisValue, const JSValue *values, uint32_t argc, const BitVector *bits, uint32_t length)
+{
+    loadVarargsWithSpread(firstArgument(newCallFrame), values, argc, bits);
     newCallFrame->argumentCountIncludingThis = length + 1;
     newCallFrame->thisArgument = thisValue;
 }

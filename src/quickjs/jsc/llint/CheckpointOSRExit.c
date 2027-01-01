@@ -12,6 +12,7 @@
 #include "VMTraps.h"
 #include "Varargs.h"
 #include "code_block.h"
+#include "heap.h"
 #include "osr.h"
 #include <alloca.h>
 #include <stdlib.h>
@@ -54,7 +55,8 @@ static JSValue get(const Exit *e, JSValue base, JSAtom name) { return JSValue_ge
     ({ \
         size_t bytes_ = (size_t)(count) * sizeof(JSValue) + 16; \
         JSValue *list_ = NULL; \
-        if ((count) <= Interpreter_maxArguments && (char *)__builtin_frame_address(0) - bytes_ > (char *)VM_fields((e)->vm)->softStackLimit) \
+        uintptr_t sp_ = (uintptr_t)__builtin_stack_address(), limit_ = (uintptr_t)VM_fields((e)->vm)->softStackLimit; \
+        if ((count) <= Interpreter_maxArguments && sp_ > limit_ && sp_ - limit_ > ((bytes_ + 15) & ~(size_t)15)) \
             list_ = memset(alloca(bytes_), 0, bytes_); \
         else \
             throwStackOverflowError((e)->realm); \
@@ -65,8 +67,10 @@ static void callWithList(const Exit *e, uint32_t count, const JSValue *args, boo
 {
     JSValue callee = value(e, 1), thisValue = value(e, 2);
     JSValue result = isConstruct ? JSC_construct(e->realm, callee, count, args, thisValue) : JSC_call(e->realm, callee, thisValue, count, args);
-    if (!threw(e))
+    if (!threw(e)) {
         *place(e, 0) = result;
+        Heap_unprotect(e->vm, result);
+    }
 }
 static void handleVarargsCheckpoint(const Exit *e, const CheckpointOSRExitSideState *sideState, bool isConstruct)
 {
@@ -85,17 +89,7 @@ static void handleVarargsWithSpreadCheckpoint(const Exit *e, const CheckpointOSR
     if (!args)
         return;
     const BitVector *isSpread = &e->code->unlinkedCode->bitVectors[e->instruction.operands[6]];
-    JSValue *to = args;
-    for (uint32_t i = 0; i < argc; i++) {
-        JSValue v = *CallFrame_r(e->frame, e->instruction.operands[4] - (int32_t)i);
-        if (!BitVector_get(isSpread, i)) {
-            *to++ = v;
-            continue;
-        }
-        const JSCellButterfly *list = (const JSCellButterfly *)(const void *)JSValue_asCell(v);
-        for (uint32_t n = 0; n < list->header.publicLength; n++)
-            *to++ = list->values[n] == ValueEmpty ? ValueUndefined : list->values[n];
-    }
+    loadVarargsWithSpread(args, place(e, 4), argc, isSpread);
     callWithList(e, count, args, false);
 }
 
