@@ -1,0 +1,757 @@
+Air after initial, before simplifyCFG:
+b3  BB#0: ; frequency = 1.000000
+b3      Move 64(%rbp), %tmp3
+b3      Move $0xfffe000000000000, %tmp16
+b3      Patch &Branch64(3,SameAsRep)3, Below, %tmp3, %tmp16, %tmp3
+b3      Move 56(%rbp), %tmp11
+b3      Move $0xfffe000000000002, %tmp15
+b3      Patch &BranchTest64(3,SameAsRep)2, NonZero, %tmp11, %tmp15, %tmp11
+b3      Move 48(%rbp), %tmp13
+b3      Patch &BranchTest64(3,SameAsRep)2, NonZero, %tmp13, %tmp15, %tmp13
+b3      Move $97024, %tmp14
+b3      Patch &Branch32(3,SameAsRep)1, NotEqual, (%tmp13), $97024, %tmp13
+b3      Move $97792, %tmp12
+b3      Patch &Branch32(3,SameAsRep)1, NotEqual, (%tmp11), $97792, %tmp11
+b3      Patch &Patchpoint0
+b3      Move $0, %tmp10
+b3      MoveDouble $0x3fe0000000000000, %ftmp7
+b3      MoveDouble $0x3ff8000000000000, %ftmp6
+b3      Move $1, %tmp9
+b3      Move $2, %tmp8
+b3      Move $4, %tmp7
+b3      Move $2147483647, %tmp6
+b3      Move $64, %tmp5
+b3      Move $3, %tmp4
+b3      Branch32 GreaterThan, %tmp3, $0
+b3    Successors: #1, #7
+b3  BB#1: ; frequency = 10.000000
+b3    Predecessors: #0
+b3      Move $0, %tmp2
+b3      Move $0, %tmp1
+b3      MoveDouble %ftmp7, %ftmp5
+b3      Move 16(%tmp13), %tmp23
+b3      Move 24(%tmp13), %tmp22
+b3      Patch &Branch64(3,SameAsRep)3, Above, %tmp22, $2147483647
+b3      Move 16(%tmp11), %tmp21
+b3      Move 24(%tmp11), %tmp20
+b3      Patch &Branch64(3,SameAsRep)3, Above, %tmp20, $2147483647
+b3      Jump 
+b3    Successors: #3
+b3  BB#2: ; frequency = 10.000000
+b3    Predecessors: #15
+b3      Move %tmp49, %tmp2
+b3      Move %tmp44, %tmp1
+b3      MoveDouble %ftmp17, %ftmp5
+b3      Jump 
+b3    Successors: #3
+b3  BB#3: ; frequency = 10.000000
+b3    Predecessors: #1, #2
+b3      Move %tmp2, %tmp28
+b3      Move %tmp1, %tmp25
+b3      MoveDouble %ftmp5, %ftmp13
+b3      Patch &Patchpoint0, %tmp25, %ftmp13, %tmp28
+b3      Patch &Branch32(3,SameAsRep)1, AboveOrEqual, %tmp28, %tmp22, %tmp25, %ftmp13, %tmp28
+b3      Move32 %tmp28, %tmp29
+b3      Lea64 (%tmp23,%tmp29,4), %tmp30
+b3      Move32 (%tmp23,%tmp29,4), %tmp27
+b3      Patch &Patchpoint0, %tmp13
+b3      Patch &BranchMul32(4,ForceLateUse)4, Overflow, %tmp27, $3, %tmp26, %tmp25, %ftmp13, %tmp28, %tmp27
+b3      Add32 %tmp25, %tmp26, %tmp24
+b3      BranchTest32 NonZero, %tmp24, $64
+b3    Successors: #4, #5
+b3  BB#4: ; frequency = 10.000000
+b3    Predecessors: #3
+b3      Patch &Branch32(3,SameAsRep)1, AboveOrEqual, %tmp28, %tmp20, %tmp24, %tmp28, %ftmp13
+b3      Lea64 (%tmp21,%tmp29,8), %tmp53
+b3      MoveDouble (%tmp21,%tmp29,8), %ftmp29
+b3      Patch &Patchpoint0, %tmp11
+b3      DivDouble %ftmp29, %ftmp6, %ftmp28
+b3      AddDouble %ftmp13, %ftmp28, %ftmp27
+b3      MoveDouble %ftmp27, %ftmp4
+b3      Jump 
+b3    Successors: #6
+b3  BB#5: ; frequency = 10.000000
+b3    Predecessors: #3
+b3      MoveDouble %ftmp13, %ftmp4
+b3      Jump 
+b3    Successors: #6
+b3  BB#6: ; frequency = 10.000000
+b3    Predecessors: #5, #4
+b3      MoveDouble %ftmp4, %ftmp14
+b3      Add32 $1, %tmp28, %tmp31
+b3      Branch32 LessThan, %tmp31, %tmp3
+b3    Successors: #21, #8
+b3  BB#7: ; frequency = 1.000000
+b3    Predecessors: #0
+b3      Move $0, %tmp0
+b3      MoveDouble %ftmp7, %ftmp3
+b3      Jump 
+b3    Successors: #12
+b3  BB#8: ; frequency = 1.000000
+b3    Predecessors: #6
+b3      Move %tmp24, %tmp0
+b3      MoveDouble %ftmp14, %ftmp3
+b3      Jump 
+b3    Successors: #12
+b3  BB#9: ; frequency = 1.000000
+b3    Predecessors: #15
+b3      Move %tmp44, %tmp0
+b3      MoveDouble %ftmp17, %ftmp3
+b3      Jump 
+b3    Successors: #12
+b3  BB#10: ; frequency = 1.000000
+b3    Predecessors: #19
+b3      Move %tmp38, %tmp0
+b3      MoveDouble %ftmp16, %ftmp3
+b3      Jump 
+b3    Successors: #12
+b3  BB#11: ; frequency = 1.000000
+b3    Predecessors: #23
+b3      Move %tmp32, %tmp0
+b3      MoveDouble %ftmp15, %ftmp3
+b3      Jump 
+b3    Successors: #12
+b3  BB#12: ; frequency = 1.000000
+b3    Predecessors: #7, #8, #11, #10, #9
+b3      Move %tmp0, %tmp19
+b3      MoveDouble %ftmp3, %ftmp11
+b3      ConvertInt32ToDouble %tmp19, %ftmp12
+b3      AddDouble %ftmp11, %ftmp12, %ftmp9
+b3      MoveDouble $0x7ff8000000000000, %ftmp10
+b3      MoveDoubleConditionallyDouble DoubleEqualAndOrdered, %ftmp9, %ftmp9, %ftmp9, %ftmp10, %ftmp8
+b3      MoveDoubleTo64 %ftmp8, %tmp18
+b3      Move %tmp18, %tmp17
+b3      Sub64 %tmp16, %tmp17
+b3      Move %tmp17, %rax
+b3      Ret64 %rax
+b3  BB#13: ; frequency = 10.000000
+b3    Predecessors: #19
+b3      Patch &Patchpoint0, %tmp38, %ftmp16, %tmp43
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %tmp22, %tmp43, %tmp38, %ftmp16, %tmp43
+b3      Move32 %tmp43, %tmp47
+b3      Lea64 (%tmp23,%tmp47,4), %tmp48
+b3      Move32 (%tmp23,%tmp47,4), %tmp46
+b3      Patch &Patchpoint0, %tmp13
+b3      Patch &BranchMul32(4,ForceLateUse)4, Overflow, %tmp46, $3, %tmp45, %tmp38, %ftmp16, %tmp43, %tmp46
+b3      Add32 %tmp38, %tmp45, %tmp44
+b3      BranchTest32 NonZero, %tmp44, $64
+b3    Successors: #14, #16
+b3  BB#14: ; frequency = 10.000000
+b3    Predecessors: #13
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %tmp20, %tmp43, %tmp44, %tmp43, %ftmp16
+b3      Lea64 (%tmp21,%tmp47,8), %tmp50
+b3      MoveDouble (%tmp21,%tmp47,8), %ftmp20
+b3      Patch &Patchpoint0, %tmp11
+b3      DivDouble %ftmp20, %ftmp6, %ftmp19
+b3      AddDouble %ftmp16, %ftmp19, %ftmp18
+b3      MoveDouble %ftmp18, %ftmp2
+b3      Jump 
+b3    Successors: #15
+b3  BB#15: ; frequency = 10.000000
+b3    Predecessors: #16, #14
+b3      MoveDouble %ftmp2, %ftmp17
+b3      Add32 $4, %tmp28, %tmp49
+b3      Branch32 LessThan, %tmp49, %tmp3
+b3    Successors: #2, #9
+b3  BB#16: ; frequency = 10.000000
+b3    Predecessors: #13
+b3      MoveDouble %ftmp16, %ftmp2
+b3      Jump 
+b3    Successors: #15
+b3  BB#17: ; frequency = 10.000000
+b3    Predecessors: #23
+b3      Patch &Patchpoint0, %tmp32, %ftmp15, %tmp37
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %tmp22, %tmp37, %tmp32, %ftmp15, %tmp37
+b3      Move32 %tmp37, %tmp41
+b3      Lea64 (%tmp23,%tmp41,4), %tmp42
+b3      Move32 (%tmp23,%tmp41,4), %tmp40
+b3      Patch &Patchpoint0, %tmp13
+b3      Patch &BranchMul32(4,ForceLateUse)4, Overflow, %tmp40, $3, %tmp39, %tmp32, %ftmp15, %tmp37, %tmp40
+b3      Add32 %tmp32, %tmp39, %tmp38
+b3      BranchTest32 NonZero, %tmp38, $64
+b3    Successors: #18, #20
+b3  BB#18: ; frequency = 10.000000
+b3    Predecessors: #17
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %tmp20, %tmp37, %tmp38, %tmp37, %ftmp15
+b3      Lea64 (%tmp21,%tmp41,8), %tmp51
+b3      MoveDouble (%tmp21,%tmp41,8), %ftmp23
+b3      Patch &Patchpoint0, %tmp11
+b3      DivDouble %ftmp23, %ftmp6, %ftmp22
+b3      AddDouble %ftmp15, %ftmp22, %ftmp21
+b3      MoveDouble %ftmp21, %ftmp1
+b3      Jump 
+b3    Successors: #19
+b3  BB#19: ; frequency = 10.000000
+b3    Predecessors: #20, #18
+b3      MoveDouble %ftmp1, %ftmp16
+b3      Add32 $3, %tmp28, %tmp43
+b3      Branch32 LessThan, %tmp43, %tmp3
+b3    Successors: #13, #10
+b3  BB#20: ; frequency = 10.000000
+b3    Predecessors: #17
+b3      MoveDouble %ftmp15, %ftmp1
+b3      Jump 
+b3    Successors: #19
+b3  BB#21: ; frequency = 10.000000
+b3    Predecessors: #6
+b3      Patch &Patchpoint0, %tmp24, %ftmp14, %tmp31
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %tmp22, %tmp31, %tmp24, %ftmp14, %tmp31
+b3      Move32 %tmp31, %tmp35
+b3      Lea64 (%tmp23,%tmp35,4), %tmp36
+b3      Move32 (%tmp23,%tmp35,4), %tmp34
+b3      Patch &Patchpoint0, %tmp13
+b3      Patch &BranchMul32(4,ForceLateUse)4, Overflow, %tmp34, $3, %tmp33, %tmp24, %ftmp14, %tmp31, %tmp34
+b3      Add32 %tmp24, %tmp33, %tmp32
+b3      BranchTest32 NonZero, %tmp32, $64
+b3    Successors: #22, #24
+b3  BB#22: ; frequency = 10.000000
+b3    Predecessors: #21
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %tmp20, %tmp31, %tmp32, %tmp31, %ftmp14
+b3      Lea64 (%tmp21,%tmp35,8), %tmp52
+b3      MoveDouble (%tmp21,%tmp35,8), %ftmp26
+b3      Patch &Patchpoint0, %tmp11
+b3      DivDouble %ftmp26, %ftmp6, %ftmp25
+b3      AddDouble %ftmp14, %ftmp25, %ftmp24
+b3      MoveDouble %ftmp24, %ftmp0
+b3      Jump 
+b3    Successors: #23
+b3  BB#23: ; frequency = 10.000000
+b3    Predecessors: #24, #22
+b3      MoveDouble %ftmp0, %ftmp15
+b3      Add32 $2, %tmp28, %tmp37
+b3      Branch32 LessThan, %tmp37, %tmp3
+b3    Successors: #17, #11
+b3  BB#24: ; frequency = 10.000000
+b3    Predecessors: #21
+b3      MoveDouble %ftmp14, %ftmp0
+b3      Jump 
+b3    Successors: #23
+Air Stack slots:
+Air     stack0: byteSize = 40, offsetFromFP = 0, kind = Locked
+Air Specials:
+Air     &Patchpoint0: Lowered B3::PatchpointValue.
+Air     &Branch32(3,SameAsRep)1: B3::CheckValue lowered to Branch32 with 3 args.
+Air     &BranchTest64(3,SameAsRep)2: B3::CheckValue lowered to BranchTest64 with 3 args.
+Air     &Branch64(3,SameAsRep)3: B3::CheckValue lowered to Branch64 with 3 args.
+Air     &BranchMul32(4,ForceLateUse)4: B3::CheckValue lowered to BranchMul32 with 4 args.
+Air after lowerAfterRegAlloc, before fixObviousSpills:
+b3  BB#0: ; frequency = 1.000000
+b3      Move 64(%rbp), %rdx
+b3      Move $0xfffe000000000000, %rcx
+b3      Patch &Branch64(3,SameAsRep)3, Below, %rdx, %rcx, %rdx
+b3      Move 56(%rbp), %rsi
+b3      Move $0xfffe000000000002, %rax
+b3      Patch &BranchTest64(3,SameAsRep)2, NonZero, %rsi, %rax, %rsi
+b3      Move 48(%rbp), %rdi
+b3      Patch &BranchTest64(3,SameAsRep)2, NonZero, %rdi, %rax, %rdi
+b3      Patch &Branch32(3,SameAsRep)1, NotEqual, (%rdi), $97024, %rdi
+b3      Patch &Branch32(3,SameAsRep)1, NotEqual, (%rsi), $97792, %rsi
+b3      Patch &Patchpoint0
+b3      MoveDouble $0x3fe0000000000000, %xmm0
+b3      MoveDouble $0x3ff8000000000000, %xmm1
+b3      Branch32 GreaterThan, %rdx, $0
+b3    Successors: #1, #7
+b3  BB#1: ; frequency = 10.000000
+b3    Predecessors: #0
+b3      Move $0, %r8
+b3      Move $0, %rax
+b3      Move 16(%rdi), %r9
+b3      Move 24(%rdi), %r10
+b3      Patch &Branch64(3,SameAsRep)3, Above, %r10, $2147483647
+b3      Move 16(%rsi), %r11
+b3      Move 24(%rsi), %rbx
+b3      Patch &Branch64(3,SameAsRep)3, Above, %rbx, $2147483647
+b3      Jump 
+b3    Successors: #3
+b3  BB#2: ; frequency = 10.000000
+b3    Predecessors: #15
+b3      Jump 
+b3    Successors: #3
+b3  BB#3: ; frequency = 10.000000
+b3    Predecessors: #1, #2
+b3      Patch &Patchpoint0, %rax, %xmm0, %r8
+b3      Patch &Branch32(3,SameAsRep)1, AboveOrEqual, %r8, %r10, %rax, %xmm0, %r8
+b3      Move32 (%r9,%r8,4), %r12
+b3      Patch &Patchpoint0, %rdi
+b3      Patch &BranchMul32(4,ForceLateUse)4, Overflow, %r12, $3, %r13, %rax, %xmm0, %r8, %r12
+b3      Add32 %rax, %r13, %rax
+b3      BranchTest32 NonZero, %rax, $64
+b3    Successors: #4, #5
+b3  BB#4: ; frequency = 10.000000
+b3    Predecessors: #3
+b3      Patch &Branch32(3,SameAsRep)1, AboveOrEqual, %r8, %rbx, %rax, %r8, %xmm0
+b3      MoveDouble (%r11,%r8,8), %xmm2
+b3      Patch &Patchpoint0, %rsi
+b3      DivDouble %xmm2, %xmm1, %xmm2
+b3      AddDouble %xmm0, %xmm2, %xmm0
+b3      Jump 
+b3    Successors: #6
+b3  BB#5: ; frequency = 10.000000
+b3    Predecessors: #3
+b3      Jump 
+b3    Successors: #6
+b3  BB#6: ; frequency = 10.000000
+b3    Predecessors: #5, #4
+b3      Add32 $1, %r8, %r12
+b3      Branch32 LessThan, %r12, %rdx
+b3    Successors: #21, #8
+b3  BB#7: ; frequency = 1.000000
+b3    Predecessors: #0
+b3      Move $0, %rax
+b3      Jump 
+b3    Successors: #12
+b3  BB#8: ; frequency = 1.000000
+b3    Predecessors: #6
+b3      Jump 
+b3    Successors: #12
+b3  BB#9: ; frequency = 1.000000
+b3    Predecessors: #15
+b3      Jump 
+b3    Successors: #12
+b3  BB#10: ; frequency = 1.000000
+b3    Predecessors: #19
+b3      Jump 
+b3    Successors: #12
+b3  BB#11: ; frequency = 1.000000
+b3    Predecessors: #23
+b3      Jump 
+b3    Successors: #12
+b3  BB#12: ; frequency = 1.000000
+b3    Predecessors: #7, #8, #11, #10, #9
+b3      ConvertInt32ToDouble %rax, %xmm1
+b3      AddDouble %xmm0, %xmm1, %xmm0
+b3      MoveDouble $0x7ff8000000000000, %xmm1
+b3      MoveDoubleConditionallyDouble DoubleEqualAndOrdered, %xmm0, %xmm0, %xmm0, %xmm1, %xmm0
+b3      MoveDoubleTo64 %xmm0, %rax
+b3      Sub64 %rcx, %rax
+b3      Ret64 %rax
+b3  BB#13: ; frequency = 10.000000
+b3    Predecessors: #19
+b3      Patch &Patchpoint0, %rax, %xmm0, %r12
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %r10, %r12, %rax, %xmm0, %r12
+b3      Move32 (%r9,%r12,4), %r13
+b3      Patch &Patchpoint0, %rdi
+b3      Patch &BranchMul32(4,ForceLateUse)4, Overflow, %r13, $3, %r14, %rax, %xmm0, %r12, %r13
+b3      Add32 %rax, %r14, %rax
+b3      BranchTest32 NonZero, %rax, $64
+b3    Successors: #14, #16
+b3  BB#14: ; frequency = 10.000000
+b3    Predecessors: #13
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %rbx, %r12, %rax, %r12, %xmm0
+b3      MoveDouble (%r11,%r12,8), %xmm2
+b3      Patch &Patchpoint0, %rsi
+b3      DivDouble %xmm2, %xmm1, %xmm2
+b3      AddDouble %xmm0, %xmm2, %xmm0
+b3      Jump 
+b3    Successors: #15
+b3  BB#15: ; frequency = 10.000000
+b3    Predecessors: #16, #14
+b3      Add32 $4, %r8, %r8
+b3      Branch32 LessThan, %r8, %rdx
+b3    Successors: #2, #9
+b3  BB#16: ; frequency = 10.000000
+b3    Predecessors: #13
+b3      Jump 
+b3    Successors: #15
+b3  BB#17: ; frequency = 10.000000
+b3    Predecessors: #23
+b3      Patch &Patchpoint0, %rax, %xmm0, %r12
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %r10, %r12, %rax, %xmm0, %r12
+b3      Move32 (%r9,%r12,4), %r13
+b3      Patch &Patchpoint0, %rdi
+b3      Patch &BranchMul32(4,ForceLateUse)4, Overflow, %r13, $3, %r14, %rax, %xmm0, %r12, %r13
+b3      Add32 %rax, %r14, %rax
+b3      BranchTest32 NonZero, %rax, $64
+b3    Successors: #18, #20
+b3  BB#18: ; frequency = 10.000000
+b3    Predecessors: #17
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %rbx, %r12, %rax, %r12, %xmm0
+b3      MoveDouble (%r11,%r12,8), %xmm2
+b3      Patch &Patchpoint0, %rsi
+b3      DivDouble %xmm2, %xmm1, %xmm2
+b3      AddDouble %xmm0, %xmm2, %xmm0
+b3      Jump 
+b3    Successors: #19
+b3  BB#19: ; frequency = 10.000000
+b3    Predecessors: #20, #18
+b3      Add32 $3, %r8, %r12
+b3      Branch32 LessThan, %r12, %rdx
+b3    Successors: #13, #10
+b3  BB#20: ; frequency = 10.000000
+b3    Predecessors: #17
+b3      Jump 
+b3    Successors: #19
+b3  BB#21: ; frequency = 10.000000
+b3    Predecessors: #6
+b3      Patch &Patchpoint0, %rax, %xmm0, %r12
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %r10, %r12, %rax, %xmm0, %r12
+b3      Move32 (%r9,%r12,4), %r13
+b3      Patch &Patchpoint0, %rdi
+b3      Patch &BranchMul32(4,ForceLateUse)4, Overflow, %r13, $3, %r14, %rax, %xmm0, %r12, %r13
+b3      Add32 %rax, %r14, %rax
+b3      BranchTest32 NonZero, %rax, $64
+b3    Successors: #22, #24
+b3  BB#22: ; frequency = 10.000000
+b3    Predecessors: #21
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %rbx, %r12, %rax, %r12, %xmm0
+b3      MoveDouble (%r11,%r12,8), %xmm2
+b3      Patch &Patchpoint0, %rsi
+b3      DivDouble %xmm2, %xmm1, %xmm2
+b3      AddDouble %xmm0, %xmm2, %xmm0
+b3      Jump 
+b3    Successors: #23
+b3  BB#23: ; frequency = 10.000000
+b3    Predecessors: #24, #22
+b3      Add32 $2, %r8, %r12
+b3      Branch32 LessThan, %r12, %rdx
+b3    Successors: #17, #11
+b3  BB#24: ; frequency = 10.000000
+b3    Predecessors: #21
+b3      Jump 
+b3    Successors: #23
+Air Stack slots:
+Air     stack0: byteSize = 40, offsetFromFP = 0, kind = Locked
+Air Specials:
+Air     &Patchpoint0: Lowered B3::PatchpointValue.
+Air     &Branch32(3,SameAsRep)1: B3::CheckValue lowered to Branch32 with 3 args.
+Air     &BranchTest64(3,SameAsRep)2: B3::CheckValue lowered to BranchTest64 with 3 args.
+Air     &Branch64(3,SameAsRep)3: B3::CheckValue lowered to Branch64 with 3 args.
+Air     &BranchMul32(4,ForceLateUse)4: B3::CheckValue lowered to BranchMul32 with 4 args.
+Air after lowerStackArgs, before simplifyCFG:
+b3  BB#0: ; frequency = 1.000000
+b3      Move 64(%rbp), %rdx
+b3      Move $0xfffe000000000000, %rcx
+b3      Patch &Branch64(3,SameAsRep)3, Below, %rdx, %rcx, %rdx
+b3      Move 56(%rbp), %rsi
+b3      Add64 $2, %rcx, %rax
+b3      Patch &BranchTest64(3,SameAsRep)2, NonZero, %rsi, %rax, %rsi
+b3      Move 48(%rbp), %rdi
+b3      Patch &BranchTest64(3,SameAsRep)2, NonZero, %rdi, %rax, %rdi
+b3      Patch &Branch32(3,SameAsRep)1, NotEqual, (%rdi), $97024, %rdi
+b3      Patch &Branch32(3,SameAsRep)1, NotEqual, (%rsi), $97792, %rsi
+b3      Patch &Patchpoint0
+b3      MoveDouble $0x3fe0000000000000, %xmm0
+b3      MoveDouble $0x3ff8000000000000, %xmm1
+b3      Branch32 GreaterThan, %rdx, $0
+b3    Successors: #1, #7
+b3  BB#1: ; frequency = 10.000000
+b3    Predecessors: #0
+b3      Move $0, %r8
+b3      Move $0, %rax
+b3      Move 16(%rdi), %r9
+b3      Move 24(%rdi), %r10
+b3      Patch &Branch64(3,SameAsRep)3, Above, %r10, $2147483647
+b3      Move 16(%rsi), %r11
+b3      Move 24(%rsi), %rbx
+b3      Patch &Branch64(3,SameAsRep)3, Above, %rbx, $2147483647
+b3      Jump 
+b3    Successors: #3
+b3  BB#2: ; frequency = 10.000000
+b3    Predecessors: #15
+b3      Jump 
+b3    Successors: #3
+b3  BB#3: ; frequency = 10.000000
+b3    Predecessors: #1, #2
+b3      Patch &Patchpoint0, %rax, %xmm0, %r8
+b3      Patch &Branch32(3,SameAsRep)1, AboveOrEqual, %r8, %r10, %rax, %xmm0, %r8
+b3      Move32 (%r9,%r8,4), %r12
+b3      Patch &Patchpoint0, %rdi
+b3      Patch &BranchMul32(4,ForceLateUse)4, Overflow, %r12, $3, %r13, %rax, %xmm0, %r8, %r12
+b3      Add32 %rax, %r13, %rax
+b3      BranchTest32 NonZero, %rax, $64
+b3    Successors: #4, #5
+b3  BB#4: ; frequency = 10.000000
+b3    Predecessors: #3
+b3      Patch &Branch32(3,SameAsRep)1, AboveOrEqual, %r8, %rbx, %rax, %r8, %xmm0
+b3      MoveDouble (%r11,%r8,8), %xmm2
+b3      Patch &Patchpoint0, %rsi
+b3      DivDouble %xmm2, %xmm1, %xmm2
+b3      AddDouble %xmm0, %xmm2, %xmm0
+b3      Jump 
+b3    Successors: #6
+b3  BB#5: ; frequency = 10.000000
+b3    Predecessors: #3
+b3      Jump 
+b3    Successors: #6
+b3  BB#6: ; frequency = 10.000000
+b3    Predecessors: #5, #4
+b3      Add32 $1, %r8, %r12
+b3      Branch32 LessThan, %r12, %rdx
+b3    Successors: #21, #8
+b3  BB#7: ; frequency = 1.000000
+b3    Predecessors: #0
+b3      Move $0, %rax
+b3      Jump 
+b3    Successors: #12
+b3  BB#8: ; frequency = 1.000000
+b3    Predecessors: #6
+b3      Jump 
+b3    Successors: #12
+b3  BB#9: ; frequency = 1.000000
+b3    Predecessors: #15
+b3      Jump 
+b3    Successors: #12
+b3  BB#10: ; frequency = 1.000000
+b3    Predecessors: #19
+b3      Jump 
+b3    Successors: #12
+b3  BB#11: ; frequency = 1.000000
+b3    Predecessors: #23
+b3      Jump 
+b3    Successors: #12
+b3  BB#12: ; frequency = 1.000000
+b3    Predecessors: #7, #8, #11, #10, #9
+b3      ConvertInt32ToDouble %rax, %xmm1
+b3      AddDouble %xmm0, %xmm1, %xmm0
+b3      MoveDouble $0x7ff8000000000000, %xmm1
+b3      MoveDoubleConditionallyDouble DoubleEqualAndOrdered, %xmm0, %xmm0, %xmm0, %xmm1, %xmm0
+b3      MoveDoubleTo64 %xmm0, %rax
+b3      Sub64 %rcx, %rax
+b3      Ret64 %rax
+b3  BB#13: ; frequency = 10.000000
+b3    Predecessors: #19
+b3      Patch &Patchpoint0, %rax, %xmm0, %r12
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %r10, %r12, %rax, %xmm0, %r12
+b3      Move32 (%r9,%r12,4), %r13
+b3      Patch &Patchpoint0, %rdi
+b3      Patch &BranchMul32(4,ForceLateUse)4, Overflow, %r13, $3, %r14, %rax, %xmm0, %r12, %r13
+b3      Add32 %rax, %r14, %rax
+b3      BranchTest32 NonZero, %rax, $64
+b3    Successors: #14, #16
+b3  BB#14: ; frequency = 10.000000
+b3    Predecessors: #13
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %rbx, %r12, %rax, %r12, %xmm0
+b3      MoveDouble (%r11,%r12,8), %xmm2
+b3      Patch &Patchpoint0, %rsi
+b3      DivDouble %xmm2, %xmm1, %xmm2
+b3      AddDouble %xmm0, %xmm2, %xmm0
+b3      Jump 
+b3    Successors: #15
+b3  BB#15: ; frequency = 10.000000
+b3    Predecessors: #16, #14
+b3      Add32 $4, %r8, %r8
+b3      Branch32 LessThan, %r8, %rdx
+b3    Successors: #2, #9
+b3  BB#16: ; frequency = 10.000000
+b3    Predecessors: #13
+b3      Jump 
+b3    Successors: #15
+b3  BB#17: ; frequency = 10.000000
+b3    Predecessors: #23
+b3      Patch &Patchpoint0, %rax, %xmm0, %r12
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %r10, %r12, %rax, %xmm0, %r12
+b3      Move32 (%r9,%r12,4), %r13
+b3      Patch &Patchpoint0, %rdi
+b3      Patch &BranchMul32(4,ForceLateUse)4, Overflow, %r13, $3, %r14, %rax, %xmm0, %r12, %r13
+b3      Add32 %rax, %r14, %rax
+b3      BranchTest32 NonZero, %rax, $64
+b3    Successors: #18, #20
+b3  BB#18: ; frequency = 10.000000
+b3    Predecessors: #17
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %rbx, %r12, %rax, %r12, %xmm0
+b3      MoveDouble (%r11,%r12,8), %xmm2
+b3      Patch &Patchpoint0, %rsi
+b3      DivDouble %xmm2, %xmm1, %xmm2
+b3      AddDouble %xmm0, %xmm2, %xmm0
+b3      Jump 
+b3    Successors: #19
+b3  BB#19: ; frequency = 10.000000
+b3    Predecessors: #20, #18
+b3      Add32 $3, %r8, %r12
+b3      Branch32 LessThan, %r12, %rdx
+b3    Successors: #13, #10
+b3  BB#20: ; frequency = 10.000000
+b3    Predecessors: #17
+b3      Jump 
+b3    Successors: #19
+b3  BB#21: ; frequency = 10.000000
+b3    Predecessors: #6
+b3      Patch &Patchpoint0, %rax, %xmm0, %r12
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %r10, %r12, %rax, %xmm0, %r12
+b3      Move32 (%r9,%r12,4), %r13
+b3      Patch &Patchpoint0, %rdi
+b3      Patch &BranchMul32(4,ForceLateUse)4, Overflow, %r13, $3, %r14, %rax, %xmm0, %r12, %r13
+b3      Add32 %rax, %r14, %rax
+b3      BranchTest32 NonZero, %rax, $64
+b3    Successors: #22, #24
+b3  BB#22: ; frequency = 10.000000
+b3    Predecessors: #21
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %rbx, %r12, %rax, %r12, %xmm0
+b3      MoveDouble (%r11,%r12,8), %xmm2
+b3      Patch &Patchpoint0, %rsi
+b3      DivDouble %xmm2, %xmm1, %xmm2
+b3      AddDouble %xmm0, %xmm2, %xmm0
+b3      Jump 
+b3    Successors: #23
+b3  BB#23: ; frequency = 10.000000
+b3    Predecessors: #24, #22
+b3      Add32 $2, %r8, %r12
+b3      Branch32 LessThan, %r12, %rdx
+b3    Successors: #17, #11
+b3  BB#24: ; frequency = 10.000000
+b3    Predecessors: #21
+b3      Jump 
+b3    Successors: #23
+Air Stack slots:
+Air     stack0: byteSize = 40, offsetFromFP = -80, kind = Locked
+Air     stack1: byteSize = 32, offsetFromFP = -32, kind = Locked
+Air Specials:
+Air     &Patchpoint0: Lowered B3::PatchpointValue.
+Air     &Branch32(3,SameAsRep)1: B3::CheckValue lowered to Branch32 with 3 args.
+Air     &BranchTest64(3,SameAsRep)2: B3::CheckValue lowered to BranchTest64 with 3 args.
+Air     &Branch64(3,SameAsRep)3: B3::CheckValue lowered to Branch64 with 3 args.
+Air     &BranchMul32(4,ForceLateUse)4: B3::CheckValue lowered to BranchMul32 with 4 args.
+Air Frame size: 80 (Allocated)
+Air Callee saves: %rbx at -32, %r12 at -24, %r13 at -16, %r14 at -8
+Air after optimizeBlockOrder, before generation:
+Air Entrypoints: #0
+b3  BB#0: ; frequency = 1.000000
+b3      Move 64(%rbp), %rdx
+b3      Move $0xfffe000000000000, %rcx
+b3      Patch &Branch64(3,SameAsRep)3, Below, %rdx, %rcx, %rdx
+b3      Move 56(%rbp), %rsi
+b3      Add64 $2, %rcx, %rax
+b3      Patch &BranchTest64(3,SameAsRep)2, NonZero, %rsi, %rax, %rsi
+b3      Move 48(%rbp), %rdi
+b3      Patch &BranchTest64(3,SameAsRep)2, NonZero, %rdi, %rax, %rdi
+b3      Patch &Branch32(3,SameAsRep)1, NotEqual, (%rdi), $97024, %rdi
+b3      Patch &Branch32(3,SameAsRep)1, NotEqual, (%rsi), $97792, %rsi
+b3      Patch &Patchpoint0
+b3      MoveDouble $0x3fe0000000000000, %xmm0
+b3      MoveDouble $0x3ff8000000000000, %xmm1
+b3      Branch32 LessThanOrEqual, %rdx, $0
+b3    Successors: #15, #1
+b3  BB#1: ; frequency = 10.000000
+b3    Predecessors: #0
+b3      Move $0, %r8
+b3      Move $0, %rax
+b3      Move 16(%rdi), %r9
+b3      Move 24(%rdi), %r10
+b3      Patch &Branch64(3,SameAsRep)3, Above, %r10, $2147483647
+b3      Move 16(%rsi), %r11
+b3      Move 24(%rsi), %rbx
+b3      Patch &Branch64(3,SameAsRep)3, Above, %rbx, $2147483647
+b3      Jump 
+b3    Successors: #2
+b3  BB#2: ; frequency = 10.000000
+b3    Predecessors: #1, #13
+b3      Patch &Patchpoint0, %rax, %xmm0, %r8
+b3      Patch &Branch32(3,SameAsRep)1, AboveOrEqual, %r8, %r10, %rax, %xmm0, %r8
+b3      Move32 (%r9,%r8,4), %r12
+b3      Patch &Patchpoint0, %rdi
+b3      Patch &BranchMul32(4,ForceLateUse)4, Overflow, %r12, $3, %r13, %rax, %xmm0, %r8, %r12
+b3      Add32 %rax, %r13, %rax
+b3      BranchTest32 Zero, %rax, $64
+b3    Successors: #4, #3
+b3  BB#3: ; frequency = 10.000000
+b3    Predecessors: #2
+b3      Patch &Branch32(3,SameAsRep)1, AboveOrEqual, %r8, %rbx, %rax, %r8, %xmm0
+b3      MoveDouble (%r11,%r8,8), %xmm2
+b3      Patch &Patchpoint0, %rsi
+b3      DivDouble %xmm2, %xmm1, %xmm2
+b3      AddDouble %xmm0, %xmm2, %xmm0
+b3      Jump 
+b3    Successors: #4
+b3  BB#4: ; frequency = 10.000000
+b3    Predecessors: #2, #3
+b3      Add32 $1, %r8, %r12
+b3      Branch32 GreaterThanOrEqual, %r12, %rdx
+b3    Successors: #14, #5
+b3  BB#5: ; frequency = 10.000000
+b3    Predecessors: #4
+b3      Patch &Patchpoint0, %rax, %xmm0, %r12
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %r10, %r12, %rax, %xmm0, %r12
+b3      Move32 (%r9,%r12,4), %r13
+b3      Patch &Patchpoint0, %rdi
+b3      Patch &BranchMul32(4,ForceLateUse)4, Overflow, %r13, $3, %r14, %rax, %xmm0, %r12, %r13
+b3      Add32 %rax, %r14, %rax
+b3      BranchTest32 Zero, %rax, $64
+b3    Successors: #7, #6
+b3  BB#6: ; frequency = 10.000000
+b3    Predecessors: #5
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %rbx, %r12, %rax, %r12, %xmm0
+b3      MoveDouble (%r11,%r12,8), %xmm2
+b3      Patch &Patchpoint0, %rsi
+b3      DivDouble %xmm2, %xmm1, %xmm2
+b3      AddDouble %xmm0, %xmm2, %xmm0
+b3      Jump 
+b3    Successors: #7
+b3  BB#7: ; frequency = 10.000000
+b3    Predecessors: #5, #6
+b3      Add32 $2, %r8, %r12
+b3      Branch32 GreaterThanOrEqual, %r12, %rdx
+b3    Successors: #14, #8
+b3  BB#8: ; frequency = 10.000000
+b3    Predecessors: #7
+b3      Patch &Patchpoint0, %rax, %xmm0, %r12
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %r10, %r12, %rax, %xmm0, %r12
+b3      Move32 (%r9,%r12,4), %r13
+b3      Patch &Patchpoint0, %rdi
+b3      Patch &BranchMul32(4,ForceLateUse)4, Overflow, %r13, $3, %r14, %rax, %xmm0, %r12, %r13
+b3      Add32 %rax, %r14, %rax
+b3      BranchTest32 Zero, %rax, $64
+b3    Successors: #10, #9
+b3  BB#9: ; frequency = 10.000000
+b3    Predecessors: #8
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %rbx, %r12, %rax, %r12, %xmm0
+b3      MoveDouble (%r11,%r12,8), %xmm2
+b3      Patch &Patchpoint0, %rsi
+b3      DivDouble %xmm2, %xmm1, %xmm2
+b3      AddDouble %xmm0, %xmm2, %xmm0
+b3      Jump 
+b3    Successors: #10
+b3  BB#10: ; frequency = 10.000000
+b3    Predecessors: #8, #9
+b3      Add32 $3, %r8, %r12
+b3      Branch32 GreaterThanOrEqual, %r12, %rdx
+b3    Successors: #14, #11
+b3  BB#11: ; frequency = 10.000000
+b3    Predecessors: #10
+b3      Patch &Patchpoint0, %rax, %xmm0, %r12
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %r10, %r12, %rax, %xmm0, %r12
+b3      Move32 (%r9,%r12,4), %r13
+b3      Patch &Patchpoint0, %rdi
+b3      Patch &BranchMul32(4,ForceLateUse)4, Overflow, %r13, $3, %r14, %rax, %xmm0, %r12, %r13
+b3      Add32 %rax, %r14, %rax
+b3      BranchTest32 Zero, %rax, $64
+b3    Successors: #13, #12
+b3  BB#12: ; frequency = 10.000000
+b3    Predecessors: #11
+b3      Patch &Branch32(3,SameAsRep)1, BelowOrEqual, %rbx, %r12, %rax, %r12, %xmm0
+b3      MoveDouble (%r11,%r12,8), %xmm2
+b3      Patch &Patchpoint0, %rsi
+b3      DivDouble %xmm2, %xmm1, %xmm2
+b3      AddDouble %xmm0, %xmm2, %xmm0
+b3      Jump 
+b3    Successors: #13
+b3  BB#13: ; frequency = 10.000000
+b3    Predecessors: #11, #12
+b3      Add32 $4, %r8, %r8
+b3      Branch32 LessThan, %r8, %rdx
+b3    Successors: #2, #14
+b3  BB#14: ; frequency = 1.000000
+b3    Predecessors: #15, #4, #7, #10, #13
+b3      MoveDouble $0x0, %xmm1
+b3      ConvertInt32ToDouble %rax, %xmm1
+b3      AddDouble %xmm0, %xmm1, %xmm0
+b3      MoveDouble $0x7ff8000000000000, %xmm1
+b3      MoveDoubleConditionallyDouble DoubleEqualAndOrdered, %xmm0, %xmm0, %xmm0, %xmm1, %xmm0
+b3      MoveDoubleTo64 %xmm0, %rax
+b3      Sub64 %rcx, %rax
+b3      Ret64 %rax
+b3  BB#15: ; frequency = 1.000000
+b3    Predecessors: #0
+b3      Move $0, %rax
+b3      Jump 
+b3    Successors: #14
+Air Stack slots:
+Air     stack0: byteSize = 40, offsetFromFP = -80, kind = Locked
+Air     stack1: byteSize = 32, offsetFromFP = -32, kind = Locked
+Air Specials:
+Air     &Patchpoint0: Lowered B3::PatchpointValue.
+Air     &Branch32(3,SameAsRep)1: B3::CheckValue lowered to Branch32 with 3 args.
+Air     &BranchTest64(3,SameAsRep)2: B3::CheckValue lowered to BranchTest64 with 3 args.
+Air     &Branch64(3,SameAsRep)3: B3::CheckValue lowered to Branch64 with 3 args.
+Air     &BranchMul32(4,ForceLateUse)4: B3::CheckValue lowered to BranchMul32 with 4 args.
+Air Frame size: 80 (Allocated)
+Air Callee saves: %rbx at -32, %r12 at -24, %r13 at -16, %r14 at -8

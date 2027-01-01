@@ -1,0 +1,12 @@
+jsc/bytecode/BytecodeDumper.c
+jsc/bytecode/BytecodeGeneratorification.c
+jsc/bytecode/BytecodeLivenessAnalysis.c
+jsc/bytecode/BytecodeRewriter.c
+jsc/bytecode/BytecodeUseDef.c
+jsc/bytecode/ExpressionInfo.c
+jsc/bytecode/InstructionStream.c
+jsc/bytecode/Opcode.c
+jsc/wtf/Arena.c
+jsc/wtf/Vector.c
+jsc/wtf/BitVector.c
+jsc/wtf/HashMap.c

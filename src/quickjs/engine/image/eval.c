@@ -20,14 +20,14 @@ static void js_parse_init(JSContext *ctx, JSParseState *s,
 
 static JSValue JS_EvalFunctionInternal(JSContext *ctx, JSValue fun_obj,
                                        JSValueConst this_obj,
-                                       JSVarRef **var_refs, JSStackFrame *sf)
+                                       CallFrame *caller)
 {
     JSValue ret_val;
     uint32_t tag;
 
     tag = JS_VALUE_GET_TAG(fun_obj);
     if (tag == JS_TAG_FUNCTION_BYTECODE) {
-        fun_obj = js_closure(ctx, fun_obj, var_refs, sf);
+        fun_obj = js_closure_in_caller(ctx, fun_obj, caller);
         if (JS_IsException(fun_obj))
             return JS_EXCEPTION;
         ret_val = JS_CallFree(ctx, fun_obj, this_obj, 0, NULL);
@@ -54,7 +54,7 @@ static JSValue JS_EvalFunctionInternal(JSContext *ctx, JSValue fun_obj,
 
 JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj)
 {
-    return JS_EvalFunctionInternal(ctx, fun_obj, ctx->global_obj, NULL, NULL);
+    return JS_EvalFunctionInternal(ctx, fun_obj, ctx->global_obj, NULL);
 }
 
 #ifndef QJS_DISABLE_PARSER
@@ -86,9 +86,8 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     JSParseState s1, *s = &s1;
     int err, eval_type;
     JSValue fun_obj, ret_val;
-    JSStackFrame *sf;
-    JSVarRef **var_refs;
-    JSFunctionBytecode *b;
+    CallFrame *sf;
+    JSCode *b;
     JSFunctionDef *fd;
     JSModuleDef *m;
     bool is_strict_mode;
@@ -102,18 +101,18 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     m = NULL;
     if (eval_type == JS_EVAL_TYPE_DIRECT) {
         JSObject *p;
-        sf = ctx->rt->current_stack_frame;
+        sf = js_top_frame(ctx->rt);
         assert(sf != NULL);
-        assert(JS_VALUE_GET_TAG(sf->cur_func) == JS_TAG_OBJECT);
-        p = JS_VALUE_GET_OBJ(sf->cur_func);
-        assert(js_class_has_bytecode(p->class_id));
-        b = p->u.func.function_bytecode;
-        var_refs = p->u.func.var_refs;
-        is_strict_mode = b->is_strict_mode;
+        JSValueConst function = js_frame_function(sf);
+
+        assert(JS_IsObject(function));
+        p = JS_VALUE_GET_OBJ(function);
+        assert(js_class_has_bytecode(js_class_of(p)));
+        b = js_object_code(p);
+        is_strict_mode = js_code_is(b, JSCodeFlag_strict);
     } else {
         sf = NULL;
         b = NULL;
-        var_refs = NULL;
         is_strict_mode = (flags & JS_EVAL_FLAG_STRICT) != 0;
         if (eval_type == JS_EVAL_TYPE_MODULE) {
             JSAtom module_name = JS_NewAtom(ctx, filename);
@@ -134,10 +133,10 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     fd->has_this_binding = (eval_type != JS_EVAL_TYPE_DIRECT);
     fd->backtrace_barrier = ((flags & JS_EVAL_FLAG_BACKTRACE_BARRIER) != 0);
     if (eval_type == JS_EVAL_TYPE_DIRECT) {
-        fd->new_target_allowed = b->new_target_allowed;
-        fd->super_call_allowed = b->super_call_allowed;
-        fd->super_allowed = b->super_allowed;
-        fd->arguments_allowed = b->arguments_allowed;
+        fd->new_target_allowed = js_code_is(b, JSCodeFlag_mayUseNewTarget);
+        fd->super_call_allowed = js_code_is(b, JSCodeFlag_mayUseSuperCall);
+        fd->super_allowed = js_code_is(b, JSCodeFlag_mayUseSuperProperty);
+        fd->arguments_allowed = js_code_is(b, JSCodeFlag_mayUseArguments);
     } else {
         fd->new_target_allowed = false;
         fd->super_call_allowed = false;
@@ -185,7 +184,8 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
         goto fail1;
     /* Could add a flag to avoid resolution if necessary */
     if (m) {
-        m->func_obj = fun_obj;
+        WriteBarrier_setOwned(ctx->rt, &m->func_obj, m, fun_obj);
+
         if (js_resolve_module(ctx, m) < 0)
             goto fail1;
         fun_obj = JS_NewModuleValue(ctx, m);
@@ -193,7 +193,7 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     if (flags & JS_EVAL_FLAG_COMPILE_ONLY) {
         ret_val = fun_obj;
     } else {
-        ret_val = JS_EvalFunctionInternal(ctx, fun_obj, this_obj, var_refs, sf);
+        ret_val = JS_EvalFunctionInternal(ctx, fun_obj, this_obj, sf);
     }
     return ret_val;
  fail1:
@@ -218,7 +218,7 @@ static JSValue JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     if (unlikely(!ctx->eval_internal)) {
         return JS_ThrowTypeError(ctx, "eval is not supported");
     }
-    if (!rt->current_stack_frame) {
+    if (!js_top_frame(rt)) {
         JS_FreeValueRT(rt, ctx->error_back_trace);
         ctx->error_back_trace = JS_UNDEFINED;
     }

@@ -508,5 +508,5 @@ NewRejectedPromise	yes	JS	must	World	Heap			by its operands		compileNewRejectedP
 PromiseResolve	yes	JS	must	World	Heap			by its operands		compilePromiseResolve	PromiseResolve
 PromiseReject	yes	JS	must	World	Heap			by its operands		compilePromiseReject	PromiseReject
 PromiseThen	yes	JS	must	World	Heap			by its operands		compilePromiseThen	PromiseThen
-PerformPromiseThen	yes		must,varargs	World	Heap			by its operands	yes	compilePerformPromiseThen	PerformPromiseThen
-PerformPromiseThenOneHandler	yes		must	World	Heap			by its operands	yes	compilePerformPromiseThenOneHandler	PerformPromiseThenOneHandler
+PerformPromiseThen	yes		must,varargs	World	Heap			by its operands		compilePerformPromiseThen	PerformPromiseThen
+PerformPromiseThenOneHandler	yes		must	World	Heap			by its operands		compilePerformPromiseThenOneHandler	PerformPromiseThenOneHandler
