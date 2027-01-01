@@ -1,5 +1,5 @@
-/// The operations of calls, lists of arguments, `eval`, exceptions, stops and plain memory that compiled code calls (parts C3 and C4 of borders/operations.tsv), after jit/JITOperations.cpp,
-/// dfg/DFGOperations.cpp and b3/B3Operations.cpp of JavaScriptCore (two-clause BSD). The work is done by the functions behind the slow ways of the interpreter: CallLinkInfo.c, Varargs.c,
+/// The operations of calls, lists of arguments, `eval`, exceptions and stops that compiled code calls (parts C3 and C4 of borders/operations.tsv), after jit/JITOperations.cpp
+/// and dfg/DFGOperations.cpp of JavaScriptCore (two-clause BSD). The work is done by the functions behind the slow ways of the interpreter: CallLinkInfo.c, Varargs.c,
 /// direct_eval.c, VMTraps.c, JITExceptions.c. From Baseline to the DFG leads operationOptimize; the ways from the DFG on, exits and FTL's lazy slow paths are rows of C4 whose bodies the parts of
 /// those tiers give.
 ///
@@ -584,41 +584,4 @@ __attribute__((weak)) PLAIN_OPERATION(void, OSRExitReportGeneratorLocals, CodeBl
     const JSValue *slots = unlinked->codeType == ModuleCode ? ((const JSLexicalEnvironment *)(const void *)frame)->variables : ((const JSInternalFieldObject *)(const void *)frame)->internalFields;
     GeneratorLocals locals = { profiledBlock->metadata, slots, (uint32_t)instruction.operands[firstValueProfileOperand] };
     forEachLiveGeneratorLocal(unlinked, &instruction, reportGeneratorLocal, &locals);
-}
-
-/// --- Memory, for B3. An address may be any number. The two for the collector write whole words, because it may read them meanwhile
-
-PLAIN_OPERATION(void, MemoryMove, void *dst, const void *src, size_t count) { memmove(dst, src, count); }
-PLAIN_OPERATION(void, MemoryFill8, void *dst, int32_t target, size_t count) { memset(dst, target, count); }
-static inline __attribute__((always_inline)) void fillElements(void *dst, const void *element, size_t size, size_t count)
-{
-    for (char *to = dst; count--; to += size)
-        memcpy(to, element, size);
-}
-PLAIN_OPERATION(void, MemoryFill16, void *dst, uint32_t pattern, size_t count)
-{
-    uint16_t element = (uint16_t)pattern;
-    fillElements(dst, &element, sizeof element, count);
-}
-PLAIN_OPERATION(void, MemoryFill32, void *dst, uint32_t pattern, size_t count) { fillElements(dst, &pattern, sizeof pattern, count); }
-PLAIN_OPERATION(void, MemoryFill64, void *dst, uint64_t pattern, size_t count) { fillElements(dst, &pattern, sizeof pattern, count); }
-PLAIN_OPERATION(void, MemoryFill128, void *dst, uint64_t lane0, uint64_t lane1, size_t count) { fillElements(dst, (uint64_t[2]){ lane0, lane1 }, 2 * sizeof lane0, count); }
-PLAIN_OPERATION(void, GCSafeMemoryMove, void *dst, const void *src, size_t bytes)
-{
-    volatile uint64_t *to = dst;
-    const volatile uint64_t *from = src;
-    size_t words = bytes / sizeof *to;
-    RELEASE_ASSERT(bytes % sizeof *to == 0);
-    if ((uintptr_t)src >= (uintptr_t)dst) {
-        for (size_t i = 0; i < words; i++)
-            to[i] = from[i];
-    } else {
-        for (size_t i = words; i--;)
-            to[i] = from[i];
-    }
-}
-PLAIN_OPERATION(void, GCSafeMemoryFill64, void *dst, uint64_t pattern, size_t count)
-{
-    for (volatile uint64_t *to = dst; count--; to++)
-        *to = pattern;
 }

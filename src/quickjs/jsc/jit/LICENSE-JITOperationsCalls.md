@@ -4,7 +4,6 @@ WebKit 84806acd06f6, under `Source/JavaScriptCore`.
 
 - `jit/JITOperations.cpp` Copyright (C) 2013-2025 Apple Inc. All rights reserved.
 - `dfg/DFGOperations.cpp` Copyright (C) 2011-2024 Apple Inc. All rights reserved.
-- `b3/B3Operations.cpp` Copyright (C) 2025 Apple Inc. All rights reserved.
 
 ~~~text
 Redistribution and use in source and binary forms, with or without
