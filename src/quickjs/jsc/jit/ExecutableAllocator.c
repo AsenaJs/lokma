@@ -43,6 +43,7 @@ static _Atomic size_t processLimit = SIZE_MAX;
 static size_t pageSize;
 
 static Lock ownersLock;
+static Lock oneAddressWriteLock;
 static VMExecutableMemory *owners;
 static VMExecutableMemory noRuntime = { .limit = SIZE_MAX };
 
@@ -210,10 +211,17 @@ static void askingSignal(int signal)
             sigaction(signal, &asking.before[i], NULL);
 }
 
-/// Whether `mov w0, #42` and `mov w0, #43`, each with `ret`, written to the same place one after the other and twice, give 42 and 43.
+/// Whether a short function returning 42 and one returning 43, written to the same place one after the other and twice, give 42 and 43.
 static bool codeAnswers(void)
 {
+#if defined(__x86_64__)
+    static const uint8_t code[2][6] = {
+        { 0xb8, 42, 0, 0, 0, 0xc3 },
+        { 0xb8, 43, 0, 0, 0, 0xc3 },
+    };
+#else
     static const uint32_t code[2][2] = { { 0x52800540, 0xd65f03c0 }, { 0x52800560, 0xd65f03c0 } };
+#endif
     struct sigaction action = { .sa_handler = askingSignal };
     uint8_t *at = mmap(NULL, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     volatile bool isRight = false;
@@ -254,6 +262,7 @@ static void decommit(uint8_t *at, size_t size) { madvise(at, size, MADV_FREE); }
 
 static void lockForFork(void)
 {
+    Lock_lock(&oneAddressWriteLock);
     Lock_lock(&ownersLock);
     for (VMExecutableMemory *owner = owners; owner; owner = owner->next)
         Lock_lock(&owner->lock);
@@ -268,6 +277,7 @@ static void unlockInParent(void)
     for (VMExecutableMemory *owner = owners; owner; owner = owner->next)
         Lock_unlock(&owner->lock);
     Lock_unlock(&ownersLock);
+    Lock_unlock(&oneAddressWriteLock);
 }
 
 /// Who waited for a lock is not in the child, so there is nobody to wake.
@@ -278,6 +288,7 @@ static void unlockInChild(void)
     for (VMExecutableMemory *owner = owners; owner; owner = owner->next)
         atomic_store(&owner->lock.byte, 0);
     atomic_store(&ownersLock.byte, 0);
+    atomic_store(&oneAddressWriteLock.byte, 0);
 }
 
 static void initializeUnderlyingAllocator(void)
@@ -544,6 +555,27 @@ static void freeIn(VMExecutableMemory *owner, uint8_t *start, size_t size)
         removeRun(owner, run);
 }
 
+typedef struct AllocatedHandle {
+    ExecutableMemoryHandle handle;
+    bool ownsPages;
+} AllocatedHandle;
+
+static bool reservePoolBytes(size_t size, JITCompilationEffort effort)
+{
+    if (effort != JITCompilationCanFail) {
+        atomic_fetch_add_explicit(&pool.bytesAllocated, size, memory_order_relaxed);
+        return true;
+    }
+    size_t poolUsed = atomic_load_explicit(&pool.bytesAllocated, memory_order_relaxed);
+    for (;;) {
+        size_t available = bytesAvailable();
+        if (size > available || poolUsed > available - size)
+            return false;
+        if (atomic_compare_exchange_weak_explicit(&pool.bytesAllocated, &poolUsed, poolUsed + size, memory_order_relaxed, memory_order_relaxed))
+            return true;
+    }
+}
+
 ExecutableMemoryHandle *ExecutableAllocator_allocate(VM *vm, size_t sizeInBytes, JITCompilationEffort effort)
 {
     if (!ExecutableAllocator_isValid(vm))
@@ -553,17 +585,26 @@ ExecutableMemoryHandle *ExecutableAllocator_allocate(VM *vm, size_t sizeInBytes,
     if (effort == JITCompilationCanFail && Fuzz_fires(Fuzz_ExecutableAllocation))
         return NULL;
 #endif
-    uint32_t alignment = needsOwnPages(owner) ? (uint32_t)(pageSize / jitAllocationGranule) : 1;
+    bool ownPages = needsOwnPages(owner);
+    uint32_t alignment = ownPages ? (uint32_t)(pageSize / jitAllocationGranule) : 1;
     uint8_t *start = NULL;
     size_t size = 0;
     if (sizeInBytes <= pool.size) {
         size = roundUp(sizeInBytes ? sizeInBytes : 1, (size_t)alignment * jitAllocationGranule);
-        size_t limit = atomic_load_explicit(&owner->limit, memory_order_relaxed), used = atomic_load_explicit(&owner->bytesAllocated, memory_order_relaxed);
-        if (effort == JITCompilationCanFail
-            && (atomic_load_explicit(&pool.bytesAllocated, memory_order_relaxed) + size > bytesAvailable() || size > limit || used > limit - size))
-            return NULL;
         Lock_lock(&owner->lock);
-        start = allocateFrom(owner, (uint32_t)(size / jitAllocationGranule), alignment, effort);
+        size_t limit = atomic_load_explicit(&owner->limit, memory_order_relaxed);
+        if (!limit) {
+            Lock_unlock(&owner->lock);
+            return NULL;
+        }
+        size_t used = atomic_load_explicit(&owner->bytesAllocated, memory_order_relaxed);
+        if ((effort != JITCompilationCanFail || (size <= limit && used <= limit - size)) && reservePoolBytes(size, effort)) {
+            start = allocateFrom(owner, (uint32_t)(size / jitAllocationGranule), alignment, effort);
+            if (start)
+                atomic_fetch_add_explicit(&owner->bytesAllocated, size, memory_order_relaxed);
+            else
+                atomic_fetch_sub_explicit(&pool.bytesAllocated, size, memory_order_relaxed);
+        }
         Lock_unlock(&owner->lock);
     }
     if (!start) {
@@ -572,23 +613,24 @@ ExecutableMemoryHandle *ExecutableAllocator_allocate(VM *vm, size_t sizeInBytes,
         fprintf(stderr, "Ran out of executable memory while allocating %zu bytes.\n", sizeInBytes);
         abort();
     }
-    atomic_fetch_add_explicit(&owner->bytesAllocated, size, memory_order_relaxed);
-    atomic_fetch_add_explicit(&pool.bytesAllocated, size, memory_order_relaxed);
-    ExecutableMemoryHandle *h = malloc(sizeof *h);
-    if (!h)
+    AllocatedHandle *allocated = malloc(sizeof *allocated);
+    if (!allocated)
         crashBecauseMemoryIsExhausted("a handle for code");
-    *h = (ExecutableMemoryHandle){ .start = start, .size = (uint32_t)size, .refCount = 1 };
-    return h;
+    *allocated = (AllocatedHandle){
+        .handle = { .start = start, .size = (uint32_t)size, .refCount = 1 },
+        .ownsPages = ownPages,
+    };
+    return &allocated->handle;
 }
 
 static void release(VMExecutableMemory *owner, uint8_t *start, size_t size)
 {
     if (!size || memoryIsInParent())
         return;
-    atomic_fetch_sub_explicit(&owner->bytesAllocated, size, memory_order_relaxed);
-    atomic_fetch_sub_explicit(&pool.bytesAllocated, size, memory_order_relaxed);
     Lock_lock(&owner->lock);
     freeIn(owner, start, size);
+    atomic_fetch_sub_explicit(&owner->bytesAllocated, size, memory_order_relaxed);
+    atomic_fetch_sub_explicit(&pool.bytesAllocated, size, memory_order_relaxed);
     Lock_unlock(&owner->lock);
 }
 
@@ -596,8 +638,9 @@ void ExecutableMemoryHandle_shrink(VM *vm, ExecutableMemoryHandle *h, size_t new
 {
     if (newSizeInBytes >= h->size)
         return;
+    const AllocatedHandle *allocated = (const AllocatedHandle *)h;
     VMExecutableMemory *owner = ownerOf(vm);
-    size_t size = roundUp(newSizeInBytes ? newSizeInBytes : 1, needsOwnPages(owner) ? pageSize : jitAllocationGranule);
+    size_t size = roundUp(newSizeInBytes ? newSizeInBytes : 1, allocated->ownsPages ? pageSize : jitAllocationGranule);
     if (size >= h->size)
         return;
     release(owner, h->start + size, h->size - size);
@@ -692,11 +735,15 @@ static bool writeCode(void *dst, const void *src, size_t n)
     }
     uint8_t *first = start + offset / pageSize * pageSize;
     size_t size = roundUp((size_t)((uint8_t *)dst + n - first), pageSize);
-    if (mprotect(first, size, PROT_READ | PROT_WRITE) != 0)
+    Lock_lock(&oneAddressWriteLock);
+    if (mprotect(first, size, PROT_READ | PROT_WRITE) != 0) {
+        Lock_unlock(&oneAddressWriteLock);
         return false;
+    }
     memcpyAtomicIfPossible(dst, src, n);
     if (mprotect(first, size, PROT_READ | PROT_EXEC) != 0)
         crashBecauseMemoryIsExhausted("the rights of memory for code");
+    Lock_unlock(&oneAddressWriteLock);
     return true;
 }
 

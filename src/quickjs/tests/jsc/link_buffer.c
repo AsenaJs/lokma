@@ -68,7 +68,7 @@ static void emitEpilogueForCall(MacroAssembler *jit)
 #endif
 }
 
-static void verifyWXMappingOnLinux(const void *addr)
+static void verifyWXMappingOnLinux(const void *addr, bool usingTwoAddresses)
 {
 #if defined(__linux__)
     FILE *maps = fopen("/proc/self/maps", "r");
@@ -81,7 +81,10 @@ static void verifyWXMappingOnLinux(const void *addr)
         char perms[8] = { 0 };
         if (sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) == 3) {
             if (target >= (uintptr_t)lo && target < (uintptr_t)hi) {
-                assert(perms[0] == 'r' && perms[1] == '-' && perms[2] == 'x' && perms[3] == 's');
+                if (usingTwoAddresses)
+                    assert(perms[0] == 'r' && perms[1] == '-' && perms[2] == 'x' && perms[3] == 's');
+                else
+                    assert(perms[0] == 'r' && perms[3] == 'p' && !(perms[1] == 'w' && perms[2] == 'x'));
                 matched = true;
                 break;
             }
@@ -91,6 +94,7 @@ static void verifyWXMappingOnLinux(const void *addr)
     assert(matched);
 #else
     (void)addr;
+    (void)usingTwoAddresses;
 #endif
 }
 
@@ -131,13 +135,13 @@ static void testOperationTargets(void)
     assert(info->argumentCount == 1);
 }
 
-static void testAllocatorAndTeardown(VM *vm1)
+static void testAllocatorAndTeardown(VM *vm1, bool usingTwoAddresses)
 {
     assert(ExecutableAllocator_isValid(vm1));
     void *poolStart = startOfFixedExecutableMemoryPool();
     void *poolEnd = endOfFixedExecutableMemoryPool();
     assert(poolStart != NULL && poolEnd != NULL && (uintptr_t)poolStart < (uintptr_t)poolEnd);
-    verifyWXMappingOnLinux(poolStart);
+    verifyWXMappingOnLinux(poolStart, usingTwoAddresses);
 
     ExecutableMemoryHandle *h1 = ExecutableAllocator_allocate(vm1, 32, JITCompilationCanFail);
     assert(h1 != NULL && isJITPC(h1->start) && h1->size == 32 && h1->refCount == 1);
@@ -267,13 +271,15 @@ static void testLinkBufferSuite(VM *vm)
     Jump isZero = branch64_cri(jumpJit, Equal, argumentGPR0, TrustedImm(0));
     JumpList negList = { 0 };
     JumpList_append(jumpJit, &negList, branch64_cri(jumpJit, LessThan, argumentGPR0, TrustedImm(0)));
-    Jump isLarge = branch64_cri(jumpJit, GreaterThan, argumentGPR0, TrustedImm(100));
+    Jump isLarge = branchTestBit64_cri(jumpJit, NonZero, argumentGPR0, TrustedImm(8));
 
+    GPRReg counter = regT2;
+    move_rr(jumpJit, argumentGPR0, counter);
     move_ir(jumpJit, TrustedImm(0), returnValueGPR);
     Label loopTop = MacroAssembler_label(jumpJit);
-    add64_rr(jumpJit, argumentGPR0, returnValueGPR);
-    sub64_ir(jumpJit, TrustedImm(1), argumentGPR0);
-    Jump loopBack = branch64_cri(jumpJit, GreaterThan, argumentGPR0, TrustedImm(0));
+    add64_rr(jumpJit, counter, returnValueGPR);
+    sub64_ir(jumpJit, TrustedImm(1), counter);
+    Jump loopBack = branch64_cri(jumpJit, GreaterThan, counter, TrustedImm(0));
     Jump_linkTo(jumpJit, loopBack, loopTop);
     ret(jumpJit);
 
@@ -298,11 +304,11 @@ static void testLinkBufferSuite(VM *vm)
     void *classifyEntry = LinkBuffer_entrypoint(jumpLink);
     assert(callJit1(classifyEntry, 0) == 10);
     assert(callJit1(classifyEntry, -7) == -1);
-    assert(callJit1(classifyEntry, 200) == 999);
+    assert(callJit1(classifyEntry, 256) == 999);
     assert(callJit1(classifyEntry, 10) == 55);
 #if !defined(__x86_64__) && !defined(_M_X64)
     LinkStatistics stats = LinkBuffer_linkStatistics();
-    assert(stats.initialSize > stats.finalSize && stats.jumps > 0 && stats.shortJumps > 0);
+    assert(stats.initialSize > stats.finalSize && stats.shortJumps > 0 && stats.jumps > stats.shortJumps);
 #endif
 
     MacroAssembler *dblJit = MacroAssembler_new(&arena);
@@ -316,9 +322,11 @@ static void testLinkBufferSuite(VM *vm)
     void *dblEntry = LinkBuffer_entrypoint(dblLink);
 
     MacroAssembler *tripleJit = MacroAssembler_new(&arena);
-    move_rr(tripleJit, argumentGPR0, returnValueGPR);
-    add64_rr(tripleJit, argumentGPR0, returnValueGPR);
-    add64_rr(tripleJit, argumentGPR0, returnValueGPR);
+    GPRReg tripleSaved = regT2;
+    move_rr(tripleJit, argumentGPR0, tripleSaved);
+    move_rr(tripleJit, tripleSaved, returnValueGPR);
+    add64_rr(tripleJit, tripleSaved, returnValueGPR);
+    add64_rr(tripleJit, tripleSaved, returnValueGPR);
     ret(tripleJit);
     LinkBuffer *tripleLink = LinkBuffer_new(tripleJit, vm, Profile_Thunk, JITCompilationCanFail);
     assert(tripleLink != NULL);
@@ -481,21 +489,27 @@ static void testLinkTaskOrder(VM *vm)
 static void runTwoAddressMode(void)
 {
     assert(ExecutableAllocator_useTwoAddresses());
-    assert(ExecutableAllocator_useTwoAddresses());
     VM vm1;
     VMExecutableMemory_initialize(&vm1.executableMemory);
+    assert(ExecutableAllocator_isValid(&vm1));
+    bool usingTwoAddresses = ExecutableAllocator_useTwoAddresses();
     testOperationTargets();
-    testAllocatorAndTeardown(&vm1);
+    testAllocatorAndTeardown(&vm1, usingTwoAddresses);
     testLinkBufferSuite(&vm1);
     testLinkTaskOrder(&vm1);
 
     pid_t child = fork();
     assert(child >= 0);
     if (!child) {
-        if (ExecutableAllocator_isValid(&vm1))
-            _exit(2);
-        if (ExecutableAllocator_allocate(&vm1, 32, JITCompilationCanFail) != NULL)
-            _exit(3);
+        if (usingTwoAddresses) {
+            if (ExecutableAllocator_isValid(&vm1))
+                _exit(2);
+            if (ExecutableAllocator_allocate(&vm1, 32, JITCompilationCanFail) != NULL)
+                _exit(3);
+        } else {
+            if (!ExecutableAllocator_isValid(&vm1))
+                _exit(4);
+        }
         _exit(0);
     }
     int status = 0;
@@ -521,6 +535,8 @@ static void runOneAddressMode(void)
     assert(compHandle != NULL && compHandle->size == pageSize && ((uintptr_t)compHandle->start % pageSize) == 0);
     assert(exchangeIsCompilationThread(false));
     assert(!isCompilationThread());
+    ExecutableMemoryHandle_shrink(&vm, compHandle, 32);
+    assert(compHandle->size == pageSize);
     ExecutableMemoryHandle_deref(&vm, compHandle);
 
     Arena arena;
