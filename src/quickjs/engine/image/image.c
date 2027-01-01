@@ -785,8 +785,13 @@ static int JS_WriteRegExp(BCWriterState *s, JSRegExp regexp)
     return 0;
 }
 
+#ifndef LOKMA_CORE
 static int JS_WriteMap(BCWriterState *s, struct JSMapState *map_state);
 static int JS_WriteSet(BCWriterState *s, struct JSMapState *map_state);
+#else
+static int JS_WriteMap(BCWriterState *s, JSObject *map);
+static int JS_WriteSet(BCWriterState *s, JSObject *map);
+#endif
 
 void JS_SetHostObjects(JSRuntime *rt, const JSHostObjects *hooks)
 {
@@ -936,11 +941,19 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
                 break;
             case JS_CLASS_MAP:
                 bc_put_u8(s, BC_TAG_MAP);
+#ifndef LOKMA_CORE
                 ret = JS_WriteMap(s, js_fields(p, map_state));
+#else
+                ret = JS_WriteMap(s, p);
+#endif
                 break;
             case JS_CLASS_SET:
                 bc_put_u8(s, BC_TAG_SET);
+#ifndef LOKMA_CORE
                 ret = JS_WriteSet(s, js_fields(p, map_state));
+#else
+                ret = JS_WriteSet(s, p);
+#endif
                 break;
             default:
                 if (js_class_of(p) == JS_CLASS_C_FUNCTION && js_fields(p, cfunc).c_function.generic_magic == js_run_counted_block) {

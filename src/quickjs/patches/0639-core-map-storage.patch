@@ -1,0 +1,1017 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -48679,8 +48679,13 @@
+     return 0;
+ }
+ 
++#ifndef LOKMA_CORE
+ static int JS_WriteMap(BCWriterState *s, struct JSMapState *map_state);
+ static int JS_WriteSet(BCWriterState *s, struct JSMapState *map_state);
++#else
++static int JS_WriteMap(BCWriterState *s, JSObject *map);
++static int JS_WriteSet(BCWriterState *s, JSObject *map);
++#endif
+ 
+ void JS_SetHostObjects(JSRuntime *rt, const JSHostObjects *hooks)
+ {
+@@ -48830,11 +48835,19 @@
+                 break;
+             case JS_CLASS_MAP:
+                 bc_put_u8(s, BC_TAG_MAP);
++#ifndef LOKMA_CORE
+                 ret = JS_WriteMap(s, js_fields(p, map_state));
++#else
++                ret = JS_WriteMap(s, p);
++#endif
+                 break;
+             case JS_CLASS_SET:
+                 bc_put_u8(s, BC_TAG_SET);
++#ifndef LOKMA_CORE
+                 ret = JS_WriteSet(s, js_fields(p, map_state));
++#else
++                ret = JS_WriteSet(s, p);
++#endif
+                 break;
+             default:
+                 if (js_class_of(p) == JS_CLASS_C_FUNCTION && js_fields(p, cfunc).c_function.generic_magic == js_run_counted_block) {
+@@ -65252,16 +65265,23 @@
+ #define MAGIC_SET (1 << 0)
+ #define MAGIC_WEAK (1 << 1)
+ 
++#ifdef LOKMA_CORE
++#include <doors/maps.h>
++#endif
++
+ static JSValue js_map_constructor(JSContext *ctx, JSValueConst new_target,
+                                   int argc, JSValueConst *argv, int magic)
+ {
++#ifndef LOKMA_CORE
+     JSMapState *s;
++#endif
+     JSValue obj, adder = JS_UNDEFINED, iter = JS_UNDEFINED, next_method = JS_UNDEFINED;
+     JSValueConst arr;
+     bool is_set, is_weak;
+ 
+     is_set = magic & MAGIC_SET;
+     is_weak = ((magic & MAGIC_WEAK) != 0);
++#ifndef LOKMA_CORE
+     obj = js_create_from_ctor(ctx, new_target, JS_CLASS_MAP + magic);
+     if (JS_IsException(obj))
+         return JS_EXCEPTION;
+@@ -65277,6 +65297,11 @@
+         goto fail;
+     s->hash_table[0] = NULL;
+     s->record_count_threshold = 2;
++#else
++    obj = js_map_new(ctx, new_target, JS_CLASS_MAP + magic);
++    if (JS_IsException(obj))
++        return JS_EXCEPTION;
++#endif
+ 
+     arr = JS_UNDEFINED;
+     if (argc > 0)
+@@ -65362,6 +65387,7 @@
+     return JS_EXCEPTION;
+ }
+ 
++#ifndef LOKMA_CORE
+ /* XXX: could normalize strings to speed up comparison */
+ static JSValue map_normalize_key(JSContext *ctx, JSValue key)
+ {
+@@ -65579,9 +65605,11 @@
+     }
+ }
+ 
++#endif
+ static JSValue js_map_set(JSContext *ctx, JSValueConst this_val,
+                           int argc, JSValueConst *argv, int magic)
+ {
++#ifndef LOKMA_CORE
+     JSMapState *s = JS_GetOpaque2(ctx, this_val, JS_CLASS_MAP + magic);
+     JSMapRecord *mr;
+     JSValueConst key;
+@@ -65604,12 +65632,28 @@
+     }
+     if (!is_set)
+         WriteBarrier_set(ctx->rt, &mr->value, JS_VALUE_GET_OBJ(this_val), argv[1]);
++#else
++    JSObject *p = js_map_this(ctx, this_val, JS_CLASS_MAP + magic);
++    JSMapKey key;
++    int is_set;
++
++    if (!p)
++        return JS_EXCEPTION;
++    is_set = (magic & MAGIC_SET);
++    if (!js_map_key(ctx, p, argv[0], &key))
++        return JS_EXCEPTION;
++    if ((magic & MAGIC_WEAK) && key.value == ValueEmpty)
++        return JS_ThrowTypeError(ctx, "%s must be objects or non-registered symbols", is_set ? "WeakSet values" : "WeakMap keys");
++    if (!js_map_put(ctx, p, &key, is_set ? JS_UNDEFINED : argv[1]))
++        return JS_EXCEPTION;
++#endif
+     return js_dup(this_val);
+ }
+ 
+ static JSValue js_map_get(JSContext *ctx, JSValueConst this_val,
+                           int argc, JSValueConst *argv, int magic)
+ {
++#ifndef LOKMA_CORE
+     JSMapState *s = JS_GetOpaque2(ctx, this_val, JS_CLASS_MAP + magic);
+     JSMapRecord *mr;
+     JSValueConst key;
+@@ -65622,6 +65666,19 @@
+         return JS_UNDEFINED;
+     else
+         return js_dup(WriteBarrier_get(&mr->value));
++#else
++    JSObject *p = js_map_this(ctx, this_val, JS_CLASS_MAP + magic);
++    JSMapKey key;
++    JSValueConst value;
++
++    if (!p || !js_map_key(ctx, p, argv[0], &key))
++        return JS_EXCEPTION;
++    if (magic & MAGIC_WEAK)
++        return js_dup(js_weak_map_get(p, &key));
++    if (!js_map_find(ctx, p, &key, &value))
++        return JS_UNDEFINED;
++    return js_dup(value);
++#endif
+ }
+ 
+ static JSValue js_map_getOrInsert(JSContext *ctx, JSValueConst this_val,
+@@ -65629,6 +65686,7 @@
+ {
+     bool computed = magic & 1;
+     JSClassID class_id = magic >> 1;
++#ifndef LOKMA_CORE
+     JSMapState *s = JS_GetOpaque2(ctx, this_val, class_id);
+     JSMapRecord *mr;
+     JSValueConst key;
+@@ -65664,11 +65722,43 @@
+         WriteBarrier_setOwned(ctx->rt, &mr->value, JS_VALUE_GET_OBJ(this_val), value);
+     }
+     return js_dup(WriteBarrier_get(&mr->value));
++#else
++    bool is_weak = class_id == JS_CLASS_WEAKMAP;
++    JSObject *p = js_map_this(ctx, this_val, class_id);
++    JSMapKey key;
++    JSValueConst found;
++    JSValue value;
++    bool put;
++
++    if (!p)
++        return JS_EXCEPTION;
++    if (computed && js_check_callback(ctx, argv[1], is_weak ? "WeakMap.prototype" : "Map.prototype",
++                                      "requires the callback argument to be callable."))
++        return JS_EXCEPTION;
++    if (!js_map_key(ctx, p, argv[0], &key))
++        return JS_EXCEPTION;
++    if (is_weak && key.value == ValueEmpty)
++        return JS_ThrowTypeError(ctx, "WeakMap keys must be objects or non-registered symbols");
++    if (js_map_find(ctx, p, &key, &found))
++        return js_dup(found);
++    if (!computed)
++        return js_map_put(ctx, p, &key, argv[1]) ? js_dup(argv[1]) : JS_EXCEPTION;
++    value = JS_Call(ctx, argv[1], JS_UNDEFINED, 1, &key.value);
++    if (JS_IsException(value))
++        return JS_EXCEPTION;
++    put = js_map_remove(ctx, p, &key) >= 0 && js_map_put(ctx, p, &key, value);
++    if (!put) {
++        JS_FreeValue(ctx, value);
++        return JS_EXCEPTION;
++    }
++    return value;
++#endif
+ }
+ 
+ static JSValue js_map_has(JSContext *ctx, JSValueConst this_val,
+                           int argc, JSValueConst *argv, int magic)
+ {
++#ifndef LOKMA_CORE
+     JSMapState *s = JS_GetOpaque2(ctx, this_val, JS_CLASS_MAP + magic);
+     JSMapRecord *mr;
+     JSValueConst key;
+@@ -65678,11 +65768,20 @@
+     key = map_normalize_key_const(ctx, argv[0]);
+     mr = map_find_record(ctx, s, key);
+     return js_bool(mr != NULL);
++#else
++    JSObject *p = js_map_this(ctx, this_val, JS_CLASS_MAP + magic);
++    JSMapKey key;
++
++    if (!p || !js_map_key(ctx, p, argv[0], &key))
++        return JS_EXCEPTION;
++    return js_bool(js_map_find(ctx, p, &key, NULL));
++#endif
+ }
+ 
+ static JSValue js_map_delete(JSContext *ctx, JSValueConst this_val,
+                              int argc, JSValueConst *argv, int magic)
+ {
++#ifndef LOKMA_CORE
+     JSMapState *s = JS_GetOpaque2(ctx, this_val, JS_CLASS_MAP + magic);
+     JSMapRecord *mr;
+     JSValueConst key;
+@@ -65695,11 +65794,22 @@
+         return JS_FALSE;
+     map_delete_record(ctx->rt, s, mr);
+     return JS_TRUE;
++#else
++    JSObject *p = js_map_this(ctx, this_val, JS_CLASS_MAP + magic);
++    JSMapKey key;
++    int removed;
++
++    if (!p || !js_map_key(ctx, p, argv[0], &key))
++        return JS_EXCEPTION;
++    removed = js_map_remove(ctx, p, &key);
++    return removed < 0 ? JS_EXCEPTION : js_bool(removed);
++#endif
+ }
+ 
+ static JSValue js_map_clear(JSContext *ctx, JSValueConst this_val,
+                             int argc, JSValueConst *argv, int magic)
+ {
++#ifndef LOKMA_CORE
+     JSMapState *s = JS_GetOpaque2(ctx, this_val, JS_CLASS_MAP + magic);
+     struct list_head *el;
+     JSMapRecord *mr;
+@@ -65717,20 +65827,34 @@
+         el = el->next;
+         map_decref_record(ctx->rt, mr);
+     }
++#else
++    JSObject *p = js_map_this(ctx, this_val, JS_CLASS_MAP + magic);
++
++    if (!p || !js_map_make_empty(ctx, p))
++        return JS_EXCEPTION;
++#endif
+     return JS_UNDEFINED;
+ }
+ 
+ static JSValue js_map_get_size(JSContext *ctx, JSValueConst this_val, int magic)
+ {
++#ifndef LOKMA_CORE
+     JSMapState *s = JS_GetOpaque2(ctx, this_val, JS_CLASS_MAP + magic);
+     if (!s)
+         return JS_EXCEPTION;
+     return js_uint32(s->record_count);
++#else
++    JSObject *p = js_map_this(ctx, this_val, JS_CLASS_MAP + magic);
++    if (!p)
++        return JS_EXCEPTION;
++    return js_uint32(js_map_size(p));
++#endif
+ }
+ 
+ static JSValue js_map_forEach(JSContext *ctx, JSValueConst this_val,
+                               int argc, JSValueConst *argv, int magic)
+ {
++#ifndef LOKMA_CORE
+     JSMapState *s = JS_GetOpaque2(ctx, this_val, JS_CLASS_MAP + magic);
+     JSValueConst func, this_arg;
+     JSValue ret, args[3];
+@@ -65738,6 +65862,14 @@
+     JSMapRecord *mr;
+ 
+     if (!s)
++#else
++    JSObject *p = js_map_this(ctx, this_val, JS_CLASS_MAP + magic);
++    JSValueConst func, this_arg, key, value;
++    JSValue ret, args[3];
++    JSMapWalk walk;
++
++    if (!p)
++#endif
+         return JS_EXCEPTION;
+     func = argv[0];
+     if (argc > 1)
+@@ -65746,6 +65878,7 @@
+         this_arg = JS_UNDEFINED;
+     if (js_check_callback(ctx, func, (magic & MAGIC_SET) ? "Set.prototype" : "Map.prototype", "callback must be a function"))
+         return JS_EXCEPTION;
++#ifndef LOKMA_CORE
+     /* Note: the list can be modified while traversing it, but the
+        current element is locked */
+     el = s->records.next;
+@@ -65772,6 +65905,23 @@
+         } else {
+             el = el->next;
+         }
++#else
++    js_map_walk_begin(&walk, p);
++    while (js_map_walk_next(ctx, &walk, &key, &value)) {
++        args[1] = js_dup(key);
++        if (magic)
++            args[0] = args[1];
++        else
++            args[0] = js_dup(value);
++        args[2] = unsafe_unconst(this_val);
++        ret = JS_Call(ctx, func, this_arg, 3, vc(args));
++        JS_FreeValue(ctx, args[0]);
++        if (!magic)
++            JS_FreeValue(ctx, args[1]);
++        if (JS_IsException(ret))
++            return ret;
++        JS_FreeValue(ctx, ret);
++#endif
+     }
+     return JS_UNDEFINED;
+ }
+@@ -65866,6 +66016,7 @@
+     return JS_EXCEPTION;
+ }
+ 
++#ifndef LOKMA_CORE
+ static void js_map_finalizer(JSRuntime *rt, JSValueConst val)
+ {
+     JSObject *p;
+@@ -65963,17 +66114,22 @@
+         WriteBarrier_mark(rt, &it->obj, mark_func);
+     }
+ }
++#else
++#endif
+ 
+ static JSValue js_create_map_iterator(JSContext *ctx, JSValueConst this_val,
+                                       int argc, JSValueConst *argv, int magic)
+ {
+     JSIteratorKindEnum kind;
++#ifndef LOKMA_CORE
+     JSMapState *s;
+     JSMapIteratorData *it;
+     JSValue enum_obj;
++#endif
+ 
+     kind = magic >> 2;
+     magic &= 3;
++#ifndef LOKMA_CORE
+     s = JS_GetOpaque2(ctx, this_val, JS_CLASS_MAP + magic);
+     if (!s)
+         return JS_EXCEPTION;
+@@ -65993,12 +66149,18 @@
+     return enum_obj;
+  fail:
+     return JS_EXCEPTION;
++#else
++    if (!js_map_this(ctx, this_val, JS_CLASS_MAP + magic))
++        return JS_EXCEPTION;
++    return js_map_iterator_new(ctx, this_val, kind, magic);
++#endif
+ }
+ 
+ static JSValue js_map_iterator_next(JSContext *ctx, JSValueConst this_val,
+                                     int argc, JSValueConst *argv,
+                                     int *pdone, int magic)
+ {
++#ifndef LOKMA_CORE
+     JSMapIteratorData *it;
+     JSMapState *s;
+     JSMapRecord *mr;
+@@ -66062,6 +66224,21 @@
+             return js_create_array(ctx, 2, args);
+         }
+     }
++#else
++    JSIteratorKindEnum kind;
++    JSValueConst args[2];
++    int step;
++
++    step = js_map_iterator_step(ctx, this_val, magic, &kind, &args[0], &args[1]);
++    *pdone = step == 0;
++    if (step <= 0)
++        return step < 0 ? JS_EXCEPTION : JS_UNDEFINED;
++    if (kind == JS_ITERATOR_KIND_KEY)
++        return js_dup(args[0]);
++    if (kind == JS_ITERATOR_KIND_VALUE)
++        return js_dup(args[1]);
++    return js_create_array(ctx, 2, args);
++#endif
+ }
+ 
+ static JSValue js_map_read(BCReaderState *s, int magic)
+@@ -66105,6 +66282,7 @@
+     return JS_EXCEPTION;
+ }
+ 
++#ifndef LOKMA_CORE
+ static int js_map_write(BCWriterState *s, struct JSMapState *map_state,
+                         int magic)
+ {
+@@ -66123,6 +66301,20 @@
+             if (!(magic & MAGIC_SET))
+                 if (bc_hold(s, JS_ATOM_NULL, js_dup(WriteBarrier_get(&mr->value))))
+                     return -1;
++#else
++static int js_map_write(BCWriterState *s, JSObject *map,
++                        int magic)
++{
++    JSMapWalk walk;
++    JSValueConst key, value;
++    int base = s->held_count, end, i;
++
++    js_map_walk_begin(&walk, map);
++    while (js_map_walk_next(s->ctx, &walk, &key, &value)) {
++        if (bc_hold(s, JS_ATOM_NULL, js_dup(key))
++            || (!(magic & MAGIC_SET) && bc_hold(s, JS_ATOM_NULL, js_dup(value)))) {
++            return -1;
++#endif
+         }
+     }
+     end = s->held_count;
+@@ -66147,6 +66339,7 @@
+     return js_map_read(s, MAGIC_SET);
+ }
+ 
++#ifndef LOKMA_CORE
+ static int JS_WriteMap(BCWriterState *s, struct JSMapState *map_state)
+ {
+     return js_map_write(s, map_state, 0);
+@@ -66155,13 +66348,41 @@
+ static int JS_WriteSet(BCWriterState *s, struct JSMapState *map_state)
+ {
+     return js_map_write(s, map_state, MAGIC_SET);
++#else
++static int JS_WriteMap(BCWriterState *s, JSObject *map)
++{
++    return js_map_write(s, map, 0);
++}
++
++static int JS_WriteSet(BCWriterState *s, JSObject *map)
++{
++    return js_map_write(s, map, MAGIC_SET);
++}
++
++static int js_set_holds(JSContext *ctx, JSObject *set, JSValueConst item)
++{
++    JSMapKey key;
++
++    if (!js_map_key(ctx, set, item, &key))
++        return -1;
++    return js_map_find(ctx, set, &key, NULL);
++}
++
++static bool js_set_put(JSContext *ctx, JSObject *set, JSValueConst item)
++{
++    JSMapKey key;
++
++    return js_map_key(ctx, set, item, &key) && js_map_put(ctx, set, &key, JS_UNDEFINED);
++#endif
+ }
+ 
+ static int js_setlike_get_props(JSContext *ctx, JSValueConst setlike,
+                                 uint64_t *psize, JSValue *phas, JSValue *pkeys)
+ {
+     JSValue has, keys, v;
++#ifndef LOKMA_CORE
+     JSMapState *s;
++#endif
+     uint64_t size;
+     double d;
+ 
+@@ -66171,9 +66392,14 @@
+     }
+     keys = JS_UNDEFINED;
+     has = JS_UNDEFINED;
++#ifndef LOKMA_CORE
+     s = JS_GetOpaque(setlike, JS_CLASS_SET);
+     if (s) {
+         size = s->record_count;
++#else
++    if (js_class_of(JS_VALUE_GET_OBJ(setlike)) == JS_CLASS_SET) {
++        size = js_map_size(JS_VALUE_GET_OBJ(setlike));
++#endif
+     } else {
+         v = JS_GetProperty(ctx, setlike, JS_ATOM_size);
+         if (JS_IsException(v))
+@@ -66229,11 +66455,19 @@
+     JSValueConst setlike;
+     int done;
+     bool found;
++#ifndef LOKMA_CORE
+     JSMapState *s;
++#else
++    JSObject *s;
++#endif
+     uint64_t size;
+     int ok;
+ 
++#ifndef LOKMA_CORE
+     s = JS_GetOpaque2(ctx, this_val, JS_CLASS_SET);
++#else
++    s = js_map_this(ctx, this_val, JS_CLASS_SET);
++#endif
+     if (!s)
+         return JS_EXCEPTION;
+     setlike = argv[0];
+@@ -66242,7 +66476,11 @@
+     iter = JS_UNDEFINED;
+     next = JS_UNDEFINED;
+     rval = JS_EXCEPTION;
++#ifndef LOKMA_CORE
+     if (s->record_count > size) {
++#else
++    if (js_map_size(s) > size) {
++#endif
+         iter = JS_Call(ctx, keys, setlike, 0, NULL);
+         if (JS_IsException(iter))
+             goto exception;
+@@ -66256,9 +66494,17 @@
+                 goto exception;
+             if (done) // item is JS_UNDEFINED
+                 break;
++#ifndef LOKMA_CORE
+             item = map_normalize_key(ctx, item);
+             found = (NULL != map_find_record(ctx, s, item));
+             JS_FreeValue(ctx, item);
++#else
++            ok = js_set_holds(ctx, s, item);
++            JS_FreeValue(ctx, item);
++            if (ok < 0)
++                goto exception;
++            found = (ok > 0);
++#endif
+             if (!found)
+                 continue;
+             if (JS_IteratorClose(ctx, iter, /*is_exception_pending*/false) < 0)
+@@ -66299,11 +66545,19 @@
+     JSValue has, item, iter, keys, next, rv, rval;
+     JSValueConst setlike;
+     bool found;
++#ifndef LOKMA_CORE
+     JSMapState *s;
++#else
++    JSObject *s;
++#endif
+     uint64_t size;
+     int done, ok;
+ 
++#ifndef LOKMA_CORE
+     s = JS_GetOpaque2(ctx, this_val, JS_CLASS_SET);
++#else
++    s = js_map_this(ctx, this_val, JS_CLASS_SET);
++#endif
+     if (!s)
+         return JS_EXCEPTION;
+     setlike = argv[0];
+@@ -66313,7 +66567,11 @@
+     next = JS_UNDEFINED;
+     rval = JS_EXCEPTION;
+     found = false;
++#ifndef LOKMA_CORE
+     if (s->record_count > size)
++#else
++    if (js_map_size(s) > size)
++#endif
+         goto fini;
+     iter = js_create_map_iterator(ctx, this_val, 0, NULL, MAGIC_SET);
+     if (JS_IsException(iter))
+@@ -66347,12 +66605,21 @@
+ {
+     JSValue has, item, iter, keys, next, rval;
+     JSValueConst setlike;
++#ifndef LOKMA_CORE
+     int done;
+     bool found;
+     JSMapState *s;
+     uint64_t size;
+ 
+     s = JS_GetOpaque2(ctx, this_val, JS_CLASS_SET);
++#else
++    int done, ok;
++    bool found;
++    JSObject *s;
++    uint64_t size;
++
++    s = js_map_this(ctx, this_val, JS_CLASS_SET);
++#endif
+     if (!s)
+         return JS_EXCEPTION;
+     setlike = argv[0];
+@@ -66362,7 +66629,11 @@
+     next = JS_UNDEFINED;
+     rval = JS_EXCEPTION;
+     found = false;
++#ifndef LOKMA_CORE
+     if (s->record_count < size)
++#else
++    if (js_map_size(s) < size)
++#endif
+         goto fini;
+     iter = JS_Call(ctx, keys, setlike, 0, NULL);
+     if (JS_IsException(iter))
+@@ -66377,9 +66648,17 @@
+             goto exception;
+         if (done) // item is JS_UNDEFINED
+             break;
++#ifndef LOKMA_CORE
+         item = map_normalize_key(ctx, item);
+         found = (NULL != map_find_record(ctx, s, item));
+         JS_FreeValue(ctx, item);
++#else
++        ok = js_set_holds(ctx, s, item);
++        JS_FreeValue(ctx, item);
++        if (ok < 0)
++            goto exception;
++        found = (ok > 0);
++#endif
+         if (found)
+             continue;
+         if (JS_IteratorClose(ctx, iter, /*is_exception_pending*/false) < 0)
+@@ -66401,12 +66680,21 @@
+ {
+     JSValue has, item, iter, keys, newset, next, rv;
+     JSValueConst setlike;
++#ifndef LOKMA_CORE
+     JSMapState *s, *t;
+     uint64_t size;
+     uint32_t h;
+     int done, ok;
+ 
+     s = JS_GetOpaque2(ctx, this_val, JS_CLASS_SET);
++#else
++    JSObject *s, *t;
++    uint64_t size;
++    int done, ok;
++    bool put;
++
++    s = js_map_this(ctx, this_val, JS_CLASS_SET);
++#endif
+     if (!s)
+         return JS_EXCEPTION;
+     setlike = argv[0];
+@@ -66415,7 +66703,11 @@
+     iter = JS_UNDEFINED;
+     next = JS_UNDEFINED;
+     newset = JS_UNDEFINED;
++#ifndef LOKMA_CORE
+     if (s->record_count > size) {
++#else
++    if (js_map_size(s) > size) {
++#endif
+         iter = JS_Call(ctx, keys, setlike, 0, NULL);
+         if (JS_IsException(iter))
+             goto exception;
+@@ -66425,13 +66717,18 @@
+         newset = js_map_constructor(ctx, JS_UNDEFINED, 0, NULL, MAGIC_SET);
+         if (JS_IsException(newset))
+             goto exception;
++#ifndef LOKMA_CORE
+         t = JS_GetOpaque(newset, JS_CLASS_SET);
++#else
++        t = JS_VALUE_GET_OBJ(newset);
++#endif
+         for (;;) {
+             item = JS_IteratorNext(ctx, iter, next, 0, NULL, &done);
+             if (JS_IsException(item))
+                 goto exception;
+             if (done) // item is JS_UNDEFINED
+                 break;
++#ifndef LOKMA_CORE
+             item = map_normalize_key(ctx, item);
+             h = map_hash_key(ctx, item);
+             if (!map_find_record_hash(ctx, s, item, h)) {
+@@ -66444,6 +66741,14 @@
+                 JS_FreeValue(ctx, item);
+                 goto exception;
+             }
++#else
++            JSMapKey key;
++            put = js_map_key(ctx, s, item, &key)
++                && (!js_map_find(ctx, s, &key, NULL) || js_map_put(ctx, t, &key, JS_UNDEFINED));
++            JS_FreeValue(ctx, item);
++            if (!put)
++                goto exception;
++#endif
+         }
+     } else {
+         iter = js_create_map_iterator(ctx, this_val, 0, NULL, MAGIC_SET);
+@@ -66452,7 +66757,11 @@
+         newset = js_map_constructor(ctx, JS_UNDEFINED, 0, NULL, MAGIC_SET);
+         if (JS_IsException(newset))
+             goto exception;
++#ifndef LOKMA_CORE
+         t = JS_GetOpaque(newset, JS_CLASS_SET);
++#else
++        t = JS_VALUE_GET_OBJ(newset);
++#endif
+         for (;;) {
+             item = js_poll_interrupts(ctx) ? JS_EXCEPTION : js_map_iterator_next(ctx, iter, 0, NULL, &done, MAGIC_SET);
+             if (JS_IsException(item))
+@@ -66462,6 +66771,7 @@
+             rv = JS_Call(ctx, has, setlike, 1, vc(&item));
+             ok = JS_ToBoolFree(ctx, rv); // returns -1 if rv is JS_EXCEPTION
+             if (ok > 0) {
++#ifndef LOKMA_CORE
+                 item = map_normalize_key(ctx, item);
+                 h = map_hash_key(ctx, item);
+                 if (map_find_record_hash(ctx, t, item, h)) {
+@@ -66472,6 +66782,12 @@
+                     JS_FreeValue(ctx, item);
+                     goto exception;
+                 }
++#else
++                put = js_set_put(ctx, t, item);
++                JS_FreeValue(ctx, item);
++                if (!put)
++                    goto exception;
++#endif
+             } else {
+                 JS_FreeValue(ctx, item);
+                 if (ok < 0)
+@@ -66496,6 +66812,7 @@
+ {
+     JSValue has, item, iter, keys, newset, next, rv;
+     JSValueConst setlike;
++#ifndef LOKMA_CORE
+     JSMapState *s, *t;
+     JSMapRecord *mr;
+     uint64_t size;
+@@ -66504,6 +66821,16 @@
+     int ok;
+ 
+     s = JS_GetOpaque2(ctx, this_val, JS_CLASS_SET);
++#else
++    JSObject *s, *t;
++    JSMapKey key;
++    uint64_t size;
++    int done;
++    int ok;
++    bool removed;
++
++    s = js_map_this(ctx, this_val, JS_CLASS_SET);
++#endif
+     if (!s)
+         return JS_EXCEPTION;
+     setlike = argv[0];
+@@ -66512,23 +66839,34 @@
+     iter = JS_UNDEFINED;
+     next = JS_UNDEFINED;
+     newset = JS_UNDEFINED;
++#ifndef LOKMA_CORE
+     if (s->record_count > size) {
++#else
++    newset = js_set_copy(ctx, s);
++    if (JS_IsException(newset))
++        goto exception;
++    t = JS_VALUE_GET_OBJ(newset);
++    if (js_map_size(t) > size) {
++#endif
+         iter = JS_Call(ctx, keys, setlike, 0, NULL);
+         if (JS_IsException(iter))
+             goto exception;
+         next = JS_GetProperty(ctx, iter, JS_ATOM_next);
+         if (JS_IsException(next))
+             goto exception;
++#ifndef LOKMA_CORE
+         newset = js_map_constructor(ctx, JS_UNDEFINED, 1, &this_val, MAGIC_SET);
+         if (JS_IsException(newset))
+             goto exception;
+         t = JS_GetOpaque(newset, JS_CLASS_SET);
++#endif
+         for (;;) {
+             item = JS_IteratorNext(ctx, iter, next, 0, NULL, &done);
+             if (JS_IsException(item))
+                 goto exception;
+             if (done) // item is JS_UNDEFINED
+                 break;
++#ifndef LOKMA_CORE
+             item = map_normalize_key(ctx, item);
+             mr = map_find_record(ctx, t, item);
+             if (mr)
+@@ -66543,6 +66881,17 @@
+         if (JS_IsException(newset))
+             goto exception;
+         t = JS_GetOpaque(newset, JS_CLASS_SET);
++#else
++            removed = js_map_key(ctx, t, item, &key) && js_map_remove(ctx, t, &key) >= 0;
++            JS_FreeValue(ctx, item);
++            if (!removed)
++                goto exception;
++        }
++    } else {
++        iter = js_create_map_iterator(ctx, newset, 0, NULL, MAGIC_SET);
++        if (JS_IsException(iter))
++            goto exception;
++#endif
+         for (;;) {
+             item = js_poll_interrupts(ctx) ? JS_EXCEPTION : js_map_iterator_next(ctx, iter, 0, NULL, &done, MAGIC_SET);
+             if (JS_IsException(item))
+@@ -66551,6 +66900,7 @@
+                 break;
+             rv = JS_Call(ctx, has, setlike, 1, vc(&item));
+             ok = JS_ToBoolFree(ctx, rv); // returns -1 if rv is JS_EXCEPTION
++#ifndef LOKMA_CORE
+             if (ok == 0) {
+                 item = map_normalize_key(ctx, item);
+                 h = map_hash_key(ctx, item);
+@@ -66567,6 +66917,12 @@
+                 if (ok < 0)
+                     goto exception;
+             }
++#else
++            removed = ok >= 0 && (!ok || (js_map_key(ctx, t, item, &key) && js_map_remove(ctx, t, &key) >= 0));
++            JS_FreeValue(ctx, item);
++            if (!removed)
++                goto exception;
++#endif
+         }
+     }
+     goto fini;
+@@ -66586,6 +66942,7 @@
+ {
+     JSValue has, item, iter, keys, newset, next;
+     JSValueConst setlike;
++#ifndef LOKMA_CORE
+     struct list_head *el;
+     uint32_t round = 0;
+     JSMapState *s, *t;
+@@ -66596,6 +66953,15 @@
+     bool present;
+ 
+     s = JS_GetOpaque2(ctx, this_val, JS_CLASS_SET);
++#else
++    JSObject *s, *t;
++    uint64_t size;
++    JSMapKey key;
++    int done;
++    bool ok;
++
++    s = js_map_this(ctx, this_val, JS_CLASS_SET);
++#endif
+     if (!s)
+         return JS_EXCEPTION;
+     setlike = argv[0];
+@@ -66604,6 +66970,7 @@
+     JS_FreeValue(ctx, has);
+     iter = JS_UNDEFINED;
+     next = JS_UNDEFINED;
++#ifndef LOKMA_CORE
+     newset = js_map_constructor(ctx, JS_UNDEFINED, 0, NULL, MAGIC_SET);
+     if (JS_IsException(newset))
+         goto exception;
+@@ -66619,12 +66986,21 @@
+         if (!map_add_record(ctx, JS_VALUE_GET_OBJ(newset), t, WriteBarrier_get(&mr->key), mr->hash))
+             goto exception;
+     }
++#else
++    newset = JS_UNDEFINED;
++#endif
+     iter = JS_Call(ctx, keys, setlike, 0, NULL);
+     if (JS_IsException(iter))
+         goto exception;
+     next = JS_GetProperty(ctx, iter, JS_ATOM_next);
+     if (JS_IsException(next))
+         goto exception;
++#ifdef LOKMA_CORE
++    newset = js_set_copy(ctx, s);
++    if (JS_IsException(newset))
++        goto exception;
++    t = JS_VALUE_GET_OBJ(newset);
++#endif
+     for (;;) {
+         item = JS_IteratorNext(ctx, iter, next, 0, NULL, &done);
+         if (JS_IsException(item))
+@@ -66639,6 +67015,7 @@
+         // - if item misses in |this| and |new|, add to |new|
+         // - if item exists in |new| but misses in |this|, *don't* add it,
+         //   mutating iterator erased it
++#ifndef LOKMA_CORE
+         item = map_normalize_key(ctx, item);
+         h = map_hash_key(ctx, item);
+         present = (NULL != map_find_record_hash(ctx, s, item, h));
+@@ -66655,6 +67032,13 @@
+             if (!mr)
+                 goto exception;
+         }
++#else
++        ok = js_map_key(ctx, s, item, &key)
++            && (js_map_find(ctx, s, &key, NULL) ? js_map_remove(ctx, t, &key) >= 0 : js_map_put(ctx, t, &key, JS_UNDEFINED));
++        JS_FreeValue(ctx, item);
++        if (!ok)
++            goto exception;
++#endif
+     }
+     goto fini;
+ exception:
+@@ -66672,15 +67056,23 @@
+ {
+     JSValue has, item, iter, keys, newset, next, rv;
+     JSValueConst setlike;
++#ifndef LOKMA_CORE
+     struct list_head *el;
+     uint32_t round = 0;
+     JSMapState *s, *t;
+     JSMapRecord *mr;
++#else
++    JSObject *s;
++#endif
+     uint64_t size;
+     int done;
+ 
+     iter = JS_UNDEFINED;
++#ifndef LOKMA_CORE
+     s = JS_GetOpaque2(ctx, this_val, JS_CLASS_SET);
++#else
++    s = js_map_this(ctx, this_val, JS_CLASS_SET);
++#endif
+     if (!s)
+         return JS_EXCEPTION;
+     setlike = argv[0];
+@@ -66689,6 +67081,7 @@
+     JS_FreeValue(ctx, has);
+     iter = JS_UNDEFINED;
+     next = JS_UNDEFINED;
++#ifndef LOKMA_CORE
+     newset = js_map_constructor(ctx, JS_UNDEFINED, 0, NULL, MAGIC_SET);
+     if (JS_IsException(newset))
+         goto exception;
+@@ -66702,11 +67095,19 @@
+         if (!map_add_record(ctx, JS_VALUE_GET_OBJ(newset), t, WriteBarrier_get(&mr->key), mr->hash))
+             goto exception;
+     }
++#else
++    newset = JS_UNDEFINED;
++#endif
+     iter = JS_Call(ctx, keys, setlike, 0, NULL);
+     if (JS_IsException(iter))
+         goto exception;
+     next = JS_GetProperty(ctx, iter, JS_ATOM_next);
+     if (JS_IsException(next))
++#ifdef LOKMA_CORE
++        goto exception;
++    newset = js_set_copy(ctx, s);
++    if (JS_IsException(newset))
++#endif
+         goto exception;
+     for (;;) {
+         item = JS_IteratorNext(ctx, iter, next, 0, NULL, &done);
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -43,35 +43,35 @@
+ parser/code.c	shared	42471
+ image/eval.c	shared	47512
+ image/image.c	shared	47895
+-library/lists.c	shared	50720
+-library/object.c	shared	51188
+-library/function.c	shared	52706
+-library/error.c	shared	53194
+-library/array.c	shared	53504
+-library/iterator.c	shared	55696
+-library/number.c	shared	57291
+-library/string.c	shared	57654
+-library/math.c	shared	59615
+-library/regexp.c	shared	60287
+-library/json.c	shared	62607
+-library/reflect.c	shared	63670
+-library/proxy.c	shared	63849
+-library/symbol.c	shared	64944
+-core/weak_keys.c	core	65075
+-library/map.c	shared	65250
+-library/generator.c	shared	66876
+-library/promise.c	shared	67568
+-library/async.c	shared	69221
+-library/uri.c	shared	69578
+-library/date.c	shared	69869
+-library/bigint_object.c	shared	71120
+-library/base_objects.c	shared	71381
+-library/typed_array.c	shared	71779
+-library/atomics.c	shared	75149
+-library/performance.c	shared	75703
+-library/weak.c	shared	75853
+-core/weak_dead.c	core	76273
+-library/callsite.c	shared	76583
+-library/domexception.c	shared	76779
+-library/base64.c	shared	77011
+-library/end.c	shared	78059
++library/lists.c	shared	50733
++library/object.c	shared	51201
++library/function.c	shared	52719
++library/error.c	shared	53207
++library/array.c	shared	53517
++library/iterator.c	shared	55709
++library/number.c	shared	57304
++library/string.c	shared	57667
++library/math.c	shared	59628
++library/regexp.c	shared	60300
++library/json.c	shared	62620
++library/reflect.c	shared	63683
++library/proxy.c	shared	63862
++library/symbol.c	shared	64957
++core/weak_keys.c	core	65088
++library/map.c	shared	65263
++library/generator.c	shared	67277
++library/promise.c	shared	67969
++library/async.c	shared	69622
++library/uri.c	shared	69979
++library/date.c	shared	70270
++library/bigint_object.c	shared	71521
++library/base_objects.c	shared	71782
++library/typed_array.c	shared	72180
++library/atomics.c	shared	75550
++library/performance.c	shared	76104
++library/weak.c	shared	76254
++core/weak_dead.c	core	76674
++library/callsite.c	shared	76984
++library/domexception.c	shared	77180
++library/base64.c	shared	77412
++library/end.c	shared	78460
