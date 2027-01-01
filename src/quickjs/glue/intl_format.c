@@ -781,20 +781,20 @@ static void intl_format_case_tag(void *opaque, const IntlOptionsTag *tag)
 
 static JSValue intl_format_map_case(JSContext *ctx, JSString *text, uint32_t language, bool to_upper)
 {
-    uint16_t *units = js_malloc(ctx, max_int(1, text->len) * sizeof(*units));
+    uint16_t *units = js_malloc(ctx, max_int(1, js_text_length(text)) * sizeof(*units));
     if (!units)
         return JS_EXCEPTION;
-    for (uint32_t i = 0; i < text->len; i++)
+    for (uint32_t i = 0; i < js_text_length(text); i++)
         units[i] = string_get(text, i);
-    int32_t capacity = text->len + 16;
+    int32_t capacity = js_text_length(text) + 16;
     uint16_t *out = js_malloc(ctx, capacity * sizeof(*out));
-    int32_t needed = out ? Bun__mapCaseUTF16(language, to_upper, units, text->len, out, capacity) : 0;
+    int32_t needed = out ? Bun__mapCaseUTF16(language, to_upper, units, js_text_length(text), out, capacity) : 0;
     if (out && needed > capacity) {
         js_free(ctx, out);
         capacity = needed;
         out = js_malloc(ctx, capacity * sizeof(*out));
         if (out)
-            needed = Bun__mapCaseUTF16(language, to_upper, units, text->len, out, capacity);
+            needed = Bun__mapCaseUTF16(language, to_upper, units, js_text_length(text), out, capacity);
     }
     JSValue result = !out ? JS_EXCEPTION
         : needed < 0      ? JS_ThrowOutOfMemory(ctx)
@@ -814,7 +814,7 @@ static JSValue intl_format_to_locale_case(JSContext *ctx, JSValueConst this_val,
     JSValue result = JS_EXCEPTION;
     if (intl_options_read_locales(ctx, argc > 0 ? argv[0] : JS_UNDEFINED, intl_format_case_tag, &chosen)) {
         bool is_special = chosen.language == INTL_FORMAT_CASE_GREEK ? is_upper : chosen.language != INTL_FORMAT_CASE_ROOT;
-        result = is_special && JS_VALUE_GET_STRING(text)->len
+        result = is_special && js_text_length(JS_VALUE_GET_STRING(text))
             ? intl_format_map_case(ctx, JS_VALUE_GET_STRING(text), chosen.language, is_upper)
             : js_string_toLowerCase(ctx, text, 0, NULL, !is_upper);
     }

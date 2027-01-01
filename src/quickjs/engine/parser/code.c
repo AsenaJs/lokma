@@ -2204,6 +2204,7 @@ static bool js_op_has_source_range(int op)
     case OP_get_array_el:
     case OP_get_array_el2:
     case OP_put_array_el:
+    case OP_get_super_value:
     case OP_get_private_field:
     case OP_put_private_field:
     case OP_check_brand:
@@ -2226,6 +2227,7 @@ static bool js_op_has_source_range(int op)
 static bool js_op_keeps_source_range(int op)
 {
     switch(op) {
+    case OP_dup3:
     case OP_insert2:
     case OP_insert3:
     case OP_insert4:
