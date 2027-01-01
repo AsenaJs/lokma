@@ -2145,7 +2145,7 @@ static bool json_put_array(JsonWriter *w, JSValueConst v, const JsonParent *self
         return false;
     w->depth++;
     for (int64_t i = 0; i < length; i++) {
-        if ((i > 0 && !json_put(w, ',')) || !json_put_line(w))
+        if (js_poll_round(ctx, i) || (i > 0 && !json_put(w, ',')) || !json_put_line(w))
             return false;
         bool in_place = js_class_of(p) == JS_CLASS_ARRAY && js_has_fast_elements(p) && i < js_elements_length(p);
         if (in_place && json_is_simple(w, js_elements_as_values(p)[i])) {
@@ -2275,6 +2275,10 @@ static bool json_put_shape(JsonWriter *w, JSValueConst v, const JsonParent *self
     }
     bool written = i >= 0;
     for (; written && i < shape->prop_count; i++) {
+        if (js_poll_round(ctx, i)) {
+            written = false;
+            break;
+        }
         JSShapeProperty property = get_shape_prop(shape)[i];
         if (property.atom == JS_ATOM_NULL || !(property.flags & JS_PROP_ENUMERABLE))
             continue;
@@ -2297,7 +2301,7 @@ static bool json_put_shape(JsonWriter *w, JSValueConst v, const JsonParent *self
 static bool json_put_listed(JsonWriter *w, JSValueConst v, const JSAtom *atoms, size_t count, const JsonParent *self, bool *has_content)
 {
     for (size_t i = 0; i < count; i++)
-        if (!json_put_member(w, v, JS_GetProperty(w->ctx, v, atoms[i]), atoms[i], self, has_content))
+        if (js_poll_round(w->ctx, i) || !json_put_member(w, v, JS_GetProperty(w->ctx, v, atoms[i]), atoms[i], self, has_content))
             return false;
     return true;
 }
@@ -2318,6 +2322,8 @@ static bool json_put_own_keys(JsonWriter *w, JSValueConst v, const JsonParent *s
         goto done;
     for (uint32_t i = 0; i < count; i++) {
         int flags;
+        if (js_poll_round(ctx, i))
+            goto done;
         int found = JS_GetOwnPropertyFlagsInternal(ctx, &flags, p, own[i].atom);
         if (found < 0)
             goto done;
@@ -2341,10 +2347,13 @@ static bool json_put_unwrapped(JsonWriter *w, JSValue v)
     return written;
 }
 
+/// Each object and each list counts as one step. Few that hold each other many times can make a long text, and no loop here would ever ask.
 static bool json_put_object(JsonWriter *w, JSValueConst v, const JsonParent *parent)
 {
     JSContext *ctx = w->ctx;
     JSObject *p = JS_VALUE_GET_OBJ(v);
+    if (js_poll_interrupts(ctx))
+        return false;
     if (lk_quadratic_work_is_too_deep(ctx->rt, &w->stack_start)) {
         JS_ThrowStackOverflow(ctx);
         return false;

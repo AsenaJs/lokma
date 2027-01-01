@@ -1,4 +1,5 @@
 #include "harness.h"
+#include "../glue/json.c"
 #include "../glue/value.c"
 
 static LkValue exception_cell;
@@ -1123,6 +1124,128 @@ static void stringifies(void)
     CHECK(out.tag == LK_BUN_STRING_DEAD && threw("TypeError"));
 }
 
+static int json_polls, json_stops_at;
+
+static int count_json_polls(JSContext *asked, void *opaque)
+{
+    return ++json_polls == json_stops_at;
+}
+
+#ifdef FORCE_GC_AT_MALLOC
+#define JSON_LONG "3000"
+#define JSON_DEEP "8"
+#define JSON_LEAST(count) 1
+#else
+#define JSON_LONG "20000"
+#define JSON_DEEP "15"
+#define JSON_LEAST(count) (count)
+#endif
+
+/// The host can stop it in the middle of a long list, with a timeout or because the thread ends: of values, of holes, of names in order and not, of names that are left out, and of few objects that hold each other many times. How often each asks
+/// says that every one of the loops does. It is stopped at each of these places in turn, and once at the first after a hundred steps, which lies behind the entrance.
+static void native_json_can_be_stopped(void)
+{
+    static const struct { const char *source; int least; } long_ones[] = {
+        { "Array(" JSON_LONG ").fill(1)", 2 }, { "Array(" JSON_LONG ")", 2 }, { "Array.from({ length: " JSON_LONG " }, (_, i) => ({ i }))", 3 }, { "Object.fromEntries(Array.from({ length: " JSON_LONG " }, (_, i) => [i, i]))", 5 },
+        { "Object.fromEntries(Array.from({ length: " JSON_LONG " }, (_, i) => ['k' + i, i]))", 2 }, { "(() => { const o = {}; for (let i = 0; i < " JSON_LONG "; i++) Object.defineProperty(o, i, { value: i }); return o; })()", 3 },
+        { "(() => { let tree = { left: 1, right: 2 }; for (let i = 0; i < " JSON_DEEP "; i++) tree = { left: tree, right: tree }; return tree; })()", 7 },
+    };
+    for (size_t i = 0; i < countof(long_ones); i++) {
+        size_t mark = lk_scope_open(runtime);
+        BunString out = { .tag = LK_BUN_STRING_DEAD };
+        LkValue long_one = js(long_ones[i].source);
+        JSC__JSValue__jsonStringifyFast(long_one, ctx, &out);
+        lk_impl_deref(out.impl.wtf);
+        json_polls = json_stops_at = 0;
+        JS_SetInterruptHandler(rt, count_json_polls, NULL);
+        ctx->interrupt_counter = 1;
+        JSC__JSValue__jsonStringifyFast(long_one, ctx, &out);
+        CHECK(json_polls >= JSON_LEAST(long_ones[i].least) && out.tag == LK_BUN_STRING_IMPL);
+        lk_impl_deref(out.impl.wtf);
+        int asked = json_polls;
+        for (int stop = 0; stop <= asked; stop++) {
+            out.tag = LK_BUN_STRING_DEAD;
+            json_polls = 0;
+            json_stops_at = max_int(stop, 1);
+            ctx->interrupt_counter = stop ? 1 : 100;
+            JSC__JSValue__jsonStringifyFast(long_one, ctx, &out);
+            CHECK(json_polls == json_stops_at && out.tag == LK_BUN_STRING_DEAD && JS_HasException(ctx));
+            JSValue error = JS_GetException(ctx);
+            CHECK(JS_IsUncatchableError(error));
+            JS_FreeValue(ctx, error);
+        }
+        JS_SetInterruptHandler(rt, NULL, NULL);
+        lk_scope_close(runtime, mark);
+    }
+}
+
+/// What native code asks for as JSON is written by our own function, as `JSON.stringify` of a script is: `Response.json`, `fetch`, IPC, SQL, `%j`. The engine's own function
+/// is `JSON.stringify` here, because this test installs no other: both give the same text for everything, and what tells them apart is that ours keeps the names of a layout ready.
+static void native_json_is_our_own(void)
+{
+    BunString out;
+    for (int by_indent = 0; by_indent < 2; by_indent++) {
+        LkValue row = by_indent ? js("({ of: 1, native: 'json', by: 'indent' })") : js("({ of: 1, native: 'json' })");
+        JSShape *layout = JS_VALUE_GET_OBJ(lk_decode(row))->shape;
+        give("row", row);
+        CHECK(holds("JSON.stringify(row) + JSON.stringify(row) + JSON.stringify(row) !== ''") && !json_template_of(rt, layout));
+        for (int again = 0; again < 3; again++) {
+            if (by_indent)
+                JSC__JSValue__jsonStringify(row, ctx, 0, &out);
+            else
+                JSC__JSValue__jsonStringifyFast(row, ctx, &out);
+            CHECK(is_text(out, by_indent ? "{\"of\":1,\"native\":\"json\",\"by\":\"indent\"}" : "{\"of\":1,\"native\":\"json\"}"));
+        }
+        CHECK(json_template_of(rt, layout));
+    }
+    out.tag = LK_BUN_STRING_DEAD;
+    JSC__JSValue__jsonStringifyFast(js("({ list: [1, 1n] })"), ctx, &out);
+    CHECK(out.tag == LK_BUN_STRING_DEAD && threw("TypeError") && holds("thrown.message === 'JSON.stringify cannot serialize BigInt.'"));
+    JSC__JSValue__jsonStringify(js("1n"), ctx, 2, &out);
+    CHECK(out.tag == LK_BUN_STRING_DEAD && threw("TypeError") && holds("thrown.message === 'JSON.stringify cannot serialize BigInt.'"));
+    JSC__JSValue__jsonStringifyFast(js("({ get a() { throw new RangeError('mine') } })"), ctx, &out);
+    CHECK(out.tag == LK_BUN_STRING_DEAD && threw("RangeError"));
+    JSC__JSValue__jsonStringifyFast(js("new Proxy({}, { ownKeys() { throw new RangeError('mine') } })"), ctx, &out);
+    CHECK(out.tag == LK_BUN_STRING_DEAD && threw("RangeError"));
+
+    JSC__JSValue__jsonStringifyFast(js("({ get a() { delete this.b; this.d = 4; return 1; }, b: 2, c: 3 })"), ctx, &out);
+    CHECK(is_text(out, "{\"a\":1,\"c\":3}"));
+    JSC__JSValue__jsonStringifyFast(js("(() => { const list = [1, { toJSON() { list.length = 3; return 's'; } }, 3, 4]; return list; })()"), ctx, &out);
+    CHECK(is_text(out, "[1,\"s\",3,null]"));
+
+    CHECK(holds("globalThis.asked = [], globalThis.shown = ["
+                "  0, -0, 1.5, 1e21, 5e-324, NaN, -Infinity, 2 ** 31, 2 ** 53, true, null, '', 'plain', '\\u015f \\ud83d\\ude00 \\ud800', '\\0\\b\\n\\x7f\"\\\\',"
+                "  [], {}, [[]], [{}], [undefined, () => 1, Symbol('s')], { a: undefined, b: () => 1, c: Symbol('c'), d: 1 }, [, 1, , 2],"
+                "  { b: 1, a: 2, 10: 3, 9: 4 }, { '': 1, '\\u015f': [{ '\\n': '\\u2028' }] }, Object('boxed'), Object(4), Object(false), [Object('x')],"
+                "  new Date(0), new Date(NaN), new Map([[1, 2]]), /x/g, new Uint8Array(3), new Error('no'), Object.create({ inherited: 1 }, { own: { value: 1, enumerable: true }, hidden: { value: 2 } }),"
+                "  new (class A { x = 1; #y = 2; get z() { return 3; } }), new Proxy({ a: 1, b: [2] }, {}), new Proxy([1, 2], {}), JSON.rawJSON('1e1000'),"
+                "  { toJSON(key) { asked.push(key); return { key, again: [this.mine] }; }, mine: 5 },"
+                "  { inner: { toJSON(key) { asked.push(key); return key; } }, list: [{ toJSON(key) { asked.push(typeof key + key); return key; } }] },"
+                "  Array.from({ length: 300 }, (_, i) => ({ id: i, name: 'n' + i, price: i / 8, tags: ['a', i % 2 ? '\\u0131' : 'b'] })),"
+                "  'a'.repeat(700) + '\\u015f' + 'b'.repeat(900), ['x'.repeat(5000)] ], shown.length > 40"));
+    int count = JS_VALUE_GET_INT(lk_decode(js("shown.length")));
+    for (int i = 0; i < count; i++) {
+        for (int indent = -1; indent <= 3; indent += 2) {
+            size_t mark = lk_scope_open(runtime);
+            char source[80];
+            snprintf(source, sizeof(source), "asked.length = 0, JSON.stringify(shown[%d], undefined, %d) ?? ''", i, indent);
+            JSValue expected = lk_dup(js(source));
+            const char *text = JS_ToCString(ctx, expected);
+            CHECK(holds("globalThis.before = asked.join(), asked.length = 0, true"));
+            snprintf(source, sizeof(source), "shown[%d]", i);
+            if (indent < 0)
+                JSC__JSValue__jsonStringifyFast(js(source), ctx, &out);
+            else
+                JSC__JSValue__jsonStringify(js(source), ctx, indent, &out);
+            CHECK(text && is_text(out, text) && holds("asked.join() === before"));
+            JS_FreeCString(ctx, text);
+            JS_FreeValue(ctx, expected);
+            lk_scope_close(runtime, mark);
+        }
+    }
+    CHECK(holds("delete globalThis.row && delete globalThis.asked && delete globalThis.shown && delete globalThis.before && delete globalThis.thrown"));
+}
+
 static bool name_is(const char *source, const char *expected)
 {
     BunString out = { .tag = LK_BUN_STRING_DEAD };
@@ -1434,6 +1557,8 @@ RUN_TESTS({ "tells the type of a generated class", tells_the_type_of_a_generated
     { "tests values", tests_values },
     { "reads prototypes", reads_prototypes },
     { "stringifies", stringifies },
+    { "native_json_is_our_own", native_json_is_our_own },
+    { "native_json_can_be_stopped", native_json_can_be_stopped },
     { "names functions", names_functions },
     { "names classes", names_classes },
     { "numbers the types", numbers_the_types },

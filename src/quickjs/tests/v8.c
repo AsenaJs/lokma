@@ -1,4 +1,5 @@
 #include "harness.h"
+#include "../glue/json.c"
 #include "../glue/napi.c"
 #include "../glue/profiler.c"
 #include "../glue/v8.c"
