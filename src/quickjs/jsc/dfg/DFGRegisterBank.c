@@ -19,6 +19,7 @@ void DFGRegisterBank_init(DFGRegisterBank *b, const Reg *registers, uint32_t cou
     for (uint32_t i = 0; i < 32; i++)
         b->data[i].name = InvalidVirtualRegister;
     for (uint32_t i = 0; i < count; i++) {
+        BANK_ASSERT(registers[i] < sizeof b->indices && b->indices[registers[i]] == NoIndex);
         b->registers[i] = registers[i];
         b->indices[registers[i]] = (uint8_t)i;
     }
