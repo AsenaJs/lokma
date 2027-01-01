@@ -15,6 +15,7 @@ JSObject *WeakClasses_birth(VM *vm, Structure *structure, int classID)
 
 int VM_runDeferredWork(VM *vm, JSGlobalObject **realm)
 {
+    *realm = NULL;
     VM_finalizeSynchronousJSExecution(vm);
     if (!WeakClasses_hasScheduledWork(vm))
         return 0;

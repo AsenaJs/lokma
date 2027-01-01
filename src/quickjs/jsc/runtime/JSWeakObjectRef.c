@@ -7,7 +7,7 @@ bool canBeHeldWeakly(JSValue value)
     if (!JSValue_isCell(value))
         return false;
     const JSCell *cell = JSValue_asCell(value);
-    return JSCell_isObject(cell) || JSCell_isSymbol(cell) && !(((const Symbol *)(const void *)cell)->symbolImpl->hashAndFlags & StringImpl_flagIsRegistered);
+    return JSCell_isObject(cell) || (JSCell_isSymbol(cell) && !(((const Symbol *)(const void *)cell)->symbolImpl->hashAndFlags & StringImpl_flagIsRegistered));
 }
 
 JSWeakObjectRef *JSWeakObjectRef_create(VM *vm, Structure *s, JSCell *target)

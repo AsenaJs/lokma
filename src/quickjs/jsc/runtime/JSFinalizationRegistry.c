@@ -66,7 +66,7 @@ JSFinalizationRegistry *JSFinalizationRegistry_create(VM *vm, Structure *s, JSOb
 
 void JSFinalizationRegistry_registerTarget(VM *vm, JSFinalizationRegistry *r, JSCell *target, JSValue holdings, JSValue token)
 {
-    append(token == ValueUndefined ? &r->noUnregistrationLive : ensure(&r->liveRegistrations, JSValue_asCell(token)), (FinalizationRegistration){ target, { holdings } });
+    append(token == ValueUndefined ? &r->noUnregistrationLive : ensure(&r->liveRegistrations, JSValue_asCell(token)), (FinalizationRegistration){ target, holdings });
     Heap_didAllocate(vm, sizeof(FinalizationRegistration));
     Heap_writeBarrierOwner(vm, &r->object.cell);
     ensureStillAlive(target);
@@ -253,6 +253,7 @@ bool WeakClasses_runFinalizationRegistries(VM *vm, JSGlobalObject **realm)
 {
     WeakClasses *w = VM_weakClasses(vm);
     uint32_t suspended = 0;
+    *realm = NULL;
     for (uint32_t wanted = w->scheduledCount; wanted && suspended < w->scheduledCount; wanted--) {
         JSFinalizationRegistry *r = w->scheduled[suspended];
         JSGlobalObject *ctx = realmOf(r);
