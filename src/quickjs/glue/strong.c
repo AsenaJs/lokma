@@ -261,23 +261,7 @@ LkValue *lk_strong_values(JSRuntime *rt, size_t *count)
 
 static void strong_weak_watch(StrongWeak *weak, JSValueConst target)
 {
-    JSRuntime *rt = weak->runtime->rt;
-    JSMapRecord *record = js_mallocz_rt(rt, sizeof(JSWeakMapRecord));
-    if (!record)
-        abort();
-    weak->map.is_weak = true;
-    weak->map.hash_table = &weak->record;
-    weak->map.hash_size = 1;
-    weak->map.record_count = 1;
-    init_list_head(&weak->map.records);
-    record->ref_count = 1;
-    record->map = &weak->map;
-    record->key = unsafe_unconst(target);
-    record->value = JS_UNDEFINED;
-    list_add_tail(&record->link, &weak->map.records);
-    weak->record = record;
-    if (!js_enter_key(rt, record))
-        abort();
+    js_weak_record_begin(weak->runtime->rt, &weak->map, &weak->record, target, JS_UNDEFINED);
 }
 
 static StrongWeak *strong_weak_new(LkRuntime *runtime, LkValue value, bool has_notice)
@@ -320,7 +304,7 @@ static void strong_weak_expect_notice(StrongWeak *weak, JSContext *ctx, void *co
         abort();
     weak->notice = lk_instance_of(notice, state->notice_class);
     weak->context = context;
-    weak->record->value = notice;
+    js_weak_record_hold(weak->record, notice);
 }
 
 static LkValue strong_weak_read(const StrongWeak *weak)

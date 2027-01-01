@@ -27,6 +27,7 @@ JS_ThrowTypeError	an error of a frame with bytecode gets its stack at `exception
 JS_ThrowTypeErrorReadOnly	an error of a frame with bytecode gets its stack at `exception`, which writes the place first
 JS_ToBoolFree	no object has a say in it
 JS_ToObject	only for `this`, which is a plain value then: wraps it
+WriteBarrier_get	reads a field
 __JS_NewFloat64	makes a value of the engine, with no script and no stack in it
 __JS_NewShortBigInt	makes a value of the engine, with no script and no stack in it
 add_fast_array_element	reads or writes an own slot, no trap and no accessor

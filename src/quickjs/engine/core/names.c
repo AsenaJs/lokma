@@ -401,6 +401,7 @@ static JSString *js_new_shared_text(uint8_t **at, const char *text, int len, int
     b->u.block_idx = JS_ARENA_FREE_NIL;
     b->block_size_idx = 0xff;
     b->ref_count = 1;
+    JS_CELL_KIND(p, atom_type == JS_ATOM_TYPE_STRING ? JS_TAG_STRING : JS_TAG_SYMBOL);
     p->len = len;
     p->kind = JS_STRING_KIND_NORMAL;
     p->atom_type = atom_type;
@@ -492,6 +493,7 @@ static int js_init_shared_atoms(JSRuntime *rt)
         return -1;
     }
     JS_REF_COUNT(none) = 1;
+    JS_CELL_KIND(none, JS_TAG_SYMBOL);
     none->atom_type = JS_ATOM_TYPE_SYMBOL;
 #ifdef ENABLE_DUMPS
     list_add_tail(&none->link, &rt->string_list);
@@ -534,6 +536,7 @@ static no_inline JSString *js_own_atom_string(JSRuntime *rt, JSAtom atom)
 #endif
     memcpy(str8(p), str8(shared), shared->len + 1);
     p->atom_type = shared->atom_type;
+    JS_CELL_KIND(p, p->atom_type == JS_ATOM_TYPE_STRING ? JS_TAG_STRING : JS_TAG_SYMBOL);
     p->first_weak_ref = NULL;
     rt->atom_array[atom] = p;
     if (p->atom_type == JS_ATOM_TYPE_STRING) {
@@ -746,6 +749,7 @@ static JSAtom __JS_NewAtom(JSRuntime *rt, JSString *str, int atom_type)
                 goto fail;
             }
             JS_REF_COUNT(p) = 1;  /* not refcounted */
+            JS_CELL_KIND(p, JS_TAG_SYMBOL);
             p->atom_type = JS_ATOM_TYPE_SYMBOL;
 #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
             list_add_tail(&p->link, &rt->string_list);
@@ -768,7 +772,12 @@ static JSAtom __JS_NewAtom(JSRuntime *rt, JSString *str, int atom_type)
     }
 
     if (str) {
-        if (str->atom_type == 0 && str->kind == JS_STRING_KIND_NORMAL && (atom_type != JS_ATOM_TYPE_SYMBOL || JS_REF_COUNT(str) == 1)) {
+#ifdef LOKMA_JSVALUE64
+        bool can_share = atom_type == JS_ATOM_TYPE_STRING;
+#else
+        bool can_share = atom_type != JS_ATOM_TYPE_SYMBOL;
+#endif
+        if (str->atom_type == 0 && str->kind == JS_STRING_KIND_NORMAL && (can_share || JS_REF_COUNT(str) == 1)) {
             p = str;
             p->atom_type = atom_type;
         } else {
@@ -815,6 +824,7 @@ static JSAtom __JS_NewAtom(JSRuntime *rt, JSString *str, int atom_type)
     p->hash = h;
     p->hash_next = i;   /* atom_index */
     p->atom_type = atom_type;
+    JS_CELL_KIND(p, atom_type == JS_ATOM_TYPE_STRING ? JS_TAG_STRING : JS_TAG_SYMBOL);
     p->first_weak_ref = NULL;
 
     rt->atom_count++;
@@ -926,6 +936,12 @@ static void JS_FreeAtomStruct(JSRuntime *rt, JSAtomStruct *p)
     /* insert in free atom list */
     rt->atom_array[i] = atom_set_free(rt->atom_free_index);
     rt->atom_free_index = i;
+#ifdef LOKMA_JSVALUE64
+    if (p->atom_type == JS_ATOM_TYPE_GLOBAL_SYMBOL) {
+        if (p->registry_key)
+            js_free_string(rt, p->registry_key);
+    } else
+#endif
     if (unlikely(p->first_weak_ref)) {
         JSKeySymbol *key = js_key_symbol_of(p);
         if (key)
@@ -1047,7 +1063,11 @@ static JSValue JS_NewSymbolFromAtom(JSContext *ctx, JSAtom descr,
     assert(!__JS_AtomIsTaggedInt(descr));
     assert(descr < rt->atom_size);
     p = js_atom_string(rt, descr);
+#ifdef LOKMA_JSVALUE64
+    JS_REF_COUNT_INC(p);
+#else
     js_dup(JS_MKPTR(JS_TAG_STRING, p));
+#endif
     return JS_NewSymbolInternal(ctx, p, atom_type);
 }
 
@@ -1134,6 +1154,34 @@ static no_inline JSValue js_copy_symbol_text(JSContext *ctx, JSString *symbol)
     return JS_MKPTR(JS_TAG_STRING, copy);
 }
 
+#ifdef LOKMA_JSVALUE64
+static JSValue js_symbol_text(JSContext *ctx, JSString *symbol)
+{
+    JSString **slot;
+    if (symbol->atom_type == JS_ATOM_TYPE_GLOBAL_SYMBOL) {
+        slot = &symbol->registry_key;
+    } else {
+        uint32_t index = symbol->hash_next - JS_ATOM_Symbol_toPrimitive;
+        if (index >= JS_ATOM_END - JS_ATOM_Symbol_toPrimitive)
+            return js_copy_symbol_text(ctx, symbol);
+        JSRuntime *rt = ctx->rt;
+        if (!rt->symbol_descriptions) {
+            rt->symbol_descriptions = js_mallocz(ctx, (JS_ATOM_END - JS_ATOM_Symbol_toPrimitive) * sizeof(*slot));
+            if (!rt->symbol_descriptions)
+                return JS_EXCEPTION;
+        }
+        slot = &rt->symbol_descriptions[index];
+    }
+    if (!*slot) {
+        JSValue key = js_copy_symbol_text(ctx, symbol);
+        if (JS_IsException(key))
+            return key;
+        *slot = JS_VALUE_GET_STRING(key);
+    }
+    return js_dup(JS_MKPTR(JS_TAG_STRING, *slot));
+}
+#endif
+
 static JSValue __JS_AtomToValue(JSContext *ctx, JSAtom atom, bool force_string)
 {
     char buf[ATOM_GET_STR_BUF_SIZE];
@@ -1152,8 +1200,13 @@ static JSValue __JS_AtomToValue(JSContext *ctx, JSAtom atom, bool force_string)
             if (p->len == 0 && p->is_wide_char != 0) {
                 /* no description string */
                 p = rt->atom_array[JS_ATOM_empty_string];
+#ifdef LOKMA_JSVALUE64
+            } else {
+                return js_symbol_text(ctx, p);
+#else
             } else if (p->atom_type == JS_ATOM_TYPE_SYMBOL && !__JS_AtomIsConst(atom)) {
                 return js_copy_symbol_text(ctx, p);
+#endif
             }
         ret_string:
             return js_dup(JS_MKPTR(JS_TAG_STRING, p));

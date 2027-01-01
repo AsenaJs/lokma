@@ -447,7 +447,7 @@ static bool property_is_object(LkValue value)
 
 static bool property_is_plain(const JSObject *p)
 {
-    return p->class_id == JS_CLASS_OBJECT && !p->is_exotic;
+    return js_class_of(p) == JS_CLASS_OBJECT && !js_is_exotic(p);
 }
 
 static uint32_t property_features(JSContext *ctx, const JSObject *p)
@@ -551,15 +551,15 @@ static int property_put_direct(JSContext *ctx, JSValueConst object, JSAtom atom,
             return 0;
         }
     }
-    if (!prs && !p->is_exotic && p->class_id == JS_CLASS_OBJECT) {
+    if (!prs && !js_is_exotic(p) && js_class_of(p) == JS_CLASS_OBJECT) {
         JSProperty *added = add_property(ctx, p, atom, flags & JS_PROP_C_W_E);
         if (!added)
             return -1;
         added->u.value = js_dup(value);
         return 0;
     }
-    bool extensible = p->extensible;
-    bool creates = !prs && !is_typed_array(p->class_id) && p->class_id != JS_CLASS_PROXY;
+    bool extensible = js_is_extensible(p);
+    bool creates = !prs && !is_typed_array(js_class_of(p)) && js_class_of(p) != JS_CLASS_PROXY;
     if (creates)
         p->extensible = true;
     int defined = JS_DefineProperty(ctx, object, atom, value, JS_UNDEFINED, JS_UNDEFINED,
@@ -644,7 +644,7 @@ static void property_collect_named(JSContext *ctx, PropertyList *list, const JSO
 
 static int property_collect_own(JSContext *ctx, PropertyList *list, JSValueConst object, int flags, bool skips_indices, bool unique)
 {
-    if (skips_indices && JS_VALUE_GET_OBJ(object)->fast_array) {
+    if (skips_indices && js_has_fast_elements(JS_VALUE_GET_OBJ(object))) {
         property_collect_named(ctx, list, JS_VALUE_GET_OBJ(object), flags, unique);
         return 0;
     }
@@ -694,8 +694,8 @@ static int property_holder(JSContext *ctx, JSValueConst object, JSAtom atom, boo
     JSValue current = js_dup(object);
     for (;;) {
         JSObject *p = JS_VALUE_GET_OBJ(current);
-        bool is_read_through = p->class_id == JS_CLASS_PROXY
-            || (unlikely(p->is_exotic) && lk_module_is_require_cache(ctx->rt, p->class_id));
+        bool is_read_through = js_class_of(p) == JS_CLASS_PROXY
+            || (unlikely(js_is_exotic(p)) && lk_module_is_require_cache(ctx->rt, js_class_of(p)));
         int found = is_read_through ? 1 : JS_GetOwnPropertyInternal(ctx, NULL, p, atom);
         if (found > 0) {
             *holder = current;
@@ -764,7 +764,7 @@ static LkValue property_own_get_and_free(JSContext *ctx, LkValue object, JSAtom 
         return LK_EMPTY;
     JSObject *p = property_object(object);
     LkValue result = LK_EMPTY;
-    int found = p->class_id == JS_CLASS_PROXY ? 1 : JS_GetOwnPropertyInternal(ctx, NULL, p, atom);
+    int found = js_class_of(p) == JS_CLASS_PROXY ? 1 : JS_GetOwnPropertyInternal(ctx, NULL, p, atom);
     if (found > 0)
         result = lk_own(ctx, JS_GetProperty(ctx, lk_decode(object), atom));
     JS_FreeAtom(ctx, atom);
@@ -874,7 +874,7 @@ LkValue Bun__JSPropertyIterator__getNameAndValue(PropertyIterator *iterator, JSC
 LkValue Bun__JSPropertyIterator__getNameAndValueNonObservable(PropertyIterator *iterator, JSContext *ctx, LkValue object, BunString *name, size_t i)
 {
     JSAtom atom = iterator->entries[i].atom;
-    for (JSObject *p = property_object(object); p && p->class_id != JS_CLASS_PROXY; p = p->shape->proto) {
+    for (JSObject *p = property_object(object); p && js_class_of(p) != JS_CLASS_PROXY; p = p->shape->proto) {
         JSValue value;
         bool is_accessor;
         int found = property_direct(ctx, p, atom, &value, &is_accessor);
@@ -961,7 +961,7 @@ LkValue JSC__JSObject__getByBuiltinName(LkValue object, JSContext *ctx, uint8_t 
 /// A proxy answers for no private name, and its handler does not hear of one.
 static LkValue property_get_private_if_exists(JSContext *ctx, LkValue object, JSAtom atom)
 {
-    for (JSObject *p = property_object(object); p && p->class_id != JS_CLASS_PROXY; p = p->shape->proto) {
+    for (JSObject *p = property_object(object); p && js_class_of(p) != JS_CLASS_PROXY; p = p->shape->proto) {
         JSProperty *property;
         JSShapeProperty *found = find_own_property(&property, p, atom);
         if (!found)
@@ -1480,16 +1480,16 @@ double JSC__JSValue__getLengthIfPropertyExistsInternal(LkValue value, JSContext 
     if (!JS_IsObject(target))
         return INFINITY;
     JSObject *p = JS_VALUE_GET_OBJ(target);
-    if (p->class_id == JS_CLASS_ARRAY) {
+    if (js_class_of(p) == JS_CLASS_ARRAY) {
         int64_t length;
         return js_get_length64(ctx, &length, target) < 0 ? 0 : length;
     }
-    if (is_typed_array(p->class_id))
-        return p->u.array.count;
-    if (p->class_id == JS_CLASS_MAP || p->class_id == JS_CLASS_SET || p->class_id == JS_CLASS_WEAKMAP)
-        return p->u.map_state->record_count;
-    if (p->class_id == JS_CLASS_ARRAY_BUFFER || p->class_id == JS_CLASS_SHARED_ARRAY_BUFFER)
-        return p->u.array_buffer->byte_length;
+    if (is_typed_array(js_class_of(p)))
+        return js_elements_length(p);
+    if (js_class_of(p) == JS_CLASS_MAP || js_class_of(p) == JS_CLASS_SET || js_class_of(p) == JS_CLASS_WEAKMAP)
+        return js_fields(p, map_state)->record_count;
+    if (js_class_of(p) == JS_CLASS_ARRAY_BUFFER || js_class_of(p) == JS_CLASS_SHARED_ARRAY_BUFFER)
+        return js_fields(p, array_buffer)->byte_length;
     if (JS_HasProperty(ctx, target, JS_ATOM_length) > 0) {
         JSValue length = JS_GetProperty(ctx, target, JS_ATOM_length);
         double result = 0;

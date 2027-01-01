@@ -33,18 +33,18 @@ static bool node_buffer_module_read(JSValueConst value, NodeBufferModuleBytes *b
     if (!JS_IsObject(value))
         return false;
     JSObject *object = JS_VALUE_GET_OBJ(value);
-    if (object->class_id == JS_CLASS_ARRAY_BUFFER || object->class_id == JS_CLASS_SHARED_ARRAY_BUFFER) {
-        const JSArrayBuffer *buffer = object->u.array_buffer;
+    if (js_class_of(object) == JS_CLASS_ARRAY_BUFFER || js_class_of(object) == JS_CLASS_SHARED_ARRAY_BUFFER) {
+        const JSArrayBuffer *buffer = js_fields(object, array_buffer);
         *bytes = (NodeBufferModuleBytes){ buffer->data, buffer->byte_length, false, buffer->detached, buffer->shared };
         return true;
     }
-    if (!is_typed_array(object->class_id) && object->class_id != JS_CLASS_DATAVIEW)
+    if (!is_typed_array(js_class_of(object)) && js_class_of(object) != JS_CLASS_DATAVIEW)
         return false;
-    const JSTypedArray *view = object->u.typed_array;
-    const JSArrayBuffer *buffer = view->buffer->u.array_buffer;
+    const JSTypedArray *view = js_fields(object, typed_array);
+    const JSArrayBuffer *buffer = js_fields(view->buffer, array_buffer);
     size_t length = 0;
-    if (object->class_id != JS_CLASS_DATAVIEW)
-        length = typed_array_is_oob(object) ? 0 : (size_t)object->u.array.count << typed_array_size_log2(object->class_id);
+    if (js_class_of(object) != JS_CLASS_DATAVIEW)
+        length = typed_array_is_oob(object) ? 0 : (size_t)js_elements_length(object) << typed_array_size_log2(js_class_of(object));
     else if (view->track_rab ? view->offset <= buffer->byte_length : (int64_t)view->offset + view->length <= buffer->byte_length)
         length = view->track_rab ? buffer->byte_length - view->offset : view->length;
     *bytes = (NodeBufferModuleBytes){ length ? buffer->data + view->offset : NULL, length, true, buffer->detached, buffer->shared };
@@ -260,7 +260,7 @@ static LkValue node_buffer_module_transcode(JSContext *ctx, LkCallFrame *frame)
     LkValue source = node_buffer_module_argument(frame, 0);
     JSValueConst view = lk_decode(source);
     NodeBufferModuleBytes bytes;
-    if (!JS_IsObject(view) || JS_VALUE_GET_OBJ(view)->class_id != JS_CLASS_UINT8_ARRAY || !node_buffer_module_read(view, &bytes)) {
+    if (!JS_IsObject(view) || js_class_of(JS_VALUE_GET_OBJ(view)) != JS_CLASS_UINT8_ARRAY || !node_buffer_module_read(view, &bytes)) {
         JSValue types[] = { JS_NewString(ctx, "Buffer"), JS_NewString(ctx, "Uint8Array") };
         return node_buffer_module_throw_argument(ctx, LK_ERR_INVALID_ARG_TYPE, "source", JS_NewArrayFrom(ctx, countof(types), types), source);
     }
