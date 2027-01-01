@@ -210,6 +210,7 @@ JIT_OPERATION(ValueMulProfiled, 1, VALUE, (JSGlobalObject *, EncodedJSValue, Enc
 JIT_OPERATION(ArithNegate, 1, VALUE, (JSGlobalObject *, EncodedJSValue))
 JIT_OPERATION(ArithNegateProfiled, 1, VALUE, (JSGlobalObject *, EncodedJSValue, UnaryArithProfile *))
 JIT_OPERATION(ArithNegateProfiledOptimize, 1, VALUE, (JSGlobalObject *, EncodedJSValue, JITMathIC *))
+JIT_OPERATION(ArithNegateProfiledNoOptimize, 1, VALUE, (JSGlobalObject *, EncodedJSValue, JITMathIC *))
 JIT_OPERATION(ArithNegateOptimize, 1, VALUE, (JSGlobalObject *, EncodedJSValue, JITMathIC *))
 JIT_OPERATION(ValueSub, 1, VALUE, (JSGlobalObject *, EncodedJSValue, EncodedJSValue))
 JIT_OPERATION(ValueSubProfiled, 1, VALUE, (JSGlobalObject *, EncodedJSValue, EncodedJSValue, BinaryArithProfile *))
