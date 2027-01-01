@@ -2,6 +2,7 @@
 /// processor has. Written anew in C.
 #include <math.h>
 #include "B3Lowering.h"
+#include "B3BulkMemoryValue.h"
 #include "operations.h"
 #include "options.h"
 #include "value.h"
@@ -66,14 +67,13 @@ static void lowerRotL(MacroLowering *m)
     B3Value_replaceWithIdentity(m->value, insert(m, B3_RotR, m->value->child[0], newShift, NULL));
 }
 
-static uint32_t bytesForWidth(Width width) { return 1u << width; }
 static Width widthForBytes(uint64_t bytes) { return (Width)__builtin_ctzll(bytes); }
-static uint64_t maskForWidth(Width width) { return width >= Width64 ? UINT64_MAX : (UINT64_C(1) << 8 * bytesForWidth(width)) - 1; }
-static Width fillWidth(const B3Value *memoryFill) { return (Width)(memoryFill->kind.opcode - B3_MemoryFill8); }
+static uint64_t maskForWidth(Width width) { return width >= Width64 ? UINT64_MAX : (UINT64_C(1) << 8 * Width_bytes(width)) - 1; }
+static Width fillWidth(const B3Value *memoryFill) { return B3BulkMemoryValue_fillWidth((const B3BulkMemoryValue *)memoryFill); }
 
 static void appendStore(MacroLowering *m, B3BasicBlock *block, Width width, B3Value *v, B3Value *pointer, int32_t offset, B3HeapRange range)
 {
-    B3Opcode o = width == Width8 ? B3_Store8 : width == Width16 ? B3_Store16 : B3_Store;
+    B3Opcode o = B3Opcode_storeOfWidth(width);
     B3MemoryValue *store = (B3MemoryValue *)B3BasicBlock_appendValue(m->proc, block, B3Procedure_add(m->proc, B3Kind_make(o), B3_Void, m->origin, 2, (B3Value *const[]){ v, pointer }));
     store->offset = offset;
     store->range = range;
@@ -138,7 +138,7 @@ static void moveChunks(MacroLowering *m, B3BasicBlock *block, uint32_t size, uin
 {
     const B3BulkMemoryValue *memoryMove = (const B3BulkMemoryValue *)m->value;
     B3Value *destination = m->value->child[0], *source = m->value->child[1], *heads[2], *tails[2];
-    bool isInHalves = size == 16 && !m->proc->usesSIMD;
+    bool isInHalves = size == 16 && (!m->proc->usesSIMD || memoryMove->isGCSafe);
     uint32_t chunk = isInHalves ? 8 : size, count = isInHalves ? 2 : 1, numTails = isInHalves || size > elementSize ? count : 0;
     Width width = widthForBytes(chunk);
     for (uint32_t i = 0; i < count; i++) {
@@ -182,33 +182,18 @@ static void lowerMemoryMove(MacroLowering *m)
     finishBulk(m, before);
 }
 
-/// BulkMemoryValue::splatFillPattern(): the pattern as often as it fits into `storeWidth`.
+typedef struct FillInsertion { B3Procedure *proc; B3BasicBlock *block; } FillInsertion;
+
+static void appendPatternValue(void *data, B3Value *v)
+{
+    FillInsertion *insertion = data;
+    B3BasicBlock_append(insertion->proc, insertion->block, v);
+}
+
 static B3Value *splatFillPattern(MacroLowering *m, B3BasicBlock *block, Width storeWidth)
 {
-    Width elementWidth = fillWidth(m->value);
-    B3Value *pattern = m->value->child[1];
-    if (storeWidth == elementWidth)
-        return pattern;
-    uint64_t elementMask = maskForWidth(elementWidth), splatMultiplier = UINT64_MAX / elementMask;
-    if (B3Value_hasInt(pattern)) {
-        uint64_t splat = ((uint64_t)B3Value_asInt(pattern) & elementMask) * splatMultiplier;
-        if (storeWidth != Width128)
-            return appendInt(m, block, storeWidth == Width64 ? B3_Int64 : B3_Int32, (int64_t)splat);
-        B3ConstValue *constant = (B3ConstValue *)B3Procedure_add(m->proc, B3Kind_make(B3_Const128), B3_V128, m->origin, 0, NULL);
-        constant->v128[0] = constant->v128[1] = splat;
-        return B3BasicBlock_appendValue(m->proc, block, &constant->base);
-    }
-    if (storeWidth == Width128)
-        B3_unreachable("lowerMacrosAfterOptimizations: VectorSplat of a pattern, of WebAssembly, is not written");
-    B3_check(pattern->type == B3_Int32, "the pattern of a MemoryFill");
-    B3Value *element = pattern;
-    if (elementWidth < Width32)
-        element = append(m, block, B3_BitAnd, pattern, appendInt(m, block, B3_Int32, (int64_t)elementMask));
-    if (storeWidth == Width64) {
-        B3Value *wide = append(m, block, B3_ZExt32, element, NULL);
-        return append(m, block, B3_Mul, wide, appendInt(m, block, B3_Int64, (int64_t)splatMultiplier));
-    }
-    return append(m, block, B3_Mul, element, appendInt(m, block, B3_Int32, (int32_t)splatMultiplier));
+    return B3BulkMemoryValue_splatFillPattern((const B3BulkMemoryValue *)m->value, m->proc, storeWidth,
+        appendPatternValue, &(FillInsertion){ m->proc, block });
 }
 
 /// The byte that the whole pattern consists of, or -1.
@@ -259,7 +244,7 @@ static void fillInLoop(MacroLowering *m, B3BasicBlock *loopPreheader, Width unit
 {
     B3Procedure *p = m->proc;
     B3HeapRange range = ((const B3BulkMemoryValue *)m->value)->writeRange;
-    int32_t unitSize = (int32_t)bytesForWidth(unitWidth);
+    int32_t unitSize = (int32_t)Width_bytes(unitWidth);
     B3BasicBlock *loopBody = newBlock(m), *loopExit = newBlock(m);
     B3Value *last = append(m, loopPreheader, B3_Sub, end, appendInt(m, loopPreheader, B3_Int64, 2 * unitSize));
     B3Value *initialCursor = B3BasicBlock_appendValue(p, loopPreheader, B3Procedure_addUpsilon(p, m->origin, m->value->child[0], NULL));
@@ -284,9 +269,9 @@ static void lowerMemoryFill(MacroLowering *m)
     enum { maxInlineByteCount = 512 };
     B3Value *destination = m->value->child[0], *count = m->value->child[2];
     B3HeapRange range = ((const B3BulkMemoryValue *)m->value)->writeRange;
-    uint32_t elementSize = bytesForWidth(fillWidth(m->value));
-    Width unitWidth = fillWidth(m->value) == Width128 || m->proc->usesSIMD ? Width128 : Width64;
-    uint32_t unitSize = bytesForWidth(unitWidth);
+    uint32_t elementSize = Width_bytes(fillWidth(m->value));
+    Width unitWidth = B3BulkMemoryValue_widestFillStoreWidth((const B3BulkMemoryValue *)m->value, m->proc);
+    uint32_t unitSize = Width_bytes(unitWidth);
     B3BasicBlock *before = splitForBulk(m), *done = m->block;
 
     B3Value *byteCount = count;
@@ -390,6 +375,7 @@ static bool lowerMacrosImpl(B3Procedure *p)
 {
     MacroLowering m = { .proc = p, .blockInsertionSet.proc = p };
     B3InsertionSet_init(&m.insertionSet, p);
+    bool inserted = false;
     Vector_for(&p->blocks, b) {
         m.block = p->blocks.data[b];
         if (!m.block)
@@ -399,14 +385,14 @@ static bool lowerMacrosImpl(B3Procedure *p)
             m.origin = m.value->origin;
             lowerValue(&m);
         }
-        B3InsertionSet_execute(&m.insertionSet, m.block);
+        inserted |= B3InsertionSet_execute(&m.insertionSet, m.block) != 0;
     }
     m.changed |= B3BlockInsertionSet_execute(&m.blockInsertionSet);
     if (m.changed) {
         B3Procedure_resetReachability(p);
         B3Procedure_invalidateCFG(p);
     }
-    return m.changed;
+    return m.changed || inserted;
 }
 
 bool B3_lowerMacrosAfterOptimizations(B3Procedure *p)
