@@ -1,10 +1,12 @@
 /// PropertyTable: the names of a structure, with offset and attributes. After runtime/PropertyTable.cpp (two-clause BSD); the table itself is written from the description in layout.h.
 #include "StructureInternals.h"
 
-enum { minimumIndexSize = 16 };
+enum { minimumIndexSize = 16, maximumTableCapacity = UINT32_C(1) << 30 };
 
 static uint32_t PropertyTable_sizeForCapacity(uint32_t capacity)
 {
+    if (capacity > maximumTableCapacity)
+        crashBecauseMemoryIsExhausted("a structure");
     uint32_t size = minimumIndexSize;
     while (size / 2 < capacity)
         size *= 2;

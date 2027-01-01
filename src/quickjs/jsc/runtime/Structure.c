@@ -287,15 +287,17 @@ static void Structure_reconcileMap(VM *vm, WeakGCHashTable *table)
         uint32_t newSize = 8;
         while (newSize < map->size * 4)
             newSize *= 2;
-        struct TransitionMapPlace *old = map->places;
-        map->places = fastZeroedMalloc(newSize * sizeof *map->places);
-        map->mask = newSize - 1;
-        map->size = map->used = 0;
-        for (uint32_t i = 0; i < oldSize; i++) {
-            if (old[i].structure)
-                Structure_setInMap(map, old[i].key, old[i].structure);
+        if (newSize < oldSize || map->used != map->size) {
+            struct TransitionMapPlace *old = map->places;
+            map->places = fastZeroedMalloc(newSize * sizeof *map->places);
+            map->mask = newSize - 1;
+            map->size = map->used = 0;
+            for (uint32_t i = 0; i < oldSize; i++) {
+                if (old[i].structure)
+                    Structure_setInMap(map, old[i].key, old[i].structure);
+            }
+            free(old);
         }
-        free(old);
     }
 }
 
@@ -645,6 +647,19 @@ static PropertyTable *Structure_takePropertyTableOrCloneIfPinned(VM *vm, Structu
         return Structure_materializePropertyTable(vm, s, false);
     if (pinned)
         return PropertyTable_copyWithMaxOffset(vm, table, PropertyTable_size(table) + (willAdd ? 1 : 0), targetMaxOffset);
+    return table;
+}
+
+static PropertyTable *Structure_takePropertyTableIfUnpinned(VM *vm, Structure *s)
+{
+    Lock_lock(&s->lock);
+    PropertyTable *table = Structure_propertyTableOrNull(s);
+    bool pinned = Structure_hasAnyOfBitFieldFlags(s, Structure_isPinnedPropertyTable);
+    if (table && !pinned)
+        Structure_setPropertyTable(vm, s, NULL);
+    else
+        table = NULL;
+    Lock_unlock(&s->lock);
     return table;
 }
 
@@ -1415,7 +1430,9 @@ Structure *Structure_nonPropertyTransition(VM *vm, Structure *s, TransitionKind 
         if (kind == Freeze && !PropertyTable_isEmpty(table))
             Structure_setBits(transition, Structure_hasReadOnlyOrGetterSetterPropertiesExcludingProto, true);
     } else {
-        Structure_setPropertyTable(vm, transition, Structure_takePropertyTableOrCloneIfPinned(vm, s, false));
+        PropertyTable *table = Structure_takePropertyTableIfUnpinned(vm, s);
+        if (table)
+            Structure_setPropertyTable(vm, transition, table);
         Structure_setMaxOffset(vm, transition, Structure_maxOffset(s));
     }
     if (Structure_hasAnyOfBitFieldFlags(s, Structure_hasBeenDictionary))
@@ -1469,7 +1486,9 @@ Structure *Structure_setBrandTransition(VM *vm, Structure *s, JSAtom brand, Defe
     Structure_setTransitionKind(transition, SetBrand);
     Structure_setCell(vm, &transition->cachedPrototypeChain, &transition->cell, __atomic_load_n(&s->cachedPrototypeChain, __ATOMIC_ACQUIRE));
     Structure_setTransitionPropertyName(vm, transition, brand);
-    Structure_setPropertyTable(vm, transition, Structure_takePropertyTableOrCloneIfPinned(vm, s, false));
+    PropertyTable *table = Structure_takePropertyTableIfUnpinned(vm, s);
+    if (table)
+        Structure_setPropertyTable(vm, transition, table);
     Structure_setMaxOffset(vm, transition, Structure_maxOffset(s));
     if (Structure_hasAnyOfBitFieldFlags(s, Structure_hasBeenDictionary))
         Structure_detachNewTransitionFromDictionary(vm, transition);
