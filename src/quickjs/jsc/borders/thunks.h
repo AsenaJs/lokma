@@ -12,8 +12,6 @@
 ///     of the process, lazy    made when first asked for. 183 of ic_thunks.h
 ///     of a runtime, eager     15 here
 ///     of a runtime, lazy      55 of ic_thunks.h
-///
-/// ic_thunks.h (block 1) has its 296 handlers in one list today. Until it is split into the three, JITThunks treats them all as lazy ones of a runtime, which is right and only costs memory.
 #define SHARED_EAGER_THUNKS(X) \
     X(PolymorphicThunk, polymorphicThunk) X(PolymorphicThunkForClosure, polymorphicThunkForClosure) X(PolymorphicTopTierThunk, polymorphicTopTierThunk) \
     X(PolymorphicTopTierThunkForClosure, polymorphicTopTierThunkForClosure) X(ReturnFromBaseline, returnFromBaselineGenerator)
@@ -26,22 +24,27 @@
     X(VirtualThunkForRegularCall, virtualThunkForRegularCall) X(VirtualThunkForTailCall, virtualThunkForTailCall) X(VirtualThunkForConstruct, virtualThunkForConstruct)
 typedef enum CommonJITThunkID {
 #define JIT_ONE(name, generator) ThunkID_##name,
-    SHARED_EAGER_THUNKS(JIT_ONE) RUNTIME_EAGER_THUNKS(JIT_ONE) INLINE_CACHE_HANDLER_THUNKS(JIT_ONE)
+    SHARED_EAGER_THUNKS(JIT_ONE) INLINE_CACHE_SHARED_EAGER_THUNKS(JIT_ONE) INLINE_CACHE_SHARED_LAZY_THUNKS(JIT_ONE) RUNTIME_EAGER_THUNKS(JIT_ONE) INLINE_CACHE_RUNTIME_LAZY_THUNKS(JIT_ONE)
 #undef JIT_ONE
     numberOfCommonThunks
 } CommonJITThunkID;
-enum { numberOfSharedEagerThunks = ThunkID_ReturnFromBaseline + 1, numberOfRuntimeEagerThunks = ThunkID_VirtualThunkForConstruct - ThunkID_ReturnFromBaseline };
-_Static_assert(numberOfSharedEagerThunks == 5 && numberOfRuntimeEagerThunks == 15, "jit/JITThunks.h, without the handlers");
+#define JIT_ONE(name, generator) + 1
+enum {
+    numberOfSharedEagerThunks = 0 SHARED_EAGER_THUNKS(JIT_ONE) INLINE_CACHE_SHARED_EAGER_THUNKS(JIT_ONE), numberOfSharedLazyThunks = 0 INLINE_CACHE_SHARED_LAZY_THUNKS(JIT_ONE),
+    numberOfSharedThunks = numberOfSharedEagerThunks + numberOfSharedLazyThunks, numberOfRuntimeEagerThunks = 0 RUNTIME_EAGER_THUNKS(JIT_ONE), numberOfRuntimeLazyThunks = 0 INLINE_CACHE_RUNTIME_LAZY_THUNKS(JIT_ONE),
+};
+#undef JIT_ONE
+_Static_assert(numberOfSharedEagerThunks == 63 && numberOfSharedLazyThunks == 183 && numberOfRuntimeEagerThunks == 15 && numberOfRuntimeLazyThunks == 55 && numberOfCommonThunks == 316, "jit/JITThunks.h");
 
 /// A generator writes, links and copies its code by itself, as in JavaScriptCore, and gives the memory with one count; the entry is `start`. NULL if there is no room.
 typedef ExecutableMemoryHandle *ThunkGenerator(VM *vm);
 /// A thunk of the process gets no runtime, so that nobody can write an address of one runtime into code that another one runs.
 typedef ExecutableMemoryHandle *SharedThunkGenerator(void);
 #define JIT_ONE(name, generator) SharedThunkGenerator generator;
-SHARED_EAGER_THUNKS(JIT_ONE)
+SHARED_EAGER_THUNKS(JIT_ONE) INLINE_CACHE_SHARED_EAGER_THUNKS(JIT_ONE) INLINE_CACHE_SHARED_LAZY_THUNKS(JIT_ONE)
 #undef JIT_ONE
 #define JIT_ONE(name, generator) ThunkGenerator generator;
-RUNTIME_EAGER_THUNKS(JIT_ONE)
+RUNTIME_EAGER_THUNKS(JIT_ONE) INLINE_CACHE_RUNTIME_LAZY_THUNKS(JIT_ONE)
 #undef JIT_ONE
 /// Without a number: found by the address of the generator (JITThunks_getByGenerator), made when first asked for. So are the thunks of single instructions and the 34 of intrinsics.
 ThunkGenerator popThunkStackPreservesAndHandleExceptionGenerator, arityFixupGenerator, stringGetByValGenerator, stringEqualThunkGenerator, boundFunctionCallGenerator;
@@ -54,6 +57,9 @@ ThunkGenerator FTL_osrExitGenerationThunkGenerator, FTL_lazySlowPathGenerationTh
 /// LazyThunk_Generated. The address stays until the runtime ends, that of a shared one until the process does. NULL only for a runtime that has no machine code at all.
 typedef enum LazyThunkState { LazyThunk_NotGenerated, LazyThunk_GeneratedOnCompilationThread, LazyThunk_Generated } LazyThunkState;
 typedef struct LazyThunk { ExecutableMemoryHandle *code; _Atomic uint8_t state; Lock lock; } LazyThunk;
+/// Of the runtime, given by who holds its fields; the struct is in jsc/jit/JITThunks.h.
+typedef struct JITThunks JITThunks;
+JITThunks *VM_jitThunks(VM *vm);
 const void *JITThunks_get(VM *vm, CommonJITThunkID id);
 const void *JITThunks_getByGenerator(VM *vm, ThunkGenerator *generator);
 const void *JITThunks_getSlowPathFunctionStub(VM *vm, SlowPathFunction *function);
@@ -113,8 +119,8 @@ NativeExecutable *VM_getHostFunction(JSGlobalObject *ctx, const HostFunctionKey 
 /// The thunk of an intrinsic, NULL if it has none. Block 3 asks for the intrinsic, never for the thunk.
 ThunkGenerator *VM_thunkGeneratorForIntrinsic(Intrinsic intrinsic);
 static inline Intrinsic NativeExecutable_intrinsic(const NativeExecutable *e) { return (Intrinsic)e->intrinsic; }
-/// From a table of functions to an intrinsic: (function in C, magic) with a hash made at compile time. NoIntrinsic for most.
-Intrinsic Intrinsic_forFunction(const void *function, int magic);
+/// From a table of functions to an intrinsic: (function in C, magic), with the property atom distinguishing shared iterator callbacks. NoIntrinsic for most.
+Intrinsic Intrinsic_forFunction(const void *function, int magic, JSAtom name);
 
 _Static_assert(numberOfIntrinsics == 254 && NoIntrinsic == 0, "runtime/Intrinsic.h, and one byte has room for them");
 

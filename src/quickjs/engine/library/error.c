@@ -184,9 +184,9 @@ static JSValue js_error_get_stack(JSContext *ctx, JSValueConst this_val)
     if (JS_VALUE_GET_TAG(this_val) != JS_TAG_OBJECT)
         return JS_ThrowTypeErrorNotAnObject(ctx);
     p = JS_VALUE_GET_OBJ(this_val);
-    if (p->class_id != JS_CLASS_ERROR)
+    if (js_class_of(p) != JS_CLASS_ERROR)
         return JS_UNDEFINED;
-    return js_dup(p->u.object_data);
+    return js_dup(WriteBarrier_get(&js_fields(p, object_data)));
 }
 
 static JSValue js_error_set_stack(JSContext *ctx, JSValueConst this_val,

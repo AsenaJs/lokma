@@ -40,12 +40,15 @@ typedef enum SourceCodeRepresentation { SourceCodeRepresentation_LinkTimeConstan
 /// A name that a program or a direct eval declares, in the order of the text: variableDeclarations, lexicalDeclarations and the function hoisting candidates of an eval in one list. The code does
 /// not make them: before its first run all are checked, then all are made (ProgramExecutable::initializeGlobalProperties).
 typedef struct UnlinkedDeclaration { JSAtom name; bool isLexical, isConst, isFunction, isFunctionHoistingCandidate; } UnlinkedDeclaration;
+enum { EvalAllows_NewTarget = 1, EvalAllows_SuperCall = 2, EvalAllows_SuperProperty = 4, EvalAllows_Arguments = 8 };
 /// Tables of the text. `lock` stands between the thread of the runtime and compiler threads for what changes: exit sites, liveness, the code of Baseline.
 typedef struct UnlinkedCodeBlock {
     JSCell cell;
     Lock lock;
     uint8_t codeType, parseMode, scriptMode, lexicallyScopedFeatures, constructorKind, derivedContextType, evalContextType;
     bool isStrict, isConstructor, usesCallEval, hasCapturedVariables, isBuiltinFunction, hasCheckpoints, superBinding;
+    /// EvalAllows: what the parser lets a direct eval in this text say.
+    uint8_t evalAllows;
     uint8_t age, quickDFGTierUp, quickFTLTierUp;
     uint32_t numParameters, numVars, numCalleeLocals, numTmps;
     VirtualRegister thisRegister, scopeRegister, generatorRegister, promiseRegister;
@@ -70,6 +73,10 @@ typedef struct UnlinkedCodeBlock {
     BytecodeIndex *opProfileControlFlowBytecodeOffsets, *loopHints;
     uint32_t loopHintCount;
     struct ExpressionInfo *expressionInfo;
+    /// The file of a program, module or eval; a function has it in its UnlinkedFunctionExecutable.
+    JSAtom sourceURL;
+    /// The text that it was compiled out of, JSSourceText of the shared half with a count of its own; the offsets of ExpressionInfo count in it. NULL for a function.
+    void *sourceText;
     UnlinkedMetadataTable *metadata;
     /// Shared by all CodeBlocks of the text.
     ArithProfile *binaryArithProfiles, *unaryArithProfiles;
@@ -94,6 +101,8 @@ typedef struct UnlinkedCodeBlock {
 /// A cell with copies of everything that `from` holds, in memory of its own, and a reference on each name; `from` lies on the arena of the generator. Takes over `metadata`, `expressionInfo` and `liveness`. The first
 /// reference on each cell in it has to be held by the caller until this returns. NULL: no memory.
 UnlinkedCodeBlock *UnlinkedCodeBlock_create(VM *vm, const UnlinkedCodeBlock *from);
+/// Room for `valueProfiles` and `arrayProfiles`, in front of the first CodeBlock of the text: our parser makes texts for functions that never run. False: no memory.
+bool UnlinkedCodeBlock_readyProfiles(UnlinkedCodeBlock *u);
 /// The profiles that all CodeBlocks of the text share. Before finalize() of the metadata. False: no memory.
 bool UnlinkedCodeBlock_allocateSharedProfiles(UnlinkedCodeBlock *u, uint32_t numBinaryArithProfiles, uint32_t numUnaryArithProfiles);
 void UnlinkedCodeBlock_visitChildren(JSCell *cell, SlotVisitor *v), UnlinkedCodeBlock_destroy(VM *vm, JSCell *cell);
@@ -210,6 +219,12 @@ typedef struct JITCodeMethods {
     void (*visitChildren)(JITCode *code, CodeBlock *codeBlock, SlotVisitor *v);
     /// Bytes that belong to this CodeBlock alone.
     size_t (*sizeInBytes)(const JITCode *code);
+    /// Only optimizing code, all three. DFGCommonData_clearWatchpoints: jettison() asks it for every reason, `invalidate` for all but old age.
+    void (*clearWatchpoints)(JITCode *code, CodeBlock *codeBlock);
+    /// The end of a collection, behind caches and links: recorded statuses, and JITData::reconcileWeakReferencesAtGCEnd.
+    void (*reconcileWeakReferencesAtGCEnd)(VM *vm, JITCode *code, CodeBlock *codeBlock);
+    /// count() of the counter towards FTL, whose growth says that somebody runs this code. NULL: such code always counts as running (FTL).
+    float (*executionCount)(const JITCode *code, const CodeBlock *codeBlock);
 } JITCodeMethods;
 struct JITCode { const JITCodeMethods *vtable; _Atomic uint32_t refCount; uint8_t jitType; JITEntryPoints entry; struct ExecutableMemoryHandle *code; };
 void JITCode_ref(JITCode *c), JITCode_deref(VM *vm, JITCode *c);
@@ -222,7 +237,7 @@ typedef struct BaselineUnlinkedCallLinkInfo { BytecodeIndex bytecodeIndex; uint3
 typedef struct BaselineUnlinkedPropertyInlineCache {
     BytecodeIndex bytecodeIndex;
     uint8_t accessType, preconfiguredCacheType;
-    bool propertyIsInt32 : 1, propertyIsString : 1, propertyIsSymbol : 1, prototypeIsKnownObject : 1, canBeMegamorphic : 1;
+    bool propertyIsInt32 : 1, propertyIsString : 1, propertyIsSymbol : 1, prototypeIsKnownObject : 1, canBeMegamorphic : 1, throwsIfAbsent : 1;
     CacheableIdentifier identifier;
     uint32_t doneOffset;
     const void *slowOperation;
@@ -294,6 +309,13 @@ struct CodeBlock {
     uint32_t bytecodeCost;
     /// Only with Options.verifyGC: the first marking left this one out for its age, so the second one has to do the same.
     bool visitChildrenSkippedDueToOldAge;
+    /// The end of a collection (the counters). It was visited in this one: only then has it something to settle. Its own data are done. What the first pass has found for the second to do; true in between, so
+    /// that a CodeBlock whose first pass was left out does all of it.
+    /// Its place in CodeLife.codeBlocks.
+    uint32_t indexInCodeBlockSet;
+    bool isInCodeBlockSpaceSet, ownDataReconciledAtGCEnd, callLinkInfosNeedReconciliationAtGCEnd, jitInlineCachesNeedReconciliationAtGCEnd;
+    /// count() of the counter of its tier at the end of the last collection, for the age of the text.
+    float previousCounter;
 };
 /// A CodeBlock of the interpreter for a text, linked into `scope`. Installs nothing. NULL with an exception.
 CodeBlock *CodeBlock_create(JSGlobalObject *ctx, struct FunctionExecutable *owner, UnlinkedCodeBlock *u, JSScope *scope, CodeSpecializationKind kind);
@@ -303,12 +325,19 @@ void CodeBlock_visitChildren(JSCell *cell, SlotVisitor *v), CodeBlock_destroy(VM
 /// The caller holds the lock of the CodeBlock.
 bool CodeBlock_shouldVisitStrongly(CodeBlock *code, SlotVisitor *v), CodeBlock_shouldJettisonDueToOldAge(CodeBlock *code, SlotVisitor *v);
 HandlerInfo *CodeBlock_handlerForIndex(CodeBlock *code, uint32_t index);
+/// A CodeBlock of DFG or FTL begins with a copy of Baseline's handlers, whose ranges are bytecode indices. Its own are call sites, one each: so its compiler clears the copy before it adds.
+void CodeBlock_clearExceptionHandlers(CodeBlock *code), CodeBlock_appendExceptionHandler(CodeBlock *code, HandlerInfo handler);
 /// Makes the buffer in which the interpreter keeps what a `catch` finds, once for each.
 void CodeBlock_ensureCatchLivenessIsComputedForBytecodeIndex(CodeBlock *code, BytecodeIndex index);
 /// A new global `let` or `const`: each resolve_scope of a global property asks again whether it is hidden now.
 void CodeBlock_notifyLexicalBindingUpdate(CodeBlock *code);
 _Static_assert(offsetof(CodeBlock, metadata) == offsetof(CodeBlock, jitData) + sizeof(void *), "loaded as a pair");
-static inline JITType CodeBlock_jitType(const CodeBlock *c) { return c->jitCode ? (JITType)c->jitCode->jitType : JITType_None; }
+/// Compiler threads ask too, while the thread of the runtime puts other code in.
+static inline JITType CodeBlock_jitType(const CodeBlock *c)
+{
+    const JITCode *code = __atomic_load_n(&c->jitCode, __ATOMIC_ACQUIRE);
+    return code ? (JITType)code->jitType : JITType_None;
+}
 
 /// prepareForExecution: makes UnlinkedCodeBlock and CodeBlock if there is none. NULL with an exception.
 CodeBlock *FunctionExecutable_prepareForExecution(JSGlobalObject *ctx, struct FunctionExecutable *executable, JSFunction *function, JSScope *scope, CodeSpecializationKind kind);
@@ -336,6 +365,9 @@ void CodeBlock_jitNextInvocation(CodeBlock *code), CodeBlock_jitSoon(CodeBlock *
 void CodeBlock_optimizeNextInvocation(CodeBlock *code), CodeBlock_optimizeAfterWarmUp(CodeBlock *code), CodeBlock_optimizeAfterLongWarmUp(CodeBlock *code);
 void CodeBlock_optimizeSoon(CodeBlock *code), CodeBlock_dontOptimizeAnytimeSoon(CodeBlock *code), CodeBlock_optimizeAfterWarmUpIgnoreQuickTierUp(CodeBlock *code);
 void CodeBlock_forceOptimizationSlowPathConcurrently(CodeBlock *code);
+bool CodeBlock_shouldReoptimizeNow(CodeBlock *code), CodeBlock_shouldReoptimizeFromLoopNow(CodeBlock *code);
+void CodeBlock_countReoptimization(CodeBlock *code);
+uint32_t CodeBlock_numberOfDFGCompiles(CodeBlock *code);
 typedef enum CompilationResult { CompilationFailed, CompilationInvalidated, CompilationSuccessful, CompilationDeferred } CompilationResult;
 typedef enum ReoptimizationMode { DontCountReoptimization, CountReoptimization } ReoptimizationMode;
 void CodeBlock_setOptimizationThresholdBasedOnCompilationResult(CodeBlock *code, CompilationResult result, ReoptimizationMode mode);
@@ -343,6 +375,8 @@ double CodeBlock_optimizationThresholdScalingFactor(const CodeBlock *code);
 int32_t CodeBlock_adjustedCounterValue(const CodeBlock *code, int32_t desiredThreshold);
 uint32_t CodeBlock_exitCountThresholdForReoptimization(CodeBlock *code), CodeBlock_exitCountThresholdForReoptimizationFromLoop(CodeBlock *code);
 void CodeBlock_updateAllPredictions(CodeBlock *code);
+/// The part of it that a compiler thread may do.
+void CodeBlock_updatePredictionsConcurrently(CodeBlock *code);
 void CodeBlock_didInstallDFGCode(CodeBlock *code), CodeBlock_didFailDFGCompilation(CodeBlock *code), CodeBlock_didInstallFTLCode(CodeBlock *code), CodeBlock_didFailFTLCompilation(CodeBlock *code);
 
 typedef enum JettisonReason {
@@ -355,11 +389,64 @@ void CodeBlock_jettison(CodeBlock *code, JettisonReason reason, ReoptimizationMo
 
 /// The collector: MethodTable of CodeBlock, and what Heap calls. visitChildren goes on only if shouldVisitStrongly: Baseline that is not too old, or anything that a frame runs.
 extern const MethodTable codeBlockMethodTable, unlinkedCodeBlockMethodTable;
-/// At the end of marking, before the sweep, for each marked CodeBlock: predictions, dead structures in metadata, caches and links with dead cells, dead optimized code.
-void CodeBlock_finalizeUnconditionally(VM *vm, CodeBlock *code, CollectionScope scope);
+/// At the end of marking, before the sweep, for each marked CodeBlock. First its own data (End_reconcileCodeBlockOwnData): predictions, dead structures and cells in the metadata. Then
+/// reconcileWeakReferencesAtGCEnd (End_codeBlocks): links and caches with dead cells, dead optimized code.
+void CodeBlock_reconcileOwnDataAtGCEnd(VM *vm, CodeBlock *code), CodeBlock_finalizeUnconditionally(VM *vm, CodeBlock *code, CollectionScope scope);
 /// CodeBlockSet: which are run by a frame, found by the look at the stack.
 void CodeBlockSet_mark(VM *vm, void *candidateCodeBlock);
 bool CodeBlockSet_isCurrentlyExecuting(VM *vm, CodeBlock *code);
-typedef struct PolymorphicAccessJITStubRoutine { GCAwareJITStubRoutine base; StructureID *weakStructures; uint32_t weakStructureCount, hash; bool isShared; AccessCase **cases; uint32_t caseCount; WatchpointSet *watchpointSet; } PolymorphicAccessJITStubRoutine;
+/// CodeBlock_visitChildren says it for each: these are the ones that the end of this collection goes through, in an eden collection not the old ones that nobody wrote to.
+void CodeBlockSet_didVisit(VM *vm, CodeBlock *code);
+/// What the runtime keeps for the life of its code: both sets, the marks of the look at the stack, the passes of the end. With the first space for code; its end comes behind the end of the heap, as each stub is let go of by the CodeBlock that dies there.
+void CodeLife_initialize(VM *vm), CodeLife_destroy(VM *vm);
+/// machineCodeBytesPerBytecodeWordForBaselineJIT: Baseline tells how many bytes a unit of bytecodeCost has taken. The prediction is their mean and one standard deviation more.
+void CodeLife_noteBaselineCodeSize(VM *vm, double bytesPerUnitOfCost);
+size_t CodeBlock_predictedMachineCodeSize(CodeBlock *code);
+/// PolymorphicAccessJITStubRoutine, MarkingGCAwareJITStubRoutine and GCAwareJITStubRoutineWithExceptionHandler in one struct, `base.type` says which. `owners` only while it `isShared`
+/// (m_isInSharedJITStubSet), then `base.owner` is NULL. The second has `cells` and `callLinkInfos` (with holes), the third the exception handler of the optimized code around it as well.
+typedef struct StubOwner { CodeBlock *codeBlock; uint32_t count; } StubOwner;
+typedef struct PolymorphicAccessJITStubRoutine {
+    GCAwareJITStubRoutine base;
+    StructureID *weakStructures;
+    uint32_t weakStructureCount, hash;
+    bool isShared;
+    AccessCase **cases;
+    uint32_t caseCount;
+    WatchpointSet *watchpointSet;
+    /// WatchpointsOnStructureStubInfo, of the handlers by name.
+    struct StubWatchpoints *watchpoints;
+    VM *vm;
+    StubOwner *owners;
+    JSCell **cells;
+    CallLinkInfo **callLinkInfos;
+    CodeBlock *codeBlockWithExceptionHandler;
+    uint32_t ownerCount, ownerCapacity, cellCount, callLinkInfoCount;
+    CallSiteIndex exceptionHandlerCallSiteIndex;
+} PolymorphicAccessJITStubRoutine;
+/// createICJITStubRoutine. Takes over a reference on `code` and on each case, and the links; copies the lists. One reference, in the set of the runtime.
+typedef struct ICJITStubRoutineParts {
+    struct ExecutableMemoryHandle *code;
+    AccessCase **cases;
+    StructureID *weakStructures;
+    JSCell *owner, **cells;
+    CallLinkInfo **callLinkInfos;
+    CodeBlock *codeBlockForExceptionHandlers;
+    uint32_t caseCount, weakStructureCount, cellCount, callLinkInfoCount;
+    CallSiteIndex exceptionHandlerCallSiteIndex;
+    bool makesCalls;
+} ICJITStubRoutineParts;
+PolymorphicAccessJITStubRoutine *createICJITStubRoutine(VM *vm, const ICJITStubRoutineParts *parts);
+/// createPreCompiledICJITStubRoutine: around a thunk that never goes. Not in the set until addGCAwareWatchpoint.
+PolymorphicAccessJITStubRoutine *createPreCompiledICJITStubRoutine(VM *vm, struct ExecutableMemoryHandle *code, JSCell *owner);
+void PolymorphicAccessJITStubRoutine_addGCAwareWatchpoint(PolymorphicAccessJITStubRoutine *stub), PolymorphicAccessJITStubRoutine_addedToSharedJITStubSet(PolymorphicAccessJITStubRoutine *stub);
+void PolymorphicAccessJITStubRoutine_addOwner(PolymorphicAccessJITStubRoutine *stub, CodeBlock *owner), PolymorphicAccessJITStubRoutine_removeOwner(PolymorphicAccessJITStubRoutine *stub, CodeBlock *owner);
+/// Fires `watchpointSet`: whoever holds a handler with this stub lets go of it.
+void PolymorphicAccessJITStubRoutine_invalidate(PolymorphicAccessJITStubRoutine *stub);
+/// For all types. False: it relies on something dead and has to go. Lets go of dead links on the way.
+bool JITStubRoutine_reconcileWeakReferencesAtGCEnd(VM *vm, GCAwareJITStubRoutine *routine), JITStubRoutine_hasDeadWeakReferenceAtGCEnd(const GCAwareJITStubRoutine *routine);
+void JITStubRoutine_markRequiredObjects(const GCAwareJITStubRoutine *routine, SlotVisitor *v);
+/// The CodeBlock with the exception handler of the stub is going: the stub must not ask it any more.
+void JITStubRoutine_aboutToDie(GCAwareJITStubRoutine *routine);
+CallLinkInfo *JITStubRoutine_callLinkInfoAt(const GCAwareJITStubRoutine *routine, uint32_t index);
 void JITStubRoutineSet_add(VM *vm, GCAwareJITStubRoutine *routine), JITStubRoutineSet_deleteUnmarkedJettisonedStubRoutines(VM *vm);
 #endif
