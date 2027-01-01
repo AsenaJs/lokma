@@ -1597,6 +1597,38 @@ static int stops_at_once(JSContext *context, void *opaque)
     return 1;
 }
 
+static void parsing_preserves_a_pending_stop(void)
+{
+    const char *sources[] = { "1 + 2", "let =", "1 + 2 + 3 + 4" };
+    for (int i = 0; i < countof(sources); i++) {
+        JSValue frame = JS_NewObject(ctx);
+        JS_SetAsyncContext(rt, js_dup(frame));
+        JS_ThrowInterrupted(ctx);
+        JSValue stop = js_dup(js_exception_get(rt));
+        JS_SetAsyncContext(rt, JS_UNDEFINED);
+        if (i == 2) {
+            JS_SetInterruptHandler(rt, stops_at_once, NULL);
+            ctx->interrupt_counter = 1;
+        }
+        JSValue code = JS_Eval(ctx, sources[i], strlen(sources[i]), "pending.js", JS_EVAL_FLAG_COMPILE_ONLY);
+        if (i == 2)
+            JS_SetInterruptHandler(rt, NULL, NULL);
+        CHECK(JS_IsException(code) == (i != 0));
+        JS_FreeValue(ctx, code);
+        JS_RunGC(rt);
+        JSValue context = JS_GetExceptionAsyncContext(rt);
+        JSValue error = JS_GetException(ctx);
+        CHECK(JS_IsUncatchableError(error));
+        CHECK(JS_IsStrictEqual(ctx, error, stop));
+        CHECK(JS_IsStrictEqual(ctx, context, frame));
+        CHECK(!JS_HasException(ctx));
+        JS_FreeValue(ctx, error);
+        JS_FreeValue(ctx, context);
+        JS_FreeValue(ctx, stop);
+        JS_FreeValue(ctx, frame);
+    }
+}
+
 static void last_index_is_zero_after_a_stop(void)
 {
     static const struct {
@@ -3359,6 +3391,7 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "a call takes many arguments", a_call_takes_many_arguments },
     { "a text that nests too deep is a range error", a_text_that_nests_too_deep_is_a_range_error },
     { "precompiled builtins can be read", precompiled_builtins_can_be_read },
+    { "parsing preserves a pending stop", parsing_preserves_a_pending_stop },
     { "an error keeps its async context", an_error_keeps_its_async_context },
     { "a waiting function needs no resolving functions", a_waiting_function_needs_no_resolving_functions },
     { "a settled promise is not held by its functions", a_settled_promise_is_not_held_by_its_functions },

@@ -5030,9 +5030,14 @@ static __exception int js_parse_program(JSParseState *s)
     if (likely(!js_is_stopped(ctx)))
         return js_parse_whole_program(s);
     async_context = JS_GetExceptionAsyncContext(ctx->rt);
-    stop = ctx->rt->current_exception;
-    ctx->rt->current_exception = JS_UNINITIALIZED;
+    stop = js_exception_take(ctx->rt);
     err = js_parse_whole_program(s);
+#ifdef LOKMA_CORE
+    if (JS_IsUndefined(stop))
+        stop = js_dup(JSValue_fromCell(VM_traps(ctx->rt)->terminationException));
+    else if (js_is_stopped(ctx))
+        VM_clearException(ctx->rt);
+#endif
     js_throw_from(ctx, stop, async_context);
     return err;
 }
