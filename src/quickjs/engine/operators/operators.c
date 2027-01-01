@@ -926,30 +926,10 @@ static int js_compare_bigint(JSContext *ctx, OPCodeEnum op,
     return false;
 }
 
-/// `OP_lt`, `OP_lte`, `OP_gt` and `OP_gte`: 1, 0, or -1 after an exception.
-static int js_compare_values(JSContext *ctx, JSValueConst left, JSValueConst right, OPCodeEnum op)
+static int js_compare_primitives(JSContext *ctx, JSValue op1, JSValue op2, OPCodeEnum op)
 {
-    JSValue op1 = unsafe_unconst(left), op2 = unsafe_unconst(right);
+    uint32_t tag1 = JS_VALUE_GET_NORM_TAG(op1), tag2 = JS_VALUE_GET_NORM_TAG(op2);
     int res;
-    uint32_t tag1, tag2;
-
-    tag1 = JS_VALUE_GET_NORM_TAG(op1);
-    tag2 = JS_VALUE_GET_NORM_TAG(op2);
-
-    if (tag1 == JS_TAG_OBJECT || tag2 == JS_TAG_OBJECT) {
-        op1 = JS_ToPrimitive(ctx, op1, HINT_NUMBER);
-        if (JS_IsException(op1))
-            return -1;
-        op2 = JS_ToPrimitive(ctx, op2, HINT_NUMBER);
-        if (JS_IsException(op2)) {
-            JS_FreeValue(ctx, op1);
-            return -1;
-        }
-        res = js_compare_values(ctx, op1, op2, op);
-        JS_FreeValue(ctx, op1);
-        JS_FreeValue(ctx, op2);
-        return res;
-    }
 
     if (tag_is_string(tag1) && tag_is_string(tag2)) {
         if (tag1 == JS_TAG_STRING && tag2 == JS_TAG_STRING) {
@@ -1031,12 +1011,32 @@ static int js_compare_values(JSContext *ctx, JSValueConst left, JSValueConst rig
     }
 }
 
+static int js_compare_objects_free(JSContext *ctx, JSValue left, JSValue right, OPCodeEnum op)
+{
+    if (js_primitive_pair_free(ctx, &left, &right, HINT_NUMBER))
+        return -1;
+    int result = js_compare_primitives(ctx, left, right, op);
+    JS_FreeValue(ctx, left);
+    JS_FreeValue(ctx, right);
+    return result;
+}
+
+/// `OP_lt`, `OP_lte`, `OP_gt` and `OP_gte`: 1, 0, or -1 after an exception.
+static __maybe_unused int js_compare_values(JSContext *ctx, JSValueConst left, JSValueConst right, OPCodeEnum op)
+{
+    if (JS_IsObject(left) || JS_IsObject(right))
+        return js_compare_objects_free(ctx, js_dup(left), js_dup(right), op);
+    return js_compare_primitives(ctx, unsafe_unconst(left), unsafe_unconst(right), op);
+}
+
 static no_inline __exception int js_relational_slow(JSContext *ctx, JSValue *sp, OPCodeEnum op)
 {
     JSValue left = sp[-2], right = sp[-1];
-    int result = -1;
-    if (!js_primitive_pair_free(ctx, &left, &right, HINT_NUMBER)) {
-        result = js_compare_values(ctx, left, right, op);
+    int result;
+    if (JS_IsObject(left) || JS_IsObject(right)) {
+        result = js_compare_objects_free(ctx, left, right, op);
+    } else {
+        result = js_compare_primitives(ctx, left, right, op);
         JS_FreeValue(ctx, left);
         JS_FreeValue(ctx, right);
     }
