@@ -432,11 +432,13 @@ static void Structure_becomePolyProto(void *opaque_, VM *vm, Structure *s, Prope
     Structure_setMaxOffset(vm, s, newMaxOffset);
 }
 
+static PropertyOffset Structure_add(VM *vm, Structure *s, JSAtom name, uint32_t attributes, bool shouldPin, StructureChangeFunc *func, void *opaque_);
+
 Structure *Structure_createPolyProto(VM *vm, JSGlobalObject *realm, JSObject *prototype, TypeInfo typeInfo, const ClassInfo *classInfo, uint8_t indexingMode, uint32_t inlineCapacity)
 {
     RELEASE_ASSERT(inlineCapacity);
     Structure *s = Structure_create(vm, realm, prototype ? JSValue_fromCell(prototype) : ValueNull, typeInfo, classInfo, indexingMode, inlineCapacity);
-    Structure_addPropertyWithoutTransition(vm, s, VM_propertyNames(vm)->polyProtoPrivateName, DontEnum, Structure_becomePolyProto, NULL);
+    Structure_add(vm, s, VM_propertyNames(vm)->polyProtoPrivateName, DontEnum, true, Structure_becomePolyProto, NULL);
     return s;
 }
 
@@ -699,9 +701,25 @@ static void Structure_pinLocked(VM *vm, Structure *s, PropertyTable *table)
 
 Structure *Structure_withClass(VM *vm, Structure *old, TypeInfo typeInfo, const ClassInfo *classInfo, DeferredWatchpointFire *deferred)
 {
-    RELEASE_ASSERT(!Structure_isBrandedStructure(old) && !Structure_hasPolyProto(old));
+    bool branded = Structure_isBrandedStructure(old), polyProto = Structure_hasPolyProto(old);
     Heap_incrementDeferralDepth(vm);
-    Structure *s = Structure_create(vm, old->realm, old->prototype, typeInfo, classInfo, Structure_indexingModeIncludingHistory(old), old->inlineCapacity);
+    if (typeInfo.flags & HasStaticPropertyTable)
+        ClassInfo_prepareStaticTables(vm, classInfo);
+    if (!polyProto && JSValue_isCell(old->prototype))
+        JSObject_didBecomePrototype(vm, (JSObject *)JSValue_asCell(old->prototype));
+    ASSERT(polyProto || Structure_isValidPrototype(old->prototype));
+    Structure *s = Structure_allocateStructure(vm, branded ? sizeof(BrandedStructure) : sizeof(Structure));
+    Structure_initializeStructure(vm, s, old->realm, old->prototype, typeInfo, classInfo, Structure_indexingModeIncludingHistory(old), old->inlineCapacity);
+    s->structureVariant = branded ? StructureVariant_Branded : StructureVariant_Normal;
+    if (branded) {
+        BrandedStructure *b = (BrandedStructure *)s, *p = (BrandedStructure *)old;
+        b->brand = JS_DupAtomRT(vm, p->brand);
+        b->parentBrand = p->parentBrand;
+    }
+    JSCell_finishCreation(vm, s);
+    StructureRareData *oldRareData = Structure_tryRareData(old);
+    if (oldRareData && oldRareData->polyProtoWatchpoint)
+        Structure_setSharedPolyProtoWatchpoint(vm, s, oldRareData->polyProtoWatchpoint);
     const uint32_t kept = Structure_hasAnyKindOfGetterSetterProperties | Structure_hasReadOnlyOrGetterSetterPropertiesExcludingProto | Structure_hasNonEnumerableProperties | Structure_hasNonConfigurableProperties
         | Structure_hasNonConfigurableReadOnlyOrGetterSetterProperties | Structure_didPreventExtensions | Structure_mayBePrototype | Structure_hasBeenDictionary
         | Structure_hasSpecialProperties | Structure_hasUnderscoreProtoPropertyExcludingOriginalProto;
@@ -717,6 +735,7 @@ Structure *Structure_withClass(VM *vm, Structure *old, TypeInfo typeInfo, const 
         Structure_setMaxOffset(vm, s, Structure_maxOffset(old));
     }
     Structure_checkOffsetConsistency(s);
+    Structure_didTransitionFromThisStructureWithoutFiringWatchpoint(old);
     Structure_fireStructureTransitionWatchpoint(vm, old, deferred);
     Heap_decrementDeferralDepthAndGCIfNeeded(vm);
     return s;
@@ -1029,18 +1048,31 @@ static PropertyOffset Structure_attributeChange(VM *vm, Structure *s, JSAtom nam
 
 PropertyOffset Structure_addPropertyWithoutTransition(VM *vm, Structure *s, JSAtom name, uint32_t attributes, StructureChangeFunc *func, void *opaque_)
 {
-    return Structure_add(vm, s, name, attributes, true, func, opaque_);
+    PropertyOffset offset = Structure_add(vm, s, name, attributes, true, func, opaque_);
+    Structure_didTransitionFromThisStructureWithoutFiringWatchpoint(s);
+    Structure_fireStructureTransitionWatchpoint(vm, s, NULL);
+    return offset;
 }
 
 PropertyOffset Structure_removePropertyWithoutTransition(VM *vm, Structure *s, JSAtom name, StructureChangeFunc *func, void *opaque_)
 {
     ASSERT(Structure_isUncacheableDictionary(s) && Structure_hasAnyOfBitFieldFlags(s, Structure_isPinnedPropertyTable));
-    return Structure_removeProperty(vm, s, name, true, func, opaque_);
+    PropertyOffset offset = Structure_removeProperty(vm, s, name, true, func, opaque_);
+    if (offset != invalidOffset) {
+        Structure_didTransitionFromThisStructureWithoutFiringWatchpoint(s);
+        Structure_fireStructureTransitionWatchpoint(vm, s, NULL);
+    }
+    return offset;
 }
 
 PropertyOffset Structure_attributeChangeWithoutTransition(VM *vm, Structure *s, JSAtom name, uint32_t attributes, StructureChangeFunc *func, void *opaque_)
 {
-    return Structure_attributeChange(vm, s, name, attributes, true, func, opaque_);
+    PropertyOffset offset = Structure_attributeChange(vm, s, name, attributes, true, func, opaque_);
+    if (offset != invalidOffset) {
+        Structure_didTransitionFromThisStructureWithoutFiringWatchpoint(s);
+        Structure_fireStructureTransitionWatchpoint(vm, s, NULL);
+    }
+    return offset;
 }
 
 static bool Structure_transitionCountHasOverflowed(const Structure *s)
@@ -1298,8 +1330,10 @@ static Structure *Structure_tryOriginalArrayStructure(const Structure *s, Transi
     if (!Structure_changesIndexingType(kind) || !s->realm || !JSGlobalObject_isOriginalArrayStructure(s->realm, s))
         return NULL;
     uint8_t mode = Structure_newIndexingType(Structure_indexingModeIncludingHistory(s), kind);
+    if (mode & ~IndexingModeMask)
+        return NULL;
     Structure *result = JSGlobalObject_originalArrayStructureForIndexingType(s->realm, mode);
-    return Structure_indexingModeIncludingHistory(result) == mode ? result : NULL;
+    return result && Structure_indexingModeIncludingHistory(result) == mode ? result : NULL;
 }
 
 Structure *Structure_nonPropertyTransition(VM *vm, Structure *s, TransitionKind kind, DeferredWatchpointFire *deferred)
@@ -1443,9 +1477,9 @@ Structure *Structure_flattenDictionaryStructure(VM *vm, Structure *s, JSObject *
     Heap_incrementDeferralDepth(vm);
     PropertyTable *table = Structure_propertyTableLocked(s);
     uint32_t before = Structure_outOfLineCapacity(Structure_maxOffset(s)), after = before, count = 0;
-    bool uncacheable = Structure_isUncacheableDictionary(s);
+    bool pack = Structure_isUncacheableDictionary(s) || (table && table->deletedOffsetCount);
     PropertyOffset maxOffset = Structure_maxOffset(s);
-    if (uncacheable) {
+    if (pack) {
         count = PropertyTable_size(table);
         after = Structure_outOfLineCapacity(count ? offsetForPropertyNumber(count - 1, s->inlineCapacity) : invalidOffset);
     }
@@ -1455,7 +1489,7 @@ Structure *Structure_flattenDictionaryStructure(VM *vm, Structure *s, JSObject *
     Lock_lock(&s->lock);
     __atomic_store_n(&object->cell.structureID, StructureID_nuke(StructureID_encode(s)), __ATOMIC_RELAXED);
     storeStoreFence();
-    if (uncacheable) {
+    if (pack) {
         JSValue *values = fastZeroedMalloc((count + 1) * sizeof *values);
         maxOffset = PropertyTable_renumberPropertyOffsets(table, object, s->inlineCapacity, values);
         for (uint32_t i = 0; i < count; i++)

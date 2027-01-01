@@ -64,6 +64,7 @@ static void PropertyTable_reinsert(PropertyTable *t, PropertyTableEntry entry)
     while (PropertyTable_indexAt(t, place))
         place = (place + 1) & t->indexMask;
     uint32_t i = PropertyTable_usedCount(t);
+    ASSERT(!PropertyTable_isCompact(t) || (i < UINT8_MAX && entry.offset <= UINT8_MAX));
     PropertyTable_setEntryAt(t, i, entry);
     if (PropertyTable_isCompact(t))
         ((uint8_t *)PropertyTable_indexOf(t))[place] = (uint8_t)(i + 1);
@@ -76,7 +77,7 @@ static void PropertyTable_allocateIndexVector(PropertyTable *t, bool compact, ui
 {
     t->indexSize = PropertyTable_sizeForCapacity(capacity);
     t->indexMask = t->indexSize - 1;
-    compact = compact && PropertyTable_tableCapacity(t) < UINT8_MAX;
+    compact = compact && t->indexSize <= 512;
     t->indexVector = (uintptr_t)fastZeroedMalloc(PropertyTable_dataSize(compact, t->indexSize)) | compact;
     t->keyCount = t->deletedCount = 0;
 }
@@ -105,7 +106,7 @@ static PropertyTable *PropertyTable_finishCreation(VM *vm, PropertyTable *t)
 PropertyTable *PropertyTable_create(VM *vm, uint32_t initialCapacity)
 {
     PropertyTable *t = PropertyTable_allocateTable(vm);
-    PropertyTable_allocateIndexVector(t, true, initialCapacity);
+    PropertyTable_allocateIndexVector(t, initialCapacity <= UINT8_MAX, initialCapacity);
     return PropertyTable_finishCreation(vm, t);
 }
 
@@ -148,7 +149,7 @@ PropertyTable *PropertyTable_copy(VM *vm, const PropertyTable *other, uint32_t n
     if (newCapacity <= capacity && other->deletedCount <= capacity - newCapacity)
         return PropertyTable_clone(vm, other);
     PropertyTable *t = PropertyTable_allocateTable(vm);
-    PropertyTable_allocateIndexVector(t, PropertyTable_isCompact(other), newCapacity);
+    PropertyTable_allocateIndexVector(t, PropertyTable_isCompact(other) && newCapacity <= UINT8_MAX, newCapacity);
     PropertyTableEntry entry;
     for (uint32_t cursor = 0; PropertyTable_next(other, &cursor, &entry);) {
         JS_DupAtomRT(vm, entry.key);
@@ -204,11 +205,13 @@ void PropertyTable_add(VM *vm, PropertyTable *t, PropertyTableEntry entry)
         ASSERT(entry.offset == t->deletedOffsets[t->deletedOffsetCount - 1]);
         t->deletedOffsetCount--;
     }
-    bool compact = PropertyTable_isCompact(t) && entry.offset <= UINT8_MAX;
-    if (PropertyTable_usedCount(t) == PropertyTable_tableCapacity(t))
-        PropertyTable_rehash(vm, t, t->deletedCount >= PropertyTable_tableCapacity(t) / 4 ? t->keyCount + 1 : PropertyTable_tableCapacity(t) * 2, compact);
-    else if (compact != PropertyTable_isCompact(t))
-        PropertyTable_rehash(vm, t, PropertyTable_tableCapacity(t), false);
+    bool canStayCompact = PropertyTable_isCompact(t) && entry.offset <= UINT8_MAX && t->keyCount < UINT8_MAX;
+    if (PropertyTable_usedCount(t) == PropertyTable_tableCapacity(t)) {
+        uint32_t nextCapacity = t->deletedCount >= PropertyTable_tableCapacity(t) / 4 ? t->keyCount + 1 : PropertyTable_tableCapacity(t) * 2;
+        PropertyTable_rehash(vm, t, nextCapacity, canStayCompact);
+    } else if (PropertyTable_isCompact(t) && (!canStayCompact || PropertyTable_usedCount(t) == UINT8_MAX)) {
+        PropertyTable_rehash(vm, t, PropertyTable_tableCapacity(t), canStayCompact);
+    }
     JS_DupAtomRT(vm, entry.key);
     PropertyTable_reinsert(t, entry);
 }
