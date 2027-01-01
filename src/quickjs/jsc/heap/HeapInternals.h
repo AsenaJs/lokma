@@ -157,7 +157,7 @@ struct Heap {
     size_t sizeAfterLastCollect, sizeAfterLastFullCollect, sizeAfterLastEdenCollect;
     size_t fullCollections, edenCollections;
     uint32_t deferralDepth;
-    bool didDeferGCWork, shouldDoFullCollection, isCollecting, isShuttingDown, wantsSweep;
+    bool didDeferGCWork, deferredCollectNow, deferredFullCollection, hasScannedConservativeRoots, worldIsStopped, shouldDoFullCollection, isCollecting, isShuttingDown, wantsSweep;
 };
 
 static inline size_t Heap_size(const Heap *heap)
@@ -173,6 +173,9 @@ void Heap_addEngineConstraints(Heap *heap);
 void Heap_addOutputConstraintSpace(Heap *heap, Subspace *space);
 void Heap_visitSmallRoots(Heap *heap, SlotVisitor *visitor);
 void Heap_collect(Heap *heap, CollectionScope scope);
+void Heap_collectAndSweep(Heap *heap, CollectionScope scope);
+void Heap_suspendCompilerThreads(Heap *heap);
+void Heap_resumeCompilerThreads(Heap *heap);
 void Heap_updateAllocationLimits(Heap *heap, CollectionScope scope);
 size_t Heap_limitedHeapSize(VM *vm, size_t size, size_t wanted);
 
