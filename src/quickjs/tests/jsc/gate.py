@@ -114,6 +114,7 @@ def registry(changed):
     add("vm_trap_tiers", "runtime/VMTraps runtime/VMTrapsSignals")
     add("realm_layout", "runtime/JSGlobalObject runtime/JSSegmentedVariableObject runtime/VM")
     add("random_state", "doors/random borders/doors borders/layout runtime/JSGlobalObject")
+    add("cell_tags", "engine/quickjs.h runtime/JSCJSValue borders/value")
     add("value_recovery", "bytecode/ValueRecovery jit/CallFrameShuffler")
 
     shell = {
@@ -234,7 +235,7 @@ def select(paths):
             raise ValueError(f"invalid path {path!r}")
         if path.startswith("src/quickjs/"):
             relative = path.removeprefix("src/quickjs/")
-            if relative.startswith(("jsc/", TEST)) or relative in HOST_INPUTS:
+            if relative.startswith(("jsc/", TEST)) or relative in HOST_INPUTS or relative == "engine/quickjs.h":
                 changed.add(relative)
     if not changed:
         raise ValueError("no JSC paths")
