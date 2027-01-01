@@ -12,8 +12,6 @@ engine/operators/operators.c	22
 engine/parser/code.c	112
 engine/parser/modules.c	35
 engine/parser/parser.c	26
-engine/shared/errors.c	8
-engine/shared/objects.c	1
 wasm/wasm_js.h	18
 wasm/wasm_ops.h	38
 wasm/wasm_pages.h	8
