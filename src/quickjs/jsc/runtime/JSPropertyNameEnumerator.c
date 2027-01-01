@@ -185,8 +185,17 @@ static void *grown(void *old, uint32_t *capacity, size_t size)
         crashBecauseMemoryIsExhausted("the names for a loop");
     return p;
 }
+static void PropertyNames_discardRaw(PropertyNames *n)
+{
+    for (uint32_t i = 0; i < n->rawSize; i++) {
+        if (!n->raw[i].isIndex)
+            JS_FreeAtomRT(n->vm, n->raw[i].value);
+    }
+    n->rawSize = 0;
+}
 static void PropertyNames_destroy(PropertyNames *n)
 {
+    PropertyNames_discardRaw(n);
     for (uint32_t i = 0; i < n->size; i++)
         JS_FreeAtomRT(n->vm, n->names[i]);
     free(n->names);
@@ -206,10 +215,8 @@ static uint32_t *placeOf(const PropertyNames *n, JSAtom name)
         i = (i + 1) & n->placesMask;
     return &n->places[i];
 }
-static bool contains(const PropertyNames *n, JSAtom name)
+static bool containsLinear(const PropertyNames *n, JSAtom name)
 {
-    if (n->places)
-        return *placeOf(n, name);
     for (uint32_t i = 0; i < n->size; i++) {
         if (n->names[i] == name)
             return true;
@@ -219,7 +226,8 @@ static bool contains(const PropertyNames *n, JSAtom name)
 /// Takes over the count of `name`.
 static void PropertyNames_add(PropertyNames *n, JSAtom name)
 {
-    if (contains(n, name)) {
+    uint32_t *slot = n->places ? placeOf(n, name) : NULL;
+    if (slot ? *slot : containsLinear(n, name)) {
         JS_FreeAtomRT(n->vm, name);
         return;
     }
@@ -228,7 +236,7 @@ static void PropertyNames_add(PropertyNames *n, JSAtom name)
     n->names[n->size++] = name;
     if (n->size < namesWithoutHash)
         return;
-    if (!n->places || (size_t)2 * n->size > n->placesMask) {
+    if (!slot || (size_t)2 * n->size > n->placesMask) {
         if (n->placesMask >= (UINT32_MAX >> 1))
             crashBecauseMemoryIsExhausted("the names for a loop");
         free(n->places);
@@ -237,7 +245,7 @@ static void PropertyNames_add(PropertyNames *n, JSAtom name)
         for (uint32_t i = 0; i < n->size; i++)
             *placeOf(n, n->names[i]) = i + 1;
     } else
-        *placeOf(n, name) = n->size;
+        *slot = n->size;
 }
 static void addRaw(PropertyNames *n, uint32_t value, bool isIndex, uint32_t attributes)
 {
@@ -276,7 +284,11 @@ static bool takeOwnNames(PropertyNames *n, JSObject *o)
 {
     n->includesDontEnum = o->cell.type == ProxyObjectType;
     bool done = JSObject_getOwnPropertyNames(n->ctx, o, &(OwnPropertyNames){ takeIndex, takeName, n });
-    return PropertyNames_takeRaw(n) && done && !threw(n->vm);
+    if (!done || threw(n->vm)) {
+        PropertyNames_discardRaw(n);
+        return false;
+    }
+    return PropertyNames_takeRaw(n);
 }
 static uint32_t arrayLengthOf(const JSObject *o) { return o->butterfly && JSObject_indexingShape(o) ? Butterfly_indexingHeader(o->butterfly)->publicLength : 0; }
 uint32_t JSObject_getEnumerableLength(const JSObject *o)

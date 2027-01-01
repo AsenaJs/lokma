@@ -1454,6 +1454,10 @@ static void testHasOwnPropertyCache(VM *vm, JSGlobalObject *ctx)
 
     Structure *arrStruct = Structure_create(vm, ctx, ValueNull, (TypeInfo){ ArrayType, OverridesGetOwnPropertySlot }, &testCountingObjectInfo, IsArray | Int32Shape, defaultInlineCapacity);
     JSObject *arr = makeObject(vm, arrStruct);
+    PropertySlot arrUnsetSlot;
+    PropertySlot_init(&arrUnsetSlot);
+    HasOwnPropertyCache_tryAdd(vm, &arrUnsetSlot, arr, bigIdx, false);
+    assert(HasOwnPropertyCache_get(vm, arrStruct, bigIdx) == -1);
     assert(objectPrototypeHasOwnProperty(ctx, arr, bigIdx) == 0);
     assert(HasOwnPropertyCache_get(vm, arrStruct, bigIdx) == -1);
     setIndexedSlot(vm, arr, 4294967294u, JSValue_fromInt32(88), 0);
