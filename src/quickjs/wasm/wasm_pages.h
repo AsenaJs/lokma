@@ -185,16 +185,6 @@ static void wasm_leave_share(JSRuntime *rt, size_t room)
     rt->wasm->reservations--;
 }
 
-static bool wasm_count_bytes(JSRuntime *rt, size_t more)
-{
-    JSMallocState *s = &rt->malloc_state;
-
-    if (s->malloc_size + more > s->malloc_limit - 1)
-        return false;
-    s->malloc_size += more;
-    return true;
-}
-
 /// Frees the mapping of bytes that are not a block and no longer counted.
 static void wasm_unmap(JSRuntime *rt, uint8_t *data, size_t room, size_t size, uint8_t kind)
 {
@@ -213,7 +203,7 @@ static void wasm_free_bytes(JSRuntime *rt, uint8_t *data, size_t room, size_t si
         js_free_rt(rt, data);
         return;
     }
-    rt->malloc_state.malloc_size -= size;
+    js_native_bytes_give(rt, size);
     wasm_unmap(rt, data, room, size, kind);
 }
 
@@ -237,10 +227,10 @@ static void wasm_free_left(JSRuntime *rt, WasmMemory *memory, const uint8_t *dat
 /// Makes the bytes of a reservation up to `size` usable, the first `usable` of which are already.
 static bool wasm_take_pages(JSRuntime *rt, uint8_t *data, size_t room, size_t usable, size_t from, size_t size)
 {
-    if (!wasm_count_bytes(rt, size - from))
+    if (!js_native_bytes_take(rt, size - from))
         return false;
     if (size > usable && !wasm_use_addresses(data + from, size - from)) {
-        rt->malloc_state.malloc_size -= size - from;
+        js_native_bytes_give(rt, size - from);
         return false;
     }
 #ifdef MADV_NOHUGEPAGE
@@ -280,11 +270,11 @@ static bool wasm_remap(JSRuntime *rt, WasmMemory *memory, size_t size)
     size_t held = memory->size;
     void *moved;
 
-    if (!wasm_count_bytes(rt, size - held))
+    if (!js_native_bytes_take(rt, size - held))
         return false;
     moved = mremap(memory->data, held, size, MREMAP_MAYMOVE);
     if (moved == MAP_FAILED) {
-        rt->malloc_state.malloc_size -= size - held;
+        js_native_bytes_give(rt, size - held);
         return false;
     }
     if (memory->kind == WASM_IN_RESERVATION) {
@@ -327,13 +317,13 @@ static bool wasm_copy_to_block(JSRuntime *rt, WasmMemory *memory, size_t size, s
             return false;
     } else if (memory->kind != WASM_IN_BLOCK) {
         freed = memory->size;
-        rt->malloc_state.malloc_size -= freed;
+        js_native_bytes_give(rt, freed);
     }
     data = js_calloc_rt(rt, 1, room);
     if (!data && room > size)
         data = js_calloc_rt(rt, 1, room = size);
     if (!data) {
-        rt->malloc_state.malloc_size += freed;
+        js_native_bytes_again(rt, freed);
         js_free_rt(rt, left);
         return false;
     }
