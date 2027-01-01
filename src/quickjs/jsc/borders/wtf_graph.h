@@ -154,7 +154,7 @@ void Dominators_blocksInDominatorTreePreOrder(Arena *arena, const Dominators *d,
 
 /// `outerLoopIndex` and `innerLoopIndex` are NoNode if there is none. `body` holds the header too.
 typedef struct NaturalLoop { uint32_t header, index, outerLoopIndex, innerLoopIndex; NodeList body; } NaturalLoop;
-typedef struct NaturalLoops { Vector(NaturalLoop) loops; uint32_t (*innerMostLoopIndices)[2]; } NaturalLoops;
+typedef struct NaturalLoops { Vector(NaturalLoop) loops; uint32_t (*innerMostLoopIndices)[2]; uint32_t *disconnectedDepth; } NaturalLoops;
 /// The graph has to be the one that `d` was made of, and each predecessor stands in its list once (so not a BackwardsGraph).
 NaturalLoops *NaturalLoops_new(Arena *arena, const CFG *g, const Dominators *d);
 /// A NaturalLoop stays where it is as long as the NaturalLoops do. NULL is no loop.
