@@ -429,6 +429,7 @@ static StringImpl *resolveToAtom(JSGlobalObject *ctx, JSString *s)
     return atom;
 }
 
+StringImpl *AtomStringImpl_lookUpWithHash(const AtomStringTable *t, StringView letters, uint32_t hash);
 StringImpl *AtomStringImpl_addWithHash(AtomStringTable *t, StringView letters, uint32_t hash);
 StringImpl *AtomStringImpl_addImplWithHash(VM *vm, AtomStringTable *t, StringImpl *s, uint32_t hash);
 
@@ -514,7 +515,9 @@ bool JSString_toExistingAtom(JSGlobalObject *ctx, JSString *s, StringImpl **atom
     } else
         v = viewOfResolved(s);
     StringImpl *own = JSString_isRope(s) ? NULL : JSString_valueInternal(s);
-    *atom = own && StringImpl_isAtom(own) ? own : AtomStringImpl_lookUp(&VM_texts(vm)->names, v);
+    *atom = own && StringImpl_isAtom(own) ? own
+        : own ? AtomStringImpl_lookUpWithHash(&VM_texts(vm)->names, v, StringImpl_hash(own))
+        : AtomStringImpl_lookUp(&VM_texts(vm)->names, v);
     if (*atom && *atom != own) {
         StringImpl_ref(*atom);
         if (!own) {
@@ -629,10 +632,14 @@ JSString *JSAtom_toJSString(JSGlobalObject *ctx, JSAtom name)
 
 JSValue JSString_getIndex(JSGlobalObject *ctx, JSString *s, uint32_t index)
 {
-    StringView v;
-    if (!JSString_view(ctx, s, &v))
-        return ValueEmpty;
-    JSString *one = jsSingleCharacterString(JS_GetRuntime(ctx), StringView_at(v, index));
+    int32_t c = JSString_tryGetCharAt(s, index);
+    if (c < 0) {
+        StringView v;
+        if (!JSString_view(ctx, s, &v))
+            return ValueEmpty;
+        c = StringView_at(v, index);
+    }
+    JSString *one = jsSingleCharacterString(JS_GetRuntime(ctx), (uint16_t)c);
     ensureStillAlive(s);
     if (!one)
         throwOutOfMemoryError(ctx);

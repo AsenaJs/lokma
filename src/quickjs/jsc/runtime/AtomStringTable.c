@@ -26,11 +26,10 @@ static StringImpl builtins[BuiltinAtom_end], described[BuiltinAtom_end];
 static pthread_once_t builtinsOnce = PTHREAD_ONCE_INIT;
 static bool isBuiltinSymbol(uint32_t i) { return i == BuiltinAtom_Private_brand || i >= BuiltinAtom_Symbol_toPrimitive; }
 
-static uint32_t hashOfSymbol(void)
+static uint32_t mixSymbolHash(uint32_t seed)
 {
-    static _Atomic uint32_t next = 0x9e3779;
-    uint32_t h = atomic_fetch_add_explicit(&next, 0x9e3779b1, memory_order_relaxed);
-    h = (h ^ h >> 15) * 0x85ebca6b;
+    uint32_t h = seed * 0x9e3779b1U;
+    h = (h ^ h >> 15) * 0x85ebca6bU;
     h = (h ^ h >> 13) & StringImpl_hashMask;
     return h ? h : 1;
 }
@@ -38,7 +37,7 @@ static uint32_t hashOfSymbol(void)
 static StringImpl staticImpl(const char *text, uint32_t flags, JSAtom atom, void *owner)
 {
     StringView v = { text, (uint32_t)strlen(text), true };
-    uint32_t hash = flags & StringImpl_flagIsSymbol ? hashOfSymbol() : StringView_hash(v);
+    uint32_t hash = flags & StringImpl_flagIsSymbol ? mixSymbolHash(atom) : StringView_hash(v);
     return (StringImpl){ StringImpl_refCountIncrement | StringImpl_refCountFlagIsStatic, v.length, text, hash << StringImpl_flagCount | flags | StringImpl_flagIs8Bit, atom, owner };
 }
 
@@ -255,9 +254,14 @@ static StringImpl *addMiss(AtomStringTable *t, StringView letters, uint32_t hash
     return NULL;
 }
 
+StringImpl *AtomStringImpl_lookUpWithHash(const AtomStringTable *t, StringView letters, uint32_t hash)
+{
+    return t->table[placeOf(t->table, t->tableMask, letters, hash)];
+}
+
 StringImpl *AtomStringImpl_lookUp(const AtomStringTable *t, StringView letters)
 {
-    return t->table[placeOf(t->table, t->tableMask, letters, StringView_hash(letters))];
+    return AtomStringImpl_lookUpWithHash(t, letters, StringView_hash(letters));
 }
 
 StringImpl *AtomStringImpl_addWithHash(AtomStringTable *t, StringView letters, uint32_t hash)
@@ -282,7 +286,7 @@ StringImpl *AtomStringImpl_addImplWithHash(VM *vm, AtomStringTable *t, StringImp
     StringImpl *known = t->table[place];
     if (known) {
         StringImpl_ref(known);
-    } else if (StringImpl_isStatic(s) || StringImpl_isSymbol(s) || (s->hashAndFlags & StringImpl_bufferOwnershipMask) == StringImpl_BufferSubstring) {
+    } else if (StringImpl_isStatic(s) || StringImpl_isSymbol(s) || (__atomic_load_n(&s->hashAndFlags, __ATOMIC_RELAXED) & StringImpl_bufferOwnershipMask) == StringImpl_BufferSubstring) {
         known = addMiss(t, StringImpl_view(s), hash, place);
     } else {
         if (!(__atomic_load_n(&s->hashAndFlags, __ATOMIC_RELAXED) >> StringImpl_flagCount))
@@ -309,9 +313,10 @@ StringImpl *AtomStringImpl_addImpl(VM *vm, AtomStringTable *t, StringImpl *s)
 
 void AtomStringTable_remove(AtomStringTable *t, StringImpl *s)
 {
-    uint32_t hash = s->hashAndFlags >> StringImpl_flagCount;
+    uint32_t flags = __atomic_load_n(&s->hashAndFlags, __ATOMIC_RELAXED);
+    uint32_t hash = flags >> StringImpl_flagCount;
     if (StringImpl_isSymbol(s)) {
-        if (s->hashAndFlags & StringImpl_flagIsRegistered) {
+        if (flags & StringImpl_flagIsRegistered) {
             uint32_t place = registryPlace(t, StringImpl_view(s), hash);
             if (t->registry[place] == s) {
                 removeAt(t->registry, t->registryMask, place);
@@ -335,12 +340,13 @@ StringImpl *SymbolImpl_create(VM *vm, AtomStringTable *t, StringImpl *descriptio
         return NULL;
     StringView v = description ? StringImpl_view(description) : (StringView){ "", 0, true };
     *s = (StringImpl){ StringImpl_refCountIncrement, v.length, v.data,
-        hashOfSymbol() << StringImpl_flagCount | StringImpl_BufferSubstring | StringImpl_flagIsSymbol | (v.is8Bit ? StringImpl_flagIs8Bit : 0) | (isPrivate ? StringImpl_flagIsPrivate : 0), 0,
+        StringImpl_BufferSubstring | StringImpl_flagIsSymbol | (v.is8Bit ? StringImpl_flagIs8Bit : 0) | (isPrivate ? StringImpl_flagIsPrivate : 0), 0,
         description };
     if (!takeNumber(t, s)) {
         free(s);
         return NULL;
     }
+    s->hashAndFlags |= mixSymbolHash(s->atom ^ (uint32_t)((uintptr_t)s >> 4)) << StringImpl_flagCount;
     if (description)
         StringImpl_ref(description);
     return s;

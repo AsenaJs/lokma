@@ -6,6 +6,7 @@
 #define JS_ATOM_MAX     ((1U << 30) - 1)
 
 static JSValue JS_ConcatString(JSContext *ctx, JSValue op1, JSValue op2);
+static JSValue js_new_string_scanned(JSContext *ctx, const char *buf, size_t buf_len, int kind, size_t len);
 
 static inline bool __JS_AtomIsConst(JSAtom v) { return (int32_t)v < JS_ATOM_END; }
 static inline bool __JS_AtomIsTaggedInt(JSAtom v) { return (v & JS_ATOM_TAG_INT) != 0; }
@@ -149,13 +150,20 @@ static JSAtom JS_NewAtomStr(JSContext *ctx, JSString *p) { return js_new_atom_of
 JSAtom JS_NewAtomLen(JSContext *ctx, const char *str, size_t len)
 {
     size_t length;
-    if (len <= JSString_MaxLength && (!len || utf8_scan(str, len, &length) == UTF8_PLAIN_ASCII)) {
+    if (!len) {
+        JSAtom atom = StringView_toAtom(ctx->rt, (StringView){ str, 0, true });
+        if (atom == JS_ATOM_NULL)
+            JS_ThrowOutOfMemory(ctx);
+        return atom;
+    }
+    int kind = utf8_scan(str, len, &length);
+    if (len <= JSString_MaxLength && kind == UTF8_PLAIN_ASCII) {
         JSAtom atom = StringView_toAtom(ctx->rt, (StringView){ str, (uint32_t)len, true });
         if (atom == JS_ATOM_NULL)
             JS_ThrowOutOfMemory(ctx);
         return atom;
     }
-    JSValue text = JS_NewStringLen(ctx, str, len);
+    JSValue text = js_new_string_scanned(ctx, str, len, kind, length);
     return JS_IsException(text) ? JS_ATOM_NULL : JS_NewAtomStr(ctx, JS_VALUE_GET_STRING(text));
 }
 JSAtom JS_NewAtom(JSContext *ctx, const char *str) { return JS_NewAtomLen(ctx, str, strlen(str)); }

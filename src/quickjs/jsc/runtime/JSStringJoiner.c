@@ -194,14 +194,13 @@ static uint32_t lengthOfInteger(int32_t v)
 static void putInteger(Output *out, int32_t v)
 {
     Latin1Character digits[11];
-    const uint32_t length = lengthOfInteger(v);
-    uint32_t at = length, rest = v < 0 ? -(uint32_t)v : (uint32_t)v;
+    uint32_t at = sizeof digits, rest = v < 0 ? -(uint32_t)v : (uint32_t)v;
     do
         digits[--at] = (Latin1Character)('0' + rest % 10);
     while (rest /= 10);
     if (v < 0)
-        digits[0] = '-';
-    put(out, (StringView){ digits, length, true });
+        digits[--at] = '-';
+    put(out, (StringView){ digits + at, (uint32_t)(sizeof digits - at), true });
 }
 JSString *JSExactLengthJoiner_tryJoin(JSGlobalObject *ctx, StringView separator, const JSValue *data, uint32_t length)
 {

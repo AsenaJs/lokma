@@ -255,13 +255,8 @@ static JSValue string_buffer_end(StringBuffer *s)
     return js_text_value(ctx, jsStringOrThrow(ctx, impl));
 }
 
-/// From UTF-8.
-JSValue JS_NewStringLen(JSContext *ctx, const char *buf, size_t buf_len)
+static JSValue js_new_string_scanned(JSContext *ctx, const char *buf, size_t buf_len, int kind, size_t len)
 {
-    size_t len;
-    if (unlikely(!buf_len))
-        return js_empty_string(ctx->rt);
-    int kind = utf8_scan(buf, buf_len, &len);
     if (unlikely(len > JS_STRING_LEN_MAX))
         return JS_ThrowStringTooLong(ctx);
     if (kind == UTF8_PLAIN_ASCII)
@@ -274,6 +269,16 @@ JSValue JS_NewStringLen(JSContext *ctx, const char *buf, size_t buf_len)
     else
         utf8_decode_buf16(str16(text), len, buf, buf_len);
     return JSValue_fromCell(text);
+}
+
+/// From UTF-8.
+JSValue JS_NewStringLen(JSContext *ctx, const char *buf, size_t buf_len)
+{
+    size_t len;
+    if (unlikely(!buf_len))
+        return js_empty_string(ctx->rt);
+    int kind = utf8_scan(buf, buf_len, &len);
+    return js_new_string_scanned(ctx, buf, buf_len, kind, len);
 }
 
 JSValue JS_NewStringUTF16(JSContext *ctx, const uint16_t *buf, size_t len)
