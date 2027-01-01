@@ -20,6 +20,7 @@ def require(path):
 def registry(changed):
     suites = {}
     helpers = {
+        "marks_plants.py", "marks.ts", "marks.tsv", "operator_values.sums",
         "AirReader.c", "B3Reader.c", "DFGReader.c", "air/standins.c", "b3/B3Interpreter.c",
         "b3/B3Random.c", "b3/standin_2G0.c", "b3/standin_fmod.c", "dfg_effects_standins.c",
         "dfg_standins.c", "options_override.c", "shell/shell.c", "shell/standins.c", "shell/vm.c",
@@ -27,7 +28,7 @@ def registry(changed):
     }
     for helper in helpers:
         require(HERE / helper)
-    covered = helpers | {"gate.py", "marks_plants.py", "marks.ts"}
+    covered = helpers | {"gate.py"}
 
     def add(name, triggers, runner=None, *args):
         runner = runner or name + ".sh"
@@ -36,8 +37,6 @@ def registry(changed):
         files = {runner, name + ".c"}
         if name == "yarr/run":
             files = {runner, "yarr/tables.c", "yarr/stress.c", "yarr/matchstress.c"}
-        if name == "operator_values":
-            files.update(("operator_values.js", "operator_values.sums"))
         if name in ("bytecode_rewrite", "bytecode_validation", "testdfgchecks"):
             files.add(name + ".flags")
         if runner == "shell/run.sh" and name not in ("testing", "shell/testing_vm"):
@@ -101,11 +100,17 @@ def registry(changed):
         require(TOP / "jsc" / source)
     add("b3/stackmap_params", "b3/B3Stackmap* b3/air/AirCode jit/RegisterSet borders/assembler borders/b3")
     add("b3/stackmap_operands", "b3/B3Stackmap* b3/B3Patchpoint* b3/B3ValueRep borders/b3 borders/air")
-    require(HERE / "b3/round_trip.txt")
+    replay = HERE / "b3/round_trip.txt"
+    require(replay)
+    stages = ("initial", "eliminateDeadCode", "pureCSE", "eliminateCommonSubexpressions",
+              "hoistLoopInvariantValues", "validation")
+    headers = [line for line in replay.read_text().splitlines() if line.startswith("B3 after ")]
+    if headers != [f"B3 after {a}, before {b}:" for a, b in zip(stages, stages[1:])]:
+        raise ValueError("invalid B3 replay phase sequence in b3/round_trip.txt")
     phases = "b3/B3PureCSE b3/B3EliminateCommonSubexpressions b3/B3HoistLoopInvariantValues tests/jsc/b3/B3PhaseTable.h"
     add("b3/hand_phases", phases, "b3/phases.sh", "hand_phases")
     add("b3/random_phases", phases, "b3/phases.sh", "random_phases")
-    add("b3/replay", phases + " b3/B3EliminateDeadCode tests/jsc/b3/round_trip.txt", "b3/phases.sh", "replay", HERE / "b3/round_trip.txt")
+    add("b3/replay", phases + " b3/B3EliminateDeadCode tests/jsc/b3/round_trip.txt", "b3/phases.sh", "replay", replay)
     add("b3/associative", "b3/B3OptimizeAssociativeExpressionTrees")
     add("b3/control_flow", "b3/B3FixSSA b3/B3EnsureLoopPreHeaders b3/B3FoldPathConstants b3/B3DuplicateTails")
     add("b3/critical_edges", "b3/B3BreakCriticalEdges")
@@ -126,7 +131,7 @@ def registry(changed):
         ("reduce_direct", rest), ("reduce_support", "b3/B3ReduceSupport"),
         ("rules", "b3/B3Validate"), ("round_trip", "b3/B3Dump tests/jsc/B3Reader.*"),
     ):
-        args = [HERE / "b3/round_trip.txt"] if name == "round_trip" else []
+        args = [replay] if name == "round_trip" else []
         add("b3/" + name, triggers + " tests/jsc/b3/standin*", "b3/b3.sh", name, *args)
 
     both = HERE / "both.sh"
@@ -156,7 +161,7 @@ def registry(changed):
             require(HERE / (name + ".c"))
             covered.add(name + ".c")
         else:
-            add(name, "tests/jsc/operator_values.*" if name == "operator_values" else "")
+            add(name, "")
     for file in HERE.rglob("*"):
         relative = file.relative_to(HERE).as_posix()
         if relative in covered:

@@ -12,6 +12,14 @@ GATE = HERE / "gate.py"
 SELECT = runpy.run_path(GATE)["select"]
 
 
+def copy_fixture(source, root):
+    def exclude_output(directory, names):
+        return [root.name] if Path(directory) == root.parent else []
+
+    for part in ("jsc", "tests/jsc"):
+        shutil.copytree(source / part, root / "src/quickjs" / part, ignore=exclude_output)
+
+
 class GateTests(unittest.TestCase):
     def test_selection(self):
         paths = ["src/quickjs/jsc/jit/RegisterSet.c", "src/quickjs/tests/jsc/register_set.c"]
@@ -32,8 +40,11 @@ class GateTests(unittest.TestCase):
             root = Path(folder)
             top = root / "src/quickjs"
             tests = top / "tests/jsc"
-            shutil.copytree(HERE, tests)
-            shutil.copytree(HERE.parents[1] / "jsc", top / "jsc")
+            copy_fixture(HERE.parents[1], root)
+            for source in (tests, top / "jsc"):
+                with tempfile.TemporaryDirectory(dir=source) as nested:
+                    copy_fixture(top, Path(nested))
+                    self.assertFalse(list(Path(nested).rglob(Path(nested).name)))
 
             def run():
                 out = tempfile.mkdtemp(dir=root)
@@ -60,6 +71,23 @@ class GateTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("unregistered test", result.stderr)
                 candidate.unlink()
+            for name in ("marks.ts", "marks_plants.py"):
+                helper = tests / name
+                saved = helper.read_bytes()
+                helper.write_bytes(b"")
+                result = run()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(name, result.stderr)
+                helper.write_bytes(saved)
+
+            replay = tests / "b3/round_trip.txt"
+            original = replay.read_text()
+            replay.write_text(original.replace("after hoistLoopInvariantValues,", "after typo,"))
+            result = run()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("invalid B3 replay", result.stderr)
+            replay.write_text(original)
+
             (tests / "both.sh").write_text("exit 0")
             units = tests / "units.tsv"
             header = "unit\tseconds\tcommand\n"
