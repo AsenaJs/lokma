@@ -131,7 +131,7 @@ bool ProgramExecutable_initializeGlobalProperties(VM *vm, JSGlobalObject *ctx, F
     VMTraps_deferTermination(vm);
     bool isDone = mayDeclare(vm, ctx, u) && declare(vm, ctx, u);
     VMTraps_undoDeferTermination(vm, false);
-    return isDone;
+    return isDone && !VM_hasPendingTerminationException(vm);
 }
 
 CodeBlock *ProgramExecutable_prepare(VM *vm, JSGlobalObject *ctx, FunctionExecutable *program)
