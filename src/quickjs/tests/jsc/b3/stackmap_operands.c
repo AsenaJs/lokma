@@ -58,6 +58,15 @@ int main(void)
     AirInst_args(&inst)[1] = AirArg_tmp(AirTmp_fromReg(regT0));
     patch->resultConstraints.data[0] = B3ValueRep_make(B3ValueRep_SomeEarlyRegister);
     assert(!type->admitsStack(special, &inst, 1) && type->admitsStack(special, &inst, 2) && !type->admitsStack(special, &inst, 3));
+    B3StackmapValue_setConstraint(proc, v, 0, B3ValueRep_stackArgument(64));
+    AirInst_args(&inst)[2] = AirArg_extendedOffsetAddr(-32);
+    assert(type->isValid(special, &inst));
+    assert(!type->admitsStack(special, &inst, 2));
+    assert(type->admitsExtendedOffsetAddr(special, &inst, 2));
+    assert(!type->admitsExtendedOffsetAddr(special, &inst, 3));
+    assert(!type->admitsExtendedOffsetAddr(special, &inst, 4));
+    v->reps.data[0] = cold;
+    AirInst_args(&inst)[2] = AirArg_bigImm(INT64_MIN);
     unsigned visited = 0;
     type->forEachArg(special, &inst, visit, &visited);
     assert(visited == 5);

@@ -77,6 +77,16 @@ static bool B3PatchpointSpecial_admitsStack(AirSpecial *s, AirInst *i, uint32_t 
     B3_unreachable("Stack and Constant are no wishes for a result");
 }
 
+static bool B3PatchpointSpecial_admitsExtendedOffsetAddr(AirSpecial *s, AirInst *i, uint32_t argIndex)
+{
+    if (B3PatchpointSpecial_admitsStack(s, i, argIndex))
+        return true;
+    uint32_t firstChild = 1 + B3PatchpointSpecial_resultCount(s->code->proc, i->origin->type);
+    if (argIndex < firstChild || argIndex - firstChild >= B3Value_numChildren(i->origin))
+        return false;
+    return B3StackmapValue_rep(B3StackmapSpecial_valueOf(i), argIndex - firstChild).kind == B3ValueRep_StackArgument;
+}
+
 static Jump B3PatchpointSpecial_generate(AirSpecial *s, AirInst *i, MacroAssembler *jit, AirGenerationContext *context)
 {
     AirCode *code = s->code;
@@ -104,8 +114,8 @@ static bool B3PatchpointSpecial_isTerminal(AirSpecial *s, AirInst *i) { (void)s;
 static void B3PatchpointSpecial_dump(const AirSpecial *s, void (*print)(void *, const char *), void *data) { (void)s; print(data, "Patchpoint"); }
 static void B3PatchpointSpecial_deepDump(const AirSpecial *s, void (*print)(void *, const char *), void *data) { (void)s; print(data, "Lowered B3::PatchpointValue."); }
 
-static const AirSpecialType patchpointSpecialType = {
-    .name = "Patchpoint", .forEachArg = B3PatchpointSpecial_forEachArg, .isValid = B3PatchpointSpecial_isValid, .admitsStack = B3PatchpointSpecial_admitsStack, .admitsExtendedOffsetAddr = B3PatchpointSpecial_admitsStack,
+static const AirSpecialType B3PatchpointSpecial_type = {
+    .name = "Patchpoint", .forEachArg = B3PatchpointSpecial_forEachArg, .isValid = B3PatchpointSpecial_isValid, .admitsStack = B3PatchpointSpecial_admitsStack, .admitsExtendedOffsetAddr = B3PatchpointSpecial_admitsExtendedOffsetAddr,
     .reportUsedRegisters = B3StackmapSpecial_reportUsedRegisters, .generate = B3PatchpointSpecial_generate, .extraEarlyClobberedRegs = B3StackmapSpecial_extraEarlyClobberedRegs,
     .extraClobberedRegs = B3StackmapSpecial_extraClobberedRegs, .isTerminal = B3PatchpointSpecial_isTerminal, .dump = B3PatchpointSpecial_dump, .deepDump = B3PatchpointSpecial_deepDump,
 };
@@ -114,7 +124,7 @@ AirSpecial *AirCode_patchpointSpecial(AirCode *c)
 {
     if (!c->thePatchpointSpecial) {
         AirSpecial *s = Arena_allocate(c->arena, sizeof *s);
-        s->type = &patchpointSpecialType;
+        s->type = &B3PatchpointSpecial_type;
         c->thePatchpointSpecial = AirCode_addSpecial(c, s);
     }
     return c->thePatchpointSpecial;
