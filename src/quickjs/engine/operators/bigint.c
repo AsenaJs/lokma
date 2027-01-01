@@ -2,6 +2,7 @@
 
 #include "../doors_operators_today.h"
 
+#ifndef LOKMA_CORE
 #define ADDC(res, carry_out, op1, op2, carry_in)        \
 do {                                                    \
     js_limb_t __v, __a, __k, __k1;                      \
@@ -1407,6 +1408,7 @@ static JSValue JS_CompactBigInt(JSContext *ctx, JSBigInt *p)
         return JS_MKPTR(JS_TAG_BIG_INT, p);
     }
 }
+#endif
 
 #define ATOD_INT_ONLY        (1 << 0)
 /* accept Oo and Ob prefixes in addition to 0x prefix if radix = 0 */
