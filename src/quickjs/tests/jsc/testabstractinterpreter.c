@@ -89,7 +89,7 @@ static uint32_t dice(uint32_t sides)
 typedef enum Form { Boxed, Fraction, Whole, Integers, Objects, Texts, FORMS } Form;
 typedef enum What { Primitive, Object, Text, Big } What;
 typedef struct Real { uint8_t form, what; bool rope; JSValue value; double fraction; int64_t whole; uint32_t object; } Real;
-typedef struct Run { DFGGraph g; Arena arena; DFGVariableAccessData *variables[VARIABLES]; uint32_t objectStructure[OBJECTS], frozenStructure[OBJECTS]; bool invalidated; uint32_t initializedAt; Vector(uint32_t) rowForNode; Real *nodes; Real now[VARIABLES]; } Run;
+typedef struct Run { DFGGraph g; Arena arena; DFGVariableAccessData *variables[VARIABLES]; uint32_t objectStructure[OBJECTS], frozenStructure[OBJECTS]; bool invalidated; uint32_t initializedAt, concatenatedBytes; Vector(uint32_t) rowForNode; Real *nodes; Real now[VARIABLES]; } Run;
 
 static JSValue boxed(double d) { return d == (double)(int32_t)d && !(d == 0 && signbit(d)) ? JSValue_fromInt32((int32_t)d) : JSValue_fromDouble(purifyNaN(d)); }
 static JSValue boxNumber(double d) { return d >= -2147483648.0 && d <= 2147483647.0 ? boxed(d) : JSValue_fromDouble(purifyNaN(d)); }
@@ -144,7 +144,7 @@ static bool lies(const Run *run, const Real *r, const DFGAbstractValue *v)
     if (r->form != Boxed || r->what == Primitive || r->what == Big)
         return true;
     const Structure *s = &structures[r->what == Text ? TextStructure : run->objectStructure[r->object]];
-    return DFGStructureAbstractValue_contains(&v->structure, s) && (v->arrayModes & arrayModesFromStructure(s) || DFGStructureAbstractValue_isClobbered(&v->structure));
+    return DFGStructureAbstractValue_contains(&v->structure, s) && (v->arrayModes & arrayModesFromStructure(s));
 }
 
 static DFGNodeOrigin origin = { { NULL, 0 }, { NULL, 0 }, true, false };
@@ -795,18 +795,23 @@ static bool asText(Run *run, Real *r)
     return true;
 }
 
-static Real concatenate(Run *run, Real a, Real b, bool atom)
+enum { maxConcatenatedBytes = 65536 };
+static Outcome concatenate(Run *run, Real a, Real b, bool atom, Real *to)
 {
     uint32_t left = textLength(a.value), right = textLength(b.value);
-    if (!atom && (!left || !right))
-        return left ? a : b;
-    CHECK(left <= UINT32_MAX - right);
+    if (!atom && (!left || !right)) {
+        *to = left ? a : b;
+        return GoesOn;
+    }
+    if ((uint64_t)left + right > maxConcatenatedBytes - run->concatenatedBytes)
+        return Unmodeled;
+    run->concatenatedBytes += left + right;
     char *data = Arena_allocate(&run->arena, (size_t)left + right + 1);
     memcpy(data, textLetters(a.value), left);
     memcpy(data + left, textLetters(b.value), right);
-    Real result = madeText(run, data, left + right, atom);
-    result.rope = !atom;
-    return result;
+    *to = madeText(run, data, left + right, atom);
+    to->rope = !atom;
+    return GoesOn;
 }
 
 static Outcome genericResult(Run *run, DFGNodeType op, Real a, Real b, Real *to)
@@ -816,8 +821,7 @@ static Outcome genericResult(Run *run, DFGNodeType op, Real a, Real b, Real *to)
     if (op == DFG_ValueAdd && (a.what == Text || b.what == Text)) {
         if (!asText(run, &a) || !asText(run, &b))
             return Unmodeled;
-        *to = concatenate(run, a, b, false);
-        return GoesOn;
+        return concatenate(run, a, b, false, to);
     }
     if (a.what == Big || b.what == Big)
         return a.what == b.what ? bigBinary(to, op, a.whole, b.whole) : Exits;
@@ -845,8 +849,7 @@ static Outcome stepOfRow(Run *run, DFGNode *n, const Real *a, const Real *b, Rea
         return GoesOn;
     }
     case DFG_MakeRope: case DFG_MakeAtomString:
-        *to = concatenate(run, *a, *b, n->op == DFG_MakeAtomString);
-        return GoesOn;
+        return concatenate(run, *a, *b, n->op == DFG_MakeAtomString, to);
     case DFG_StringTrim: {
         const char *data = textLetters(a->value);
         uint32_t start = 0, end = textLength(a->value);
@@ -1152,6 +1155,7 @@ static void runOnce(Run *run)
     DFGInPlaceAbstractState state;
     DFGInPlaceAbstractState_init(&state, g);
     run->invalidated = false;
+    run->concatenatedBytes = 0;
     for (uint32_t i = 0; i < OBJECTS; i++)
         run->objectStructure[i] = watched[run->frozenStructure[i]] ? run->frozenStructure[i] : dice(TextStructure);
     for (uint32_t i = 0; i < VARIABLES; i++)
@@ -1361,7 +1365,13 @@ static void constantCell(void *u, void *w)
     CHECK(DFGStructureAbstractValue_onlyStructure(&DFGInPlaceAbstractState_atIndex(&s, ARGUMENTS)->structure) == &structures[0]);
     DFGInPlaceAbstractState_reset(&s);
     DFGInPlaceAbstractState_beginBasicBlock(&s, b[2]);
-    CHECK(DFGStructureAbstractValue_isClobbered(&DFGInPlaceAbstractState_variables(&s)[ARGUMENTS].structure));
+    DFGAbstractValue clobbered = DFGInPlaceAbstractState_variables(&s)[ARGUMENTS];
+    CHECK(DFGStructureAbstractValue_isClobbered(&clobbered.structure));
+    run.objectStructure[0] = 3;
+    Real concrete = { .what = Object, .object = 0 };
+    CHECK(lies(&run, &concrete, &clobbered));
+    clobbered.arrayModes = arrayModesFromStructure(&structures[0]);
+    CHECK(!lies(&run, &concrete, &clobbered));
     CHECK(DFGAbstractInterpreter_execute(&s, 0));
     CHECK(DFGStructureAbstractValue_isClobbered(&DFGInPlaceAbstractState_forNode(&s, DFGNodeFlowProjection_of(again))->structure));
     DFGInPlaceAbstractState_reset(&s);
@@ -1559,6 +1569,10 @@ static void primitiveBinary(void *u, void *w)
     CHECK(effects == before);
     binaryProbe(&run, DFG_ValueAdd, (Real){ .what = Object }, number(1), &result);
     CHECK(effects == before + 1);
+    run.concatenatedBytes = maxConcatenatedBytes - 2;
+    CHECK(binaryProbe(&run, DFG_ValueAdd, text(12), text(12), &result) == GoesOn);
+    CHECK(binaryProbe(&run, DFG_ValueAdd, result, result, &result) == Unmodeled);
+    CHECK(run.concatenatedBytes == maxConcatenatedBytes);
     Arena_end(&run.arena);
 }
 
