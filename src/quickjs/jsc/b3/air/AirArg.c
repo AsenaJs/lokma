@@ -277,14 +277,37 @@ static bool isValidForm(const AirArg *a, bool hasWidth, Width width)
         return AirArg_isValidFPImm64Form(a->value);
     case AirArg_FPImm128:
         return AirArg_isValidFPImm128Form(a->lower, a->upper);
-    case AirArg_Addr: case AirArg_Stack: case AirArg_CallArg:
+    case AirArg_Addr:
+        return AirTmp_isGP(a->base) && (!hasWidth || AirArg_isValidAddrForm(a->offset, width));
+    case AirArg_Stack:
+        return a->slot && (!hasWidth || AirArg_isValidAddrForm(a->offset, width));
+    case AirArg_CallArg:
         return !hasWidth || AirArg_isValidAddrForm(a->offset, width);
     case AirArg_Index:
-        return AirArg_isValidIndexForm(a->scale, a->offset, hasWidth ? width : (Width)a->scale);
+        return AirTmp_isGP(a->base) && AirTmp_isGP(a->index) && a->index != AirTmp_fromReg(stackPointerRegister)
+            && (isX86 ? a->extend == AirArgExtend_None : a->extend <= AirArgExtend_None)
+            && AirArg_isValidIndexForm(a->scale, a->offset, hasWidth ? width : (Width)a->scale);
     case AirArg_PreIndex: case AirArg_PostIndex:
-        return AirArg_isValidIncrementIndexForm(a->offset);
-    case AirArg_Tmp: case AirArg_BigImm: case AirArg_ZeroReg: case AirArg_SimpleAddr: case AirArg_ExtendedOffsetAddr: case AirArg_SIMDInfo: case AirArg_RelCond:
-    case AirArg_ResCond: case AirArg_DoubleCond: case AirArg_StatusCond: case AirArg_Special: case AirArg_WidthArg:
+        return AirTmp_isGP(a->base) && AirArg_isValidIncrementIndexForm(a->offset);
+    case AirArg_SimpleAddr: case AirArg_ExtendedOffsetAddr:
+        return AirTmp_isGP(a->base);
+    case AirArg_Tmp:
+        return a->base != 0;
+    case AirArg_SIMDInfo:
+        return a->scale <= 6 && a->condition <= 2;
+    case AirArg_RelCond:
+        return a->condition <= LessThanOrEqual;
+    case AirArg_ResCond:
+        return a->condition <= NonZero;
+    case AirArg_DoubleCond:
+        return a->condition <= DoubleLessThanOrEqualOrUnordered;
+    case AirArg_StatusCond:
+        return a->condition <= Failure;
+    case AirArg_WidthArg:
+        return a->value > 0 && a->value <= 16 && !(a->value & (a->value - 1));
+    case AirArg_Special:
+        return a->special && a->special->type;
+    case AirArg_BigImm: case AirArg_ZeroReg:
         return true;
     }
     Air_unreachable("no such kind of operand");

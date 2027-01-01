@@ -81,6 +81,12 @@ static void putArg(const AirPrinter *out, const AirArg *a)
     static const char *const lanes[] = { "v128", "i8x16", "i16x8", "i32x4", "i64x2", "f32x4", "f64x2" };
     static const char *const signModes[] = { "None", "Signed", "Unsigned" };
     static const char *const extends[] = { "ZExt32", "SExt32" };
+    if (a->kind > AirArg_SIMDInfo || (a->kind == AirArg_Stack && !a->slot)
+        || (a->kind == AirArg_Index && (a->extend > AirArgExtend_None || a->scale > TimesEight))
+        || (a->kind >= AirArg_RelCond && !AirArg_isValidForm(a))) {
+        AirPrinter_put(out, "<invalid>");
+        return;
+    }
     switch ((AirArgKind)a->kind) {
     case AirArg_Invalid:
         AirPrinter_put(out, "<invalid>");
@@ -171,6 +177,10 @@ static void putInst(const AirPrinter *out, const AirInst *i)
 
 static void putFrequentedBlock(const AirPrinter *out, uint32_t n, AirFrequentedBlock to)
 {
+    if (!to.block) {
+        AirPrinter_put(out, "<invalid>");
+        return;
+    }
     AirPrinter_format(out, "%s%s#%u", n ? ", " : "", to.frequency == FrequencyClass_Rare ? "Rare:" : "", to.block->index);
 }
 
@@ -237,6 +247,10 @@ void AirCode_dump(const AirCode *c, void (*print)(void *, const char *), void *d
     Vector_for(&c->specials, i) {
         const AirSpecial *special = c->specials.data[i];
         AirPrinter_put(out, "Air     ");
+        if (!special || !special->type) {
+            AirPrinter_put(out, "<invalid>\n");
+            continue;
+        }
         putSpecial(out, special);
         AirPrinter_put(out, ": ");
         special->type->deepDump(special, print, data);

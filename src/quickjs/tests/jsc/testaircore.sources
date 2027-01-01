@@ -4,6 +4,7 @@ jsc/b3/air/AirCode.c
 jsc/b3/air/AirDump.c
 jsc/b3/air/AirInsertionSet.c
 jsc/b3/air/AirInst.c
+jsc/b3/air/AirInstGenerate.c
 jsc/b3/air/AirOpcodeGenerated.c
 jsc/b3/air/AirPhaseScope.c
 jsc/b3/air/AirPrologue.c
@@ -15,3 +16,5 @@ jsc/wtf/Vector.c
 jsc/wtf/BitVector.c
 jsc/wtf/HashMap.c
 jsc/wtf/Lock.c
+jsc/wtf/graph/GraphOrdering.c
+jsc/wtf/graph/Dominators.c

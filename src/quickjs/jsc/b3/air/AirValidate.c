@@ -61,7 +61,7 @@ static void validateInst(Validater *v, bool isLast)
     if (inst->opcode == Air_VectorExtendLow || inst->opcode == Air_VectorExtendHigh)
         VALIDATE(elementByteSize(args[0].scale) <= 8 && elementByteSize(args[0].scale) >= 2);
     if (inst->opcode == Air_ExtractRegister64 || inst->opcode == Air_ExtractRegister32)
-        VALIDATE(args[2].kind == AirArg_Imm && args[2].value < (inst->opcode == Air_ExtractRegister64 ? 64 : 32));
+        VALIDATE(args[2].kind == AirArg_Imm && args[2].value >= 0 && args[2].value < (inst->opcode == Air_ExtractRegister64 ? 64 : 32));
 }
 
 void Air_validate(AirCode *c, const char *dumpBefore)

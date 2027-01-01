@@ -220,6 +220,7 @@ AirBasicBlock *AirCode_findNextBlock(const AirCode *c, const AirBasicBlock *bloc
 void AirCode_setCalleeSaveRegisterAtOffsetList(AirCode *c, RegisterAtOffsetList *list, AirStackSlot *slot)
 {
     c->calleeSaves = list;
+    c->calleeSaveRegisters = (RegisterSet){ 0 };
     for (uint32_t i = 0; i < list->count; i++) {
         c->calleeSaveRegisters.bits |= RegisterSet_bit(list->registers[i].reg);
         if (list->registers[i].width > Width64)

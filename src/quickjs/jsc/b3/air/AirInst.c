@@ -287,18 +287,21 @@ static bool isRuleKept(const AirInst *i, AirRule rule)
 typedef struct CheckClobbers { RegisterSet early, late; bool isValid; } CheckClobbers;
 static void checkClobbers(void *data, AirTmp *tmp, AirArgRole role, Bank bank, Width width)
 {
-    (void)bank, (void)width;
     CheckClobbers *c = data;
     if (!AirTmp_isReg(*tmp))
         return;
-    RegisterSet set = AirArg_isLateDef(role) || AirArg_isLateUse(role) ? c->late : c->early;
-    c->isValid &= !(set.bits & RegisterSet_bit(AirTmp_reg(*tmp)));
+    uint64_t bit = RegisterSet_bit(AirTmp_reg(*tmp));
+    bool vector = bank == FP && width == Width128;
+    if (AirArg_isEarlyUse(role) || AirArg_isEarlyDef(role))
+        c->isValid &= !(bit & (c->early.bits | (vector ? c->early.upper : 0)));
+    if (AirArg_isLateUse(role) || AirArg_isLateDef(role))
+        c->isValid &= !(bit & (c->late.bits | (vector ? c->late.upper : 0)));
 }
 
 static bool isValidPatch(const AirInst *i)
 {
     AirInst *inst = (AirInst *)i;
-    if (!i->numArgs || constArgs(i)->kind != AirArg_Special)
+    if (!i->numArgs || constArgs(i)->kind != AirArg_Special || !AirArg_isValidForm(constArgs(i)))
         return false;
     AirSpecial *special = specialOf(i);
     if (!special->type->isValid(special, inst))
@@ -312,7 +315,7 @@ static bool isValidCCall(const AirInst *i)
 {
     const B3CCallValue *call = cCallOf(i);
     const AirArg *args = constArgs(i);
-    if (!call || !i->numArgs || args[0].kind != AirArg_Special)
+    if (!call || !i->numArgs || args[0].kind != AirArg_Special || !AirArg_isValidForm(args) || !args[0].special->code || !B3Value_numChildren(i->origin))
         return false;
     const B3Type *types = NULL;
     uint32_t results = cCallResultCount(args[0].special->code->proc, call, &types), children = B3Value_numChildren(i->origin);
@@ -343,7 +346,7 @@ static bool isValidShuffle(const AirInst *i)
         return false;
     for (uint32_t n = 0; n < i->numArgs; n += 3) {
         const AirArg *from = &args[n], *to = &args[n + 1];
-        if (args[n + 2].kind != AirArg_WidthArg)
+        if (args[n + 2].kind != AirArg_WidthArg || !AirArg_isValidForm(&args[n + 2]))
             return false;
         if (!AirArg_isSomeImm(from) && (!AirArg_isCompatibleBank(from, to) || (from->kind != AirArg_Tmp && !AirArg_isMemory(from))))
             return false;
@@ -373,6 +376,8 @@ static bool isValidWasmBoundsCheck(const AirInst *i)
 
 bool AirInst_isValidForm(const AirInst *i)
 {
+    if (i->opcode >= AirOpcode_count)
+        return false;
     switch (AirOpcode_custom(i->opcode)) {
     case AirCustom_None:
         break;
@@ -401,13 +406,10 @@ bool AirInst_isValidForm(const AirInst *i)
         uint8_t operand = airSignatures[overload->signature + n];
         if (args[n].kind == AirArg_Tmp && (Bank)(operand >> 4 & 1) != (AirTmp_isGP(args[n].base) ? GP : FP))
             return false;
-        if (args[n].kind == AirArg_Tmp && !args[n].base)
+        if (args[n].kind == AirArg_Stack && isUseAddr(overload, n) && (!args[n].slot || AirStackSlot_isSpill(args[n].slot)))
             return false;
-        if (args[n].kind == AirArg_SimpleAddr && !AirTmp_isGP(args[n].base))
-            return false;
-        if (args[n].kind == AirArg_Stack && isUseAddr(overload, n) && AirStackSlot_isSpill(args[n].slot))
-            return false;
-        if (args[n].kind == AirArg_Index ? !AirArg_isValidFormForWidth(&args[n], (Width)(operand >> 5)) : !AirArg_isValidForm(&args[n]))
+        bool memory = args[n].kind == AirArg_Index || (args[n].kind == AirArg_Addr && !isUseAddr(overload, n));
+        if (memory ? !AirArg_isValidFormForWidth(&args[n], (Width)(operand >> 5)) : !AirArg_isValidForm(&args[n]))
             return false;
     }
     return !(flags & AirFormFlag_custom) || isRuleKept(i, (AirRule)airOpcodeRules[i->opcode]);
@@ -415,6 +417,8 @@ bool AirInst_isValidForm(const AirInst *i)
 
 bool Air_isValidFormStatic(AirOpcode opcode, uint32_t count, const uint8_t *kinds)
 {
+    if ((unsigned)opcode >= AirOpcode_count)
+        return false;
     if (opcode == Air_EntrySwitch)
         return !count;
     const AirOverload *overload = AirOpcode_overload(opcode, count);

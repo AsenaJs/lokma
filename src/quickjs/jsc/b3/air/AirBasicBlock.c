@@ -72,7 +72,7 @@ void AirCode_resetReachability(AirCode *c)
     if (c->entrypoints.size) {
         Vector_for(&c->entrypoints, i)
             push(&w, c->entrypoints.data[i].block);
-    } else
+    } else if (c->blocks.size && c->blocks.data[0])
         push(&w, c->blocks.data[0]);
     while (w.stack.size) {
         AirBasicBlock *block = Vector_takeLast(&w.stack);
@@ -85,7 +85,7 @@ void AirCode_resetReachability(AirCode *c)
     }
     Vector_for(&c->blocks, i) {
         AirBasicBlock *block = c->blocks.data[i];
-        if (i && block && !block->predecessors.size && !AirCode_isEntrypoint(c, block))
+        if (block && !BitVector_get(&w.seen, i))
             c->blocks.data[i] = NULL;
     }
 }

@@ -1,5 +1,6 @@
 /// Tests of Air's core (Air): tables, operands, code, validator, dump and reader. Expected roles, forms and texts are typed from AirOpcode.opcodes and from what the stock `bun` printed,
 /// not read from the table under test. LOKMA_AIR_DUMP=<file>: also reads and prints a whole dump of the stock `bun`.
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/wait.h>
@@ -58,6 +59,35 @@ static void addTmpRole(void *data, AirTmp *tmp, AirArgRole role, Bank bank, Widt
 #define INVALID(inst) do { AirInst inst_ = inst; CHECK(!AirInst_isValidForm(&inst_)); } while (0)
 #define I(opcode, ...) AirInst_of(c, Air_##opcode, NULL, __VA_ARGS__)
 
+Jump MacroAssembler_emit(MacroAssembler *jit, AirOpcode opcode, uint32_t count, const EmitArg *args)
+{
+    if (opcode == Air_VectorAdd) {
+        CHECK(count == 4 && args[0].kind == Arg_SIMDInfo && args[0].scale == 2 && args[0].value == 1);
+        CHECK(args[3].kind == Arg_Reg && args[3].reg == firstFPRIndex + 2);
+        return (Jump){ .type = 9 };
+    }
+    CHECK(!jit && opcode == Air_Move && count == 2);
+    CHECK(args[0].kind == Arg_Addr && args[0].reg == callFrameRegister && args[0].offset == -8);
+    CHECK(args[1].kind == Arg_Reg && args[1].reg == returnValueGPR);
+    return (Jump){ .type = 7 };
+}
+
+static void testEmission(void *a, void *b)
+{
+    (void)a, (void)b;
+    Arena arena;
+    AirCode *c = newCode(&arena);
+    AirInst load = I(Move, AirArg_addr(AirTmp_fromReg(callFrameRegister), -8), reg(returnValueGPR));
+    CHECK(AirInst_isValidForm(&load));
+    CHECK(AirInst_generate(&load, NULL, NULL).type == 7);
+    AirInst vector = I(VectorAdd, AirArg_simdInfo(2, 1), reg(firstFPRIndex), reg(firstFPRIndex + 1), reg(firstFPRIndex + 2));
+    CHECK(AirInst_isValidForm(&vector));
+    CHECK(AirInst_generate(&vector, NULL, NULL).type == 9);
+    AirInst padding = { .opcode = Air_Padding };
+    CHECK(!AirInst_generate(&padding, NULL, NULL).type);
+    Arena_end(&arena);
+}
+
 static void testRoles(void *a, void *b)
 {
     (void)a, (void)b;
@@ -104,6 +134,23 @@ static void testForms(void *a, void *b)
     INVALID(I(MoveDouble, gp(0), fp(1)));
     INVALID(I(Move, (AirArg){ .kind = AirArg_Tmp }, gp(1)));
     VALID(I(Move, memory, gp(1)));
+    INVALID(I(Move, AirArg_addr(0, 8), gp(1)));
+    INVALID(I(Move, AirArg_index(base, AirTmp_fromReg(stackPointerRegister), TimesOne, 0, AirArgExtend_None), gp(1)));
+    VALID(I(Move, AirArg_index(AirTmp_fromReg(stackPointerRegister), index, TimesOne, 0, AirArgExtend_None), gp(1)));
+    AirInst extended = I(Move, AirArg_index(base, index, TimesOne, 0, AirArgExtend_SExt32), gp(1));
+    CHECK(AirInst_isValidForm(&extended) == !isX86);
+    AirInst distant = I(Move, AirArg_addr(base, 32768), gp(1));
+    CHECK(AirInst_isValidForm(&distant) == isX86);
+    VALID(I(Move, AirArg_addr(base, 32760), gp(1)));
+    VALID(I(Move, AirArg_callArg(32768), gp(1)));
+    CHECK(!Air_isValidFormStatic(AirOpcode_count, 0, NULL));
+    INVALID(I(Move, AirArg_addr(fp(0).base, 8), gp(1)));
+    INVALID(I(Move, AirArg_index(base, fp(0).base, TimesOne, 0, AirArgExtend_None), gp(1)));
+    INVALID(I(Move, AirArg_index(base, index, TimesOne, 0, 255), gp(1)));
+    INVALID(I(Shuffle, gp(0), gp(1), ((AirArg){ .kind = AirArg_WidthArg })));
+    INVALID(I(VectorAdd, AirArg_simdInfo(7, 1), fp(0), fp(1), fp(2)));
+    INVALID(I(Patch, AirArg_special(NULL)));
+    INVALID(((AirInst){ .opcode = AirOpcode_count }));
     VALID(I(Move, AirArg_callArg(8), gp(1)));
     VALID(I(Lea64, locked, gp(1)));
     INVALID(I(Lea64, spill, gp(1)));
@@ -169,12 +216,12 @@ static void testImmediates(void *a, void *b)
     CHECK(AirArg_isValidIncrementIndexForm(8) == !isX86 && !AirArg_isValidIncrementIndexForm(256));
 }
 
-typedef struct TestSpecial { AirSpecial base; RegisterSet early, late; bool isTerminal; } TestSpecial;
+typedef struct TestSpecial { AirSpecial base; RegisterSet early, late; bool isTerminal; AirArgRole role; Width width; } TestSpecial;
 static void testSpecialForEachArg(AirSpecial *s, AirInst *i, AirArgCallback *f, void *data)
 {
-    (void)s;
+    TestSpecial *test = (TestSpecial *)s;
     for (uint32_t n = 1; n < i->numArgs; n++)
-        f(data, &AirInst_args(i)[n], n == 1 ? AirArg_Def : AirArg_LateUse, AirArg_bank(&AirInst_args(i)[n]), Width64);
+        f(data, &AirInst_args(i)[n], n == 1 ? test->role : AirArg_LateUse, AirArg_bank(&AirInst_args(i)[n]), test->width);
 }
 static bool testSpecialIsValid(AirSpecial *s, AirInst *i) { (void)s; return i->numArgs > 1; }
 static RegisterSet testSpecialEarly(AirSpecial *s, AirInst *i) { (void)i; return ((TestSpecial *)s)->early; }
@@ -203,12 +250,23 @@ static void testPatch(void *a, void *b)
     AirCode *c = newCode(&arena);
     TestSpecial *special = Arena_allocate(&arena, sizeof *special);
     special->base.type = &testSpecialType;
+    special->role = AirArg_Def;
+    special->width = Width64;
     AirArg patch = AirArg_special(AirCode_addSpecial(c, &special->base));
     special->late = (RegisterSet){ RegisterSet_bit(2), RegisterSet_bit(firstFPRIndex + 3) };
     special->early = (RegisterSet){ RegisterSet_bit(1), 0 };
     VALID(I(Patch, patch, reg(1), reg(3), gp(0), fp(0)));
     INVALID(I(Patch, patch, reg(2), reg(3)));
     INVALID(I(Patch, patch, reg(1), reg(2)));
+    VALID(I(Patch, patch, reg(firstFPRIndex + 3)));
+    special->width = Width128;
+    INVALID(I(Patch, patch, reg(firstFPRIndex + 3)));
+    special->width = Width64;
+    special->role = AirArg_UseDef;
+    INVALID(I(Patch, patch, reg(1)));
+    INVALID(I(Patch, patch, reg(2)));
+    VALID(I(Patch, patch, reg(3)));
+    special->role = AirArg_Def;
     INVALID(I(Patch, patch));
     INVALID(I(Patch, gp(0), gp(1)));
     AirInst inst = I(Patch, patch, gp(0), gp(1), gp(2), gp(3)), copy = AirInst_clone(c, &inst);
@@ -241,6 +299,15 @@ static void testCode(void *a, void *b)
     CHECK(c->regsInPriorityOrder[GP].size == size - 1 && c->regsInPriorityOrder[GP].data[1] == 2 && !(c->mutableRegs.bits & 2) && (c->pinnedRegs.bits & 2));
     CHECK(c->pinnedRegs.bits == (RegisterSet_bit(1) | RegisterSet_bit(callFrameRegister)));
 
+    RegisterAtOffsetList *saved = Arena_allocate(&arena, sizeof *saved + sizeof *saved->registers);
+    saved->count = 1;
+    saved->registers[0] = (RegisterAtOffset){ .reg = firstFPRIndex, .width = Width128 };
+    AirCode_setCalleeSaveRegisterAtOffsetList(c, saved, NULL);
+    CHECK(c->calleeSaveRegisters.upper == RegisterSet_bit(firstFPRIndex));
+    saved->registers[0] = (RegisterAtOffset){ .reg = 1, .width = Width64 };
+    AirCode_setCalleeSaveRegisterAtOffsetList(c, saved, NULL);
+    CHECK(!c->calleeSaveRegisters.upper && c->calleeSaveRegisters.bits == RegisterSet_bit(1));
+
     AirBasicBlock *blocks[6];
     for (int i = 0; i < 6; i++)
         blocks[i] = AirCode_addBlock(c, i + 1);
@@ -254,6 +321,9 @@ static void testCode(void *a, void *b)
     CFG cfg = AirCode_cfg(c);
     const uint32_t *list;
     CHECK(cfg.numNodes(cfg.graph) == 6 && !cfg.isThere(cfg.graph, 2) && cfg.successors(cfg.graph, 1, &list) == 2 && list[0] == 3 && list[1] == 1);
+    Dominators *dom = Dominators_new(&arena, &cfg);
+    CHECK(Dominators_idom(dom, 1) == 0 && Dominators_idom(dom, 3) == 1);
+    CHECK(Dominators_idom(dom, 2) == NoNode && Dominators_strictlyDominates(dom, 0, 3));
     CHECK(AirBasicBlock_replacePredecessor(blocks[3], blocks[1], blocks[0]) && blocks[3]->predecessors.data[0] == blocks[0] && !AirBasicBlock_addPredecessor(blocks[3], blocks[0]));
 
     AirStackSlot *first = AirCode_addStackSlot(c, 8, StackSlotKind_Spill), *second = AirCode_addStackSlot(c, 40, StackSlotKind_Locked);
@@ -280,6 +350,10 @@ static void testCode(void *a, void *b)
     CHECK(blocks[3]->insts.size == 9 && !set.insertions.size);
     for (int i = 0; i < 9; i++)
         CHECK(blocks[3]->insts.data[i].inlined[0].value == expected[i]);
+    AirCode_setNumEntrypoints(c, 1);
+    AirCode_setEntrypoints(c, 1, &TO(3));
+    AirCode_resetReachability(c);
+    CHECK(!c->blocks.data[0] && !c->blocks.data[1] && c->blocks.data[3] == blocks[3]);
     Arena_end(&arena);
 }
 
@@ -313,6 +387,11 @@ static void breakCode(AirCode *c, int mistake)
     case 7: c->blocks.data[1] = NULL; return;
     case 8: first->insts.data[1] = (AirInst){ .opcode = Air_EntrySwitch }; c->proc->numEntrypoints = 2; return;
     case 9: first->insts.data[0] = I(Shuffle, gp(0), gp(1), AirArg_widthArg(Width64)); first->insts.data[0].effects = 1; return;
+    case 10: first->insts.data[0] = I(Patch, AirArg_special(NULL)); return;
+    case 11: first->insts.data[0] = I(Move, AirArg_stack(NULL, 0), gp(0)); return;
+    case 12: first->insts.data[0] = I(Shuffle, gp(0), gp(1), ((AirArg){ .kind = AirArg_WidthArg })); return;
+    case 13: first->insts.data[0] = I(VectorAdd, AirArg_simdInfo(255, 255), fp(1), fp(2), fp(3)); return;
+    case 14: first->insts.data[0] = I(ExtractRegister64, gp(0), gp(1), AirArg_imm(-1), gp(2)); return;
     }
     abort();
 }
@@ -325,18 +404,25 @@ static void testValidator(void *a, void *b)
     AirCode *c = smallCode(&arena);
     Air_validate(c, NULL);
     if (mistake) {
+        FILE *diagnostics = tmpfile();
+        CHECK(diagnostics);
         fflush(NULL);
         pid_t child = fork();
         CHECK(child >= 0);
         if (!child) {
-            if (!freopen("/dev/null", "w", stderr))
+            if (dup2(fileno(diagnostics), STDERR_FILENO) < 0)
                 _exit(3);
             breakCode(c, mistake);
             Air_validate(c, NULL);
             _exit(0);
         }
         int status;
-        CHECK(waitpid(child, &status, 0) == child && !(WIFEXITED(status) && !WEXITSTATUS(status)) && !(WIFEXITED(status) && WEXITSTATUS(status) == 3));
+        CHECK(waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+        rewind(diagnostics);
+        char message[2048] = { 0 };
+        CHECK(fread(message, 1, sizeof message - 1, diagnostics) > 0);
+        CHECK(strstr(message, "AIR VALIDATION FAILURE: "));
+        fclose(diagnostics);
     }
     Arena_end(&arena);
 }
@@ -377,11 +463,42 @@ static void testDump(void *a, void *b)
     CHECK(!strcmp(text.data, expected));
     const char *at = text.data, *error = NULL;
     AirCode *read = AirReader_read(&arena, &at, &error);
-    CHECK(read && !*at);
+    CHECK(read && !*at && read->proc->usesSIMD);
     AirCode_dump(read, addText, &again);
     CHECK(!strcmp(again.data, expected));
     free(text.data);
     free(again.data);
+    Arena_end(&arena);
+}
+
+static void testReaderMetadata(void *a, void *b)
+{
+    (void)a, (void)b;
+    Arena arena;
+    Arena_begin(&arena);
+    const char *error = NULL;
+    const char *bad[] = {
+        "b3  BB", "b3  BB#4294967296: ; frequency = 1.000000\n",
+        "b3  BB#0: ; frequency = 1.000000\nb3  BB#0: ; frequency = 1.000000\n",
+        "b3  BB#0: ; frequency = 1.000000\nAir Specials:\nAir     &Test1: Test\n"
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
+        const char *at = bad[i];
+        error = NULL;
+        CHECK(!AirReader_read(&arena, &at, &error) && error && at >= bad[i] && at <= bad[i] + strlen(bad[i]));
+    }
+    const char *examples[] = {
+        "Air Entrypoints: #0, #1\nb3  BB#0: ; frequency = 1.000000\nb3      RetVoid \nb3  BB#1: ; frequency = 1.000000\nb3      RetVoid \n",
+        "b3  BB#0: ; frequency = 1.000000\nb3      EntrySwitch \nb3    Successors: #1, #2\n"
+        "b3  BB#1: ; frequency = 1.000000\nb3    Predecessors: #0\nb3      RetVoid \n"
+        "b3  BB#2: ; frequency = 1.000000\nb3    Predecessors: #0\nb3      RetVoid \n"
+    };
+    for (size_t i = 0; i < sizeof examples / sizeof *examples; ++i) {
+        const char *at = examples[i];
+        AirCode *c = AirReader_read(&arena, &at, &error);
+        CHECK(c && !*at && c->proc->numEntrypoints == 2 && c->prologues.size == 2);
+        Air_validate(c, NULL);
+    }
     Arena_end(&arena);
 }
 
@@ -468,14 +585,16 @@ static void testReader(void *a, void *b)
 
 static void addAll(void)
 {
+    Test_add("emission", testEmission, NULL, NULL);
     Test_add("roles", testRoles, NULL, NULL);
     Test_add("forms", testForms, NULL, NULL);
     Test_add("immediates", testImmediates, NULL, NULL);
     Test_add("patch", testPatch, NULL, NULL);
     Test_add("code", testCode, NULL, NULL);
-    for (intptr_t mistake = 0; mistake <= 9; mistake++)
+    for (intptr_t mistake = 0; mistake <= (isX86 ? 13 : 14); mistake++)
         Test_add("validator", testValidator, (void *)mistake, NULL);
     Test_add("dump", testDump, NULL, NULL);
+    Test_add("reader metadata", testReaderMetadata, NULL, NULL);
     Test_add("reader", testReader, NULL, NULL);
     if (getenv("LOKMA_AIR_DUMP"))
         Test_add("whole dump", testReader, getenv("LOKMA_AIR_DUMP"), NULL);

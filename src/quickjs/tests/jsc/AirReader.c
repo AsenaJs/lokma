@@ -72,9 +72,10 @@ static void endOfLine(Reader *r)
 static AirBasicBlock *blockOf(Reader *r)
 {
     expect(r, "#");
-    uint32_t index = (uint32_t)takeNumber(r);
-    if (index > 1 << 20)
+    int64_t number = takeNumber(r);
+    if (number < 0 || number > 1 << 20)
         fail(r, "a block with a sensible number");
+    uint32_t index = (uint32_t)number;
     __auto_type blocks = &r->code->blocks;
     if (index >= blocks->size)
         Vector_resize(r->arena, blocks, index + 1);
@@ -137,7 +138,7 @@ static AirSpecial *takeSpecial(Reader *r)
     if (digits == end || digits == begin)
         fail(r, "a special with a number");
     r->at = end;
-    uint32_t index = (uint32_t)strtoul(digits, NULL, 10);
+    unsigned long index = strtoul(digits, NULL, 10);
     if (index > 1 << 20)
         fail(r, "a special with a sensible number");
     __auto_type specials = &r->code->specials;
@@ -320,6 +321,13 @@ static bool chooseKinds(AirInst *inst, uint32_t n)
     return chooseKinds(inst, n + 1);
 }
 
+static void recordWidth(void *data, AirArg *arg, AirArgRole role, Bank bank, Width width)
+{
+    (void)arg, (void)role, (void)bank;
+    if (width == Width128)
+        ((B3Procedure *)data)->usesSIMD = true;
+}
+
 static void takeInst(Reader *r, AirBasicBlock *block)
 {
     size_t length = strcspn(r->at, " <\n");
@@ -339,16 +347,13 @@ static void takeInst(Reader *r, AirBasicBlock *block)
         Vector_append(r->arena, &args, takeArg(r));
     }
     AirInst_setArgs(r->code, &inst, args.size, args.data);
-    if (opcode != Air_Patch && opcode != Air_ColdCCall)
-        chooseKinds(&inst, 0);
+    if (opcode != Air_Patch && opcode != Air_ColdCCall && chooseKinds(&inst, 0) && !r->code->proc->usesSIMD)
+        AirInst_forEachArg(&inst, recordWidth, r->code->proc);
     AirBasicBlock_append(block, inst);
 }
 
-static bool isDigit(char c) { return c >= '0' && c <= '9'; }
-
-static void readBlock(Reader *r)
+static void readBlock(Reader *r, AirBasicBlock *block)
 {
-    AirBasicBlock *block = blockOf(r);
     expect(r, ": ; frequency = ");
     char *end;
     block->frequency = strtod(r->at, &end);
@@ -418,18 +423,26 @@ static void readCode(Reader *r)
             Vector_append(r->arena, &c->entrypoints, takeFrequentedBlock(r));
         while (take(r, ", "));
         endOfLine(r);
-        AirCode_setNumEntrypoints(c, c->entrypoints.size);
     }
     BitVector seen = { 0 };
+    uint32_t entries = c->entrypoints.size;
     while (take(r, "b3  BB")) {
-        if (!isDigit(r->at[1]) || BitVector_set(r->arena, &seen, (uint32_t)strtoul(r->at + 1, NULL, 10)))
+        AirBasicBlock *block = blockOf(r);
+        if (BitVector_set(r->arena, &seen, block->index))
             fail(r, "a block that was not there yet");
-        readBlock(r);
+        readBlock(r, block);
+        if (block->insts.size && Vector_last(&block->insts).opcode == Air_EntrySwitch) {
+            if (!block->successors.size || (entries && entries != block->successors.size))
+                fail(r, "matching entry switch successors");
+            entries = block->successors.size;
+        }
     }
     Vector_for(&c->blocks, i) {
         if (c->blocks.data[i] && !BitVector_get(&seen, i))
             fail(r, "a block that somebody jumps to");
     }
+    c->proc->numEntrypoints = entries ? entries : 1;
+    AirCode_setNumEntrypoints(c, c->proc->numEntrypoints);
     if (!c->blocks.size)
         fail(r, "a block");
     if (take(r, "Air Stack slots:\n")) {
@@ -439,6 +452,10 @@ static void readCode(Reader *r)
     if (take(r, "Air Specials:\n")) {
         while (take(r, "Air     "))
             readSpecial(r);
+    }
+    Vector_for(&c->specials, i) {
+        if (!c->specials.data[i])
+            fail(r, "consecutive special numbers");
     }
     if (take(r, "Air Frame size: ")) {
         c->frameSize = (uint32_t)takeNumber(r);
@@ -458,15 +475,18 @@ AirCode *AirReader_read(Arena *arena, const char **text, const char **error)
     B3Procedure *proc = Arena_allocate(arena, sizeof *proc);
     proc->arena = arena;
     proc->numEntrypoints = 1;
-    Reader reader = { .arena = arena, .code = AirCode_new(proc), .at = *text, .line = *text };
-    if (setjmp(reader.failed)) {
-        *text = reader.line;
-        *error = reader.error;
+    Reader *reader = Arena_allocate(arena, sizeof *reader);
+    reader->arena = arena;
+    reader->code = AirCode_new(proc);
+    reader->line = reader->at = *text;
+    if (setjmp(reader->failed)) {
+        *text = reader->line;
+        *error = reader->error;
         return NULL;
     }
-    readCode(&reader);
-    *text = reader.at;
-    return reader.code;
+    readCode(reader);
+    *text = reader->at;
+    return reader->code;
 }
 
 bool AirReader_nextPhase(const char **text, char *after, char *before, size_t size)

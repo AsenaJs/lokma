@@ -35,13 +35,15 @@ static EmitArg emitArg(const AirArg *a)
         return (EmitArg){ .kind = Arg_DoubleCond, .value = a->condition };
     case AirArg_StatusCond:
         return (EmitArg){ .kind = Arg_StatusCond, .value = a->condition };
+    case AirArg_SIMDInfo:
+        return (EmitArg){ .kind = Arg_SIMDInfo, .scale = a->scale, .value = a->condition };
     case AirArg_ZeroReg:
 #if defined(__x86_64__) || defined(_M_X64)
         break;
 #else
         return (EmitArg){ .kind = Arg_ZeroReg, .reg = zeroRegister };
 #endif
-    case AirArg_Invalid: case AirArg_FPImm128: case AirArg_Stack: case AirArg_CallArg: case AirArg_Special: case AirArg_WidthArg: case AirArg_SIMDInfo:
+    case AirArg_Invalid: case AirArg_FPImm128: case AirArg_Stack: case AirArg_CallArg: case AirArg_Special: case AirArg_WidthArg:
         break;
     }
     Air_unreachable("an operand that no machine instruction takes");
