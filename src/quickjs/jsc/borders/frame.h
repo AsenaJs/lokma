@@ -33,8 +33,8 @@ static inline VirtualRegister virtualRegisterForLocal(uint32_t local) { return -
 static inline VirtualRegister virtualRegisterForArgumentIncludingThis(uint32_t argument) { return CallFrame_thisArgumentOffset + (int32_t)argument; }
 static inline EncodedJSValue *CallFrame_r(CallFrame *f, VirtualRegister r) { return (EncodedJSValue *)(void *)f + r; }
 
-/// Calls. The caller writes arguments, argumentCountIncludingThis and callee into the place of the new frame, relative to its stack pointer, and calls. The callee pushes the
-/// frame pointer, writes codeBlock, compares its lowest address with VM.softStackLimit, saves the registers that it uses, fills its locals. The result is in returnValueGPR; after
+/// Calls. The caller writes arguments, argumentCountIncludingThis and callee into the place of the new frame, relative to its stack pointer; the call link writes codeBlock there too; then it calls. The callee pushes the
+/// frame pointer, compares its lowest address with VM.softStackLimit, saves the registers that it uses, fills its locals. The result is in returnValueGPR; after
 /// an exception the return address is never reached: the callee has unwound. The callee pops nothing.
 /// `addressForCallWithArityCheck` moves the frame down when arguments are missing (arity fixup) and goes on at `addressForCall`.
 typedef struct JITEntryPoints { void *addressForCall, *addressForCallWithArityCheck; } JITEntryPoints;
@@ -191,9 +191,9 @@ bool StackVisitor_isConstructor(const StackVisitor *v);
 /// CheckpointOSRExitSideState, pushed by an exit in the middle of an instruction (osr.h), one for each frame that it rebuilt. The collector looks at `tmps` as it does at a stack. The one who goes on
 /// from it pops it and compares the frame; unwinding past a frame drops those of all frames below it, and only those that lie on the stack of this thread.
 void VM_popCheckpointOSRSideStateUntil(VM *vm, const CallFrame *target);
-/// CachedCall: one function called many times by C (`sort`, `replace`): the frame is built once, the code of the callee is linked weakly and asked anew when it was thrown away.
-/// MicrotaskCall: the same for jobs, eight of them in the VM, outside of any CodeBlock. The end of a collection clears those whose executable or code died, and so does whoever throws code away.
-typedef struct CachedCall { VM *vm; CodeBlock *codeBlock; void *addressForCall; JSCell *functionExecutable; uint32_t numParameters, argumentCountIncludingThis; } CachedCall;
+/// CachedCall (jsc/interpreter/Interpreter.h): one function called many times by C (`sort`, `replace`); its code is linked weakly and asked anew when it was thrown away.
+/// MicrotaskCallCache (jsc/interpreter/MicrotaskCall.h): the same for jobs, eight of them in the VM, outside of any CodeBlock. The end of a collection clears those whose executable or code died,
+/// and so does whoever throws code away.
 enum { VM_microtaskCallCacheSize = 8 };
 struct MicrotaskCallCache *VM_microtaskCallCache(VM *vm);
 void VM_clearMicrotaskCallCaches(VM *vm);
