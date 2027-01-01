@@ -1,0 +1,40 @@
+/// The private names that library scripts may use as if they were functions or values, and the objects of a realm that bytecode names as constants. Taken out of bytecode/BytecodeIntrinsicRegistry.h,
+/// bytecode/LinkTimeConstant.h and the functions marked with linkTimeConstant in builtins/*.js of JavaScriptCore by a script (WebKit 84806acd06f6). Two-clause BSD notices: ../borders/LICENSE-JavaScriptCore.md.
+#define FOR_EACH_BYTECODE_INTRINSIC_FUNCTION(X) \
+    X(argument) X(argumentCount) X(arrayPush) X(getByIdDirect) X(getByIdDirectPrivate) X(getByValWithThis) X(getPrototypeOf) X(getGeneratorInternalField) X(getIteratorHelperInternalField) \
+    X(getAsyncDisposableStackInternalField) X(getArrayIteratorInternalField) X(getProxyInternalField) X(getWrapForValidIteratorInternalField) X(getDisposableStackInternalField) \
+    X(idWithProfile) X(isAsyncDisposableStack) X(isObject) X(isCallable) X(isConstructor) X(isJSArray) X(isProxyObject) X(isDerivedArray) X(isGenerator) X(isIteratorHelper) X(isPromise) \
+    X(isRegExpObject) X(isMap) X(isSet) X(isArrayIterator) X(isUndefinedOrNull) X(isWrapForValidIterator) X(isDisposableStack) X(throwTypeError) X(throwRangeError) X(throwOutOfMemoryError) \
+    X(putByIdDirect) X(putByIdDirectPrivate) X(putByValDirect) X(putByValWithThisSloppy) X(putByValWithThisStrict) X(putGeneratorInternalField) X(putAsyncDisposableStackInternalField) \
+    X(putArrayIteratorInternalField) X(putDisposableStackInternalField) X(superSamplerBegin) X(superSamplerEnd) X(toNumber) X(toString) X(toPropertyKey) X(toObject) X(toThis) \
+    X(mustValidateResultOfProxyGetAndSetTraps) X(mustValidateResultOfProxyTrapsExceptGetAndSet) X(newArrayWithSize) X(newArrayWithSpecies) X(newPromise) X(iteratorGenericClose) \
+    X(iteratorGenericNext) X(ifAbruptCloseIterator) X(createPromise)
+#define FOR_EACH_BYTECODE_INTRINSIC_CONSTANT(X) \
+    X(undefined) X(Infinity) X(iterationKindKey) X(iterationKindValue) X(iterationKindEntries) X(MAX_ARRAY_INDEX) X(MAX_STRING_LENGTH) X(MAX_SAFE_INTEGER) X(ModuleFetch) X(ModuleTranslate) \
+    X(ModuleInstantiate) X(ModuleSatisfy) X(ModuleLink) X(ModuleReady) X(proxyFieldTarget) X(proxyFieldHandler) X(generatorFieldState) X(generatorFieldNext) X(generatorFieldThis) \
+    X(GeneratorResumeModeNormal) X(GeneratorResumeModeReturn) X(GeneratorStateCompleted) X(GeneratorStateExecuting) X(GeneratorStateInit) X(iteratorHelperFieldGenerator) \
+    X(iteratorHelperFieldUnderlyingIterator) X(arrayIteratorFieldIndex) X(arrayIteratorFieldIteratedObject) X(arrayIteratorFieldKind) X(wrapForValidIteratorFieldIteratedIterator) \
+    X(wrapForValidIteratorFieldIteratedNextMethod) X(disposableStackFieldState) X(disposableStackFieldCapability) X(DisposableStackStatePending) X(DisposableStackStateDisposed) \
+    X(asyncDisposableStackFieldState) X(asyncDisposableStackFieldCapability) X(AsyncDisposableStackStatePending) X(AsyncDisposableStackStateDisposed) \
+    X(InternalMicrotaskAsyncFromSyncIteratorContinue) X(InternalMicrotaskAsyncFromSyncIteratorDone) X(orderedHashTableSentinel)
+#define FOR_EACH_LINK_TIME_CONSTANT(X) \
+    X(defaultAsyncFromAsyncIterator) X(defaultAsyncFromAsyncArrayLike) X(arrayIteratorNextHelper) X(flatIntoArray) X(flatIntoArrayWithCallback) X(createDisposableResource) \
+    X(getDisposeMethod) X(getAsyncDisposeMethod) X(addDisposableResource) X(performIteration) X(wrappedIterator) X(builtinSetIterable) X(builtinMapIterable) X(getIteratorFlattenable) \
+    X(getIteratorSync) X(iteratorZip) X(getOptionsObject) X(closeAllIterators) X(iteratorCloseAllNormal) X(removeFirstFromList) X(performProxyObjectHas) X(performProxyObjectHasByVal) \
+    X(performProxyObjectGet) X(performProxyObjectGetByVal) X(performProxyObjectSetSloppy) X(performProxyObjectSetStrict) X(performProxyObjectSetByValSloppy) \
+    X(performProxyObjectSetByValStrict) X(throwTypeErrorFunction) X(importModule) X(mapStorage) X(mapIterationNext) X(mapIterationEntry) X(mapIterationEntryKey) X(mapIterationEntryValue) \
+    X(setStorage) X(setIterationNext) X(setIterationEntry) X(setIterationEntryKey) X(setPrototypeDirect) X(setPrototypeDirectOrThrow) X(copyDataProperties) X(cloneObject) X(resolvePromise) \
+    X(rejectPromise) X(fulfillPromise) X(markPromiseAsHandled) X(isPromiseStatePending) X(resolvePromiseWithFirstResolvingFunctionCallCheck) \
+    X(rejectPromiseWithFirstResolvingFunctionCallCheck) X(fulfillPromiseWithFirstResolvingFunctionCallCheck) X(newResolvedPromise) X(newRejectedPromise) \
+    X(resolveWithInternalMicrotaskForAsyncAwait) X(asyncGeneratorPrototypeNext) X(asyncIteratorPrototypeSymbolAsyncIterator) X(asyncFunctionDrive) X(newHandledRejectedPromise) \
+    X(promiseReturnUndefinedOnFulfilled) X(promiseResolve) X(promiseReject) X(performPromiseThen) X(makeTypeError) X(AggregateError) X(typedArrayLength) X(toIntegerOrInfinity) X(toLength) \
+    X(isTypedArrayView) X(isSharedTypedArrayView) X(isResizableOrGrowableSharedTypedArrayView) X(typedArrayFromFast) X(isDetached) X(isTypedArrayOutOfBounds) X(isFinite) X(instanceOf) \
+    X(BuiltinLog) X(BuiltinDescribe) X(RegExp) X(Iterator) X(min) X(Promise) X(defaultPromiseThen) X(repeatCharacter) X(isArray) X(Set) X(Map) X(evalFunction) X(isConstructor) X(sameValue) \
+    X(regExpProtoFlagsGetter) X(regExpProtoGlobalGetter) X(regExpProtoHasIndicesGetter) X(regExpProtoIgnoreCaseGetter) X(regExpProtoMultilineGetter) X(regExpProtoSourceGetter) \
+    X(regExpProtoStickyGetter) X(regExpProtoDotAllGetter) X(regExpProtoUnicodeGetter) X(regExpProtoUnicodeSetsGetter) X(regExpBuiltinExec) X(regExpCreate) X(isRegExp) X(regExpSearchFast) \
+    X(regExpPrototypeSymbolMatch) X(regExpPrototypeSymbolMatchAll) X(regExpPrototypeSymbolReplace) X(stringIncludesInternal) X(stringIndexOfInternal) X(stringSubstring) \
+    X(handleNegativeProxyHasTrapResult) X(handlePositiveProxySetTrapResult) X(handleProxyGetTrapResult) X(Object) X(Array) X(applyFunction) X(callFunction) X(hasOwnPropertyFunction) \
+    X(functionProtoToString) X(reflectConstructFunction) X(createPrivateSymbol) X(emptyPropertyNameEnumerator) X(sentinelString) X(arrayFromFastWithoutMapFn) X(jsonParse) X(jsonStringify) \
+    X(String) X(Int8Array) X(Uint8Array) X(Uint8ClampedArray) X(Int16Array) X(Uint16Array) X(Int32Array) X(Uint32Array) X(Float16Array) X(Float32Array) X(Float64Array) X(BigInt64Array) \
+    X(BigUint64Array) X(wrapForValidIteratorCreate) X(asyncFromSyncIteratorCreate) X(regExpStringIteratorCreate) X(iteratorHelperCreate) X(ownKeys) X(ReferenceError) X(SuppressedError) \
+    X(DisposableStack) X(AsyncDisposableStack)

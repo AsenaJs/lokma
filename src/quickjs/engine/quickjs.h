@@ -169,6 +169,10 @@ typedef uint32_t JSAtom;
    - string contents is either pure ASCII or is UTF-8 encoded.
  */
 
+#ifdef LOKMA_JSVALUE64
+#define JS_NAN_BOXING 0
+#endif
+
 /* Overridable purely for testing purposes; don't touch. */
 #ifndef JS_NAN_BOXING
 #if INTPTR_MAX < INT64_MAX
@@ -246,6 +250,110 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
 {
     (void)&v;
     return false;
+}
+
+#elif defined(LOKMA_JSVALUE64)
+
+#include "../jsc/borders/value.h"
+
+/// The values of JavaScriptCore (jsc/borders/value.h) under the names of quickjs-ng. A pointer has no tag here: which kind of cell it is stands in the cell, so whoever makes a
+/// value of one has written the kind first. JS_VALUE_GET_INT() is right for JS_TAG_INT alone; a place that takes the payload of a boolean, null or undefined for a number
+/// asks JS_VALUE_GET_INT_LIKE().
+/// The lower four bits of a byte in front of the memory: -1 less the tag, and one number for the state of a coroutine, which the engine hands around as bytecode.
+enum { JS_CELL_KIND_AT = -5, JS_CELL_KIND_OF_COROUTINE = 4 };
+static inline int js_cell_tag(const JSCell *cell)
+{
+    int kind = ((const uint8_t *)cell)[JS_CELL_KIND_AT] & 15;
+    return kind == JS_CELL_KIND_OF_COROUTINE ? JS_TAG_FUNCTION_BYTECODE : -1 - kind;
+}
+
+/// Bit 1 is set in all kinds that are neither a number nor a cell. In this order the compiler makes one comparison of a question for one constant.
+static inline __attribute__((always_inline)) int js_value_tag(JSValue v)
+{
+    if (JSValue_isInt32(v))
+        return JS_TAG_INT;
+    if (v >= DoubleEncodeOffset)
+        return JS_TAG_FLOAT64;
+    if (!(v & OtherTag))
+        return v > ValueDeleted ? js_cell_tag(JSValue_asCell(v)) : JS_TAG_UNINITIALIZED;
+    if (v == ValueUndefined)
+        return JS_TAG_UNDEFINED;
+    if (JSValue_isBoolean(v))
+        return JS_TAG_BOOL;
+    if (v == ValueNull)
+        return JS_TAG_NULL;
+    if (v == ValueException)
+        return JS_TAG_EXCEPTION;
+    if (JSValue_isShortBigInt(v))
+        return JS_TAG_SHORT_BIG_INT;
+    if (JSValue_isCatchOffset(v))
+        return JS_TAG_CATCH_OFFSET;
+    return JS_TAG_UNINITIALIZED;
+}
+
+#define JS_VALUE_GET_TAG(v)           js_value_tag(v)
+#define JS_VALUE_GET_NORM_TAG(v)      js_value_tag(v)
+#define JS_VALUE_GET_INT(v)           JSValue_asInt32(v)
+#define JS_VALUE_GET_BOOL(v)          ((int)((v) & 1))
+#define JS_VALUE_GET_FLOAT64(v)       JSValue_asDouble(v)
+#define JS_VALUE_GET_SHORT_BIG_INT(v) JSValue_payload(v)
+#define JS_VALUE_GET_PAYLOAD(v)       JSValue_payload(v)
+#define JS_VALUE_GET_PTR(v)           ((void *)(uintptr_t)(v))
+#define JS_TAG_IS_FLOAT64(tag)        ((tag) == JS_TAG_FLOAT64)
+#define JS_NAN                        (PNaN_BITS + DoubleEncodeOffset)
+
+static inline JSValue JS_MKVAL(int tag, int32_t val)
+{
+    switch (tag) {
+    case JS_TAG_INT: return JSValue_fromInt32(val);
+    case JS_TAG_BOOL: return val ? ValueTrue : ValueFalse;
+    case JS_TAG_NULL: return ValueNull;
+    case JS_TAG_UNDEFINED: return ValueUndefined;
+    case JS_TAG_EXCEPTION: return ValueException;
+    case JS_TAG_SHORT_BIG_INT: return JSValue_fromShortBigInt(val);
+    case JS_TAG_CATCH_OFFSET: return JSValue_fromCatchOffset(val);
+    case JS_TAG_UNINITIALIZED: return val ? JSValue_fromIterationIndex(val) : ValueEmpty;
+    default: __builtin_trap();
+    }
+}
+
+#ifdef LOKMA_CHECKS_KINDS
+static inline JSValue js_value_of_cell(int tag, const void *cell)
+{
+    if (cell && js_cell_tag(cell) != tag)
+        __builtin_trap();
+    return JSValue_fromCell(cell);
+}
+#define JS_MKPTR(tag, ptr) js_value_of_cell(tag, ptr)
+#else
+#define JS_MKPTR(tag, ptr) JSValue_fromCell(ptr)
+#endif
+
+/// What an int, a boolean, null or undefined counts as in arithmetic and in a condition.
+static inline int js_int_like(JSValue v)
+{
+    return JSValue_isInt32(v) ? JSValue_asInt32(v) : v == ValueTrue;
+}
+#define JS_VALUE_GET_INT_LIKE(v) js_int_like(v)
+/// Reads no cell: the unwinder asks it of a value that it has let go of already.
+#define JS_VALUE_IS_CATCH_OFFSET(v) JSValue_isCatchOffset(v)
+
+/// Preserve the negative quiet NaN accepted by lk_peek. Other NaNs, including those supplied by native callers, must never encode as cells or integers.
+static inline JSValue __JS_NewFloat64(double d)
+{
+    uint64_t bits;
+    memcpy(&bits, &d, sizeof bits);
+    if (d != d && bits != UINT64_C(0xfff8000000000000))
+        return JS_NAN;
+    return JSValue_fromDouble(d);
+}
+
+static inline bool JS_VALUE_IS_NAN(JSValue v)
+{
+    if (!JSValue_isDouble(v))
+        return false;
+    double d = JSValue_asDouble(v);
+    return d != d;
 }
 
 #elif defined(JS_NAN_BOXING) && JS_NAN_BOXING
@@ -394,18 +502,42 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
 
 #endif /* !JS_NAN_BOXING */
 
+#ifndef LOKMA_JSVALUE64
+/// See LOKMA_JSVALUE64 above. In this form of a value the payload of every kind without a pointer stands where that of an int stands.
+#define JS_VALUE_GET_INT_LIKE(v) JS_VALUE_GET_INT(v)
+#define JS_VALUE_IS_CATCH_OFFSET(v) (JS_VALUE_GET_TAG(v) == JS_TAG_CATCH_OFFSET)
+#define JS_VALUE_GET_PAYLOAD(v)  JS_VALUE_GET_INT(v)
+#endif
+
+#ifdef LOKMA_JSVALUE64
+#define JS_VALUE_IS_BOTH_INT(v1, v2) (((v1) & (v2)) >= NumberTag)
+#else
 #define JS_VALUE_IS_BOTH_INT(v1, v2) ((JS_VALUE_GET_TAG(v1) | JS_VALUE_GET_TAG(v2)) == 0)
+#endif
 #define JS_VALUE_IS_BOTH_FLOAT(v1, v2) (JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(v1)) && JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(v2)))
 
+#ifdef LOKMA_JSVALUE64
+#define JS_VALUE_HAS_REF_COUNT(v) JSValue_isCell(v)
+#else
 #define JS_VALUE_HAS_REF_COUNT(v) ((unsigned)JS_VALUE_GET_TAG(v) >= (unsigned)JS_TAG_FIRST)
+#endif
 
 /* special values */
+#ifdef LOKMA_JSVALUE64
+#define JS_NULL ValueNull
+#define JS_UNDEFINED ValueUndefined
+#define JS_FALSE ValueFalse
+#define JS_TRUE ValueTrue
+#define JS_EXCEPTION ValueException
+#define JS_UNINITIALIZED ValueEmpty
+#else
 #define JS_NULL      JS_MKVAL(JS_TAG_NULL, 0)
 #define JS_UNDEFINED JS_MKVAL(JS_TAG_UNDEFINED, 0)
 #define JS_FALSE     JS_MKVAL(JS_TAG_BOOL, 0)
 #define JS_TRUE      JS_MKVAL(JS_TAG_BOOL, 1)
 #define JS_EXCEPTION JS_MKVAL(JS_TAG_EXCEPTION, 0)
 #define JS_UNINITIALIZED JS_MKVAL(JS_TAG_UNINITIALIZED, 0)
+#endif
 
 /* flags for object properties */
 #define JS_PROP_CONFIGURABLE  (1 << 0)

@@ -46,9 +46,9 @@ uint8_t Lokma__whatCodeFromDiskNeeds(void);
 LkValue Bun__JSBoundFunction__boundThis(LkValue value)
 {
     JSValueConst function = lk_decode(value);
-    if (!JS_IsObject(function) || JS_VALUE_GET_OBJ(function)->class_id != JS_CLASS_BOUND_FUNCTION)
+    if (!JS_IsObject(function) || js_class_of(JS_VALUE_GET_OBJ(function)) != JS_CLASS_BOUND_FUNCTION)
         return LK_UNDEFINED;
-    return lk_own_runtime(lk_thread_runtime, js_dup(JS_VALUE_GET_OBJ(function)->u.bound_function->this_val));
+    return lk_own_runtime(lk_thread_runtime, js_dup(WriteBarrier_get(&js_fields(JS_VALUE_GET_OBJ(function), bound_function)->this_val)));
 }
 
 /// Sets the prototype of an object without asking it: no check that it is extensible, none for a cycle. Not for a function of a script: properties may
@@ -70,7 +70,7 @@ void Bun__JSValue__setPrototypeDirect(LkValue value, LkValue prototype, JSContex
     shape->proto = proto;
     if (object->is_prototype) {
         js_check_std_array_iterator(ctx, object, JS_ATOM_NULL);
-        if (object->class_id == JS_CLASS_ARRAY)
+        if (js_class_of(object) == JS_CLASS_ARRAY)
             js_lose_std_array_prototype(ctx->rt, object);
     }
 }
@@ -84,7 +84,7 @@ static JSObject *misc_object(LkValue value)
 static bool misc_has_class(LkValue value, JSClassID class_id)
 {
     JSObject *object = misc_object(value);
-    return object && object->class_id == class_id;
+    return object && js_class_of(object) == class_id;
 }
 
 static bool misc_is_prototype_of_a_realm(JSObject *object, JSClassID class_id)
@@ -115,7 +115,7 @@ bool Bun__JSValue__isAsyncFunction(LkValue value)
     JSObject *function = misc_object(value);
     if (!function)
         return false;
-    switch (function->class_id) {
+    switch (js_class_of(function)) {
     case JS_CLASS_ASYNC_GENERATOR_FUNCTION:
         return true;
     case JS_CLASS_BYTECODE_FUNCTION:
@@ -170,7 +170,7 @@ bool Bun__JSValue__hasErrorToStringTag(JSContext *ctx, LkValue value)
     if (JS_IsException(object))
         return false;
     bool result = false;
-    for (JSObject *p = JS_VALUE_GET_OBJ(object); p && p->class_id != JS_CLASS_PROXY; p = p->shape->proto) {
+    for (JSObject *p = JS_VALUE_GET_OBJ(object); p && js_class_of(p) != JS_CLASS_PROXY; p = p->shape->proto) {
         JSPropertyDescriptor descriptor;
         int found = JS_GetOwnPropertyInternal(ctx, &descriptor, p, JS_ATOM_Symbol_toStringTag);
         if (!found)
@@ -190,13 +190,13 @@ LkValue Bun__JSValue__boxedPrimitiveValue(LkValue value)
     JSObject *object = misc_object(value);
     if (!object)
         return LK_EMPTY;
-    switch (object->class_id) {
+    switch (js_class_of(object)) {
     case JS_CLASS_NUMBER:
     case JS_CLASS_STRING:
     case JS_CLASS_BOOLEAN:
     case JS_CLASS_BIG_INT:
     case JS_CLASS_SYMBOL:
-        return lk_own_runtime(lk_thread_runtime, js_dup(object->u.object_data));
+        return lk_own_runtime(lk_thread_runtime, js_dup(WriteBarrier_get(&js_fields(object, object_data))));
     default:
         return LK_EMPTY;
     }

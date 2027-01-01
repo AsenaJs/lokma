@@ -2,6 +2,15 @@
 /// instruction. Only useB3CanonicalizePrePostIncrements asks for it, and that is off. Written anew in C.
 #include "B3Lowering.h"
 
+const Dominators *B3Procedure_backwardsDominators(B3Procedure *p)
+{
+    if (!p->backwardsDominators) {
+        CFG cfg = B3Procedure_cfg(p), backwards = BackwardsGraph_new(p->arena, &cfg);
+        p->backwardsDominators = Dominators_new(p->arena, &backwards);
+    }
+    return p->backwardsDominators;
+}
+
 typedef Vector(B3Value *) Values;
 typedef Vector(B3MemoryValue *) Memories;
 
