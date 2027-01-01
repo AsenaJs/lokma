@@ -24,7 +24,7 @@
 #define NEXT SKIP(1)
 /// Counts one step and asks the host from time to time whether the script has to stop. What it does then may make the memory larger.
 #define ASK do { \
-        if (unlikely(--in->ctx->interrupt_counter <= 0)) { \
+        if (unlikely(js_count_down(in->ctx, 1))) { \
             if (js_counter_is_out(in->ctx)) return -1; \
             RELOAD; \
         } \
