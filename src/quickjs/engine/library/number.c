@@ -106,8 +106,8 @@ static JSValue js_thisNumberValue(JSContext *ctx, JSValueConst this_val)
     if (JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT) {
         JSObject *p = JS_VALUE_GET_OBJ(this_val);
         if (js_class_of(p) == JS_CLASS_NUMBER) {
-            if (JS_IsNumber(js_fields(p, object_data)))
-                return js_dup(js_fields(p, object_data));
+            if (JS_IsNumber(WriteBarrier_get(&js_fields(p, object_data))))
+                return js_dup(WriteBarrier_get(&js_fields(p, object_data)));
         }
     }
     return JS_ThrowTypeErrorAtom(ctx, "thisNumberValue called on incompatible %s",
@@ -333,8 +333,8 @@ static JSValue js_thisBooleanValue(JSContext *ctx, JSValueConst this_val)
     if (JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT) {
         JSObject *p = JS_VALUE_GET_OBJ(this_val);
         if (js_class_of(p) == JS_CLASS_BOOLEAN) {
-            if (JS_VALUE_GET_TAG(js_fields(p, object_data)) == JS_TAG_BOOL)
-                return js_fields(p, object_data);
+            if (JS_VALUE_GET_TAG(WriteBarrier_get(&js_fields(p, object_data))) == JS_TAG_BOOL)
+                return WriteBarrier_get(&js_fields(p, object_data));
         }
     }
     return JS_ThrowTypeError(ctx, "not a boolean");

@@ -432,7 +432,7 @@ static JSValue value_without_bound_prefix(JSContext *ctx, JSValueConst name)
 static JSValue value_function_name(JSContext *ctx, JSObject *p)
 {
     if (value_is_bytecode_function(p)) {
-        JSAtom declared = p->u.func.function_bytecode->func_name;
+        JSAtom declared = js_code_name(js_object_code(p));
         if (declared != JS_ATOM_NULL && declared != JS_ATOM_empty_string)
             return JS_AtomToString(ctx, declared);
     }
@@ -488,8 +488,8 @@ static bool value_is_nameless_function(const JSObject *p)
 {
     if (!value_is_bytecode_function(p))
         return false;
-    const JSFunctionBytecode *code = p->u.func.function_bytecode;
-    return !code->is_builtin && !code->super_allowed && (code->func_name == JS_ATOM_NULL || code->func_name == JS_ATOM_empty_string);
+    const JSCode *code = js_object_code(p);
+    return !js_code_is(code, JSCodeFlag_builtin) && !js_code_is(code, JSCodeFlag_mayUseSuperProperty) && (js_code_name(code) == JS_ATOM_NULL || js_code_name(code) == JS_ATOM_empty_string);
 }
 
 static BunString value_name_property(JSContext *ctx, JSValueConst object)
@@ -597,7 +597,7 @@ LkValue Bun__JSValue__bind(LkValue function, JSContext *ctx, LkValue bind_this, 
     JSValue prototype = JS_GetPrototype(ctx, target);
     if (JS_IsException(prototype))
         return LK_EMPTY;
-    JSBoundFunction *record = js_malloc(ctx, sizeof(*record) + args_len * sizeof(JSValue));
+    JSBoundFunction *record = js_malloc(ctx, sizeof(*record) + args_len * sizeof(record->argv[0]));
     if (!record) {
         JS_FreeValue(ctx, prototype);
         return LK_EMPTY;
@@ -608,13 +608,14 @@ LkValue Bun__JSValue__bind(LkValue function, JSContext *ctx, LkValue bind_this, 
         js_free(ctx, record);
         return LK_EMPTY;
     }
-    record->func_obj = js_dup(target);
-    record->this_val = lk_dup(bind_this);
+    WriteBarrier_initialize(&record->func_obj, target);
+    WriteBarrier_initialize(&record->this_val, lk_decode(bind_this));
     record->argc = (int)args_len;
     for (size_t i = 0; i < args_len; i++)
-        record->argv[i] = lk_dup(args[i]);
+        WriteBarrier_initialize(&record->argv[i], lk_decode(args[i]));
     JSObject *p = JS_VALUE_GET_OBJ(bound);
-    p->u.bound_function = record;
+    js_fields(p, bound_function) = record;
+    Heap_writeBarrierOwner(ctx->rt, p);
     p->is_constructor = JS_IsConstructor(ctx, target);
     JSValue text = lk_from_bun(ctx, name);
     if (!JS_IsException(text))
@@ -688,7 +689,7 @@ LkValue Bun__JSValue__getProxyTarget(LkValue value)
     const JSProxyData *proxy = value_proxy(value);
     if (!proxy)
         return LK_EMPTY;
-    return lk_own_runtime(lk_thread_runtime, js_dup(proxy->target));
+    return lk_own_runtime(lk_thread_runtime, js_dup(WriteBarrier_get(&proxy->target)));
 }
 
 LkValue Bun__ProxyObject__getInternalField(LkValue value, uint32_t id)
@@ -698,7 +699,7 @@ LkValue Bun__ProxyObject__getInternalField(LkValue value, uint32_t id)
         return LK_EMPTY;
     if (id && proxy->is_revoked)
         return LK_NULL;
-    return lk_own_runtime(lk_thread_runtime, js_dup(id ? proxy->handler : proxy->target));
+    return lk_own_runtime(lk_thread_runtime, js_dup(id ? WriteBarrier_get(&proxy->handler) : WriteBarrier_get(&proxy->target)));
 }
 
 double Bun__JSValue__toNumber(LkValue value, JSContext *ctx)
@@ -1354,7 +1355,7 @@ double JSC__JSValue__getUnixTimestamp(LkValue value)
     JSObject *date = value_object_of_class(value, JS_CLASS_DATE);
     if (!date)
         return NAN;
-    JSValueConst time = js_fields(date, object_data);
+    JSValueConst time = WriteBarrier_get(&js_fields(date, object_data));
     return JS_VALUE_GET_TAG(time) == JS_TAG_INT ? JS_VALUE_GET_INT(time) : JS_VALUE_GET_FLOAT64(time);
 }
 
@@ -1392,23 +1393,12 @@ bool JSC__JSValue__isCallable(LkValue value)
     return value_is_object(value) && value_is_callable_object(lk_thread_runtime->rt, value_object(value));
 }
 
-static bool value_has_class_constructor_bytecode(const JSFunctionBytecode *bytecode)
-{
-    for (int offset = 0; offset < bytecode->byte_code_len;) {
-        uint8_t opcode = bytecode->byte_code_buf[offset];
-        if (opcode == OP_check_ctor || opcode == OP_init_ctor)
-            return true;
-        offset += short_opcode_info(opcode).size;
-    }
-    return false;
-}
-
 /// An interface of the web that src/js writes as a function: like the `prototype` of a class, and unlike that of a
 /// function, its `prototype` cannot be replaced. A frozen function is not one, and neither is a function of the program,
 /// which Babel gives such a `prototype` when it compiles a class to ES5.
 static bool value_is_interface(JSObject *function)
 {
-    if (!function->u.func.function_bytecode->is_builtin)
+    if (!js_code_is(js_object_code(function), JSCodeFlag_builtin))
         return false;
     JSProperty *property;
     JSShapeProperty *shape = find_own_property(&property, function, JS_ATOM_prototype);
@@ -1421,7 +1411,7 @@ bool JSC__JSValue__isClass(LkValue value, JSContext *ctx)
         return false;
     JSObject *p = value_object(value);
     if (value_is_bytecode_function(p))
-        return value_has_class_constructor_bytecode(p->u.func.function_bytecode) || value_is_interface(p);
+        return js_code_is_class_constructor(js_object_code(p)) || value_is_interface(p);
     if (js_class_of(p) == JS_CLASS_BOUND_FUNCTION || !JS_IsFunction(ctx, lk_decode(value)))
         return false;
     return p->is_constructor && !JS_IsSameValue(ctx, lk_decode(value), ctx->promise_ctor);
@@ -1611,7 +1601,7 @@ LkValue JSC__JSValue__unwrapBoxedPrimitive(JSContext *ctx, LkValue value)
         return lk_own(ctx, JS_ToString(ctx, lk_decode(value)));
     case JS_CLASS_BOOLEAN:
     case JS_CLASS_BIG_INT:
-        return lk_own(ctx, js_dup(js_fields(p, object_data)));
+        return lk_own(ctx, js_dup(WriteBarrier_get(&js_fields(p, object_data))));
     default:
         return lk_own(ctx, lk_dup(value));
     }
@@ -1619,7 +1609,7 @@ LkValue JSC__JSValue__unwrapBoxedPrimitive(JSContext *ctx, LkValue value)
 
 LkValue JSC__JSWrapperObject__internalValue(LkValue object)
 {
-    return lk_own_runtime(lk_thread_runtime, js_dup(value_object(object)->u.object_data));
+    return lk_own_runtime(lk_thread_runtime, js_dup(WriteBarrier_get(&value_object(object)->u.object_data)));
 }
 
 bool JSC__JSWrapperObject__isInstance(LkValue value)

@@ -29,7 +29,7 @@ static void what_is_it(void)
         js_set_flag(p, flag, before);
         CHECK(js_has_flag(p, flag) == before);
     }
-    CHECK(JS_VALUE_GET_INT(js_fields(object("new Number(41)"), object_data)) == 41);
+    CHECK(JS_VALUE_GET_INT(WriteBarrier_get(&js_fields(object("new Number(41)"), object_data))) == 41);
 }
 
 static void properties_are_found_and_changed(void)
@@ -41,13 +41,19 @@ static void properties_are_found_and_changed(void)
     CHECK(js_find_own(ctx, p, a, &place) && JS_VALUE_GET_INT(js_place_get(p, place)) == 1 && place.attributes == 7);
     js_place_set(ctx, p, place, JS_NewString(ctx, "other"));
     CHECK(holds("row.a === 'other'"));
+    CHECK(js_find_own(ctx, p, a, &place));
     js_place_set(ctx, p, place, js_int32(10));
     CHECK(holds("row.a === 10"));
+    CHECK(js_find_own(ctx, p, a, &place));
     CHECK(js_change_attributes(ctx, p, place, JS_PROP_CONFIGURABLE) == 0);
     CHECK(holds("var is = Object.getOwnPropertyDescriptor(row, 'a'); is.value === 10 && !is.writable && !is.enumerable && is.configurable"));
     CHECK(js_find_own(ctx, p, c, &place) && (place.attributes & JS_PROP_TMASK) == JS_PROP_GETSET);
     js_place_get_accessor(p, place, &getter, &setter);
     CHECK(getter == object("Object.getOwnPropertyDescriptor(row, 'c').get") && !setter);
+    CHECK(js_change_attributes(ctx, p, place, JS_PROP_CONFIGURABLE) == 0);
+    CHECK(js_find_own(ctx, p, c, &place) && place.attributes == (JS_PROP_CONFIGURABLE | JS_PROP_GETSET));
+    CHECK(holds("row.c === 3 && !Object.getOwnPropertyDescriptor(row, 'c').enumerable"));
+    CHECK(js_add_own(ctx, p, e, JS_PROP_GETSET, JS_NewString(ctx, "invalid")) == -1 && threw("TypeError"));
     CHECK(!js_find_own(ctx, p, e, &place) && !js_find_own(ctx, object("child"), JS_ATOM_toString, &place));
     CHECK(js_count_own(p) == 4 && js_remove_own(ctx, p, b) == 1 && js_count_own(p) == 3 && js_remove_own(ctx, p, b) == 1 && js_count_own(p) == 3);
     CHECK(js_add_own(ctx, p, e, JS_PROP_C_W_E, JS_NewString(ctx, "last")) == 0 && js_count_own(p) == 4);
@@ -83,6 +89,23 @@ static void elements_are_read_and_written(void)
     CHECK(holds("list.length === 123 && list[3] === 0 && list[120] === 39 && list[121] === 'text' && list[122] === true && Object.keys(list).length === 123"));
     CHECK(js_elements_set_length(ctx, p, 2) && holds("list.length === 2 && list.join() === '1,zwei' && list.push(5) === 3") && !js_elements_set_length(ctx, p, 4));
     CHECK(js_elements_set_length(ctx, p, 0) && holds("list.length === 0 && list[0] === undefined"));
+    JSPlace length;
+    CHECK(holds("list.push(1, 2, 3) === 3"));
+    CHECK(js_find_own(ctx, p, JS_ATOM_length, &length));
+    js_place_set(ctx, p, length, js_int32(1));
+    CHECK(js_elements_length(p) == 1 && holds("list.length === 1 && !(1 in list)"));
+    CHECK(js_find_own(ctx, p, JS_ATOM_length, &length));
+    js_place_set(ctx, p, length, js_int32(-1));
+    CHECK(threw("RangeError") && holds("list.length === 1"));
+    JSAtom index = JS_NewAtomUInt32(ctx, 2);
+    CHECK(js_add_own(ctx, p, index, JS_PROP_C_W_E, JS_NewString(ctx, "invalid")) == -1 && threw("TypeError"));
+    JS_FreeAtom(ctx, index);
+    CHECK(js_change_attributes(ctx, p, length, JS_PROP_CONFIGURABLE) == -1 && threw("TypeError"));
+    CHECK(js_change_attributes(ctx, p, length, 0) == 0);
+    CHECK(js_find_own(ctx, p, JS_ATOM_length, &length));
+    CHECK(js_change_attributes(ctx, p, length, JS_PROP_WRITABLE) == -1 && threw("TypeError"));
+    js_place_set(ctx, p, length, js_int32(0));
+    CHECK(threw("TypeError") && holds("list.length === 1 && list[0] === 1 && !(2 in list)"));
     JSValue made = js_allocate_fast_array(ctx, 2);
     js_elements_birth(JS_VALUE_GET_OBJ(made))[0] = js_int32(7);
     js_elements_birth(JS_VALUE_GET_OBJ(made))[1] = js_int32(8);
@@ -168,6 +191,8 @@ static void the_library_is_untouched_or_not(void)
         { Untouched_regExpPrimordialProperties, "globalThis.o = /a/", "o.exec = 1", NULL },
         { Untouched_regExpReplace, "globalThis.o = /a/", "globalThis.kept = RegExp.prototype[Symbol.replace]; RegExp.prototype[Symbol.replace] = () => 1", "RegExp.prototype[Symbol.replace] = kept" },
         { Untouched_regExpSplit, "globalThis.o = /a/", "globalThis.kept = RegExp.prototype.constructor; RegExp.prototype.constructor = Object", "RegExp.prototype.constructor = kept" },
+        { Untouched_regExpSplit, "globalThis.o = /a/", "globalThis.kept = RegExp.prototype[Symbol.split]; RegExp.prototype[Symbol.split] = () => []", "RegExp.prototype[Symbol.split] = kept" },
+        { Untouched_regExpSplit, "globalThis.o = /a/", "Object.defineProperty(o, Symbol.split, { get() { throw 1 } })", NULL },
         { Untouched_regExpMatch, "globalThis.o = /a/", "Object.defineProperty(o, Symbol.match, { get() { throw 1 } })", NULL },
         { Untouched_regExpMatch, "globalThis.o = /a/", "globalThis.kept = RegExp.prototype[Symbol.match]; RegExp.prototype[Symbol.match] = () => 1", "RegExp.prototype[Symbol.match] = kept" },
         { Untouched_regExpMatch, "globalThis.o = /a/", "Object.defineProperty(RegExp.prototype, Symbol.match, { get() { return 1 } })", NULL },
@@ -206,7 +231,29 @@ static void the_library_is_untouched_or_not(void)
 static void ready_objects(void)
 {
     JSAtom names[] = { JS_ATOM_value, JS_ATOM_done };
+    uint32_t kinds[] = { JS_PROP_GETSET, JS_PROP_VARREF, JS_PROP_AUTOINIT };
+    for (size_t i = 0; i < countof(kinds); i++) {
+        uint32_t invalid[] = { JS_PROP_C_W_E, JS_PROP_ENUMERABLE | kinds[i] };
+        CHECK(!js_structure_from_names(ctx, NULL, JS_CLASS_OBJECT, names, invalid, 2));
+        CHECK(threw("TypeError"));
+    }
     uint32_t attributes[] = { JS_PROP_C_W_E, JS_PROP_ENUMERABLE };
+    JSAtom repeated[] = { JS_ATOM_done, JS_ATOM_done };
+    CHECK(!js_structure_from_names(ctx, NULL, JS_CLASS_OBJECT, repeated, attributes, 2) && threw("TypeError"));
+    CHECK(!js_structure_from_names(ctx, NULL, JS_CLASS_ARRAY, names, attributes, 2) && threw("TypeError"));
+    CHECK(!js_structure_from_names(ctx, NULL, JS_CLASS_ARRAY, NULL, NULL, 0) && threw("TypeError"));
+    JSAtom fields[] = { JS_ATOM_length, JS_ATOM_index };
+    uint32_t array_flags[] = { JS_PROP_WRITABLE | JS_PROP_LENGTH, JS_PROP_C_W_E };
+    Structure *array = js_structure_from_names(ctx, NULL, JS_CLASS_ARRAY, fields, array_flags, 2);
+    CHECK(array);
+    JSValue bad[] = { js_int32(-1), JS_NewString(ctx, "invalid") };
+    CHECK(!js_new_with(ctx, array, JS_CLASS_ARRAY, bad, 2) && threw("RangeError"));
+    JSValue items[] = { js_int32(0), js_int32(7) };
+    JSObject *result = js_new_with(ctx, array, JS_CLASS_ARRAY, items, 2);
+    CHECK(result);
+    give("result", lk_own(ctx, JS_MKPTR(JS_TAG_OBJECT, result)));
+    CHECK(holds("Array.isArray(result) && result.index === 7 && result.length === 0 && (result[1] = 3, result.length === 2)"));
+    js_structure_free(rt, array);
     Structure *structure = js_structure_from_names(ctx, object("base"), JS_CLASS_OBJECT, names, attributes, 2);
     CHECK(structure);
     for (int round = 0; round < 2; round++) {
@@ -248,7 +295,7 @@ static void functions_that_wait(void)
     CHECK(!js_waiting_of(lk_decode(js("waits"))) && !js_waiting_of(JS_UNDEFINED));
     js_waiting_settle(ctx, waiting, JS_NewString(ctx, "thrown"), true);
     CHECK(waiting->func_state.throw_flag);
-    JSValue taken = js_async_take_value(waiting);
+    JSValue taken = js_async_take_value(rt, waiting);
     CHECK(JS_IsString(taken));
     JS_FreeValue(ctx, taken);
     js("globalThis.steps = async function* () { yield 1; yield 2 }; globalThis.walk = steps(); walk.next()");

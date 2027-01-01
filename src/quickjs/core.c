@@ -406,6 +406,7 @@ JSValue lk_new_host_function(JSContext *ctx, const char *name, int length, LkHos
     data->carries_data = false;
     data->is_anonymous_in_stacks = false;
     JS_SetOpaque(object, data);
+    Heap_writeBarrierOwner(ctx->rt, JS_VALUE_GET_OBJ(object));
     JSValue text = JS_NewString(ctx, name);
     if (JS_IsException(text) || JS_DefinePropertyValue(ctx, object, JS_ATOM_length, JS_NewInt32(ctx, length), JS_PROP_CONFIGURABLE) < 0) {
         JS_FreeValue(ctx, text);
@@ -524,7 +525,10 @@ JSValue lk_instance_wrapper(LkInstance *instance)
 void lk_instance_set_slot(LkRuntime *runtime, LkInstance *instance, uint32_t index, JSValue v)
 {
     const void *owner = lk_is_heap(instance->wrapper) ? lk_cell(instance->wrapper) : NULL;
-    WriteBarrier_setOwned(runtime->rt, lk_slot(instance, index), owner, v);
+    WriteBarrier *slot = lk_slot(instance, index);
+    JSValue previous = WriteBarrier_take(runtime->rt, slot);
+    WriteBarrier_setOwned(runtime->rt, slot, owner, v);
+    lk_release(runtime, lk_peek(previous));
 }
 
 JSValue lk_new_latin1(JSContext *ctx, const uint8_t *characters, size_t length)

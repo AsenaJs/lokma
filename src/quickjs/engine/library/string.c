@@ -11,8 +11,8 @@ static int js_string_get_own_property(JSContext *ctx,
     /* This is a class exotic method: obj class_id is JS_CLASS_STRING */
     if (__JS_AtomIsTaggedInt(prop)) {
         p = JS_VALUE_GET_OBJ(obj);
-        if (JS_VALUE_GET_TAG(js_fields(p, object_data)) == JS_TAG_STRING) {
-            p1 = JS_VALUE_GET_STRING(js_fields(p, object_data));
+        if (JS_VALUE_GET_TAG(WriteBarrier_get(&js_fields(p, object_data))) == JS_TAG_STRING) {
+            p1 = JS_VALUE_GET_STRING(WriteBarrier_get(&js_fields(p, object_data)));
             idx = __JS_AtomToUInt32(prop);
             if (idx < js_text_length(p1)) {
                 if (desc) {
@@ -44,9 +44,9 @@ static int js_string_define_own_property(JSContext *ctx,
     if (__JS_AtomIsTaggedInt(prop)) {
         idx = __JS_AtomToUInt32(prop);
         p = JS_VALUE_GET_OBJ(this_obj);
-        if (JS_VALUE_GET_TAG(js_fields(p, object_data)) != JS_TAG_STRING)
+        if (JS_VALUE_GET_TAG(WriteBarrier_get(&js_fields(p, object_data))) != JS_TAG_STRING)
             goto def;
-        p1 = JS_VALUE_GET_STRING(js_fields(p, object_data));
+        p1 = JS_VALUE_GET_STRING(WriteBarrier_get(&js_fields(p, object_data)));
         if (idx >= js_text_length(p1))
             goto def;
         if (!check_define_prop_flags(JS_PROP_ENUMERABLE, flags))
@@ -100,8 +100,7 @@ static JSValue js_string_constructor(JSContext *ctx, JSValueConst new_target,
     } else {
         if (JS_IsUndefined(new_target) && JS_IsSymbol(argv[0])) {
             JSAtomStruct *p = JS_VALUE_GET_PTR(argv[0]);
-            JSValue text = js_text_length(p) ? js_dup(JS_MKPTR(JS_TAG_STRING, p)) : js_empty_string(ctx->rt);
-            val = JS_ConcatString3(ctx, "Symbol(", text, ")");
+            val = js_wrap_text(ctx, "Symbol(", p, ")");
         } else {
             val = JS_ToString(ctx, argv[0]);
         }
@@ -135,8 +134,8 @@ static JSValue js_thisStringValue(JSContext *ctx, JSValueConst this_val)
     if (JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT) {
         JSObject *p = JS_VALUE_GET_OBJ(this_val);
         if (js_class_of(p) == JS_CLASS_STRING) {
-            if (JS_VALUE_GET_TAG(js_fields(p, object_data)) == JS_TAG_STRING)
-                return js_dup(js_fields(p, object_data));
+            if (JS_VALUE_GET_TAG(WriteBarrier_get(&js_fields(p, object_data))) == JS_TAG_STRING)
+                return js_dup(WriteBarrier_get(&js_fields(p, object_data)));
         }
     }
     return JS_ThrowTypeError(ctx, "Type error");
@@ -1788,14 +1787,13 @@ static JSValue js_string_iterator_next(JSContext *ctx, JSValueConst this_val,
         *pdone = false;
         return JS_EXCEPTION;
     }
-    if (JS_IsUndefined(it->obj))
+    if (JS_IsUndefined(WriteBarrier_get(&it->obj)))
         goto done;
-    p = JS_VALUE_GET_STRING(it->obj);
+    p = JS_VALUE_GET_STRING(WriteBarrier_get(&it->obj));
     idx = it->idx;
     if (idx >= js_text_length(p)) {
         js_count_quietly(ctx, idx);
-        JS_FreeValue(ctx, it->obj);
-        it->obj = JS_UNDEFINED;
+        WriteBarrier_set(ctx->rt, &it->obj, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED);
     done:
         *pdone = true;
         return JS_UNDEFINED;
@@ -1860,7 +1858,7 @@ static JSValue js_string_CreateHTML(JSContext *ctx, JSValueConst this_val,
         string_buffer_putc8(b, ' ');
         string_buffer_puts8(b, defs[magic].attr);
         string_buffer_puts8(b, "=\"");
-        value = JS_ToStringCheckObject(ctx, argv[0]);
+        value = JS_ToString(ctx, argv[0]);
         if (JS_IsException(value)) {
             JS_FreeValue(ctx, str);
             string_buffer_free(b);

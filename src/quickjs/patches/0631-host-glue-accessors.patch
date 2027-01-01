@@ -1,11 +1,33 @@
+diff --git a/bindings_today.h b/bindings_today.h
+index a06591aa547..446d3eac3f3 100644
+--- a/bindings_today.h
++++ b/bindings_today.h
+@@ -83,3 +83,5 @@ static JSValue js_closure_in_caller(JSContext *ctx, JSValue bytecode, CallFrame
+     JSVarRef **var_refs = caller ? JS_VALUE_GET_OBJ(caller->cur_func)->u.func.var_refs : NULL;
+     return js_closure(ctx, bytecode, var_refs, caller);
+ }
++
++#include "doors_glue_today.h"
+diff --git a/doors.h b/doors.h
+index 8ff3a190f88..2b06d2b9438 100644
+--- a/doors.h
++++ b/doors.h
+@@ -16,6 +16,7 @@
+ /// | the exception | `js_has_exception`, `js_exception_get`, `js_exception_take`, `js_exception_set` |
+ /// | weak references | `core/weak_keys.c`: `js_weak_key_set`, `js_enter_key` and `js_leave_key` for the records of a map, `js_weak_record_begin` and `js_weak_record_hold` for the host. `js_watch_target`, `js_unwatch_target` where a flag is enough |
+ /// | the host | `doors_host_today.h`: the counter of stops, bytes that no block holds, a frame of its own, letters of somebody else, a copy of a realm, edges out of structs of C |
++/// | errors, tests and modules of the host | `doors_glue_today.h`: the fields of a walk, callers of async functions that wait, one export by its number, a property of a namespace that is tied to a variable late |
+ /// | a walk that must not come back | `js_seen_begin`, `js_seen_add`, `js_seen_remove`, `js_seen_end` |
+ ///
+ /// Owned and borrowed: a parameter called `owned` goes over, also when the door fails, unless the door says otherwise. What a door gives back is borrowed, unless its name says `take` or `new`.
 diff --git a/doors_glue_today.h b/doors_glue_today.h
 new file mode 100644
-index 00000000000..c9b467506c2
+index 00000000000..0270fa8ecec
 --- /dev/null
 +++ b/doors_glue_today.h
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,114 @@
 +/// Doors of 4.G1.12 and 4.G1.13: what `glue/error.c`, `glue/test_runner.c`, `glue/node_vm.c` and the modules of `glue/` ask of the core and nobody else does, with the bodies of today's
-+/// core. `parser/bindings_today.h` includes them at its end. The contract is in `docs/lokma-jit/borders/doors.h`, "Errors, tests and modules of the host".
++/// core. `bindings_today.h` includes them at its end. The contract is in `docs/lokma-jit/borders/doors.h`, "Errors, tests and modules of the host".
 +#ifndef LOKMA_DOORS_GLUE_TODAY_H
 +#define LOKMA_DOORS_GLUE_TODAY_H
 +
@@ -114,4 +136,7 @@ index 00000000000..c9b467506c2
 +    property->u.init.opaque = (void *)reader;
 +    return 0;
 +}
++
++/// The variable that a property of a module namespace object reads: `(attributes & JS_PROP_TMASK) == JS_PROP_VARREF`.
++JS_DOOR JSBinding js_place_binding(JSPlace place) { return (JSBinding){ place.property->u.var_ref, 0 }; }
 +#endif

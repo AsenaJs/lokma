@@ -1,5 +1,5 @@
 /// Doors of 4.G1.12 and 4.G1.13: what `glue/error.c`, `glue/test_runner.c`, `glue/node_vm.c` and the modules of `glue/` ask of the core and nobody else does, with the bodies of today's
-/// core. `parser/bindings_today.h` includes them at its end. The contract is in `docs/lokma-jit/borders/doors.h`, "Errors, tests and modules of the host".
+/// core. `bindings_today.h` includes them at its end. The contract is in `docs/lokma-jit/borders/doors.h`, "Errors, tests and modules of the host".
 #ifndef LOKMA_DOORS_GLUE_TODAY_H
 #define LOKMA_DOORS_GLUE_TODAY_H
 
@@ -108,4 +108,7 @@ JS_DOOR_FAR int js_property_ask(JSContext *ctx, JSObject *namespace, JSAtom name
     property->u.init.opaque = (void *)reader;
     return 0;
 }
+
+/// The variable that a property of a module namespace object reads: `(attributes & JS_PROP_TMASK) == JS_PROP_VARREF`.
+JS_DOOR JSBinding js_place_binding(JSPlace place) { return (JSBinding){ place.property->u.var_ref, 0 }; }
 #endif

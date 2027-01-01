@@ -679,37 +679,25 @@ static void napi_watch_start(JSContext *ctx, NapiWatch *watch, JSValueConst targ
 {
     JSRuntime *rt = ctx->rt;
     NapiState *state = napi_state_with_classes(rt);
-    JSMapRecord *record = js_mallocz_rt(rt, sizeof(JSWeakMapRecord));
     JSValue notice = lk_instance_create(ctx, state->notice_class, JS_NULL, watch);
-    if (!record || JS_IsException(notice))
+    if (JS_IsException(notice))
         abort();
     watch->notice = lk_instance_of(notice, state->notice_class);
     watch->collected = collected;
-    watch->map.is_weak = true;
-    watch->map.hash_table = &watch->record;
-    watch->map.hash_size = 1;
-    watch->map.record_count = 1;
-    init_list_head(&watch->map.records);
-    record->ref_count = 1;
-    record->map = &watch->map;
-    record->key = unsafe_unconst(target);
-    record->value = notice;
-    list_add_tail(&record->link, &watch->map.records);
-    watch->record = record;
-    if (!js_enter_key(rt, record))
-        abort();
+    js_weak_record_begin(rt, &watch->map, &watch->record, target, notice);
 }
 
 static bool napi_watch_is_alive(const JSRuntime *rt, const NapiWatch *watch)
 {
     if (!watch->record)
         return false;
-    void *pointer = JS_VALUE_GET_PTR(watch->record->key);
+    JSValueConst target = WriteBarrier_get(&watch->record->key);
+    void *pointer = JS_VALUE_GET_PTR(target);
     if (JS_REF_COUNT(pointer) == 0)
         return false;
     if (rt->gc_phase != JS_GC_PHASE_REMOVE_CYCLES)
         return true;
-    return JS_VALUE_GET_TAG(watch->record->key) == JS_TAG_OBJECT ? !JS_GC_MARK(pointer) : !js_is_dying_symbol(watch->record->key);
+    return JS_VALUE_GET_TAG(target) == JS_TAG_OBJECT ? !JS_GC_MARK(pointer) : !js_is_dying_symbol(target);
 }
 
 static void napi_notice_finalize(void *native)
@@ -799,7 +787,7 @@ static void napi_ref_delete(NapiRef *ref)
     napi_env env = ref->env;
     napi_ref_unlink(ref);
     if (ref->is_wrap && !env->is_dead && napi_watch_is_alive(env->runtime->rt, &ref->watch)) {
-        JSValueConst target = ref->watch.record->key;
+        JSValueConst target = WriteBarrier_get(&ref->watch.record->key);
         if (napi_wrap_of(env->ctx, target) == ref)
             napi_hidden_set(env->ctx, target, napi_private_key(env->ctx, LK_PRIVATE_napiWrappedContents), JS_UNDEFINED);
     }
@@ -2369,7 +2357,7 @@ static int napi_key_passes(JSContext *ctx, JSValueConst object, bool prototypes,
     uint32_t index;
     bool is_exempt = js_class_of(holder) == JS_CLASS_PROXY
         || (js_class_of(holder) == JS_CLASS_STRING && JS_AtomIsArrayIndex(ctx, &index, key)
-            && JS_IsString(js_fields(holder, object_data)) && index < js_text_length(JS_VALUE_GET_STRING(js_fields(holder, object_data))));
+            && JS_IsString(WriteBarrier_get(&js_fields(holder, object_data))) && index < js_text_length(JS_VALUE_GET_STRING(WriteBarrier_get(&js_fields(holder, object_data)))));
     bool include = true;
     if (filter & napi_key_enumerable)
         include = descriptor.flags & JS_PROP_ENUMERABLE;
@@ -2785,7 +2773,7 @@ napi_status napi_get_date_value(napi_env env, napi_value value, double *result)
     NAPI_CHECK_ARG(env, value);
     JSValueConst date = napi_get(value);
     NAPI_REQUIRE(env, JS_IsDate(date), napi_date_expected);
-    JS_ToFloat64(env->ctx, result, js_fields(JS_VALUE_GET_OBJ(date), object_data));
+    JS_ToFloat64(env->ctx, result, WriteBarrier_get(&js_fields(JS_VALUE_GET_OBJ(date), object_data)));
     NAPI_OK(env);
 }
 

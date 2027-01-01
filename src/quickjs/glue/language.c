@@ -498,8 +498,7 @@ static JSValue language_keyed_finish(JSContext *ctx, JSValueConst this_value, in
 /// it uses, so that only the first call of the two counts.
 static JSValue language_keyed_reject_element(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
 {
-    JSCFunctionDataRecord *element = JS_GetOpaque(data[0], JS_CLASS_C_FUNCTION_DATA);
-    return js_promise_all_resolve_element(ctx, this_value, argc, argv, magic, vc(element->data));
+    return js_call_c_function_data_magic(ctx, data[0], this_value, argc, argv, 0, magic);
 }
 
 /// Takes one property of the argument: `data` is that of the engine's element function of `Promise.all()`.

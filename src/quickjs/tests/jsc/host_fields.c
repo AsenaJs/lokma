@@ -236,7 +236,7 @@ static void namespaces_hold_what_they_read(int i)
     CHECK(!js_export_binding(ctx, m, name, &binding) && js_binding_make_export(ctx, m, name, name, JS_UNDEFINED, &binding));
     CHECK(js_export_binding_at(m, 0).environment == binding.environment && !js_binding_is_live(binding));
     js_binding_set(ctx, binding, js_int32(6));
-    JSValue object = JS_NewObject(ctx), other = JS_NewObject(ctx);
+    JSValue object = JS_NewObjectClass(ctx, JS_CLASS_MODULE_NS), other = JS_NewObjectClass(ctx, JS_CLASS_MODULE_NS);
     JSValue objects[] = { object, other };
     for (int k = 0; k < 2; k++) {
         JSObject *p = JS_VALUE_GET_OBJ(objects[k]);

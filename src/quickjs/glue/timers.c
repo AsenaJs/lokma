@@ -504,7 +504,7 @@ LkValue Bun__FakeTimers__originalOf(LkValue originals, LkValue value)
     if (!JS_IsObject(lk_decode(value)))
         return LK_EMPTY;
     JSMapRecord *record = map_find_record(list_entry(rt->context_list.next, JSContext, link), JS_GetOpaque(lk_decode(originals), JS_CLASS_WEAKMAP), lk_decode(value));
-    return record ? lk_own_runtime(lk_thread_runtime, js_dup(record->value)) : LK_EMPTY;
+    return record ? lk_own_runtime(lk_thread_runtime, js_dup(WriteBarrier_get(&record->value))) : LK_EMPTY;
 }
 
 static JSAtom timers_atom(JSContext *ctx, const BunString *name)
@@ -599,7 +599,7 @@ LkValue Bun__FakeTimers__dateConstructor(JSContext *ctx)
 bool Bun__FakeTimers__isNativeFunction(LkValue value)
 {
     JSValueConst function = lk_decode(value);
-    if (!JS_IsObject(function) || JS_GetFunctionBytecode(function) || JSMock__stateOf(value) != LK_EMPTY)
+    if (!JS_IsObject(function) || js_function_code(function) || JSMock__stateOf(value) != LK_EMPTY)
         return false;
     JSClassID id = js_class_of(JS_VALUE_GET_OBJ(function));
     return id == JS_CLASS_C_FUNCTION || id == JS_CLASS_C_FUNCTION_DATA || id == JS_CLASS_C_CLOSURE || id == JS_CLASS_BOUND_FUNCTION

@@ -48,7 +48,7 @@ LkValue Bun__JSBoundFunction__boundThis(LkValue value)
     JSValueConst function = lk_decode(value);
     if (!JS_IsObject(function) || js_class_of(JS_VALUE_GET_OBJ(function)) != JS_CLASS_BOUND_FUNCTION)
         return LK_UNDEFINED;
-    return lk_own_runtime(lk_thread_runtime, js_dup(js_fields(JS_VALUE_GET_OBJ(function), bound_function)->this_val));
+    return lk_own_runtime(lk_thread_runtime, js_dup(WriteBarrier_get(&js_fields(JS_VALUE_GET_OBJ(function), bound_function)->this_val)));
 }
 
 /// Sets the prototype of an object without asking it: no check that it is extensible, none for a cycle. Not for a function of a script: properties may
@@ -196,7 +196,7 @@ LkValue Bun__JSValue__boxedPrimitiveValue(LkValue value)
     case JS_CLASS_BOOLEAN:
     case JS_CLASS_BIG_INT:
     case JS_CLASS_SYMBOL:
-        return lk_own_runtime(lk_thread_runtime, js_dup(js_fields(object, object_data)));
+        return lk_own_runtime(lk_thread_runtime, js_dup(WriteBarrier_get(&js_fields(object, object_data))));
     default:
         return LK_EMPTY;
     }

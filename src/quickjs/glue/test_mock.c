@@ -529,7 +529,7 @@ bool JSMock__isPlainFunction(LkValue value)
 {
     if (!test_mock_is_object(value) || !js_class_has_bytecode(test_mock_object(value)->class_id))
         return false;
-    return !JSC__JSValue__isClass(value, test_mock_object(value)->u.func.function_bytecode->realm);
+    return !JSC__JSValue__isClass(value, js_code_realm(js_object_code(test_mock_object(value))));
 }
 
 LkValue JSMock__construct(JSContext *ctx, LkValue constructor, const LkValue *arguments, size_t count, LkValue new_target)
@@ -563,7 +563,7 @@ LkValue JSMock__spyTarget(JSContext *ctx, LkValue object, LkValue key)
 static bool test_mock_is_builtin_function(JSValueConst value)
 {
     return JS_IsObject(value) && js_class_has_bytecode(js_class_of(JS_VALUE_GET_OBJ(value)))
-        && JS_VALUE_GET_OBJ(value)->u.func.function_bytecode->is_builtin;
+        && js_code_is(js_object_code(JS_VALUE_GET_OBJ(value)), JSCodeFlag_builtin);
 }
 
 /// Only a getter of Bun's own modules is read. A getter of the program or a native one must not run here.

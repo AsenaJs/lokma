@@ -19,7 +19,7 @@ static JSValue JS_ToBigIntCtorFree(JSContext *ctx, JSValue val)
     switch(tag) {
     case JS_TAG_INT:
     case JS_TAG_BOOL:
-        val = JS_NewBigInt64(ctx, JS_VALUE_GET_INT(val));
+        val = JS_NewBigInt64(ctx, JS_VALUE_GET_INT_LIKE(val));
         break;
     case JS_TAG_SHORT_BIG_INT:
     case JS_TAG_BIG_INT:
@@ -77,8 +77,8 @@ static JSValue js_thisBigIntValue(JSContext *ctx, JSValueConst this_val)
     if (JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT) {
         JSObject *p = JS_VALUE_GET_OBJ(this_val);
         if (js_class_of(p) == JS_CLASS_BIG_INT) {
-            if (JS_IsBigInt(js_fields(p, object_data)))
-                return js_dup(js_fields(p, object_data));
+            if (JS_IsBigInt(WriteBarrier_get(&js_fields(p, object_data))))
+                return js_dup(WriteBarrier_get(&js_fields(p, object_data)));
         }
     }
     return JS_ThrowTypeError(ctx, "not a BigInt");

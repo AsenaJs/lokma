@@ -349,11 +349,7 @@ static inline LkValue lk_peek_object(JSValueConst v)
 /// The address of a value that lk_is_heap() says is one.
 static inline void *lk_cell(LkValue v)
 {
-#ifdef LOKMA_JSVALUE64
-    return (void *)(uintptr_t)v;
-#else
     return (void *)(uintptr_t)(v & ~LK_KIND_MASK);
-#endif
 }
 
 static inline JSValue lk_dup(LkValue v)

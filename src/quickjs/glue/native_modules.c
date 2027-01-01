@@ -98,7 +98,7 @@ static JSAtom native_modules_calling_script(JSContext *ctx)
     for (JSWalk walk = js_walk_begin(ctx->rt); walk.frame; js_walk_next(&walk)) {
         if (!walk.code)
             continue;
-        JSAtom name = walk.code->filename;
+        JSAtom name = js_code_file(walk.code);
         char text[16];
         if (strcmp(JS_AtomGetStr(ctx, text, sizeof(text), name), "<input>") != 0)
             return name;
@@ -746,7 +746,7 @@ static size_t native_modules_object_size(const JSObject *object)
         return size + sizeof(JSBoundFunction) + (size_t)js_fields(object, bound_function)->argc * sizeof(JSValue);
     default:
         if (js_class_has_bytecode(js_class_of(object)))
-            return size + (size_t)object->u.func.function_bytecode->closure_var_count * sizeof(JSVarRef *);
+            return size + (size_t)js_code_captured_count(js_object_code(object)) * sizeof(JSVarRef *);
         if (js_class_of(object) >= JS_CLASS_UINT8C_ARRAY && js_class_of(object) <= JS_CLASS_DATAVIEW)
             return size + sizeof(JSTypedArray);
         return size;

@@ -1,22 +1,22 @@
 --- a/doors.h
 +++ b/doors.h
-@@ -14,6 +14,7 @@
- /// | functions that wait | `js_waiting_of`, `js_waiting_function`, `js_waiting_settle` |
+@@ -15,6 +15,7 @@
  /// | class table | `js_class_name`, `js_class_set_call`, `js_class_set_mark`, `js_class_set_exotic` |
  /// | the exception | `js_has_exception`, `js_exception_get`, `js_exception_take`, `js_exception_set` |
+ /// | weak references | `core/weak_keys.c`: `js_weak_key_set`, `js_enter_key` and `js_leave_key` for the records of a map, `js_weak_record_begin` and `js_weak_record_hold` for the host. `js_watch_target`, `js_unwatch_target` where a flag is enough |
 +/// | the host | `doors_host_today.h`: the counter of stops, bytes that no block holds, a frame of its own, letters of somebody else, a copy of a realm, edges out of structs of C |
  /// | a walk that must not come back | `js_seen_begin`, `js_seen_add`, `js_seen_remove`, `js_seen_end` |
  ///
  /// Owned and borrowed: a parameter called `owned` goes over, also when the door fails, unless the door says otherwise. What a door gives back is borrowed, unless its name says `take` or `new`.
-@@ -22,4 +23,5 @@
- #ifndef LOKMA_ENGINE_DOORS_H
+@@ -24,4 +25,5 @@
  #define LOKMA_ENGINE_DOORS_H
  #include "doors_today.h"
+ #include "doors_code_today.h"
 +#include "doors_host_today.h"
  #endif
 --- /dev/null
 +++ b/doors_host_today.h
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,164 @@
 +/// Doors of 4.G1.14: what `core.c`, `glue/` and `wasm/` ask of the core and the library does not, with the bodies of today's core. `doors.h` includes them.
 +#ifndef LOKMA_DOORS_HOST_TODAY_H
 +#define LOKMA_DOORS_HOST_TODAY_H
@@ -56,10 +56,18 @@
 +
 +/// An edge that is no WriteBarrier: a struct of C that belongs to `owner` leads to a value or a realm, and the mark function of `owner` goes there. js_edge_take() makes an edge of a value that
 +/// the caller owns, js_edge_drop() stands in finalizers and where the edge goes away.
-+JS_DOOR void js_edge_hold(JSRuntime *rt, const void *owner, JSValueConst to) { js_dup(to); }
-+JS_DOOR void js_edge_take(JSRuntime *rt, const void *owner, JSValue owned) { }
++JS_DOOR void js_edge_hold(JSRuntime *rt, const void *owner, JSValueConst to)
++{
++    js_dup(to);
++    Heap_writeBarrierOwner(rt, owner);
++}
++JS_DOOR void js_edge_take(JSRuntime *rt, const void *owner, JSValue owned) { Heap_writeBarrierOwner(rt, owner); }
 +JS_DOOR void js_edge_drop(JSRuntime *rt, JSValue to) { JS_FreeValueRT(rt, to); }
-+JS_DOOR JSContext *js_realm_edge_hold(const void *owner, JSContext *to) { return JS_DupContext(to); }
++JS_DOOR JSContext *js_realm_edge_hold(const void *owner, JSContext *to)
++{
++    Heap_writeBarrierOwner(to->rt, owner);
++    return JS_DupContext(to);
++}
 +JS_DOOR void js_realm_edge_drop(JSContext *to) { JS_FreeContext(to); }
 +JS_DOOR void js_realm_edge_mark(JSRuntime *rt, JSContext *to, JS_MarkFunc *mark) { mark(rt, &to->header); }
 +

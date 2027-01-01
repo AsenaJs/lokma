@@ -89,10 +89,8 @@ static void end(void)
 {
     lk_plugins_clear(ctx);
     ModuleMockState *state = module_mock_state(ctx);
-    for (int i = 0; i < MODULE_MOCK_VALUES; i++) {
-        JS_FreeValue(ctx, state->values[i]);
-        state->values[i] = JS_UNDEFINED;
-    }
+    for (int i = 0; i < MODULE_MOCK_VALUES; i++)
+        lk_field_clear(ctx->rt, &state->values[i]);
     state->has_begun = false;
     module_state(ctx)->test_file = 0;
     js("for (const name of ['jest', 'vi', 'mockModule', 'returned', 'inner', 'user', 'thrown', 'expected', 'message', 'resolve', 'require']) delete globalThis[name]");

@@ -7,6 +7,7 @@
 /// How the fields of a class are written down, `library/promise.c` being the first:
 ///   a field          `WriteBarrier promise_result;`
 ///   at the birth     WriteBarrier_initialize, and Heap_writeBarrierOwner if anything was allocated between the birth of `owner` and the store
+///   its first store  later on, when the field is known to hold no cell: WriteBarrier_initialize, then Heap_writeBarrierOwner. It asks nothing of the old value
 ///   a store          WriteBarrier_set, or WriteBarrier_setOwned if the value is the caller's to give away
 ///   a move inside    WriteBarrier_move, within one owner; the source has to be written or forgotten
 ///   a read           WriteBarrier_get; WriteBarrier_values where a call wants `JSValue *`
@@ -25,11 +26,27 @@ static inline JSValue WriteBarrier_get(const WriteBarrier *slot)
     return slot->value;
 }
 
-/// A call that takes its arguments as values, as `JS_Call()` or a job. The values stay where they lie, so it is for reading.
+/// Borrows one value for a call. For an array of arguments use WriteBarrier_callJob, since each slot is a separate struct.
 static inline JSValue *WriteBarrier_values(const WriteBarrier *slot)
 {
     _Static_assert(sizeof(WriteBarrier) == sizeof(JSValue), "a row of fields is a row of values");
     return (JSValue *)&slot->value;
+}
+
+enum { WriteBarrier_localJobArguments = 8 };
+
+static inline size_t WriteBarrier_jobBytes(int argc)
+{
+    return (size_t)argc * (sizeof(WriteBarrier) + (argc > WriteBarrier_localJobArguments ? sizeof(JSValue) : 0));
+}
+
+static inline JSValue WriteBarrier_callJob(JSContext *ctx, JSJobFunc *func, int argc, WriteBarrier *slots)
+{
+    JSValue local[WriteBarrier_localJobArguments];
+    JSValue *args = argc <= WriteBarrier_localJobArguments ? local : (JSValue *)(void *)(slots + argc);
+    for (int i = 0; i < argc; i++)
+        args[i] = WriteBarrier_get(&slots[i]);
+    return func(ctx, argc, (JSValueConst *)args);
 }
 
 static inline void WriteBarrier_initialize(WriteBarrier *slot, JSValueConst v)

@@ -181,7 +181,7 @@ static int wasm_hold(JSContext *ctx, JSValueConst value, uint64_t *slot)
         wasm_sweep(rt, state);
     if (state->value_free) {
         i = state->value_free - 1;
-        state->value_free = JS_VALUE_GET_INT(state->values[i]);
+        state->value_free = JS_VALUE_GET_PAYLOAD(state->values[i]);
     } else {
         if (state->value_count == state->value_room) {
             uint32_t room = state->value_room ? state->value_room * 2 : 16;
@@ -663,6 +663,8 @@ static void wasm_put_func(JSRuntime *rt, WasmTable *table, uint32_t i, WasmFunc 
     if (func)
         wasm_hold_entry(table, func);
     table->u.funcs[i] = func;
+    if (func)
+        Heap_writeBarrierOwner(rt, table->object);
     if (old)
         wasm_drop_func(rt, old);
 }

@@ -1,0 +1,512 @@
+# The rules of each kind of node, read by a program out of JavaScriptCore 84806acd06f (dfg/DFGNodeType.h, DFGClobberize.h, DFGDoesGC.cpp, DFGMayExit.cpp, DFGSpeculativeJIT*.cpp; two-clause BSD). 'depends': the row holds for some use kinds or array modes only, the source says for which. 'generator' and 'operations' come from a text search and can miss some.
+node	ported	result	flags	reads	writes	defines	depends	may_collect	listed_as_not_leaving	generator	operations
+JSConstant	yes	JS				PureValue		no	yes		
+DoubleConstant	yes	Double				PureValue		no	yes		
+Int52Constant	yes	Int52				PureValue		no	yes		
+LazyJSConstant	yes	JS				PureValue	yes	no	yes	compileLazyJSConstant	
+Identity	yes	JS						no	yes	compileIdentity	
+IdentityWithProfile	yes	JS	must					no	yes		
+ToThis	yes	JS		MiscFields,HeapObjectCount	HeapObjectCount			by its operands		compileToThis	ToThis,ToThisStrict
+CreateThis	yes	JS		World	Heap			by its operands		compileCreateThis	CreateThis
+CreatePromise	yes	JS	must	World	Heap			by its operands		compileCreatePromise	CreatePromise
+CreateGenerator	yes	JS	must	World	Heap			by its operands		compileCreateGenerator	CreateGenerator
+CreateAsyncGenerator	yes	JS	must	World	Heap			by its operands		compileCreateAsyncGenerator	CreateAsyncGenerator
+GetCallee	yes	JS		Stack[x]		StackLoc		no	yes	compileGetCallee	
+SetCallee	yes		must		Stack[x]			no	yes	compileSetCallee	
+GetArgumentCountIncludingThis	yes	Int32		Stack[x]		StackPayloadLoc		no	yes	compileGetArgumentCountIncludingThis	
+SetArgumentCountIncludingThis	yes		must		Stack[x]			no	yes	compileSetArgumentCountIncludingThis	
+GetLocal	yes	JS	must	Stack[x]		StackLoc		no	yes		
+SetLocal	yes				Stack[x]	StackLoc		no	yes		
+PutStack	yes		must		Stack[x]	StackLoc		by its operands	yes		
+KillStack	yes		must		Stack[x]			no	yes		
+GetStack	yes	JS		Stack[x]		StackLoc		no	yes		
+MovHint	yes		must		SideState			no	yes	compileMovHint	
+ZombieHint	yes		must		SideState			no	yes	compileMovHint	
+ExitOK	yes		must		SideState			no	yes		
+Phantom	yes		must					no	yes		
+Check	yes		must					no	yes		
+CheckVarargs	yes		must,varargs					no	yes		
+Upsilon	yes				SideState			no	yes		
+Phi	yes				SideState			no	yes		
+Flush	yes		must	Stack[x]	SideState			no	yes		
+PhantomLocal	yes		must		SideState			no	yes		
+ExtractFromTuple	yes					PureValue		no	yes	compileExtractFromTuple	
+LoopHint	yes		must		SideState			no	yes	compileLoopHint	
+ExtractOSREntryLocal	yes	JS						no	yes		
+ExtractCatchLocal	yes	JS		CatchLocals[x]				no	yes	compileExtractCatchLocal	
+ClearCatchLocals	yes		must		CatchLocals			no	yes	compileClearCatchLocals	
+CheckTierUpInLoop	yes		must		SideState			by its operands			
+CheckTierUpAndOSREnter	yes		must		SideState			by its operands			
+CheckTierUpAtReturn	yes		must		SideState			by its operands			
+SetArgumentDefinitely	yes				SideState			no	yes		
+SetArgumentMaybe	yes				SideState			no	yes		
+InvalidationPoint	yes		must		SideState	InvalidationPointLoc		no		compileInvalidationPoint	
+ValueBitNot	yes	JS	must	World	Heap	PureValue	yes	by its operands		compileValueBitNot	BitNotHeapBigInt,ValueBitNot
+ArithBitNot	yes	Int32		World	Heap	PureValue	yes	by its operands		compileBitwiseNot	
+ValueBitAnd	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileValueBitwiseOp	BitAndHeapBigInt,BitOrHeapBigInt,BitXorHeapBigInt,ValueBitAnd,ValueBitOr,ValueBitXor
+ArithBitAnd	yes	Int32		World	Heap	PureValue	yes	by its operands		compileBitwiseOp	
+ValueBitOr	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileValueBitwiseOp	BitAndHeapBigInt,BitOrHeapBigInt,BitXorHeapBigInt,ValueBitAnd,ValueBitOr,ValueBitXor
+ArithBitOr	yes	Int32		World	Heap	PureValue	yes	by its operands		compileBitwiseOp	
+ValueBitXor	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileValueBitwiseOp	BitAndHeapBigInt,BitOrHeapBigInt,BitXorHeapBigInt,ValueBitAnd,ValueBitOr,ValueBitXor
+ArithBitXor	yes	Int32		World	Heap	PureValue	yes	by its operands		compileBitwiseOp	
+ArithBitLShift	yes	Int32		World	Heap	PureValue	yes	by its operands		compileShiftOp	ValueBitRShift,ValueBitURShift
+ValueBitLShift	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileValueLShiftOp	BitLShiftHeapBigInt,ValueBitLShift
+ArithBitRShift	yes	Int32		World	Heap	PureValue	yes	by its operands		compileShiftOp	ValueBitRShift,ValueBitURShift
+ValueBitRShift	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileValueBitRShift	BitRShiftHeapBigInt,ValueBitRShift,ValueBitURShift
+ArithBitURShift	yes	Int32		World	Heap	PureValue	yes	by its operands		compileShiftOp	ValueBitRShift,ValueBitURShift
+ValueBitURShift	yes	Int32	must	World	Heap			by its operands		compileValueBitURShift	ValueBitRShift,ValueBitURShift
+ValueToInt32	yes	Int32				PureValue		no	yes	compileValueToInt32	ToInt32,ToInt32SensibleSlow
+UInt32ToNumber	yes	Number				PureValue		no		compileUInt32ToNumber	
+BooleanToNumber	yes	JS				PureValue		no			
+DoubleAsInt32	yes	Int32				PureValue		no		compileDoubleAsInt32	
+DoubleRep	yes	Double				PureValue		no	yes	compileDoubleRep	
+Int52Rep	yes	Int52				PureValue		no			
+ValueRep	yes	JS				PureValue		no	yes	compileValueRep	
+PurifyNaN	yes	Double				PureValue		no	yes	compilePurifyNaN	
+FiatInt52	yes	JS				PureValue		no			
+ArithAdd	yes	Number	must			PureValue		no		compileArithAdd	
+ArithClz32	yes	Int32	must	World	Heap	PureValue	yes	by its operands		compileArithClz32	ArithClz32
+ArithSub	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithSub	
+ArithNegate	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithNegate	
+ArithMul	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithMul	
+ArithIMul	yes	Int32				PureValue		no			
+ArithDiv	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithDiv	
+ArithMod	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithMod	
+ArithAbs	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithAbs	ArithAbs
+ArithSign	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithSign	ArithSign
+ArithMin	yes	Number	varargs			PureValue		no		compileArithMinMax	ArithMaxMultipleDouble,ArithMinMultipleDouble
+ArithMax	yes	Number	varargs			PureValue		no		compileArithMinMax	ArithMaxMultipleDouble,ArithMinMultipleDouble
+ArithFRound	yes	Double	must	World	Heap	PureValue	yes	by its operands		compileArithFRound	ArithFRound
+ArithF16Round	yes	Double	must	World	Heap	PureValue	yes	by its operands		compileArithF16Round	ArithF16Round
+ArithPow	yes	Double				PureValue		no		compileArithPow	MathPow
+ArithRandom	yes	Double	must	MathDotRandomState	MathDotRandomState			no		compileArithRandom	
+ArithRound	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithRounding	ArithCeil,ArithFloor,ArithRound,ArithTrunc
+ArithFloor	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithRounding	ArithCeil,ArithFloor,ArithRound,ArithTrunc
+ArithCeil	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithRounding	ArithCeil,ArithFloor,ArithRound,ArithTrunc
+ArithTrunc	yes	Number	must	World	Heap	PureValue	yes	by its operands		compileArithRounding	ArithCeil,ArithFloor,ArithRound,ArithTrunc
+ArithSqrt	yes	Double	must	World	Heap	PureValue	yes	by its operands		compileArithSqrt	ArithSqrt
+ArithUnary	yes	Double	must	World	Heap	PureValue	yes	by its operands		compileArithUnary	
+Inc	yes	JS	must	World	Heap	PureValue	yes	by its operands		compileIncOrDec	Dec,Inc
+Dec	yes	JS	must	World	Heap	PureValue	yes	by its operands		compileIncOrDec	Dec,Inc
+ValueNegate	yes	JS	must	World	Heap			by its operands		compileValueNegate	ArithNegate,ArithNegateOptimize
+ValueAdd	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileValueAdd	AddHeapBigInt,ValueAdd,ValueAddNotNumber,ValueAddOptimize
+ValueSub	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileValueSub	SubHeapBigInt,ValueSub,ValueSubOptimize
+ValueMul	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileValueMul	MulHeapBigInt,ValueMul,ValueMulOptimize
+ValueDiv	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileValueDiv	DivHeapBigInt,ValueDiv
+ValuePow	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileValuePow	PowHeapBigInt,ValuePow
+ValueMod	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileValueMod	ModHeapBigInt,ValueMod
+StrCat	yes	JS	must			PureValue		by its operands		compileStrCat	StrCat2,StrCat3
+GetByVal	yes	JS	must,varargs	World DirectArgumentsProperties,ScopeProperties,Butterfly_publicLength,IndexedInt32Properties,IndexedDoubleProperties,IndexedContiguousProperties,Butterfly_vectorLength,IndexedArrayStorageProperties,TypedArrayProperties,MiscFields	Heap SideState,MiscFields,TypedArrayProperties	PureValue,indexedPropertyLoc,kind,mode	yes	by its operands		compileGetByVal	GetByValArrayStorageInt,GetByValGeneric,GetByValObjectInt,GetByValObjectString,GetByValObjectSymbol,GetByValOptimize,GetByValStringInt,SingleCharacterString
+GetByValMegamorphic	yes	JS	must,varargs	World DirectArgumentsProperties,ScopeProperties,Butterfly_publicLength,IndexedInt32Properties,IndexedDoubleProperties,IndexedContiguousProperties,Butterfly_vectorLength,IndexedArrayStorageProperties,TypedArrayProperties,MiscFields	Heap SideState,MiscFields,TypedArrayProperties	PureValue,indexedPropertyLoc,kind,mode	yes	by its operands		compileGetByValMegamorphic	GetByValMegamorphicGeneric
+GetByValWithThis	yes	JS	must	World	Heap			by its operands		compileGetByValWithThis	GetByValWithThisOptimize
+GetByValWithThisMegamorphic	yes	JS	must	World	Heap			by its operands		compileGetByValWithThisMegamorphic	GetByValWithThisMegamorphicGeneric
+MultiGetByVal	yes	JS	must,varargs	World Butterfly_publicLength,IndexedInt32Properties,IndexedDoubleProperties,IndexedContiguousProperties,TypedArrayProperties,MiscFields	Heap MiscFields,TypedArrayProperties	indexedPropertyLoc	yes	yes		compileMultiGetByVal	GetByValObjectInt
+GetMyArgumentByVal	yes	JS	must	Stack				no			
+GetMyArgumentByValOutOfBounds	yes	JS	must	Stack				no			
+VarargsLength	yes	Int32	must	World Butterfly_publicLength	Heap		yes	by its operands		compileVarargsLength	SizeOfVarargs
+LoadVarargs	yes		must	World IndexedContiguousProperties	Heap Stack[x]		yes	by its operands		compileLoadVarargs	LoadVarargs
+VarargsLengthWithSpread	yes	Int32	must,varargs	Butterfly_publicLength,Stack			yes	by its operands		compileVarargsLengthWithSpread	
+LoadVarargsWithSpread	yes		must,varargs	Butterfly_publicLength,IndexedContiguousProperties,Stack	Stack[x]		yes	by its operands		compileLoadVarargsWithSpread	
+ForwardVarargs	yes		must	Stack	Stack[x]			no		compileForwardVarargs	
+PutByVal	yes		must,varargs	World Butterfly_publicLength,Butterfly_vectorLength,IndexedInt32Properties,IndexedDoubleProperties,IndexedContiguousProperties,IndexedArrayStorageProperties,TypedArrayProperties,MiscFields	Heap SideState,IndexedInt32Properties,Butterfly_publicLength,IndexedDoubleProperties,IndexedContiguousProperties,IndexedArrayStorageProperties,TypedArrayProperties,MiscFields	indexedPropertyLoc,IndexedPropertyInt32OutOfBoundsSaneChainLoc,IndexedPropertyDoubleLoc,IndexedPropertyDoubleSaneChainLoc,IndexedPropertyDoubleOutOfBoundsSaneChainLoc,IndexedPropertyJSOutOfBoundsSaneChainLoc	yes	by its operands		compilePutByVal	DirectPutByValSloppyGeneric,DirectPutByValSloppyOptimize,DirectPutByValStrictGeneric,DirectPutByValStrictOptimize,PutByValBeyondArrayBoundsSloppy,PutByValBeyondArrayBoundsStrict,PutByValCellStringSloppy,PutByValCellStringStrict,PutByValCellSymbolSloppy,PutByValCellSymbolStrict,PutByValDirectBeyondArrayBoundsSloppy,PutByValDirectBeyondArrayBoundsStrict,PutByValDirectCellStringSloppy,PutByValDirectCellStringStrict,PutByValDirectCellSymbolSloppy,PutByValDirectCellSymbolStrict,PutByValSloppyGeneric,PutByValSloppyOptimize,PutByValStrictGeneric,PutByValStrictOptimize
+PutByValDirect	yes		must,varargs	World Butterfly_publicLength,Butterfly_vectorLength,IndexedInt32Properties,IndexedDoubleProperties,IndexedContiguousProperties,IndexedArrayStorageProperties,TypedArrayProperties,MiscFields	Heap SideState,IndexedInt32Properties,Butterfly_publicLength,IndexedDoubleProperties,IndexedContiguousProperties,IndexedArrayStorageProperties,TypedArrayProperties,MiscFields	indexedPropertyLoc,IndexedPropertyInt32OutOfBoundsSaneChainLoc,IndexedPropertyDoubleLoc,IndexedPropertyDoubleSaneChainLoc,IndexedPropertyDoubleOutOfBoundsSaneChainLoc,IndexedPropertyJSOutOfBoundsSaneChainLoc	yes	by its operands		compilePutByVal	DirectPutByValSloppyGeneric,DirectPutByValSloppyOptimize,DirectPutByValStrictGeneric,DirectPutByValStrictOptimize,PutByValBeyondArrayBoundsSloppy,PutByValBeyondArrayBoundsStrict,PutByValCellStringSloppy,PutByValCellStringStrict,PutByValCellSymbolSloppy,PutByValCellSymbolStrict,PutByValDirectBeyondArrayBoundsSloppy,PutByValDirectBeyondArrayBoundsStrict,PutByValDirectCellStringSloppy,PutByValDirectCellStringStrict,PutByValDirectCellSymbolSloppy,PutByValDirectCellSymbolStrict,PutByValSloppyGeneric,PutByValSloppyOptimize,PutByValStrictGeneric,PutByValStrictOptimize
+PutByValDirectResolved	yes		must,varargs	World Butterfly_publicLength,Butterfly_vectorLength,IndexedInt32Properties,IndexedDoubleProperties,IndexedContiguousProperties,IndexedArrayStorageProperties,TypedArrayProperties,MiscFields	Heap SideState,IndexedInt32Properties,Butterfly_publicLength,IndexedDoubleProperties,IndexedContiguousProperties,IndexedArrayStorageProperties,TypedArrayProperties,MiscFields	indexedPropertyLoc,IndexedPropertyInt32OutOfBoundsSaneChainLoc,IndexedPropertyDoubleLoc,IndexedPropertyDoubleSaneChainLoc,IndexedPropertyDoubleOutOfBoundsSaneChainLoc,IndexedPropertyJSOutOfBoundsSaneChainLoc	yes	by its operands		compilePutByVal	DirectPutByValSloppyGeneric,DirectPutByValSloppyOptimize,DirectPutByValStrictGeneric,DirectPutByValStrictOptimize,PutByValBeyondArrayBoundsSloppy,PutByValBeyondArrayBoundsStrict,PutByValCellStringSloppy,PutByValCellStringStrict,PutByValCellSymbolSloppy,PutByValCellSymbolStrict,PutByValDirectBeyondArrayBoundsSloppy,PutByValDirectBeyondArrayBoundsStrict,PutByValDirectCellStringSloppy,PutByValDirectCellStringStrict,PutByValDirectCellSymbolSloppy,PutByValDirectCellSymbolStrict,PutByValSloppyGeneric,PutByValSloppyOptimize,PutByValStrictGeneric,PutByValStrictOptimize
+PutByValMegamorphic	yes		must,varargs	World Butterfly_publicLength,Butterfly_vectorLength,IndexedInt32Properties,IndexedDoubleProperties,IndexedContiguousProperties,IndexedArrayStorageProperties,TypedArrayProperties,MiscFields	Heap SideState,IndexedInt32Properties,Butterfly_publicLength,IndexedDoubleProperties,IndexedContiguousProperties,IndexedArrayStorageProperties,TypedArrayProperties,MiscFields	indexedPropertyLoc,IndexedPropertyInt32OutOfBoundsSaneChainLoc,IndexedPropertyDoubleLoc,IndexedPropertyDoubleSaneChainLoc,IndexedPropertyDoubleOutOfBoundsSaneChainLoc,IndexedPropertyJSOutOfBoundsSaneChainLoc	yes	by its operands		compilePutByValMegamorphic	PutByMegamorphicReallocating,PutByValSloppyMegamorphicGeneric,PutByValStrictMegamorphicGeneric
+MultiPutByVal	yes		must,varargs	World Butterfly_publicLength,Butterfly_vectorLength,IndexedInt32Properties,IndexedDoubleProperties,IndexedContiguousProperties,TypedArrayProperties,MiscFields	Heap IndexedInt32Properties,Butterfly_publicLength,IndexedDoubleProperties,IndexedContiguousProperties,TypedArrayProperties,MiscFields		yes	yes		compileMultiPutByVal	PutByValBeyondArrayBoundsSloppy,PutByValBeyondArrayBoundsStrict
+PutPrivateName	yes		must	World	Heap			by its operands		compilePutPrivateName	PutByValDefinePrivateFieldGeneric,PutByValDefinePrivateFieldOptimize,PutByValSetPrivateFieldGeneric,PutByValSetPrivateFieldOptimize
+PutPrivateNameById	yes		must	World	Heap			by its operands		compilePutPrivateNameById	
+CheckPrivateBrand	yes		must	JSCell_structureID		CheckPrivateBrandLoc		by its operands		compileCheckPrivateBrand	CheckPrivateBrandOptimize
+SetPrivateBrand	yes		must	World	Heap			by its operands		compileSetPrivateBrand	SetPrivateBrandOptimize
+GetById	yes	JS	must	World	Heap			by its operands		compileGetById	
+GetByIdFlush	yes	JS	must	World	Heap			by its operands		compileGetById	
+GetByIdWithThis	yes	JS	must	World	Heap			by its operands		cachedGetByIdWithThis	GetByIdWithThisOptimize
+GetByIdWithThisMegamorphic	yes	JS	must	World	Heap			by its operands		compileGetByIdWithThisMegamorphic	GetByIdWithThisMegamorphicGeneric
+GetByIdDirect	yes	JS	must	World	Heap			by its operands		compileGetById	
+GetByIdDirectFlush	yes	JS	must	World	Heap			by its operands		compileGetById	
+GetByIdMegamorphic	yes	JS	must	World	Heap			by its operands		compileGetByIdMegamorphic	GetByIdMegamorphicGeneric
+PutById	yes		must	World	Heap			by its operands		compilePutById	
+PutByIdFlush	yes		must	World	Heap			by its operands		compilePutById	
+PutByIdDirect	yes		must	World	Heap			by its operands		compilePutByIdDirect	
+PutByIdWithThis	yes		must	World	Heap			by its operands		compilePutByIdWithThis	PutByIdWithThis,PutByIdWithThisStrict
+PutByIdMegamorphic	yes		must	World	Heap			by its operands		compilePutByIdMegamorphic	PutByIdSloppyMegamorphicGeneric,PutByIdStrictMegamorphicGeneric,PutByMegamorphicReallocating
+PutByValWithThis	yes		must,varargs	World	Heap			by its operands			PutByValWithThis,PutByValWithThisStrict
+PutGetterById	yes		must	World	Heap			by its operands		compilePutAccessorById	PutGetterById,PutSetterById
+PutSetterById	yes		must	World	Heap			by its operands		compilePutAccessorById	PutGetterById,PutSetterById
+PutGetterSetterById	yes		must	World	Heap			by its operands		compilePutGetterSetterById	PutGetterSetter
+PutGetterByVal	yes		must	World	Heap			by its operands		compilePutAccessorByVal	PutGetterByVal,PutSetterByVal
+PutSetterByVal	yes		must	World	Heap			by its operands		compilePutAccessorByVal	PutGetterByVal,PutSetterByVal
+DefineDataProperty	yes		must,varargs	World	Heap			by its operands		compileDefineDataProperty	DefineDataProperty,DefineDataPropertyString,DefineDataPropertyStringIdent,DefineDataPropertySymbol
+DefineAccessorProperty	yes		must,varargs	World	Heap			by its operands		compileDefineAccessorProperty	DefineAccessorProperty,DefineAccessorPropertyString,DefineAccessorPropertyStringIdent,DefineAccessorPropertySymbol
+ObjectDefineProperty	yes		must	World	Heap			by its operands		compileObjectDefineProperty	ObjectDefineProperty
+ObjectDefinePropertyFromFields	yes		must,varargs	World	Heap			by its operands		compileObjectDefinePropertyFromFields	ObjectDefinePropertyFromFields
+DeleteById	yes	Boolean	must	World	Heap			by its operands		compileDeleteById	DeleteByIdSloppyGeneric,DeleteByIdSloppyOptimize,DeleteByIdStrictGeneric,DeleteByIdStrictOptimize
+DeleteByVal	yes	Boolean	must	World	Heap			by its operands		compileDeleteByVal	DeleteByValSloppyGeneric,DeleteByValSloppyOptimize,DeleteByValStrictGeneric,DeleteByValStrictOptimize
+CheckStructure	yes		must	JSCell_structureID				no		compileCheckStructure	
+CheckStructureOrEmpty	yes		must	JSCell_structureID				no		emitStructureCheck	
+GetExecutable	yes	JS				PureValue		no		compileGetExecutable	
+PutStructure	yes		must	JSObject_butterfly	JSCell_structureID,JSCell_typeInfoFlags,JSCell_indexingType,NamedProperties		yes	no	yes		
+AllocatePropertyStorage	yes	Storage	must	HeapObjectCount	HeapObjectCount			by its operands		compileAllocatePropertyStorage	AllocateComplexPropertyStorage,AllocateComplexPropertyStorageWithInitialCapacity,AllocateSimplePropertyStorageWithInitialCapacity
+ReallocatePropertyStorage	yes	Storage	must	HeapObjectCount	HeapObjectCount			by its operands		compileReallocatePropertyStorage	AllocateComplexPropertyStorage,AllocateSimplePropertyStorage
+GetButterfly	yes	Storage		JSObject_butterfly		ButterflyLoc		no	yes	compileGetButterfly	
+NukeStructureAndSetButterfly	yes		must		JSObject_butterfly,JSCell_structureID	ButterflyLoc		no	yes	compileNukeStructureAndSetButterfly	
+CheckArray	yes		must	JSCell_indexingType,JSCell_structureID				no			
+CheckArrayOrEmpty	yes		must	JSCell_indexingType,JSCell_structureID				no			
+GetPrivateName	yes	JS	must	World	Heap			by its operands		compileGetPrivateName	GetPrivateNameOptimize
+GetPrivateNameById	yes	JS	must	World	Heap			by its operands		compileGetPrivateNameById	
+CheckDetached	yes		must	MiscFields				no		compileCheckDetached	
+Arrayify	yes		must	JSCell_structureID,JSCell_indexingType,JSObject_butterfly	JSCell_structureID,JSCell_indexingType,JSObject_butterfly,Watchpoint_fire			by its operands			
+ArrayifyToStructure	yes		must	JSCell_structureID,JSCell_indexingType,JSObject_butterfly	JSCell_structureID,JSCell_indexingType,JSObject_butterfly,Watchpoint_fire			by its operands			
+GetIndexedPropertyStorage	yes	Storage		MiscFields		IndexedPropertyStorageLoc		no	yes	compileGetIndexedPropertyStorage	
+ResolveRope	yes	JS				PureValue		yes		compileResolveRope	ResolveRopeString
+ConstantStoragePointer	yes	Storage				PureValue		no	yes	compileConstantStoragePointer	
+GetGetter	yes	JS		GetterSetter_getter		GetterLoc		no		compileGetGetter	
+GetSetter	yes	JS		GetterSetter_setter		SetterLoc		no		compileGetSetter	
+GetByOffset	yes	JS		NamedProperties[x]		location	yes	no		compileGetByOffset	
+GetGetterSetterByOffset	yes	JS		NamedProperties[x]		location	yes	no		compileGetByOffset	
+MultiGetByOffset	yes	JS	must	JSCell_structureID,JSObject_butterfly,NamedProperties[x]		location	yes	no			
+PutByOffset	yes		must		NamedProperties[x]	location	yes	no	yes	compilePutByOffset	
+MultiPutByOffset	yes		must	JSCell_structureID,JSObject_butterfly	NamedProperties[x],JSCell_structureID,JSObject_butterfly	location	yes	by its operands			
+MultiDeleteByOffset	yes	JS	must	JSCell_structureID,JSObject_butterfly	NamedProperties[x],JSCell_structureID,NamedProperties		yes	no			
+GetArrayLength	yes	Int32		Butterfly_publicLength,MiscFields	SideState,MiscFields	ArrayLengthLoc,PureValue	yes	no		compileGetArrayLength	
+GetUndetachedTypeArrayLength	yes	Int32				PureValue		no		compileGetArrayLength	
+GetTypedArrayLengthAsInt52	yes	Int52		MiscFields	SideState,MiscFields	TypedArrayLengthInt52Loc	yes	no		compileGetTypedArrayLengthAsInt52	
+GetVectorLength	yes	Int32		Butterfly_vectorLength		VectorLengthLoc	yes	no			
+GetTypedArrayByteOffset	yes	Int32		MiscFields	SideState,MiscFields	TypedArrayByteOffsetLoc	yes	no		compileGetTypedArrayByteOffset	
+GetTypedArrayByteOffsetAsInt52	yes	Int52		MiscFields	SideState,MiscFields	TypedArrayByteOffsetInt52Loc	yes	no		compileGetTypedArrayByteOffsetAsInt52	
+GetTypedArrayBuffer	yes	JS	must	MiscFields,JSObject_butterfly,HeapObjectCount	MiscFields,JSObject_butterfly,HeapObjectCount			by its operands		compileGetTypedArrayBuffer	GetTypedArrayBuffer
+GetWebAssemblyInstanceExports	no: as CallWasm	JS				PureValue		no		compileGetWebAssemblyInstanceExports	
+GetScope	yes	JS				PureValue		no	yes	compileGetScopeOrGetEvalScope	
+GetEvalScope	yes	JS		World				no	yes	compileGetScopeOrGetEvalScope	
+SkipScope	yes	JS				PureValue		no		compileSkipScope	
+ResolveScope	yes	JS	must	World	Heap			by its operands		compileResolveScope	ResolveScope
+ResolveScopeForHoistingFuncDeclInEval	yes	JS	must	World	Heap			by its operands		compileResolveScopeForHoistingFuncDeclInEval	ResolveScopeForHoistingFuncDeclInEval
+GetGlobalObject	yes	JS				PureValue		no		compileGetGlobalObject	
+GetGlobalThis	yes	JS		World				no		compileGetGlobalThis	
+UnwrapGlobalProxy	no: serves the object in front of a window's global object; quickjs-ng has none	JS		JSGlobalProxy_target		GlobalProxyTargetLoc		no		compileUnwrapGlobalProxy	
+GetClosureVar	yes	JS		ScopeProperties[x]		location		no		compileGetClosureVar	
+PutClosureVar	yes		must		ScopeProperties[x]	location		no	yes	compilePutClosureVar	
+GetGlobalVar	yes	JS		Absolute[x]		location		no		compileGetGlobalVariable	
+GetGlobalLexicalVariable	yes	JS		Absolute[x]		location		no		compileGetGlobalVariable	
+PutGlobalVariable	yes		must		Absolute[x]	location		no	yes	compilePutGlobalVariable	
+GetDynamicVar	yes	JS	must	World	Heap			by its operands		compileGetDynamicVar	GetDynamicVar
+PutDynamicVar	yes		must	World	Heap			by its operands		compilePutDynamicVar	PutDynamicVarSloppy,PutDynamicVarStrict
+NotifyWrite	yes		must		Watchpoint_fire,SideState			no	yes	compileNotifyWrite	NotifyWrite
+GetRegExpObjectLastIndex	yes	JS		RegExpObject_lastIndex		RegExpObjectLastIndexLoc		no		compileGetRegExpObjectLastIndex	
+SetRegExpObjectLastIndex	yes		must		RegExpObject_lastIndex	RegExpObjectLastIndexLoc		no		compileSetRegExpObjectLastIndex	
+RecordRegExpCachedResult	yes		must,varargs		RegExpState			no	yes	compileRecordRegExpCachedResult	
+CheckIsConstant	yes		must			PureValue		no		compileCheckIsConstant	
+CheckNotEmpty	yes		must			PureValue		no		compileCheckNotEmpty	
+AssertNotEmpty	yes		must		SideState			no			
+CheckBadValue	yes		must		SideState			no			
+AssertInBounds	yes		must		SideState			no			
+CheckInBounds	yes	JS	must			PureValue		no			
+CheckInBoundsInt52	yes	JS	must			PureValue		no			
+CheckIdent	yes		must			PureValue		no		compileCheckIdent	
+CheckTypeInfoFlags	yes		must	JSCell_typeInfoFlags		CheckTypeInfoFlagsLoc		no		compileCheckTypeInfoFlags	
+CheckJSCast	yes		must			PureValue		no		compileCheckJSCast	
+CheckNotJSCast	yes		must			PureValue		no		compileCheckJSCast	
+ParseInt	yes	JS	must	World	Heap	PureValue	yes	by its operands		compileParseInt	ParseIntDouble,ParseIntDoubleNoRadix,ParseIntGeneric,ParseIntGenericNoRadix,ParseIntInt32,ParseIntString,ParseIntStringNoRadix
+GetPrototypeOf	yes	JS	must	World JSCell_structureID,JSObject_butterfly,NamedProperties	Heap	PrototypeLoc	yes	by its operands		compileGetPrototypeOf	GetPrototypeOf,GetPrototypeOfObject
+ObjectAssign	yes		must	World	Heap			by its operands		compileObjectAssign	ObjectAssignObject,ObjectAssignUntyped
+ObjectCreate	yes	JS	must	HeapObjectCount	HeapObjectCount,JSCell_structureID,Watchpoint_fire,SideState		yes	by its operands		compileObjectCreate	ObjectCreate,ObjectCreateObject
+ObjectKeys	yes	JS	must	World	Heap			by its operands		compileOwnPropertyKeysVariant	NewArrayBuffer,OwnPropertyKeysVariant,OwnPropertyKeysVariantObject
+ObjectGetOwnPropertyNames	yes	JS	must	World	Heap			by its operands		compileOwnPropertyKeysVariant	NewArrayBuffer,OwnPropertyKeysVariant,OwnPropertyKeysVariantObject
+ObjectGetOwnPropertySymbols	yes	JS	must	World	Heap			by its operands		compileOwnPropertyKeysVariant	NewArrayBuffer,OwnPropertyKeysVariant,OwnPropertyKeysVariantObject
+ObjectToString	yes	JS	must	World	Heap			by its operands		compileObjectToString	ObjectToStringObjectSlow,ObjectToStringUntyped
+ReflectOwnKeys	yes	JS	must	World	Heap			by its operands		compileOwnPropertyKeysVariant	NewArrayBuffer,OwnPropertyKeysVariant,OwnPropertyKeysVariantObject
+SymbolToString	yes	JS				PureValue		by its operands		compileSymbolToString	SymbolToString
+AtomicsAdd	yes	JS	must,varargs	World TypedArrayProperties,MiscFields	Heap TypedArrayProperties		yes	no			AtomicsAdd,AtomicsAnd,AtomicsCompareExchange,AtomicsExchange,AtomicsLoad,AtomicsOr,AtomicsStore,AtomicsSub,AtomicsXor
+AtomicsAnd	yes	JS	must,varargs	World TypedArrayProperties,MiscFields	Heap TypedArrayProperties		yes	no			AtomicsAdd,AtomicsAnd,AtomicsCompareExchange,AtomicsExchange,AtomicsLoad,AtomicsOr,AtomicsStore,AtomicsSub,AtomicsXor
+AtomicsCompareExchange	yes	JS	must,varargs	World TypedArrayProperties,MiscFields	Heap TypedArrayProperties		yes	no			AtomicsAdd,AtomicsAnd,AtomicsCompareExchange,AtomicsExchange,AtomicsLoad,AtomicsOr,AtomicsStore,AtomicsSub,AtomicsXor
+AtomicsExchange	yes	JS	must,varargs	World TypedArrayProperties,MiscFields	Heap TypedArrayProperties		yes	no			AtomicsAdd,AtomicsAnd,AtomicsCompareExchange,AtomicsExchange,AtomicsLoad,AtomicsOr,AtomicsStore,AtomicsSub,AtomicsXor
+AtomicsIsLockFree	yes	Boolean	must,varargs	World	Heap	PureValue	yes	by its operands			AtomicsIsLockFree
+AtomicsLoad	yes	JS	must,varargs	World TypedArrayProperties,MiscFields	Heap TypedArrayProperties		yes	no			AtomicsAdd,AtomicsAnd,AtomicsCompareExchange,AtomicsExchange,AtomicsLoad,AtomicsOr,AtomicsStore,AtomicsSub,AtomicsXor
+AtomicsOr	yes	JS	must,varargs	World TypedArrayProperties,MiscFields	Heap TypedArrayProperties		yes	no			AtomicsAdd,AtomicsAnd,AtomicsCompareExchange,AtomicsExchange,AtomicsLoad,AtomicsOr,AtomicsStore,AtomicsSub,AtomicsXor
+AtomicsStore	yes	JS	must,varargs	World TypedArrayProperties,MiscFields	Heap TypedArrayProperties		yes	no			AtomicsAdd,AtomicsAnd,AtomicsCompareExchange,AtomicsExchange,AtomicsLoad,AtomicsOr,AtomicsStore,AtomicsSub,AtomicsXor
+AtomicsSub	yes	JS	must,varargs	World TypedArrayProperties,MiscFields	Heap TypedArrayProperties		yes	no			AtomicsAdd,AtomicsAnd,AtomicsCompareExchange,AtomicsExchange,AtomicsLoad,AtomicsOr,AtomicsStore,AtomicsSub,AtomicsXor
+AtomicsXor	yes	JS	must,varargs	World TypedArrayProperties,MiscFields	Heap TypedArrayProperties		yes	no			AtomicsAdd,AtomicsAnd,AtomicsCompareExchange,AtomicsExchange,AtomicsLoad,AtomicsOr,AtomicsStore,AtomicsSub,AtomicsXor
+ArrayPush	yes	JS	must,varargs	World	Heap			by its operands		compileArrayPush	ArrayPush,ArrayPushDouble,ArrayPushDoubleMultiple,ArrayPushMultiple,ArrayPushMultipleSlow
+ArrayPop	yes	JS	must	World	Heap			by its operands			ArrayPop,ArrayPopAndRecoverLength
+ArrayShift	yes	JS	must	World	Heap			by its operands			ArrayShift,ArrayShiftElementsContiguous,ArrayShiftElementsDouble,ArrayShiftElementsInt32
+ArrayUnshift	yes	JS	must,varargs	World	Heap			by its operands		compileArrayUnshift	ArrayUnshift,ArrayUnshiftDouble,ArrayUnshiftDoubleMultiple,ArrayUnshiftMultiple
+ArraySlice	yes	JS	must,varargs	MiscFields,JSCell_indexingType,JSCell_structureID,JSObject_butterfly,Butterfly_publicLength,IndexedDoubleProperties,IndexedInt32Properties,IndexedContiguousProperties,HeapObjectCount	HeapObjectCount			by its operands		compileArraySlice	NewArrayWithSize
+ArrayConcatArray	yes	JS	must	MiscFields,JSCell_indexingType,JSCell_structureID,JSObject_butterfly,Butterfly_publicLength,IndexedDoubleProperties,IndexedInt32Properties,IndexedContiguousProperties,IndexedArrayStorageProperties,HeapObjectCount	HeapObjectCount			by its operands		compileArrayConcatArray	ArrayConcatArray
+ArrayConcatAppendOne	yes	JS	must	MiscFields,JSCell_indexingType,JSCell_structureID,JSObject_butterfly,Butterfly_publicLength,IndexedDoubleProperties,IndexedInt32Properties,IndexedContiguousProperties,IndexedArrayStorageProperties,HeapObjectCount	HeapObjectCount			by its operands		compileArrayConcatAppendOne	ArrayConcatAppendOne
+ArrayIncludes	yes	Boolean	varargs	MiscFields,JSCell_indexingType,JSCell_structureID,JSObject_butterfly,Butterfly_publicLength,IndexedDoubleProperties,IndexedInt32Properties,IndexedContiguousProperties			yes	by its operands		compileArrayIndexOfOrArrayIncludes	ArrayIncludesDouble,ArrayIncludesNonStringIdentityValueContiguous,ArrayIncludesString,ArrayIncludesValueDouble,ArrayIncludesValueInt32,ArrayIncludesValueInt32OrContiguous,ArrayIndexOfDouble,ArrayIndexOfNonStringIdentityValueContiguous,ArrayIndexOfString,ArrayIndexOfValueDouble,ArrayIndexOfValueInt32,ArrayIndexOfValueInt32OrContiguous,CopyOnWriteArrayIndexOfString
+ArrayIndexOf	yes	Int32	varargs	MiscFields,JSCell_indexingType,JSCell_structureID,JSObject_butterfly,Butterfly_publicLength,IndexedDoubleProperties,IndexedInt32Properties,IndexedContiguousProperties			yes	by its operands		compileArrayIndexOfOrArrayIncludes	ArrayIncludesDouble,ArrayIncludesNonStringIdentityValueContiguous,ArrayIncludesString,ArrayIncludesValueDouble,ArrayIncludesValueInt32,ArrayIncludesValueInt32OrContiguous,ArrayIndexOfDouble,ArrayIndexOfNonStringIdentityValueContiguous,ArrayIndexOfString,ArrayIndexOfValueDouble,ArrayIndexOfValueInt32,ArrayIndexOfValueInt32OrContiguous,CopyOnWriteArrayIndexOfString
+ArrayJoin	yes	JS	must,varargs	World	Heap			by its operands		compileArrayJoin	ArrayJoin,ArrayJoinGeneric
+ArraySplice	yes	JS	must,varargs	World	Heap			by its operands		compileArraySplice	ArraySplice,ArraySpliceIgnoreResult
+RegExpExec	yes	JS	must	World	Heap			by its operands		compileRegExpExec	RegExpExec,RegExpExecGeneric,RegExpExecString
+RegExpExecNonGlobalOrSticky	yes	JS	must	RegExpState	RegExpState			by its operands		compileRegExpExecNonGlobalOrSticky	RegExpExecNonGlobalOrSticky
+RegExpExecSticky	yes	JS	must	RegExpState,RegExpObject_lastIndex	RegExpState,RegExpObject_lastIndex			by its operands		compileRegExpExecSticky	RegExpExecStickyKnownRegExp
+RegExpTest	yes	JS	must	World	Heap			by its operands		compileRegExpTest	RegExpTest,RegExpTestGeneric,RegExpTestString,WriteBarrierSlowPath
+RegExpTestInline	yes	JS	must	World	Heap			by its operands		compileRegExpTestInline	RegExpTest,RegExpTestString
+RegExpMatchFast	yes	JS	must	RegExpState,RegExpObject_lastIndex	RegExpState,RegExpObject_lastIndex			by its operands		compileRegExpMatchFast	RegExpMatchFastString
+RegExpMatchFastGlobal	yes	JS	must	RegExpState	RegExpState			by its operands		compileRegExpMatchFastGlobal	RegExpMatchFastGlobalString
+RegExpSearch	yes	Int32	must	World	Heap			by its operands		compileRegExpSearch	RegExpSearch,RegExpSearchString,WriteBarrierSlowPath
+RegExpSplitFast	yes	JS	must	World	Heap			by its operands		compileRegExpSplitFast	RegExpSplitFast
+RegExpStringIteratorNext	yes	JS	must	World	Heap			by its operands		compileRegExpStringIteratorNext	CreateIteratorResultObject,RegExpStringIteratorNext
+GetRegExpFlag	yes	Boolean		MiscFields		GetRegExpFlagLoc		no		compileGetRegExpFlag	
+StringReplace	yes	JS	must	World RegExpState,RegExpObject_lastIndex	Heap RegExpState,RegExpObject_lastIndex		yes	by its operands		compileStringReplace	StringProtoFuncReplaceAllGeneric,StringProtoFuncReplaceAllRegExpEmptyStr,StringProtoFuncReplaceAllRegExpString,StringProtoFuncReplaceGeneric,StringProtoFuncReplaceRegExpEmptyStr,StringProtoFuncReplaceRegExpString
+StringReplaceAll	yes	JS	must	World RegExpState,RegExpObject_lastIndex	Heap RegExpState,RegExpObject_lastIndex		yes	by its operands		compileStringReplace	StringProtoFuncReplaceAllGeneric,StringProtoFuncReplaceAllRegExpEmptyStr,StringProtoFuncReplaceAllRegExpString,StringProtoFuncReplaceGeneric,StringProtoFuncReplaceRegExpEmptyStr,StringProtoFuncReplaceRegExpString
+StringReplaceRegExp	yes	JS	must	World RegExpState,RegExpObject_lastIndex	Heap RegExpState,RegExpObject_lastIndex		yes	by its operands		compileStringReplace	StringProtoFuncReplaceAllGeneric,StringProtoFuncReplaceAllRegExpEmptyStr,StringProtoFuncReplaceAllRegExpString,StringProtoFuncReplaceGeneric,StringProtoFuncReplaceRegExpEmptyStr,StringProtoFuncReplaceRegExpString
+StringReplaceString	yes	JS	must	World	Heap		yes	by its operands		compileStringReplaceString	StringReplaceStringEmptyString,StringReplaceStringEmptyStringWithTable8,StringReplaceStringGeneric,StringReplaceStringString,StringReplaceStringStringWithTable8,StringReplaceStringStringWithoutSubstitution,StringReplaceStringStringWithoutSubstitutionWithTable8
+StringIndexOf	yes	Int32				PureValue		by its operands		compileStringIndexOf	StringIndexOf,StringIndexOfWithIndex,StringIndexOfWithIndexWithOneChar,StringIndexOfWithOneChar
+StringLastIndexOf	yes	Int32				PureValue		by its operands		compileStringLastIndexOf	StringLastIndexOf,StringLastIndexOfWithIndex,StringLastIndexOfWithIndexWithOneChar,StringLastIndexOfWithOneChar
+StringStartsWith	yes	Boolean				PureValue		by its operands		compileStringStartsOrEndsWith	StringEndsWith,StringEndsWithWithEndPosition,StringStartsWith,StringStartsWithWithIndex
+StringEndsWith	yes	Boolean				PureValue		by its operands		compileStringStartsOrEndsWith	StringEndsWith,StringEndsWithWithEndPosition,StringStartsWith,StringStartsWithWithIndex
+StringSplit	yes	JS	must	World	Heap			by its operands		compileStringSplit	StringSplit,StringSplitRegExp
+StringMatch	yes	JS	must	World	Heap			by its operands		compileStringMatch	StringMatch,StringMatchRegExp
+StringSearch	yes	JS	must	World	Heap			by its operands		compileStringSearch	StringSearch,StringSearchRegExp
+StringAt	yes	JS				PureValue		by its operands		compileGetByValOnString	GetByValStringInt,SingleCharacterString
+StringCharCodeAt	yes	Int32				PureValue		yes		compileGetCharCodeAt	
+StringCodePointAt	yes	Int32				PureValue		yes		compileStringCodePointAt	
+StringCharAt	yes	JS				PureValue		by its operands		compileGetByValOnString	GetByValStringInt,SingleCharacterString
+StringIteratorNext	yes							by its operands		compileStringIteratorNext	StringIteratorNext
+StringIteratorNextWithUndefined	yes							by its operands		compileStringIteratorNext	StringIteratorNext
+StringFromCharCode	yes	JS	must	World	Heap	PureValue	yes	by its operands		compileStringFromCharCodeOrCodePoint	StringFromCharCode,StringFromCharCodeUntyped,StringFromCodePoint,StringFromCodePointUntyped
+StringFromCodePoint	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileStringFromCharCodeOrCodePoint	StringFromCharCode,StringFromCharCodeUntyped,StringFromCodePoint,StringFromCodePointUntyped
+CompareLess	yes	Boolean	must	World HeapObjectCount	Heap HeapObjectCount	PureValue	yes	by its operands			CompareLess
+CompareLessEq	yes	Boolean	must	World HeapObjectCount	Heap HeapObjectCount	PureValue	yes	by its operands			CompareLessEq
+CompareGreater	yes	Boolean	must	World HeapObjectCount	Heap HeapObjectCount	PureValue	yes	by its operands			CompareGreater
+CompareGreaterEq	yes	Boolean	must	World HeapObjectCount	Heap HeapObjectCount	PureValue	yes	by its operands			CompareGreaterEq
+CompareBelow	yes	Boolean				PureValue		no	yes	compileCompareUnsigned	
+CompareBelowEq	yes	Boolean				PureValue		no	yes	compileCompareUnsigned	
+CompareEq	yes	Boolean	must	World HeapObjectCount	Heap HeapObjectCount	PureValue	yes	by its operands			CompareEq
+CompareStrictEq	yes	Boolean				PureValue		by its operands		compileStrictEq	CompareHeapBigIntEq,CompareStringEq
+CompareEqPtr	yes	Boolean				PureValue		no	yes	compileCompareEqPtr	
+SameValue	yes	Boolean				PureValue		by its operands		compileSameValue	SameValue
+Call	yes	JS	must,varargs	World	Heap			by its operands			
+DirectCall	yes	JS	must,varargs	World	Heap			by its operands		emitCall	CallDirectEvalSloppy,LinkDirectCall,SetupVarargsFrame,SetupVarargsFrameWithSpreadBuffer,SizeFrameForVarargs,SizeFrameForVarargsWithSpreadBuffer,ThrowStackOverflowForVarargs
+Construct	yes	JS	must,varargs	World	Heap			by its operands		emitCall	CallDirectEvalSloppy,LinkDirectCall,SetupVarargsFrame,SetupVarargsFrameWithSpreadBuffer,SizeFrameForVarargs,SizeFrameForVarargsWithSpreadBuffer,ThrowStackOverflowForVarargs
+DirectConstruct	yes	JS	must,varargs	World	Heap			by its operands		emitCall	CallDirectEvalSloppy,LinkDirectCall,SetupVarargsFrame,SetupVarargsFrameWithSpreadBuffer,SizeFrameForVarargs,SizeFrameForVarargsWithSpreadBuffer,ThrowStackOverflowForVarargs
+CallVarargs	yes	JS	must	World	Heap			by its operands		emitCall	CallDirectEvalSloppy,LinkDirectCall,SetupVarargsFrame,SetupVarargsFrameWithSpreadBuffer,SizeFrameForVarargs,SizeFrameForVarargsWithSpreadBuffer,ThrowStackOverflowForVarargs
+CallVarargsWithSpread	yes	JS	must,varargs	World	Heap			by its operands		emitCall	CallDirectEvalSloppy,LinkDirectCall,SetupVarargsFrame,SetupVarargsFrameWithSpreadBuffer,SizeFrameForVarargs,SizeFrameForVarargsWithSpreadBuffer,ThrowStackOverflowForVarargs
+CallForwardVarargs	yes	JS	must	World	Heap			by its operands		emitCall	CallDirectEvalSloppy,LinkDirectCall,SetupVarargsFrame,SetupVarargsFrameWithSpreadBuffer,SizeFrameForVarargs,SizeFrameForVarargsWithSpreadBuffer,ThrowStackOverflowForVarargs
+ConstructVarargs	yes	JS	must	World	Heap			by its operands		emitCall	CallDirectEvalSloppy,LinkDirectCall,SetupVarargsFrame,SetupVarargsFrameWithSpreadBuffer,SizeFrameForVarargs,SizeFrameForVarargsWithSpreadBuffer,ThrowStackOverflowForVarargs
+ConstructForwardVarargs	yes	JS	must	World	Heap			by its operands		emitCall	CallDirectEvalSloppy,LinkDirectCall,SetupVarargsFrame,SetupVarargsFrameWithSpreadBuffer,SizeFrameForVarargs,SizeFrameForVarargsWithSpreadBuffer,ThrowStackOverflowForVarargs
+TailCallInlinedCaller	yes	JS	must,varargs	World	Heap			by its operands		emitCall	CallDirectEvalSloppy,LinkDirectCall,SetupVarargsFrame,SetupVarargsFrameWithSpreadBuffer,SizeFrameForVarargs,SizeFrameForVarargsWithSpreadBuffer,ThrowStackOverflowForVarargs
+DirectTailCallInlinedCaller	yes	JS	must,varargs	World	Heap			by its operands		emitCall	CallDirectEvalSloppy,LinkDirectCall,SetupVarargsFrame,SetupVarargsFrameWithSpreadBuffer,SizeFrameForVarargs,SizeFrameForVarargsWithSpreadBuffer,ThrowStackOverflowForVarargs
+TailCallVarargsInlinedCaller	yes	JS	must	World	Heap			by its operands		emitCall	CallDirectEvalSloppy,LinkDirectCall,SetupVarargsFrame,SetupVarargsFrameWithSpreadBuffer,SizeFrameForVarargs,SizeFrameForVarargsWithSpreadBuffer,ThrowStackOverflowForVarargs
+TailCallForwardVarargsInlinedCaller	yes	JS	must	World	Heap			by its operands		emitCall	CallDirectEvalSloppy,LinkDirectCall,SetupVarargsFrame,SetupVarargsFrameWithSpreadBuffer,SizeFrameForVarargs,SizeFrameForVarargsWithSpreadBuffer,ThrowStackOverflowForVarargs
+CallDirectEval	yes	JS	must,varargs	World	Heap			by its operands		emitCall	CallDirectEvalSloppy,LinkDirectCall,SetupVarargsFrame,SetupVarargsFrameWithSpreadBuffer,SizeFrameForVarargs,SizeFrameForVarargsWithSpreadBuffer,ThrowStackOverflowForVarargs
+CallWasm	no: serves functions of WebAssembly with machine code. The one in quickjs-ng is an interpreter and is called as a native function; comes back with a compiler for it	JS	must,varargs	World	Heap			by its operands			
+TailCallInlinedCallerWasm	no: as CallWasm	JS	must,varargs	World	Heap			by its operands			
+CallCustomAccessorGetter	yes	JS	must	World	Heap			by its operands		compileCallCustomAccessorGetter	
+CallCustomAccessorSetter	yes		must	World	Heap			by its operands		compileCallCustomAccessorSetter	
+LogShadowChickenPrologue	no: serves the debugger's stack of tail calls; quickjs-ng has no debugger		must		SideState			no	yes	compileLogShadowChickenPrologue	
+LogShadowChickenTail	no: as LogShadowChickenPrologue		must		SideState			no	yes	compileLogShadowChickenTail	
+NewObject	yes	JS		HeapObjectCount	HeapObjectCount			by its operands		compileNewObject	NewObject
+NewArray	yes	JS	varargs	HeapObjectCount	HeapObjectCount	ArrayLengthLoc,indexedPropertyLoc	yes	by its operands		compileNewArray	NewArray,NewEmptyArray,NewRawObject
+NewArrayWithSpread	yes	JS	varargs	HeapObjectCount,Stack	HeapObjectCount		yes	by its operands		compileNewArrayWithSpread	NewArrayBuffer,NewArrayWithSize,NewArrayWithSpreadSlow
+NewArrayWithSpecies	yes	JS	must	World	Heap			by its operands		compileNewArrayWithSpecies	NewArrayWithSpecies,NewArrayWithSpeciesInt32
+NewArrayWithSize	yes	JS	must	HeapObjectCount	HeapObjectCount			by its operands		compileNewArrayWithSize	NewArrayWithSize
+NewArrayWithSizeAndStructure	yes	JS	must	HeapObjectCount	HeapObjectCount			by its operands		compileNewArrayWithSizeAndStructure	NewArrayWithSize
+NewArrayBuffer	yes	JS		HeapObjectCount	HeapObjectCount	ArrayLengthLoc,indexedPropertyLoc	yes	by its operands		compileNewArrayBuffer	NewArrayBuffer
+NewArrayWithButterfly	yes	JS		HeapObjectCount	HeapObjectCount	ArrayLengthLoc		by its operands		compileNewArrayWithButterfly	NewArrayWithSize
+NewButterflyWithSize	yes	Storage		HeapObjectCount	HeapObjectCount			by its operands		compileNewButterflyWithSize	AllocateUnitializedAuxiliaryBase
+GetCellButterflySlot	yes	JS	must	IndexedContiguousProperties				no		compileGetCellButterflySlot	
+PutCellButterflySlot	yes		must		IndexedContiguousProperties			no		compilePutCellButterflySlot	
+ArraySortCompact	yes	JS	must	JSObject_butterfly,Butterfly_publicLength,sourceHeap,HeapObjectCount	HeapObjectCount,IndexedContiguousProperties		yes	by its operands		compileArraySortCompact	AcquireSortScratch
+ArraySortCommit	yes		must	JSObject_butterfly,Butterfly_publicLength,IndexedContiguousProperties	IndexedContiguousProperties,targetHeap		yes	no		compileArraySortCommit	
+NewInternalFieldObject	yes	JS		HeapObjectCount	HeapObjectCount			by its operands		compileNewInternalFieldObject	NewArrayIterator,NewAsyncFunctionGenerator,NewAsyncGenerator,NewGenerator,NewIteratorHelper,NewMapIterator,NewRegExpStringIterator,NewSetIterator,NewStringIterator,NewWrapForValidIterator
+NewPromise	yes	JS		HeapObjectCount	HeapObjectCount			by its operands		compileNewPromise	NewPromise
+NewTypedArray	yes	JS	must	World HeapObjectCount	Heap HeapObjectCount		yes	by its operands		compileNewTypedArray	NewTypedArrayWithOneArgumentForType,NewTypedArrayWithSizeForType
+NewTypedArrayBuffer	yes	JS	must	World HeapObjectCount	Heap HeapObjectCount		yes	by its operands		compileNewTypedArrayBuffer	NewTypedArrayBuffer,NewTypedArrayBufferWithSize
+NewRegExp	yes	JS		HeapObjectCount	HeapObjectCount			by its operands		compileNewRegExp	NewRegExpWithLastIndex
+NewRegExpUntyped	yes	JS	must	World World	Heap SideState,HeapObjectCount		yes	by its operands		compileNewRegExpUntyped	NewRegExpString,NewRegExpUntyped
+NewSymbol	yes	JS	must	World HeapObjectCount	Heap HeapObjectCount		yes	by its operands		compileNewSymbol	NewSymbol,NewSymbolWithDescription,NewSymbolWithStringDescription
+NewStringObject	yes	JS		HeapObjectCount	HeapObjectCount			by its operands		compileNewStringObject	NewStringObject
+NewMap	yes	JS		HeapObjectCount	HeapObjectCount			by its operands		compileNewMap	NewMap
+NewSet	yes	JS		HeapObjectCount	HeapObjectCount			by its operands		compileNewSet	NewSet
+NewWeakMap	yes	JS		HeapObjectCount	HeapObjectCount			by its operands		compileNewWeakMap	NewWeakMap
+NewWeakSet	yes	JS		HeapObjectCount	HeapObjectCount			by its operands		compileNewWeakSet	NewWeakSet
+NewProxyObject	yes	JS		HeapObjectCount	HeapObjectCount			by its operands		compileNewProxyObject	NewProxyObject
+CreateRest	yes	JS	must	World Stack,HeapObjectCount	Heap HeapObjectCount		yes	by its operands		compileCreateRest	CreateRest,NewArrayWithSize
+Spread	yes	JS	must	World MiscFields,Stack	Heap HeapObjectCount		yes	by its operands		compileSpread	SpreadFastArray,SpreadGeneric,SpreadSet
+PhantomNewButterflyWithSize	yes	Storage	must	HeapObjectCount	HeapObjectCount			no	yes		
+PhantomNewArrayWithButterfly	yes	JS	must	HeapObjectCount	HeapObjectCount			no	yes		
+MaterializeNewArrayWithButterfly	yes	JS	varargs	HeapObjectCount	HeapObjectCount	ArrayLengthLoc		by its operands			
+PhantomNewObject	yes	JS	must	HeapObjectCount	HeapObjectCount			no	yes		
+PutHint	yes		must		SideState			no	yes		
+CheckStructureImmediate	yes		must					no			
+MaterializeNewObject	yes	JS	varargs	HeapObjectCount	HeapObjectCount			by its operands		compileMaterializeNewObject	NewRawObject
+PhantomNewFunction	yes	JS	must	HeapObjectCount	HeapObjectCount			no			
+PhantomNewGeneratorFunction	yes	JS	must	HeapObjectCount	HeapObjectCount			no			
+PhantomNewAsyncFunction	yes	JS	must	HeapObjectCount	HeapObjectCount			no			
+PhantomNewAsyncGeneratorFunction	yes	JS	must	HeapObjectCount	HeapObjectCount			no			
+PhantomNewInternalFieldObject	yes	JS	must	HeapObjectCount	HeapObjectCount			no	yes		
+MaterializeNewInternalFieldObject	yes	JS	varargs	HeapObjectCount	HeapObjectCount			by its operands			
+PhantomNewPromise	yes	JS	must	HeapObjectCount	HeapObjectCount			no	yes		
+PhantomCreateActivation	yes	JS	must	HeapObjectCount	HeapObjectCount			no			
+MaterializeCreateActivation	yes	JS	varargs	HeapObjectCount	HeapObjectCount			by its operands			
+PhantomNewRegExp	yes	JS	must	HeapObjectCount	HeapObjectCount			no			
+OverridesHasInstance	yes	Boolean	must	JSCell_typeInfoFlags		OverridesHasInstanceLoc		no		compileOverridesHasInstance	
+InstanceOf	yes	Boolean	must	World	Heap			by its operands		compileInstanceOf	InstanceOfOptimize
+InstanceOfMegamorphic	yes	Boolean	must	World	Heap			by its operands		compileInstanceOfMegamorphic	InstanceOfGeneric
+InstanceOfCustom	yes	Boolean	must	World	Heap			by its operands		compileInstanceOfCustom	InstanceOfCustom
+MatchStructure	yes	Boolean	must	JSCell_structureID				no		compileMatchStructure	
+IsCellWithType	yes	Boolean				PureValue		no		compileIsCellWithType	
+ArrayIsArray	yes	Boolean	must	MiscFields	SideState	ArrayIsArrayLoc		by its operands		compileArrayIsArray	ArrayIsArray
+IsEmpty	yes	Boolean				PureValue		no			
+IsEmptyStorage	yes	Boolean				PureValue		no		compileIsEmptyStorage	
+HasStructureWithFlags	yes	Boolean		World				no		compileHasStructureWithFlags	
+TypeOfIsUndefined	yes	Boolean				PureValue		no		emitLoadStructure	
+TypeOfIsObject	yes	Boolean		MiscFields		TypeOfIsObjectLoc		no		compileTypeOfIsObject	TypeOfIsObject
+TypeOfIsFunction	yes	Boolean		MiscFields		TypeOfIsFunctionLoc		no		compileIsCallable	TypeOfIsFunction
+IsUndefinedOrNull	yes	Boolean				PureValue		no			
+IsBoolean	yes	Boolean				PureValue		no			
+IsNumber	yes	Boolean				PureValue		no			
+GlobalIsNaN	yes	Boolean	must	World	Heap			by its operands		compileGlobalIsNaN	IsNaN
+NumberIsNaN	yes	Boolean				PureValue		no		compileNumberIsNaN	
+GlobalIsFinite	yes	Boolean	must	World	Heap			by its operands		compileGlobalIsFinite	IsFinite
+NumberIsFinite	yes	Boolean				PureValue		no		compileNumberIsFinite	
+NumberIsInteger	yes	Boolean				PureValue		no			
+NumberIsSafeInteger	yes	Boolean				PureValue		no		compileNumberIsSafeInteger	NumberIsSafeInteger,NumberIsSafeIntegerDouble
+IsObject	yes	Boolean				PureValue		no		compileIsObject	
+IsCallable	yes	Boolean		MiscFields		IsCallableLoc		no		compileIsCallable	ObjectIsCallable
+IsConstructor	yes	Boolean		MiscFields		IsConstructorLoc		no		compileIsConstructor	IsConstructor
+TypeOf	yes	JS				PureValue		no		compileTypeOf	TypeOfObject
+ToBoolean	yes	Boolean				PureValue		no	yes	compileToBoolean	
+LogicalNot	yes	Boolean				PureValue		no	yes	compileToBoolean	
+ToPrimitive	yes	JS	must	World	Heap			by its operands		compileToPrimitive	ToPrimitive
+ToPropertyKey	yes	JS	must	World	Heap			by its operands		compileToPropertyKey	ToPropertyKey
+ToPropertyKeyOrNumber	yes	JS	must	World	Heap			by its operands		compileToPropertyKeyOrNumber	ToPropertyKeyOrNumber
+ToString	yes	JS	must	World	Heap SideState	PureValue	yes	by its operands		compileToStringOrCallStringConstructorOrStringValueOf	CallStringConstructor,CallStringConstructorOnCell,DoubleToStringWithValidRadix,Int32ToStringWithValidRadix,Int52ToStringWithValidRadix,StringValueOf,ToString,ToStringOnCell
+ToNumber	yes	JS	must	World	Heap	PureValue	yes	by its operands		compileToNumberString	ToNumber,ToNumberString,ToNumberStringAfterInteger
+ToNumeric	yes	JS	must	World	Heap			by its operands		compileToNumeric	ToNumeric
+ToObject	yes	JS	must	World	Heap			by its operands		compileToObjectOrCallObjectConstructor	CallObjectConstructor,ToObject
+ToIntegerOrInfinity	yes	JS	must	World	Heap	PureValue	yes	by its operands		compileToIntegerOrInfinity	ToIntegerOrInfinityDouble,ToIntegerOrInfinityUntyped
+ToLength	yes	JS	must	World	Heap	PureValue	yes	by its operands		compileToLength	ToLengthDouble,ToLengthUntyped
+CallObjectConstructor	yes	JS		HeapObjectCount	HeapObjectCount			by its operands		compileToObjectOrCallObjectConstructor	CallObjectConstructor,ToObject
+OpenAsyncFromSyncIterator	yes	JS	must	World	Heap			by its operands		compileOpenAsyncFromSyncIterator	OpenAsyncFromSyncIterator
+CallStringConstructor	yes	JS	must	World	Heap SideState	PureValue	yes	by its operands		compileToStringOrCallStringConstructorOrStringValueOf	CallStringConstructor,CallStringConstructorOnCell,DoubleToStringWithValidRadix,Int32ToStringWithValidRadix,Int52ToStringWithValidRadix,StringValueOf,ToString,ToStringOnCell
+CallNumberConstructor	yes	JS	must	World	Heap		yes	yes		compileCallNumberConstructor	CallNumberConstructor
+NumberToStringWithRadix	yes	JS	must	World	Heap			by its operands		compileNumberToStringWithRadix	DoubleToString,DoubleToStringWithValidRadix,Int32ToString,Int32ToStringWithValidRadix,Int52ToString,Int52ToStringWithValidRadix
+NumberToStringWithValidRadixConstant	yes	JS				PureValue		by its operands		compileNumberToStringWithValidRadixConstant	DoubleToStringWithValidRadix,Int32ToStringWithValidRadix,Int52ToStringWithValidRadix
+FunctionToString	yes	JS				PureValue		by its operands		compileFunctionToString	FunctionToString
+FunctionBind	yes	JS	must,varargs	World	Heap			by its operands		compileFunctionBind	FunctionBind
+MakeRope	yes	JS				PureValue		by its operands		compileMakeRope	MakeRope2,MakeRope3
+MakeAtomString	yes	JS				PureValue		by its operands		compileMakeAtomString	MakeAtomString1,MakeAtomString2,MakeAtomString2WithCache,MakeAtomString3,MakeAtomString3WithCache
+InByVal	yes	Boolean	must	World	Heap			by its operands		compileInByVal	InByValOptimize
+InByValMegamorphic	yes	Boolean	must	World	Heap			by its operands		compileInByValMegamorphic	InByValMegamorphicGeneric
+InById	yes	Boolean	must	World	Heap			by its operands		compileInById	InByIdOptimize
+InByIdMegamorphic	yes	Boolean	must	World	Heap			by its operands		compileInByIdMegamorphic	InByIdMegamorphicGeneric
+HasPrivateName	yes	Boolean	must	World	Heap			by its operands		compileHasPrivateName	HasPrivateBrandOptimize,HasPrivateNameOptimize
+HasPrivateBrand	yes	Boolean	must	World	Heap			by its operands		compileHasPrivateBrand	HasPrivateBrandOptimize,HasPrivateNameOptimize
+ProfileType	no: serves the inspector's type profiler		must		SideState			by its operands		compileProfileType	ProcessTypeProfilerLogDFG
+ProfileControlFlow	no: serves the inspector's basic block profiler		must		SideState			no		emitExecuteCode	
+SetFunctionName	yes		must	World	Heap			by its operands		compileSetFunctionName	SetFunctionName
+EnqueueAsyncGeneratorDriver	yes		must	World	Heap			by its operands		compileEnqueueAsyncGeneratorDriver	EnqueueAsyncGeneratorDriver
+HasOwnProperty	yes	Boolean	must	World	Heap			by its operands			HasOwnProperty
+GetInternalField	yes	JS		JSInternalFields[x]		location		no		compileGetInternalField	
+PutInternalField	yes		must		JSInternalFields[x]	location		no	yes	compilePutInternalField	
+CreateActivation	yes	JS		HeapObjectCount	Watchpoint_fire,HeapObjectCount		yes	by its operands		compileCreateActivation	CreateActivationDirect
+PushWithScope	yes	JS	must	World	HeapObjectCount			by its operands		compilePushWithScope	PushWithScope,PushWithScopeObject
+CreateDirectArguments	yes	JS		Stack,HeapObjectCount	HeapObjectCount			by its operands		compileCreateDirectArguments	CreateDirectArguments
+PhantomDirectArguments	yes	JS	must	Stack,HeapObjectCount	HeapObjectCount		yes	no			
+PhantomCreateRest	yes	JS	must	HeapObjectCount	HeapObjectCount			no			
+PhantomSpread	yes	JS	must	HeapObjectCount	HeapObjectCount			no			
+PhantomNewArrayWithSpread	yes	JS	must,varargs	HeapObjectCount	HeapObjectCount			no			
+PhantomNewArrayBuffer	yes	JS	must	HeapObjectCount	HeapObjectCount			no			
+CreateScopedArguments	yes	JS		Stack,HeapObjectCount	HeapObjectCount			by its operands		compileCreateScopedArguments	CreateScopedArguments
+CreateClonedArguments	yes	JS		Stack,HeapObjectCount	HeapObjectCount			by its operands		compileCreateClonedArguments	CreateClonedArguments
+PhantomClonedArguments	yes	JS	must	Stack,HeapObjectCount	HeapObjectCount		yes	no			
+GetFromArguments	yes	JS		DirectArgumentsProperties[x]		DirectArgumentsLoc		no		compileGetFromArguments	
+PutToArguments	yes		must		DirectArgumentsProperties[x]	DirectArgumentsLoc		by its operands		compilePutToArguments	
+GetArgument	yes	JS		Stack				no		compileGetArgument	
+NewFunction	yes	JS		HeapObjectCount	Watchpoint_fire,HeapObjectCount		yes	by its operands		compileNewFunction	NewAsyncFunction,NewAsyncFunctionWithInvalidatedReallocationWatchpoint,NewAsyncGeneratorFunction,NewAsyncGeneratorFunctionWithInvalidatedReallocationWatchpoint,NewFunction,NewGeneratorFunction,NewGeneratorFunctionWithInvalidatedReallocationWatchpoint
+NewGeneratorFunction	yes	JS		HeapObjectCount	Watchpoint_fire,HeapObjectCount		yes	by its operands		compileNewFunction	NewAsyncFunction,NewAsyncFunctionWithInvalidatedReallocationWatchpoint,NewAsyncGeneratorFunction,NewAsyncGeneratorFunctionWithInvalidatedReallocationWatchpoint,NewFunction,NewGeneratorFunction,NewGeneratorFunctionWithInvalidatedReallocationWatchpoint
+NewAsyncGeneratorFunction	yes	JS		HeapObjectCount	Watchpoint_fire,HeapObjectCount		yes	by its operands		compileNewFunction	NewAsyncFunction,NewAsyncFunctionWithInvalidatedReallocationWatchpoint,NewAsyncGeneratorFunction,NewAsyncGeneratorFunctionWithInvalidatedReallocationWatchpoint,NewFunction,NewGeneratorFunction,NewGeneratorFunctionWithInvalidatedReallocationWatchpoint
+NewAsyncFunction	yes	JS		HeapObjectCount	Watchpoint_fire,HeapObjectCount		yes	by its operands		compileNewFunction	NewAsyncFunction,NewAsyncFunctionWithInvalidatedReallocationWatchpoint,NewAsyncGeneratorFunction,NewAsyncGeneratorFunctionWithInvalidatedReallocationWatchpoint,NewFunction,NewGeneratorFunction,NewGeneratorFunctionWithInvalidatedReallocationWatchpoint
+NewBoundFunction	yes	JS	varargs	HeapObjectCount	HeapObjectCount			by its operands		compileNewBoundFunction	NewBoundFunction
+Jump	yes		must		SideState			no	yes		
+Branch	yes		must		SideState			no	yes	emitBranch	
+Switch	yes		must		SideState			by its operands		emitSwitch	ResolveRope,SwitchString
+EntrySwitch	yes		must		SideState			no	yes		
+Return	yes		must		SideState			by its operands		emitRestoreCalleeSaves,emitFunctionEpilogue	
+TailCall	yes		must,varargs	World	SideState			by its operands		emitCall	CallDirectEvalSloppy,LinkDirectCall,SetupVarargsFrame,SetupVarargsFrameWithSpreadBuffer,SizeFrameForVarargs,SizeFrameForVarargsWithSpreadBuffer,ThrowStackOverflowForVarargs
+DirectTailCall	yes		must,varargs	World	SideState			by its operands		emitCall	CallDirectEvalSloppy,LinkDirectCall,SetupVarargsFrame,SetupVarargsFrameWithSpreadBuffer,SizeFrameForVarargs,SizeFrameForVarargsWithSpreadBuffer,ThrowStackOverflowForVarargs
+TailCallVarargs	yes		must	World	SideState			by its operands		emitCall	CallDirectEvalSloppy,LinkDirectCall,SetupVarargsFrame,SetupVarargsFrameWithSpreadBuffer,SizeFrameForVarargs,SizeFrameForVarargsWithSpreadBuffer,ThrowStackOverflowForVarargs
+TailCallForwardVarargs	yes		must	World	SideState			by its operands		emitCall	CallDirectEvalSloppy,LinkDirectCall,SetupVarargsFrame,SetupVarargsFrameWithSpreadBuffer,SizeFrameForVarargs,SizeFrameForVarargsWithSpreadBuffer,ThrowStackOverflowForVarargs
+Unreachable	yes		must		SideState			no	yes		
+Throw	yes		must	World	SideState			by its operands		compileThrow	ThrowDFG
+ThrowStaticError	yes		must	World	SideState			by its operands		compileThrowStaticError	ThrowStaticError
+CountExecution	test builds		must	InternalState	InternalState			no	yes		
+SuperSamplerBegin	no: a tool of JavaScriptCore's own developers		must	InternalState	InternalState			no	yes		
+SuperSamplerEnd	no: as SuperSamplerBegin		must	InternalState	InternalState			no	yes		
+ForceOSRExit	yes		must		SideState			by its operands			
+BottomValue	yes	JS				PureValue		no	yes		
+CheckTraps	yes		must	InternalState	InternalState			by its operands		compileCheckTraps	HandleTraps
+StoreBarrier	yes		must	JSCell_cellState	JSCell_cellState			no	yes	compileStoreBarrier	WriteBarrierSlowPath
+FencedStoreBarrier	yes		must	Heap	JSCell_cellState			no	yes	compileStoreBarrier	WriteBarrierSlowPath
+HasIndexedProperty	yes	Boolean	must,varargs	World JSObject_butterfly,NamedProperties,JSCell_structureID,Butterfly_publicLength,IndexedInt32Properties,IndexedDoubleProperties,IndexedContiguousProperties,Butterfly_vectorLength,IndexedArrayStorageProperties	Heap SideState	locationKind	yes	by its operands		compileHasIndexedProperty	HasIndexedProperty,InByValOptimize
+GetPropertyEnumerator	yes	JS	must	World	Heap			by its operands		compileGetPropertyEnumerator	GetPropertyEnumerator,GetPropertyEnumeratorCell
+EnumeratorNextUpdateIndexAndMode	yes		varargs	World JSObject_butterfly,NamedProperties,JSCell_structureID,Butterfly_publicLength,IndexedInt32Properties,IndexedDoubleProperties,IndexedContiguousProperties,Butterfly_vectorLength,IndexedArrayStorageProperties	Heap SideState	locationKind	yes	by its operands		compileEnumeratorNextUpdateIndexAndMode	EnumeratorNextUpdateIndexAndMode,HasEnumerableIndexedProperty
+EnumeratorNextUpdatePropertyName	yes	JS				PureValue		by its operands		compileEnumeratorNextUpdatePropertyName	EnumeratorNextUpdatePropertyName
+EnumeratorGetByVal	yes	JS	varargs,must	World	Heap			by its operands		compileEnumeratorGetByVal	EnumeratorRecoverNameAndGetByVal,GetByValArrayStorageInt,GetByValGeneric,GetByValObjectInt,GetByValObjectString,GetByValObjectSymbol,GetByValOptimize,GetByValStringInt,SingleCharacterString
+EnumeratorInByVal	yes	Boolean	varargs,must	World	Heap			by its operands		compileEnumeratorInByVal	EnumeratorInByVal
+EnumeratorHasOwnProperty	yes	Boolean	varargs,must	World	Heap			by its operands		compileEnumeratorHasOwnProperty	EnumeratorHasOwnProperty
+EnumeratorPutByVal	yes		varargs,must	World	Heap			yes		compileEnumeratorPutByVal	EnumeratorRecoverNameAndPutByVal,PutByValSloppyOptimize,PutByValStrictOptimize
+MapHash	yes	Int32				PureValue		by its operands			MapHash,MapHashHeapBigInt
+NormalizeMapKey	yes	JS				PureValue		no		compileNormalizeMapKey	NormalizeMapKeyHeapBigInt
+MapGet	yes	Storage		heap		MapEntryKeyLoc		no		compileMapGet	
+LoadMapValue	yes	JS		heap		LoadMapValueLoc		no		compileLoadMapValue	
+MapIteratorNext	yes			ownerHeap				no	yes	compileMapIteratorNext	MapIteratorNext,SetIteratorNext
+MapIteratorKey	yes	JS		heap		MapIteratorKeyLoc		no	yes	compileMapIteratorKey	
+MapIteratorValue	yes	JS		JSMapFields		MapIteratorValueLoc		no	yes	compileMapIteratorValue	
+MapStorage	yes	JS		heap		MapStorageLoc		by its operands	yes	compileMapStorage	
+MapStorageOrSentinel	yes	JS		heap		MapStorageLoc		no		compileMapStorageOrSentinel	
+MapIterationNext	yes	JS		heap	heap	MapIterationNextLoc		no		compileMapIterationNext	MapIterationNext,SetIterationNext
+MapIterationEntry	yes	JS		heap		MapIterationEntryLoc		no		compileMapIterationEntry	
+MapIterationEntryKey	yes	JS		heap		MapIterationEntryKeyLoc		no		compileMapIterationEntryKey	
+MapIterationEntryValue	yes	JS		heap		MapIterationEntryValueLoc		no		compileMapIterationEntryValue	
+MapOrSetSize	yes	Int32		heap		MapOrSetSizeLoc		no		compileMapOrSetSize	
+SetAdd	yes		must		JSSetFields	MapEntryValueLoc		by its operands		compileSetAdd	SetAdd
+MapSet	yes		must,varargs		JSMapFields	MapEntryValueLoc		by its operands		compileMapSet	MapSet
+MapOrSetDelete	yes	Boolean	must		heap			by its operands		compileMapOrSetDelete	MapDelete,SetDelete
+WeakMapGet	yes	JS		heap		WeakMapGetLoc		no		compileWeakMapGet	
+WeakSetAdd	yes		must	World	SideState,JSWeakSetFields	WeakMapGetLoc	yes	by its operands		compileWeakSetAdd	WeakSetAdd
+WeakMapSet	yes		must,varargs	World	SideState,JSWeakMapFields	WeakMapGetLoc	yes	by its operands		compileWeakMapSet	WeakMapSet
+ExtractValueFromWeakMapGet	yes	JS				PureValue		no		compileExtractValueFromWeakMapGet	
+StringValueOf	yes	JS	must	World World	Heap SideState	PureValue	yes	by its operands		compileToStringOrCallStringConstructorOrStringValueOf	CallStringConstructor,CallStringConstructorOnCell,DoubleToStringWithValidRadix,Int32ToStringWithValidRadix,Int52ToStringWithValidRadix,StringValueOf,ToString,ToStringOnCell
+StringSlice	yes	JS				PureValue		by its operands		compileStringSliceOrSubstring	SingleCharacterString,StringSlice,StringSliceWithEnd,StringSubstr,StringSubstring,StringSubstringWithEnd
+StringSubstring	yes	JS				PureValue		by its operands		compileStringSliceOrSubstring	SingleCharacterString,StringSlice,StringSliceWithEnd,StringSubstr,StringSubstring,StringSubstringWithEnd
+StringSubstr	yes	JS				PureValue		by its operands		compileStringSubstr	SingleCharacterString,StringSubstr,StringSubstrGeneric
+StringLocaleCompare	yes	Int32	must	World	SideState	PureValue		by its operands		compileStringLocaleCompare	StringLocaleCompare
+ToLowerCase	yes	JS				PureValue		by its operands		compileToLowerCase	ToLowerCase
+ToUpperCase	yes	JS				PureValue		by its operands		compileToUpperCase	ToUpperCase
+StringTrim	yes	JS				PureValue		by its operands		compileStringTrim	StringTrim,StringTrimEnd,StringTrimStart
+CallDOMGetter	no: as CallDOM	JS	must	World World,DOMState[x]	Heap Heap,DOMState[x]	PureValue,DOMStateLoc	yes	by its operands		compileCallDOMGetter	
+CallDOM	no: serves DOMJIT: signatures that a host gives for its own functions. quickjs-ng has none; a host's function is called as a native one	JS	must	World World,DOMState[x]	Heap Heap,DOMState[x]		yes	by its operands		compileCallDOM	
+InitializeEntrypointArguments	yes		must		SideState			no	yes		
+CPUIntrinsic	no: reached only through the test object $vm	JS	must		SideState			no			
+FilterCallLinkStatus	yes		must		SideState			no	yes		
+FilterGetByStatus	yes		must		SideState			no	yes		
+FilterInByStatus	yes		must		SideState			no	yes		
+FilterPutByStatus	yes		must		SideState			no	yes		
+FilterDeleteByStatus	yes		must		SideState			no	yes		
+FilterCheckPrivateBrandStatus	yes		must		SideState			no	yes		
+FilterSetPrivateBrandStatus	yes		must		SideState			no	yes		
+DataViewGetInt	yes	JS	must	MiscFields,TypedArrayProperties	MiscFields,TypedArrayProperties	indexedPropertyLoc	yes	by its operands		emitBigEndianLoad,emitLittleEndianLoad,emitAllocateJSBigInt64,emitLittleEndianCode	Int64ToBigInt,UInt64ToBigInt
+DataViewGetFloat	yes	Double	must	MiscFields,TypedArrayProperties	MiscFields,TypedArrayProperties	indexedPropertyLoc	yes	no		emitBigEndianLoad,emitLittleEndianLoad,emitAllocateJSBigInt64,emitLittleEndianCode	Int64ToBigInt,UInt64ToBigInt
+DataViewSet	yes		must,varargs	MiscFields,TypedArrayProperties	MiscFields,TypedArrayProperties		yes	no		emitBigEndianCode,emitLittleEndianCode	
+DataViewGetByteLength	yes	Int32		MiscFields	MiscFields	location	yes	by its operands		compileDataViewGetByteLength	
+DataViewGetByteLengthAsInt52	yes	Int52		MiscFields	MiscFields	location	yes	by its operands		compileDataViewGetByteLengthAsInt52	
+TypedArraySet	yes		must	MiscFields,TypedArrayProperties	TypedArrayProperties			no		compileTypedArraySet	TypedArraySet
+DateNow	yes	Double	must	WallClock	WallClock			no		compileDateNow	DateNow
+DateGetStorage	yes	Storage		JSDateFields		DateFieldLoc		no		compileDateGetStorage	DateGetStorage,DateGetStorageUTC
+DateGetInt32OrNaN	yes	JS				PureValue		no		compileDateGetInt32OrNaN	
+DateGetMilliseconds	yes	JS		JSDateFields		DateFieldLoc		no		compileDateGetMilliseconds	
+DateGetTime	yes	Double		JSDateFields		DateFieldLoc		no		compileDateGetTime	
+DateSetTime	yes	Double	must		JSDateFields			by its operands		compileDateSet	
+ResolvePromiseFirstResolving	yes		must	World	Heap			by its operands		compileResolvePromiseFirstResolving	ResolvePromiseFirstResolving
+RejectPromiseFirstResolving	yes		must	World	Heap			by its operands		compileRejectPromiseFirstResolving	RejectPromiseFirstResolving
+FulfillPromiseFirstResolving	yes		must	World	Heap			by its operands		compileFulfillPromiseFirstResolving	FulfillPromiseFirstResolving
+NewResolvedPromise	yes	JS	must	World HeapObjectCount	Heap HeapObjectCount		yes	by its operands		compileNewResolvedPromise	NewResolvedPromise
+NewRejectedPromise	yes	JS	must	World	Heap			by its operands		compileNewRejectedPromise	NewRejectedPromise
+PromiseResolve	yes	JS	must	World	Heap			by its operands		compilePromiseResolve	PromiseResolve
+PromiseReject	yes	JS	must	World	Heap			by its operands		compilePromiseReject	PromiseReject
+PromiseThen	yes	JS	must	World	Heap			by its operands		compilePromiseThen	PromiseThen
+PerformPromiseThen	yes		must,varargs	World	Heap			by its operands		compilePerformPromiseThen	PerformPromiseThen
+PerformPromiseThenOneHandler	yes		must	World	Heap			by its operands		compilePerformPromiseThenOneHandler	PerformPromiseThenOneHandler

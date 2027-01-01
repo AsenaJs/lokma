@@ -1,0 +1,255 @@
+# runtime/Intrinsic.h of JavaScriptCore 84806acd06f (two-clause BSD) and who gets each name here. The column nodes comes from a text search and can miss some.
+intrinsic	where	function_of_quickjs	thunk	known_to_dfg_parser	nodes
+AbsIntrinsic	js_math_funcs: abs	js_math_fabs	absThunkGenerator	yes	ArithAbs
+SignIntrinsic	js_math_funcs: sign	js_math_sign	signThunkGenerator	yes	ArithSign
+ACosIntrinsic	js_math_funcs: acos	js_math_acos		no	
+ASinIntrinsic	js_math_funcs: asin	js_math_asin		no	
+ATanIntrinsic	js_math_funcs: atan	js_math_atan		no	
+ACoshIntrinsic	js_math_funcs: acosh	js_math_acosh		no	
+ASinhIntrinsic	js_math_funcs: asinh	js_math_asinh		no	
+ATanhIntrinsic	js_math_funcs: atanh	js_math_atanh		no	
+MinIntrinsic	js_math_funcs: min	js_math_min_max	minThunkGenerator	yes	ArithMin ArithMax ArithUnary
+MaxIntrinsic	js_math_funcs: max	js_math_min_max	maxThunkGenerator	yes	ArithMin ArithMax ArithUnary
+SqrtIntrinsic	js_math_funcs: sqrt	js_math_sqrt	sqrtThunkGenerator	yes	
+SinIntrinsic	js_math_funcs: sin	js_math_sin		no	
+CbrtIntrinsic	js_math_funcs: cbrt	js_math_cbrt		no	
+Clz32Intrinsic	js_math_funcs: clz32	js_math_clz32	clz32ThunkGenerator	yes	ArithClz32
+CosIntrinsic	js_math_funcs: cos	js_math_cos		no	
+TanIntrinsic	js_math_funcs: tan	js_math_tan		no	
+CoshIntrinsic	js_math_funcs: cosh	js_math_cosh		no	
+SinhIntrinsic	js_math_funcs: sinh	js_math_sinh		no	
+TanhIntrinsic	js_math_funcs: tanh	js_math_tanh		no	
+ArrayPushIntrinsic	js_array_proto_funcs: push	js_array_push	arrayPushThunkGenerator	yes	ArrayPush
+ArrayPopIntrinsic	js_array_proto_funcs: pop	js_array_pop	arrayPopThunkGenerator	yes	ArrayPop
+ArrayShiftIntrinsic	js_array_proto_funcs: shift	js_array_pop		yes	ArrayShift
+ArrayUnshiftIntrinsic	js_array_proto_funcs: unshift	js_array_push		yes	ArrayUnshift
+ArrayConcatIntrinsic	js_array_proto_funcs: concat	js_array_concat		yes	CheckStructure ArrayConcatAppendOne
+ArraySliceIntrinsic	js_array_proto_funcs: slice	js_array_slice		yes	CheckStructure GetButterfly ArraySlice
+ArraySpliceIntrinsic	js_array_proto_funcs: splice	js_array_slice		yes	ArraySplice
+ArrayIncludesIntrinsic	js_array_proto_funcs: includes	js_array_includes		yes	CheckStructure ArrayIncludes ArrayIndexOf
+ArrayIndexOfIntrinsic	js_array_proto_funcs: indexOf	js_array_indexOf		yes	CheckStructure ArrayIncludes ArrayIndexOf
+ArrayJoinIntrinsic	js_array_proto_funcs: join	js_array_join		yes	ArrayJoin
+ArraySortIntrinsic	js_array_proto_funcs: sort	js_array_sort		yes	
+ArrayValuesIntrinsic	js_array_proto_funcs: values	js_create_array_iterator		yes	ToThis ToObject NewInternalFieldObject PutInternalField
+ArrayKeysIntrinsic	js_array_proto_funcs: keys	js_create_array_iterator		yes	ToThis ToObject NewInternalFieldObject PutInternalField
+ArrayEntriesIntrinsic	js_array_proto_funcs: entries	js_create_array_iterator		yes	ToThis ToObject NewInternalFieldObject PutInternalField
+ArrayConstructorOfIntrinsic	js_array_funcs: of	js_array_of		yes	NewArray
+ArrayIsArrayIntrinsic	js_array_funcs: isArray	js_array_isArray		yes	ArrayIsArray
+AsyncIteratorIntrinsic	js_async_iterator_proto_funcs: Symbol.asyncIterator	js_iterator_proto_iterator		yes	ToThis
+BooleanConstructorIntrinsic	a class	js_boolean_constructor		yes	ToBoolean
+CharCodeAtIntrinsic	js_string_proto_funcs: charCodeAt	js_string_charCodeAt	charCodeAtThunkGenerator	yes	StringCharCodeAt
+CharAtIntrinsic	js_string_proto_funcs: charAt	js_string_charAt	charAtThunkGenerator	yes	StringCharAt
+DateNowIntrinsic	js_date_funcs: now	js_Date_now		yes	DateNow
+DatePrototypeGetTimeIntrinsic	js_date_proto_funcs: getTime	js_date_getTime		yes	DateGetTime
+DatePrototypeGetFullYearIntrinsic	js_date_proto_funcs: getFullYear	0, get_date_field, 0x01		yes	DateGetStorage DateGetInt32OrNaN
+DatePrototypeGetUTCFullYearIntrinsic	js_date_proto_funcs: getUTCFullYear	0, get_date_field, 0x00		yes	DateGetStorage DateGetInt32OrNaN
+DatePrototypeGetMonthIntrinsic	js_date_proto_funcs: getMonth	0, get_date_field, 0x11		yes	DateGetStorage DateGetInt32OrNaN
+DatePrototypeGetUTCMonthIntrinsic	js_date_proto_funcs: getUTCMonth	0, get_date_field, 0x10		yes	DateGetStorage DateGetInt32OrNaN
+DatePrototypeGetDateIntrinsic	js_date_proto_funcs: getDate	0, get_date_field, 0x21		yes	DateGetStorage DateGetInt32OrNaN
+DatePrototypeGetUTCDateIntrinsic	js_date_proto_funcs: getUTCDate	0, get_date_field, 0x20		yes	DateGetStorage DateGetInt32OrNaN
+DatePrototypeGetDayIntrinsic	js_date_proto_funcs: getDay	0, get_date_field, 0x71		yes	DateGetStorage DateGetInt32OrNaN
+DatePrototypeGetUTCDayIntrinsic	js_date_proto_funcs: getUTCDay	0, get_date_field, 0x70		yes	DateGetStorage DateGetInt32OrNaN
+DatePrototypeGetHoursIntrinsic	js_date_proto_funcs: getHours	0, get_date_field, 0x31		yes	DateGetStorage DateGetInt32OrNaN
+DatePrototypeGetUTCHoursIntrinsic	js_date_proto_funcs: getUTCHours	0, get_date_field, 0x30		yes	DateGetStorage DateGetInt32OrNaN
+DatePrototypeGetMinutesIntrinsic	js_date_proto_funcs: getMinutes	0, get_date_field, 0x41		yes	DateGetStorage DateGetInt32OrNaN
+DatePrototypeGetUTCMinutesIntrinsic	js_date_proto_funcs: getUTCMinutes	0, get_date_field, 0x40		yes	DateGetStorage DateGetInt32OrNaN
+DatePrototypeGetSecondsIntrinsic	js_date_proto_funcs: getSeconds	0, get_date_field, 0x51		yes	DateGetStorage DateGetInt32OrNaN
+DatePrototypeGetUTCSecondsIntrinsic	js_date_proto_funcs: getUTCSeconds	0, get_date_field, 0x50		yes	DateGetStorage DateGetInt32OrNaN
+DatePrototypeGetMillisecondsIntrinsic	js_date_proto_funcs: getMilliseconds	0, get_date_field, 0x61		yes	DateGetMilliseconds
+DatePrototypeGetUTCMillisecondsIntrinsic	js_date_proto_funcs: getUTCMilliseconds	0, get_date_field, 0x60		yes	DateGetMilliseconds
+DatePrototypeGetTimezoneOffsetIntrinsic	js_date_proto_funcs: getTimezoneOffset	js_date_getTimezoneOffset		yes	DateGetStorage DateGetInt32OrNaN
+DatePrototypeGetYearIntrinsic	js_date_proto_funcs: getYear	0, get_date_field, 0x101		yes	DateGetStorage DateGetInt32OrNaN
+DatePrototypeSetTimeIntrinsic	js_date_proto_funcs: setTime	js_date_setTime		yes	DateSetTime
+ErrorIsErrorIntrinsic	js_error_funcs: isError	js_error_isError		yes	IsCellWithType
+FromCharCodeIntrinsic	js_string_funcs: fromCharCode	js_string_fromCharCode	fromCharCodeThunkGenerator	yes	StringFromCharCode MakeRope
+FromCodePointIntrinsic	js_string_funcs: fromCodePoint	js_string_fromCodePoint	fromCodePointThunkGenerator	yes	StringFromCodePoint
+GlobalIsFiniteIntrinsic	js_global_funcs: isFinite	js_global_isFinite	globalIsFiniteThunkGenerator	yes	GlobalIsFinite
+GlobalIsNaNIntrinsic	js_global_funcs: isNaN	js_global_isNaN	globalIsNaNThunkGenerator	yes	GlobalIsNaN
+PowIntrinsic	js_math_funcs: pow	js_math_pow		yes	ArithPow
+FloorIntrinsic	js_math_funcs: floor	js_math_floor	floorThunkGenerator	yes	
+CeilIntrinsic	js_math_funcs: ceil	js_math_ceil	ceilThunkGenerator	yes	
+RoundIntrinsic	js_math_funcs: round	js_math_round	roundThunkGenerator	yes	
+ExpIntrinsic	js_math_funcs: exp	js_math_exp	expThunkGenerator	no	
+Expm1Intrinsic	js_math_funcs: expm1	js_math_expm1		no	
+LogIntrinsic	js_math_funcs: log	js_math_log	logThunkGenerator	no	
+Log10Intrinsic	js_math_funcs: log10	js_math_log10		no	
+Log1pIntrinsic	js_math_funcs: log1p	js_math_log1p		no	
+Log2Intrinsic	js_math_funcs: log2	js_math_log2		no	
+RegExpExecIntrinsic	js_regexp_proto_funcs: exec	js_regexp_exec		yes	RegExpExec GetGlobalObject
+RegExpTestIntrinsic	js_regexp_proto_funcs: test	js_regexp_test		yes	RegExpTest GetGlobalObject
+RegExpMatchIntrinsic	js_regexp_proto_funcs: [Symbol.match]	js_regexp_Symbol_match		yes	RegExpMatchFast GetGlobalObject
+RegExpSearchIntrinsic	js_regexp_proto_funcs: [Symbol.search]	js_regexp_Symbol_search		yes	RegExpSearch GetGlobalObject
+RegExpSplitIntrinsic	js_regexp_proto_funcs: [Symbol.split]	js_regexp_Symbol_split		yes	RegExpSplitFast
+ObjectAssignIntrinsic	js_object_funcs: assign	js_object_assign		yes	ToObject ObjectAssign
+ObjectCreateIntrinsic	js_object_funcs: create	js_object_create		yes	ObjectCreate
+ObjectDefinePropertyIntrinsic	js_object_funcs: defineProperty	js_object_defineProperty		yes	ObjectDefineProperty
+ObjectGetOwnPropertyNamesIntrinsic	js_object_funcs: getOwnPropertyNames	js_object_getOwnPropertyNames		yes	ObjectGetOwnPropertyNames
+ObjectGetOwnPropertySymbolsIntrinsic	js_object_funcs: getOwnPropertySymbols	js_object_getOwnPropertySymbols		yes	ObjectGetOwnPropertySymbols
+ObjectGetPrototypeOfIntrinsic	js_object_funcs: getPrototypeOf	js_object_getPrototypeOf		yes	GetPrototypeOf
+ObjectHasOwnIntrinsic	js_object_funcs: hasOwn	js_object_hasOwn		yes	HasOwnProperty
+ObjectIsIntrinsic	js_object_funcs: is	js_object_is	objectIsThunkGenerator	yes	SameValue
+ObjectKeysIntrinsic	js_object_funcs: keys	js_object_keys		yes	ObjectKeys
+ObjectToStringIntrinsic	js_object_proto_funcs: toString	js_object_toString		yes	ObjectToString
+ReflectGetPrototypeOfIntrinsic	js_reflect_funcs: getPrototypeOf	js_object_getPrototypeOf		yes	GetPrototypeOf
+ReflectOwnKeysIntrinsic	js_reflect_funcs: ownKeys	js_reflect_ownKeys		yes	ReflectOwnKeys
+StringConstructorIntrinsic	a class	js_string_constructor	stringConstructorCallThunkGenerator	yes	CallStringConstructor
+StringPrototypeConcatIntrinsic	js_string_proto_funcs: concat	js_string_concat		yes	ToString StrCat
+StringPrototypeAtIntrinsic	js_string_proto_funcs: at	js_string_at	stringAtThunkGenerator	yes	StringAt
+StringPrototypeCodePointAtIntrinsic	js_string_proto_funcs: codePointAt	js_string_codePointAt	stringPrototypeCodePointAtThunkGenerator	yes	StringCodePointAt
+StringPrototypeIndexOfIntrinsic	js_string_proto_funcs: indexOf	js_string_indexOf		yes	StringIndexOf LogicalNot CompareStrictEq
+StringPrototypeLastIndexOfIntrinsic	js_string_proto_funcs: lastIndexOf	js_string_indexOf		yes	StringLastIndexOf
+StringPrototypeIncludesIntrinsic	js_string_proto_funcs: includes	js_string_includes		yes	StringIndexOf LogicalNot CompareStrictEq
+StringPrototypeStartsWithIntrinsic	js_string_proto_funcs: startsWith	js_string_includes		yes	StringStartsWith StringEndsWith
+StringPrototypeEndsWithIntrinsic	js_string_proto_funcs: endsWith	js_string_includes		yes	StringStartsWith StringEndsWith
+StringPrototypeLocaleCompareIntrinsic	js_string_proto_funcs: localeCompare	js_string_localeCompare		yes	StringLocaleCompare
+StringPrototypeValueOfIntrinsic	js_string_proto_funcs: valueOf	js_string_toString		yes	StringValueOf
+StringPrototypeMatchIntrinsic	js_string_proto_funcs: match	js_string_match		yes	StringMatch
+StringPrototypeSearchIntrinsic	js_string_proto_funcs: search	js_string_match		yes	StringSearch
+StringPrototypeReplaceIntrinsic	js_string_proto_funcs: replace	js_string_replace		yes	StringReplace StringReplaceAll
+StringPrototypeReplaceAllIntrinsic	js_string_proto_funcs: replaceAll	js_string_replace		yes	StringReplace StringReplaceAll
+StringPrototypeSplitIntrinsic	js_string_proto_funcs: split	js_string_split		yes	StringSplit
+StringPrototypeSliceIntrinsic	js_string_proto_funcs: slice	js_string_slice		yes	StringSubstring StringSlice
+StringPrototypeSubstringIntrinsic	js_string_proto_funcs: substring	js_string_substring		yes	StringSubstring StringSlice
+StringPrototypeSubstrIntrinsic	js_string_proto_funcs: substr	js_string_substr		yes	StringSubstr
+StringPrototypeToLowerCaseIntrinsic	js_string_proto_funcs: toLowerCase	js_string_toLowerCase		yes	ToLowerCase
+StringPrototypeToUpperCaseIntrinsic	js_string_proto_funcs: toUpperCase	js_string_toLowerCase		yes	ToUpperCase
+StringPrototypeTrimIntrinsic	js_string_proto_funcs: trim	js_string_trim		yes	StringTrim
+StringPrototypeTrimStartIntrinsic	js_string_proto_funcs: trimStart	js_string_trim		yes	StringTrim
+StringPrototypeTrimEndIntrinsic	js_string_proto_funcs: trimEnd	js_string_trim		yes	StringTrim
+SymbolPrototypeToStringIntrinsic	js_symbol_proto_funcs: toString	js_symbol_toString		yes	SymbolToString
+NumberPrototypeToStringIntrinsic	js_number_proto_funcs: toString	js_number_toString		yes	NumberToStringWithValidRadixConstant NumberToStringWithRadix
+NumberIsFiniteIntrinsic	js_number_funcs: isFinite	js_number_isFinite	numberIsFiniteThunkGenerator	yes	NumberIsFinite
+NumberIsNaNIntrinsic	js_number_funcs: isNaN	js_number_isNaN	numberIsNaNThunkGenerator	yes	NumberIsNaN
+NumberIsSafeIntegerIntrinsic	js_number_funcs: isSafeInteger	js_number_isSafeInteger	numberIsSafeIntegerThunkGenerator	yes	NumberIsSafeInteger
+NumberIsIntegerIntrinsic	js_number_funcs: isInteger	js_number_isInteger		yes	NumberIsInteger
+NumberConstructorIntrinsic	a class	js_number_constructor	numberConstructorCallThunkGenerator	yes	CallNumberConstructor
+IMulIntrinsic	js_math_funcs: imul	js_math_imul	imulThunkGenerator	yes	ArithIMul
+RandomIntrinsic	js_math_funcs: random	js_math_random	randomThunkGenerator	yes	ArithRandom
+FRoundIntrinsic	js_math_funcs: fround	js_math_fround		yes	
+F16RoundIntrinsic	js_math_funcs: f16round	js_math_f16round		yes	
+ToIntegerOrInfinityIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9	toIntegerOrInfinityThunkGenerator	yes	ToIntegerOrInfinity
+ToLengthIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9	toLengthThunkGenerator	yes	ToLength
+TruncIntrinsic	js_math_funcs: trunc	js_math_trunc	truncThunkGenerator	yes	
+TypedArrayValuesIntrinsic	js_typed_array_base_proto_funcs: values	js_create_typed_array_iterator		yes	CheckArray CheckDetached
+TypedArrayKeysIntrinsic	js_typed_array_base_proto_funcs: keys	js_create_typed_array_iterator		yes	CheckArray CheckDetached
+TypedArrayEntriesIntrinsic	js_typed_array_base_proto_funcs: entries	js_create_typed_array_iterator		yes	CheckArray CheckDetached
+TypedArraySetIntrinsic	js_typed_array_base_proto_funcs: set	js_typed_array_set		yes	CheckArray TypedArraySet
+IsTypedArrayViewIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	IsCellWithType
+ArrayBufferIsViewIntrinsic	js_array_buffer_funcs: isView	js_array_buffer_isView		yes	IsCellWithType
+BoundFunctionCallIntrinsic	a class	js_call_bound_function	boundFunctionCallGenerator	yes	
+IteratorIntrinsic	js_iterator_proto_funcs: Symbol.iterator	js_iterator_proto_iterator		yes	ToThis
+JSMapGetIntrinsic	js_map_proto_funcs: get	js_map_get		yes	NormalizeMapKey MapHash MapGet LoadMapValue
+JSMapHasIntrinsic	js_map_proto_funcs: has	js_map_has		yes	NormalizeMapKey MapHash MapGet IsEmptyStorage LogicalNot
+JSMapSetIntrinsic	js_map_proto_funcs: set	js_map_set		yes	NormalizeMapKey MapHash MapSet
+JSMapDeleteIntrinsic	js_map_proto_funcs: delete	js_map_delete		yes	NormalizeMapKey MapHash MapOrSetDelete
+JSMapValuesIntrinsic	js_map_proto_funcs: values	js_create_map_iterator		yes	MapStorage NewInternalFieldObject PutInternalField
+JSMapKeysIntrinsic	js_map_proto_funcs: keys	js_create_map_iterator		yes	MapStorage NewInternalFieldObject PutInternalField
+JSMapEntriesIntrinsic	js_map_proto_funcs: entries	js_create_map_iterator		yes	MapStorage NewInternalFieldObject PutInternalField
+JSMapStorageIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapStorageOrSentinel
+JSMapIterationNextIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapIterationNext
+JSMapIterationEntryIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapIterationEntry
+JSMapIterationEntryKeyIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapIterationEntryKey
+JSMapIterationEntryValueIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapIterationEntryValue
+JSSetStorageIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapStorageOrSentinel
+JSSetIterationNextIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapIterationNext
+JSSetIterationEntryIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapIterationEntry
+JSSetIterationEntryKeyIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	MapIterationEntryKey
+JSMapIteratorNextIntrinsic	js_map_iterator_proto_funcs: next	js_map_iterator_next		yes	CheckStructure Check GetInternalField MapIteratorNext ExtractFromTuple CompareEqPtr Branch Jump Switch MapIteratorKey MapIteratorValue NewArray Phantom NewObject PutInternalField
+JSSetIteratorNextIntrinsic	js_set_iterator_proto_funcs: next	js_map_iterator_next		yes	CheckStructure Check GetInternalField MapIteratorNext ExtractFromTuple CompareEqPtr Branch Jump Switch MapIteratorKey MapIteratorValue NewArray Phantom NewObject PutInternalField
+JSSetHasIntrinsic	js_set_proto_funcs: has	js_map_has		yes	NormalizeMapKey MapHash MapGet IsEmptyStorage LogicalNot
+JSSetAddIntrinsic	js_set_proto_funcs: add	js_map_set		yes	NormalizeMapKey MapHash SetAdd
+JSSetDeleteIntrinsic	js_set_proto_funcs: delete	js_map_delete		yes	NormalizeMapKey MapHash MapOrSetDelete
+JSSetValuesIntrinsic	js_set_proto_funcs: values	js_create_map_iterator		yes	MapStorage NewInternalFieldObject PutInternalField
+JSSetEntriesIntrinsic	js_set_proto_funcs: entries	js_create_map_iterator		yes	MapStorage NewInternalFieldObject PutInternalField
+JSStringIteratorIntrinsic	js_string_proto_funcs: Symbol.iterator	js_create_array_iterator, JS_ITERATOR_KIND_VALUE | 4		yes	NewInternalFieldObject PutInternalField
+JSStringIteratorNextIntrinsic	js_string_iterator_proto_funcs: next	js_string_iterator_next		yes	CheckStructure GetInternalField StringIteratorNextWithUndefined ExtractFromTuple CompareStrictEq NewObject PutInternalField
+JSWeakMapGetIntrinsic	js_weak_map_proto_funcs: get	js_map_get		yes	MapHash WeakMapGet ExtractValueFromWeakMapGet
+JSWeakMapHasIntrinsic	js_weak_map_proto_funcs: has	js_map_has		yes	MapHash WeakMapGet IsEmpty LogicalNot
+JSWeakMapSetIntrinsic	js_weak_map_proto_funcs: set	js_map_set		yes	MapHash WeakMapSet
+JSWeakSetHasIntrinsic	js_weak_set_proto_funcs: has	js_map_has		yes	MapHash WeakMapGet IsEmpty LogicalNot
+JSWeakSetAddIntrinsic	js_weak_set_proto_funcs: add	js_map_set		yes	MapHash WeakSetAdd
+HasOwnPropertyIntrinsic	js_object_proto_funcs: hasOwnProperty	js_object_hasOwnProperty		yes	HasOwnProperty
+AtomicsAddIntrinsic	js_atomics_funcs: add	js_atomics_op		yes	
+AtomicsAndIntrinsic	js_atomics_funcs: and	js_atomics_op		yes	
+AtomicsCompareExchangeIntrinsic	js_atomics_funcs: compareExchange	js_atomics_op		yes	
+AtomicsExchangeIntrinsic	js_atomics_funcs: exchange	js_atomics_op		yes	
+AtomicsIsLockFreeIntrinsic	js_atomics_funcs: isLockFree	js_atomics_isLockFree		yes	
+AtomicsLoadIntrinsic	js_atomics_funcs: load	js_atomics_op		yes	
+AtomicsNotifyIntrinsic	js_atomics_funcs: notify	js_atomics_notify		no	
+AtomicsOrIntrinsic	js_atomics_funcs: or	js_atomics_op		yes	
+AtomicsPauseIntrinsic	js_atomics_funcs: pause	js_atomics_pause		no	
+AtomicsStoreIntrinsic	js_atomics_funcs: store	js_atomics_store		yes	
+AtomicsSubIntrinsic	js_atomics_funcs: sub	js_atomics_op		yes	
+AtomicsWaitIntrinsic	js_atomics_funcs: wait	js_atomics_wait		no	
+AtomicsWaitAsyncIntrinsic	js_atomics_funcs: waitAsync	js_atomics_waitAsync		no	
+AtomicsXorIntrinsic	js_atomics_funcs: xor	js_atomics_op		yes	
+ParseIntIntrinsic	js_global_funcs: parseInt	js_parseInt		yes	ParseInt
+FunctionToStringIntrinsic	js_function_proto_funcs: toString	js_function_toString		yes	FunctionToString
+FunctionBindIntrinsic	js_function_proto_funcs: bind	js_function_bind		yes	FunctionBind
+IteratorHelperCreateIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	NewInternalFieldObject PutInternalField
+WrapForValidIteratorCreateIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	NewInternalFieldObject PutInternalField
+RegExpStringIteratorCreateIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	NewInternalFieldObject PutInternalField ArithBitLShift ArithBitOr
+RegExpStringIteratorNextIntrinsic	js_regexp_string_iterator_proto_funcs: next	js_regexp_string_iterator_next		yes	RegExpStringIteratorNext
+ResolvePromiseWithFirstResolvingFunctionCallCheckIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	ResolvePromiseFirstResolving
+RejectPromiseWithFirstResolvingFunctionCallCheckIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	RejectPromiseFirstResolving
+FulfillPromiseWithFirstResolvingFunctionCallCheckIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	FulfillPromiseFirstResolving
+NewResolvedPromiseIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	NewResolvedPromise
+NewRejectedPromiseIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	NewRejectedPromise
+PromiseConstructorResolveIntrinsic	js_promise_funcs: resolve	js_promise_resolve		yes	PromiseResolve
+PromiseResolveIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	PromiseResolve
+PromiseConstructorRejectIntrinsic	js_promise_funcs: reject	js_promise_resolve		yes	PromiseReject
+PromiseRejectIntrinsic	none	a helper of the built-ins written in JavaScript: gets its holder with them, part C9		yes	PromiseReject
+PromisePrototypeThenIntrinsic	js_promise_proto_funcs: then	js_promise_then		yes	PromiseThen
+PromisePrototypeCatchIntrinsic	js_promise_proto_funcs: catch	js_promise_catch		yes	CheckStructure PromiseThen
+TypedArrayLengthIntrinsic	js_typed_array_base_proto_funcs: length	js_typed_array_get_length		no	
+TypedArrayByteLengthIntrinsic	js_typed_array_base_proto_funcs: byteLength	js_typed_array_get_byteLength		no	
+DataViewByteLengthIntrinsic	js_dataview_proto_funcs: byteLength	js_dataview_get_byteLength		no	
+TypedArrayByteOffsetIntrinsic	js_typed_array_base_proto_funcs: byteOffset	js_typed_array_get_byteOffset		no	
+TypedArrayBufferIntrinsic	js_typed_array_base_proto_funcs: buffer	js_typed_array_get_buffer		no	
+UnderscoreProtoIntrinsic	js_object_proto_funcs: __proto__	js_object_get___proto__		no	
+SpeciesGetterIntrinsic	a class	js_get_this		no	
+WebAssemblyInstanceExportsIntrinsic	none	WebAssembly has its own entry		no	
+JSSetSizeIntrinsic	js_set_proto_funcs: size	js_map_get_size		no	
+JSMapSizeIntrinsic	js_map_proto_funcs: size	js_map_get_size		no	
+RegExpHasIndicesIntrinsic	js_regexp_proto_funcs: hasIndices	js_regexp_get_flag		no	
+RegExpGlobalIntrinsic	js_regexp_proto_funcs: global	js_regexp_get_flag		no	
+RegExpIgnoreCaseIntrinsic	js_regexp_proto_funcs: ignoreCase	js_regexp_get_flag		no	
+RegExpMultilineIntrinsic	js_regexp_proto_funcs: multiline	js_regexp_get_flag		no	
+RegExpDotAllIntrinsic	js_regexp_proto_funcs: dotAll	js_regexp_get_flag		no	
+RegExpUnicodeIntrinsic	js_regexp_proto_funcs: unicode	js_regexp_get_flag		no	
+RegExpUnicodeSetsIntrinsic	js_regexp_proto_funcs: unicodeSets	js_regexp_get_flag		no	
+RegExpStickyIntrinsic	js_regexp_proto_funcs: sticky	js_regexp_get_flag		no	
+DFGTrueIntrinsic	the test object of the unit shell	written with it (test.h)		yes	
+FTLTrueIntrinsic	the test object of the unit shell	written with it (test.h)		yes	
+OSRExitIntrinsic	the test object of the unit shell	written with it (test.h)		yes	ForceOSRExit
+IsFinalTierIntrinsic	the test object of the unit shell	written with it (test.h)		yes	
+SetInt32HeapPredictionIntrinsic	the test object of the unit shell	written with it (test.h)		yes	
+CheckInt32Intrinsic	the test object of the unit shell	written with it (test.h)		yes	
+FiatInt52Intrinsic	the test object of the unit shell	written with it (test.h)		yes	FiatInt52
+CPUMfenceIntrinsic	the test object of the unit shell	written with it (test.h)		yes	CPUIntrinsic
+CPURdtscIntrinsic	the test object of the unit shell	written with it (test.h)		yes	CPUIntrinsic
+CPUCpuidIntrinsic	the test object of the unit shell	written with it (test.h)		yes	CPUIntrinsic
+CPUPauseIntrinsic	the test object of the unit shell	written with it (test.h)		yes	CPUIntrinsic
+DataViewGetInt8	js_dataview_proto_funcs: getInt8	js_dataview_getValue		yes	
+DataViewGetUint8	js_dataview_proto_funcs: getUint8	js_dataview_getValue		yes	
+DataViewGetInt16	js_dataview_proto_funcs: getInt16	js_dataview_getValue		yes	
+DataViewGetUint16	js_dataview_proto_funcs: getUint16	js_dataview_getValue		yes	
+DataViewGetInt32	js_dataview_proto_funcs: getInt32	js_dataview_getValue		yes	
+DataViewGetUint32	js_dataview_proto_funcs: getUint32	js_dataview_getValue		yes	
+DataViewGetFloat16	js_dataview_proto_funcs: getFloat16	js_dataview_getValue		yes	
+DataViewGetFloat32	js_dataview_proto_funcs: getFloat32	js_dataview_getValue		yes	
+DataViewGetFloat64	js_dataview_proto_funcs: getFloat64	js_dataview_getValue		yes	
+DataViewGetBigInt64	js_dataview_proto_funcs: getBigInt64	js_dataview_getValue		yes	
+DataViewGetBigUint64	js_dataview_proto_funcs: getBigUint64	js_dataview_getValue		yes	
+DataViewSetInt8	js_dataview_proto_funcs: setInt8	js_dataview_setValue		yes	DataViewSet
+DataViewSetUint8	js_dataview_proto_funcs: setUint8	js_dataview_setValue		yes	DataViewSet
+DataViewSetInt16	js_dataview_proto_funcs: setInt16	js_dataview_setValue		yes	DataViewSet
+DataViewSetUint16	js_dataview_proto_funcs: setUint16	js_dataview_setValue		yes	DataViewSet
+DataViewSetInt32	js_dataview_proto_funcs: setInt32	js_dataview_setValue		yes	DataViewSet
+DataViewSetUint32	js_dataview_proto_funcs: setUint32	js_dataview_setValue		yes	DataViewSet
+DataViewSetFloat16	js_dataview_proto_funcs: setFloat16	js_dataview_setValue		yes	DataViewSet
+DataViewSetFloat32	js_dataview_proto_funcs: setFloat32	js_dataview_setValue		yes	DataViewSet
+DataViewSetFloat64	js_dataview_proto_funcs: setFloat64	js_dataview_setValue		yes	DataViewSet
+DataViewSetBigInt64	js_dataview_proto_funcs: setBigInt64	js_dataview_setValue		yes	DataViewSet
+DataViewSetBigUint64	js_dataview_proto_funcs: setBigUint64	js_dataview_setValue		yes	DataViewSet
+WasmFunctionIntrinsic	none	WebAssembly has its own entry	wasmFunctionThunkGenerator	yes	
