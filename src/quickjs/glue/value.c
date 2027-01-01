@@ -353,7 +353,7 @@ double Bun__JSC__operationMathPow(double x, double y)
 
 static bool value_is_bytecode_function(const JSObject *p)
 {
-    switch (p->class_id) {
+    switch (js_class_of(p)) {
     case JS_CLASS_BYTECODE_FUNCTION:
     case JS_CLASS_GENERATOR_FUNCTION:
     case JS_CLASS_ASYNC_FUNCTION:
@@ -366,9 +366,9 @@ static bool value_is_bytecode_function(const JSObject *p)
 
 static bool value_is_callable_object(JSRuntime *rt, const JSObject *p)
 {
-    if (p->class_id == JS_CLASS_PROXY)
+    if (js_class_of(p) == JS_CLASS_PROXY)
         return p->u.proxy_data->is_func;
-    return p->class_id == JS_CLASS_BYTECODE_FUNCTION || rt->class_array[p->class_id].call != NULL;
+    return js_class_of(p) == JS_CLASS_BYTECODE_FUNCTION || rt->class_array[js_class_of(p)].call != NULL;
 }
 
 static bool value_is_function_object(JSContext *ctx, JSValueConst value)
@@ -402,7 +402,7 @@ static JSValueConst value_own_data(JSContext *ctx, JSObject *p, JSAtom name, boo
 
 static JSValueConst value_peek_data(JSContext *ctx, JSObject *p, JSAtom name)
 {
-    for (; p && p->class_id != JS_CLASS_PROXY; p = p->shape->proto) {
+    for (; p && js_class_of(p) != JS_CLASS_PROXY; p = p->shape->proto) {
         bool found;
         JSValueConst value = value_own_data(ctx, p, name, &found);
         if (found)
@@ -419,12 +419,12 @@ static JSValue value_without_bound_prefix(JSContext *ctx, JSValueConst name)
     if (JS_IsException(flat))
         return flat;
     JSString *text = JS_VALUE_GET_STRING(flat);
-    if ((int)text->len < prefix_length)
+    if ((int)js_text_length(text) < prefix_length)
         return flat;
     for (int i = 0; i < prefix_length; i++)
         if (string_get(text, i) != prefix[i])
             return flat;
-    JSValue rest = js_sub_string(ctx, text, prefix_length, text->len);
+    JSValue rest = js_sub_string(ctx, text, prefix_length, js_text_length(text));
     JS_FreeValue(ctx, flat);
     return rest;
 }
@@ -432,7 +432,7 @@ static JSValue value_without_bound_prefix(JSContext *ctx, JSValueConst name)
 static JSValue value_function_name(JSContext *ctx, JSObject *p)
 {
     if (value_is_bytecode_function(p)) {
-        JSAtom declared = p->u.func.function_bytecode->func_name;
+        JSAtom declared = js_code_name(js_object_code(p));
         if (declared != JS_ATOM_NULL && declared != JS_ATOM_empty_string)
             return JS_AtomToString(ctx, declared);
     }
@@ -449,7 +449,7 @@ static bool value_is_empty_text(JSValueConst text)
 {
     if (JS_VALUE_GET_TAG(text) == JS_TAG_STRING_ROPE)
         return JS_VALUE_GET_STRING_ROPE(text)->len == 0;
-    return JS_VALUE_GET_STRING(text)->len == 0;
+    return js_text_length(JS_VALUE_GET_STRING(text)) == 0;
 }
 
 static JSValue value_display_name(JSContext *ctx, JSValueConst value)
@@ -488,8 +488,8 @@ static bool value_is_nameless_function(const JSObject *p)
 {
     if (!value_is_bytecode_function(p))
         return false;
-    const JSFunctionBytecode *code = p->u.func.function_bytecode;
-    return !code->is_builtin && !code->super_allowed && (code->func_name == JS_ATOM_NULL || code->func_name == JS_ATOM_empty_string);
+    const JSCode *code = js_object_code(p);
+    return !js_code_is(code, JSCodeFlag_builtin) && !js_code_is(code, JSCodeFlag_mayUseSuperProperty) && (js_code_name(code) == JS_ATOM_NULL || js_code_name(code) == JS_ATOM_empty_string);
 }
 
 static BunString value_name_property(JSContext *ctx, JSValueConst object)
@@ -507,7 +507,7 @@ static BunString value_name_property(JSContext *ctx, JSValueConst object)
 
 static JSAtom value_class_name(JSRuntime *rt, const JSObject *p)
 {
-    return rt->class_array[p->class_id].class_name;
+    return rt->class_array[js_class_of(p)].class_name;
 }
 
 /// An external of Node-API is the one object whose prototype is `Object.prototype` and which is still named after its
@@ -515,7 +515,7 @@ static JSAtom value_class_name(JSRuntime *rt, const JSObject *p)
 static bool value_is_napi_external(JSRuntime *rt, const JSObject *p)
 {
     const JSString *name = rt->atom_array[value_class_name(rt, p)];
-    return name->len == 12 && !name->is_wide_char && !memcmp(str8((JSString *)name), "NapiExternal", 12);
+    return js_text_length(name) == 12 && !js_text_is_wide(name) && !memcmp(str8((JSString *)name), "NapiExternal", 12);
 }
 
 static JSValue value_calculated_class_name(JSContext *ctx, JSObject *p)
@@ -532,9 +532,9 @@ static JSValue value_calculated_class_name(JSContext *ctx, JSObject *p)
     bool is_object_name = false;
     if (JS_VALUE_GET_TAG(name) == JS_TAG_STRING) {
         JSString *text = JS_VALUE_GET_STRING(name);
-        is_object_name = text->len == 6 && !text->is_wide_char && !memcmp(str8(text), "Object", 6);
+        is_object_name = js_text_length(text) == 6 && !js_text_is_wide(text) && !memcmp(str8(text), "Object", 6);
     }
-    if (is_object_name && (value_is_napi_external(JS_GetRuntime(ctx), p) || lk_module_is_module_class(JS_GetRuntime(ctx), p->class_id))) {
+    if (is_object_name && (value_is_napi_external(JS_GetRuntime(ctx), p) || lk_module_is_module_class(JS_GetRuntime(ctx), js_class_of(p)))) {
         JS_FreeValue(ctx, name);
         return JS_AtomToString(ctx, value_class_name(JS_GetRuntime(ctx), p));
     }
@@ -548,7 +548,7 @@ static JSValue value_calculated_class_name(JSContext *ctx, JSObject *p)
     if (!JS_IsUninitialized(name) && !value_is_empty_text(name))
         return name;
     JS_FreeValue(ctx, name);
-    if (p->class_id == JS_CLASS_PROXY)
+    if (js_class_of(p) == JS_CLASS_PROXY)
         return JS_NewString(ctx, "ProxyObject");
     return JS_AtomToString(ctx, value_class_name(JS_GetRuntime(ctx), p));
 }
@@ -557,7 +557,7 @@ static bool value_is_named_as_a_function(JSContext *ctx, JSValueConst value)
 {
     if (!value_is_function_object(ctx, value))
         return false;
-    switch (JS_VALUE_GET_OBJ(value)->class_id) {
+    switch (js_class_of(JS_VALUE_GET_OBJ(value))) {
     case JS_CLASS_GENERATOR_FUNCTION:
     case JS_CLASS_ASYNC_FUNCTION:
     case JS_CLASS_ASYNC_GENERATOR_FUNCTION:
@@ -597,7 +597,7 @@ LkValue Bun__JSValue__bind(LkValue function, JSContext *ctx, LkValue bind_this, 
     JSValue prototype = JS_GetPrototype(ctx, target);
     if (JS_IsException(prototype))
         return LK_EMPTY;
-    JSBoundFunction *record = js_malloc(ctx, sizeof(*record) + args_len * sizeof(JSValue));
+    JSBoundFunction *record = js_malloc(ctx, sizeof(*record) + args_len * sizeof(record->argv[0]));
     if (!record) {
         JS_FreeValue(ctx, prototype);
         return LK_EMPTY;
@@ -608,13 +608,14 @@ LkValue Bun__JSValue__bind(LkValue function, JSContext *ctx, LkValue bind_this, 
         js_free(ctx, record);
         return LK_EMPTY;
     }
-    record->func_obj = js_dup(target);
-    record->this_val = lk_dup(bind_this);
+    WriteBarrier_initialize(&record->func_obj, target);
+    WriteBarrier_initialize(&record->this_val, lk_decode(bind_this));
     record->argc = (int)args_len;
     for (size_t i = 0; i < args_len; i++)
-        record->argv[i] = lk_dup(args[i]);
+        WriteBarrier_initialize(&record->argv[i], lk_decode(args[i]));
     JSObject *p = JS_VALUE_GET_OBJ(bound);
-    p->u.bound_function = record;
+    js_fields(p, bound_function) = record;
+    Heap_writeBarrierOwner(ctx->rt, p);
     p->is_constructor = JS_IsConstructor(ctx, target);
     JSValue text = lk_from_bun(ctx, name);
     if (!JS_IsException(text))
@@ -688,7 +689,7 @@ LkValue Bun__JSValue__getProxyTarget(LkValue value)
     const JSProxyData *proxy = value_proxy(value);
     if (!proxy)
         return LK_EMPTY;
-    return lk_own_runtime(lk_thread_runtime, js_dup(proxy->target));
+    return lk_own_runtime(lk_thread_runtime, js_dup(WriteBarrier_get(&proxy->target)));
 }
 
 LkValue Bun__ProxyObject__getInternalField(LkValue value, uint32_t id)
@@ -698,7 +699,7 @@ LkValue Bun__ProxyObject__getInternalField(LkValue value, uint32_t id)
         return LK_EMPTY;
     if (id && proxy->is_revoked)
         return LK_NULL;
-    return lk_own_runtime(lk_thread_runtime, js_dup(id ? proxy->handler : proxy->target));
+    return lk_own_runtime(lk_thread_runtime, js_dup(id ? WriteBarrier_get(&proxy->handler) : WriteBarrier_get(&proxy->target)));
 }
 
 double Bun__JSValue__toNumber(LkValue value, JSContext *ctx)
@@ -1077,16 +1078,16 @@ bool JSC__JSValue__isIterable(LkValue value, JSContext *ctx)
 bool JSC__JSObject__isOrdinaryData(LkValue object, JSContext *ctx)
 {
     JSObject *p = value_object(object);
-    if (p->is_exotic)
+    if (js_is_exotic(p))
         return lk_is_process_env(object);
-    return value_object_type(JS_GetRuntime(ctx), p) == VALUE_TYPE_FINAL_OBJECT && p->class_id == JS_CLASS_OBJECT;
+    return value_object_type(JS_GetRuntime(ctx), p) == VALUE_TYPE_FINAL_OBJECT && js_class_of(p) == JS_CLASS_OBJECT;
 }
 
 bool JSC__JSObject__mayHaveEnumerableNames(LkValue collection)
 {
     JSObject *p = value_object(collection);
     JSShape *shape = p->shape;
-    bool is_array = p->class_id == JS_CLASS_ARRAY;
+    bool is_array = js_class_of(p) == JS_CLASS_ARRAY;
     JSShapeProperty *properties = get_shape_prop(shape);
     for (int i = 0; i < shape->prop_count; i++) {
         JSAtom atom = properties[i].atom;
@@ -1094,7 +1095,7 @@ bool JSC__JSObject__mayHaveEnumerableNames(LkValue collection)
             continue;
         return true;
     }
-    return is_array && (!shape->proto || shape->proto->class_id != JS_CLASS_ARRAY);
+    return is_array && (!shape->proto || js_class_of(shape->proto) != JS_CLASS_ARRAY);
 }
 
 static void value_put_under_symbol(JSContext *ctx, LkValue object, const EncodedSlice *description, LkValue value, int atom_type)
@@ -1271,12 +1272,12 @@ bool JSC__JSValue__getClassInfoName(LkValue value, const uint8_t **out, size_t *
     else {
         JSRuntime *rt = lk_thread_runtime->rt;
         JSObject *p = value_object(value);
-        if (value_is_callable_object(rt, p) && !(value_is_bytecode_function(p) && p->class_id != JS_CLASS_BYTECODE_FUNCTION))
+        if (value_is_callable_object(rt, p) && !(value_is_bytecode_function(p) && js_class_of(p) != JS_CLASS_BYTECODE_FUNCTION))
             fixed = "Function";
         else {
             JSString *name = rt->atom_array[value_class_name(rt, p)];
             *out = str8(name);
-            *length = name->len;
+            *length = js_text_length(name);
             return true;
         }
     }
@@ -1341,12 +1342,12 @@ BunString JSC__JSValue__getSymbolDescription(LkValue value, JSContext *ctx)
     if (!value_is_symbol(value))
         return value_empty_bun_string();
     JSString *description = JS_VALUE_GET_PTR(lk_decode(value));
-    if (!description->len)
+    if (!js_text_length(description))
         return value_empty_bun_string();
     uintptr_t characters = (uintptr_t)strv(description);
-    if (description->is_wide_char)
+    if (js_text_is_wide(description))
         characters |= LK_SLICE_UTF16;
-    return (BunString){ .tag = LK_BUN_STRING_SLICE, .impl.encoded = { (const unsigned char *)characters, description->len } };
+    return (BunString){ .tag = LK_BUN_STRING_SLICE, .impl.encoded = { (const unsigned char *)characters, js_text_length(description) } };
 }
 
 double JSC__JSValue__getUnixTimestamp(LkValue value)
@@ -1354,7 +1355,7 @@ double JSC__JSValue__getUnixTimestamp(LkValue value)
     JSObject *date = value_object_of_class(value, JS_CLASS_DATE);
     if (!date)
         return NAN;
-    JSValueConst time = date->u.object_data;
+    JSValueConst time = WriteBarrier_get(&js_fields(date, object_data));
     return JS_VALUE_GET_TAG(time) == JS_TAG_INT ? JS_VALUE_GET_INT(time) : JS_VALUE_GET_FLOAT64(time);
 }
 
@@ -1392,27 +1393,16 @@ bool JSC__JSValue__isCallable(LkValue value)
     return value_is_object(value) && value_is_callable_object(lk_thread_runtime->rt, value_object(value));
 }
 
-static bool value_has_class_constructor_bytecode(const JSFunctionBytecode *bytecode)
-{
-    for (int offset = 0; offset < bytecode->byte_code_len;) {
-        uint8_t opcode = bytecode->byte_code_buf[offset];
-        if (opcode == OP_check_ctor || opcode == OP_init_ctor)
-            return true;
-        offset += short_opcode_info(opcode).size;
-    }
-    return false;
-}
-
 /// An interface of the web that src/js writes as a function: like the `prototype` of a class, and unlike that of a
 /// function, its `prototype` cannot be replaced. A frozen function is not one, and neither is a function of the program,
 /// which Babel gives such a `prototype` when it compiles a class to ES5.
 static bool value_is_interface(JSObject *function)
 {
-    if (!function->u.func.function_bytecode->is_builtin)
+    if (!js_code_is(js_object_code(function), JSCodeFlag_builtin))
         return false;
     JSProperty *property;
     JSShapeProperty *shape = find_own_property(&property, function, JS_ATOM_prototype);
-    return shape && !(shape->flags & (JS_PROP_WRITABLE | JS_PROP_TMASK)) && function->extensible;
+    return shape && !(shape->flags & (JS_PROP_WRITABLE | JS_PROP_TMASK)) && js_is_extensible(function);
 }
 
 bool JSC__JSValue__isClass(LkValue value, JSContext *ctx)
@@ -1421,8 +1411,8 @@ bool JSC__JSValue__isClass(LkValue value, JSContext *ctx)
         return false;
     JSObject *p = value_object(value);
     if (value_is_bytecode_function(p))
-        return value_has_class_constructor_bytecode(p->u.func.function_bytecode) || value_is_interface(p);
-    if (p->class_id == JS_CLASS_BOUND_FUNCTION || !JS_IsFunction(ctx, lk_decode(value)))
+        return js_code_is_class_constructor(js_object_code(p)) || value_is_interface(p);
+    if (js_class_of(p) == JS_CLASS_BOUND_FUNCTION || !JS_IsFunction(ctx, lk_decode(value)))
         return false;
     return p->is_constructor && !JS_IsSameValue(ctx, lk_decode(value), ctx->promise_ctor);
 }
@@ -1583,7 +1573,7 @@ uint64_t JSC__JSValue__toUInt64NoTruncate(LkValue value)
 
 static bool value_is_wrapper(const JSObject *p)
 {
-    switch (p->class_id) {
+    switch (js_class_of(p)) {
     case JS_CLASS_STRING:
     case JS_CLASS_NUMBER:
     case JS_CLASS_BOOLEAN:
@@ -1600,7 +1590,7 @@ LkValue JSC__JSValue__unwrapBoxedPrimitive(JSContext *ctx, LkValue value)
     if (!value_is_object(value))
         return lk_own(ctx, lk_dup(value));
     JSObject *p = value_object(value);
-    switch (p->class_id) {
+    switch (js_class_of(p)) {
     case JS_CLASS_NUMBER: {
         double number;
         if (JS_ToFloat64(ctx, &number, lk_decode(value)) < 0)
@@ -1611,7 +1601,7 @@ LkValue JSC__JSValue__unwrapBoxedPrimitive(JSContext *ctx, LkValue value)
         return lk_own(ctx, JS_ToString(ctx, lk_decode(value)));
     case JS_CLASS_BOOLEAN:
     case JS_CLASS_BIG_INT:
-        return lk_own(ctx, js_dup(p->u.object_data));
+        return lk_own(ctx, js_dup(WriteBarrier_get(&js_fields(p, object_data))));
     default:
         return lk_own(ctx, lk_dup(value));
     }
@@ -1619,7 +1609,7 @@ LkValue JSC__JSValue__unwrapBoxedPrimitive(JSContext *ctx, LkValue value)
 
 LkValue JSC__JSWrapperObject__internalValue(LkValue object)
 {
-    return lk_own_runtime(lk_thread_runtime, js_dup(value_object(object)->u.object_data));
+    return lk_own_runtime(lk_thread_runtime, js_dup(WriteBarrier_get(&value_object(object)->u.object_data)));
 }
 
 bool JSC__JSWrapperObject__isInstance(LkValue value)
@@ -1650,7 +1640,7 @@ LkValue JSC__jsTypeStringForValue(JSContext *ctx, LkValue value)
 
 static uint8_t value_function_type(const JSObject *p)
 {
-    return p->class_id == JS_CLASS_C_FUNCTION && p->is_constructor ? VALUE_TYPE_INTERNAL_FUNCTION : VALUE_TYPE_JS_FUNCTION;
+    return js_class_of(p) == JS_CLASS_C_FUNCTION && p->is_constructor ? VALUE_TYPE_INTERNAL_FUNCTION : VALUE_TYPE_JS_FUNCTION;
 }
 
 static uint8_t value_bindgen_type(const BindgenClass *type)
@@ -1669,7 +1659,7 @@ static uint8_t value_bindgen_type(const BindgenClass *type)
 
 static uint8_t value_object_type(JSRuntime *rt, JSObject *p)
 {
-    switch (p->class_id) {
+    switch (js_class_of(p)) {
     case JS_CLASS_OBJECT: {
         struct list_head *el;
         list_for_each(el, &rt->context_list) {
@@ -1680,14 +1670,14 @@ static uint8_t value_object_type(JSRuntime *rt, JSObject *p)
         return VALUE_TYPE_FINAL_OBJECT;
     }
     case JS_CLASS_ARRAY:
-        return p->shape->proto && p->shape->proto->class_id == JS_CLASS_ARRAY ? VALUE_TYPE_ARRAY : VALUE_TYPE_DERIVED_ARRAY;
+        return p->shape->proto && js_class_of(p->shape->proto) == JS_CLASS_ARRAY ? VALUE_TYPE_ARRAY : VALUE_TYPE_DERIVED_ARRAY;
     case JS_CLASS_ERROR:
     case JS_CLASS_DOM_EXCEPTION:
         return VALUE_TYPE_ERROR_INSTANCE;
     case JS_CLASS_NUMBER:
         return VALUE_TYPE_NUMBER_OBJECT;
     case JS_CLASS_STRING:
-        return p->shape->proto && p->shape->proto->class_id == JS_CLASS_STRING ? VALUE_TYPE_STRING_OBJECT : VALUE_TYPE_DERIVED_STRING_OBJECT;
+        return p->shape->proto && js_class_of(p->shape->proto) == JS_CLASS_STRING ? VALUE_TYPE_STRING_OBJECT : VALUE_TYPE_DERIVED_STRING_OBJECT;
     case JS_CLASS_BOOLEAN:
         return VALUE_TYPE_BOOLEAN_OBJECT;
     case JS_CLASS_ARGUMENTS:
@@ -1767,7 +1757,7 @@ static uint8_t value_object_type(JSRuntime *rt, JSObject *p)
         break;
     }
     ValueState *state = value_state(rt);
-    if (state->getter_setter && p->class_id == state->getter_setter->id)
+    if (state->getter_setter && js_class_of(p) == state->getter_setter->id)
         return VALUE_TYPE_GETTER_SETTER;
     if (lk_module_live_is(JS_MKPTR(JS_TAG_OBJECT, p)))
         return VALUE_TYPE_MODULE_NAMESPACE;

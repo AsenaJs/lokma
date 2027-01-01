@@ -155,7 +155,7 @@ static JSObject *builtins_proxy_target(JSContext *ctx, JSValueConst proxy)
         JS_ThrowTypeErrorRevokedProxy(ctx);
         return NULL;
     }
-    return JS_VALUE_GET_OBJ(data->target);
+    return JS_VALUE_GET_OBJ(WriteBarrier_get(&data->target));
 }
 
 static int builtins_proxy_get_own_property(JSContext *ctx, JSPropertyDescriptor *descriptor, JSValueConst proxy, JSAtom atom)
@@ -445,7 +445,7 @@ LkValue lk_tuple_create(JSContext *ctx)
 /// Any object of native code that has slots: a tuple, or the queue of `process.nextTick`.
 static LkInstance *builtins_instance(JSContext *ctx, JSValueConst value)
 {
-    if (!JS_IsObject(value) || ctx->rt->class_array[JS_VALUE_GET_OBJ(value)->class_id].finalizer != lk_instance_finalizer)
+    if (!JS_IsObject(value) || ctx->rt->class_array[js_class_of(JS_VALUE_GET_OBJ(value))].finalizer != lk_instance_finalizer)
         return NULL;
     return lk_any_instance(value);
 }
@@ -479,7 +479,7 @@ static void builtins_enter(JSContext *ctx, JSStackFrame *frame)
 
 static JSClassID builtins_class_of(JSValueConst value)
 {
-    return JS_IsObject(value) ? JS_VALUE_GET_OBJ(value)->class_id : JS_INVALID_CLASS_ID;
+    return JS_IsObject(value) ? js_class_of(JS_VALUE_GET_OBJ(value)) : JS_INVALID_CLASS_ID;
 }
 
 static JSValue builtins_apply(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
@@ -509,11 +509,11 @@ static JSValue builtins_callIfPresent(JSContext *ctx, JSValueConst this_value, i
 static JSValue builtins_arrayPush(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     JSObject *array = JS_IsObject(argv[0]) ? JS_VALUE_GET_OBJ(argv[0]) : NULL;
-    if (array && array->class_id == JS_CLASS_ARRAY && array->fast_array && array->extensible
-        && JS_VALUE_GET_TAG(array->prop[0].u.value) == JS_TAG_INT && (uint32_t)JS_VALUE_GET_INT(array->prop[0].u.value) == array->u.array.count) {
+    if (array && js_class_of(array) == JS_CLASS_ARRAY && js_has_fast_elements(array) && js_is_extensible(array)
+        && JS_VALUE_GET_TAG(array->prop[0].u.value) == JS_TAG_INT && (uint32_t)JS_VALUE_GET_INT(array->prop[0].u.value) == js_elements_length(array)) {
         if (add_fast_array_element(ctx, array, js_dup(argv[1]), JS_PROP_THROW) < 0)
             return JS_EXCEPTION;
-        return js_uint32(array->u.array.count);
+        return js_uint32(js_elements_length(array));
     }
     return js_array_push(ctx, argv[0], 1, argv + 1, 0);
 }
@@ -604,11 +604,11 @@ static JSValue builtins_getInternalField(JSContext *ctx, JSValueConst this_value
         return JS_GetAsyncContext(ctx->rt);
     JSClassID class_id = builtins_class_of(argv[0]);
     if (class_id == JS_CLASS_MAP_ITERATOR || class_id == JS_CLASS_SET_ITERATOR) {
-        JSMapIteratorData *iterator = JS_VALUE_GET_OBJ(argv[0])->u.map_iterator_data;
+        JSMapIteratorData *iterator = js_fields(JS_VALUE_GET_OBJ(argv[0]), map_iterator_data);
         int32_t field;
         if (JS_ToInt32(ctx, &field, argv[1]))
             return JS_EXCEPTION;
-        return field == 1 ? js_dup(iterator->obj) : field == 3 ? js_int32(iterator->kind) : JS_UNDEFINED;
+        return field == 1 ? js_dup(WriteBarrier_get(&iterator->obj)) : field == 3 ? js_int32(iterator->kind) : JS_UNDEFINED;
     }
     LkInstance *instance;
     uint32_t field;
@@ -636,7 +636,7 @@ static JSValue builtins_getProxyInternalField(JSContext *ctx, JSValueConst this_
     JSProxyData *proxy = JS_GetOpaque(argv[0], JS_CLASS_PROXY);
     if (!proxy || proxy->is_revoked)
         return JS_NULL;
-    return js_dup(JS_ToBool(ctx, argv[1]) ? proxy->handler : proxy->target);
+    return js_dup(JS_ToBool(ctx, argv[1]) ? WriteBarrier_get(&proxy->handler) : WriteBarrier_get(&proxy->target));
 }
 
 static JSValue builtins_isJSArray(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
@@ -756,7 +756,7 @@ static bool builtins_unlock_prototype(JSContext *ctx, JSObject *object)
 static bool builtins_remove_prototype(JSContext *ctx, JSValueConst function)
 {
     JSObject *object = JS_VALUE_GET_OBJ(function);
-    if (object->class_id != JS_CLASS_BYTECODE_FUNCTION || object->u.func.function_bytecode->source)
+    if (js_class_of(object) != JS_CLASS_BYTECODE_FUNCTION || js_code_text(js_object_code(object)))
         return true;
     JSProperty *property;
     JSShapeProperty *shape = find_own_property(&property, object, JS_ATOM_prototype);
@@ -973,21 +973,19 @@ static JSValueConst builtins_binding(JSContext *ctx, LkBinding binding)
 /// from other functions by it.
 static void builtins_drop_source(JSContext *ctx, JSValueConst function)
 {
-    if (JS_VALUE_GET_TAG(function) != JS_TAG_FUNCTION_BYTECODE)
+    JSCode *code = js_value_code(function);
+    if (!code)
         return;
-    JSFunctionBytecode *code = JS_VALUE_GET_PTR(function);
-    if (code->source && code->func_kind == JS_FUNC_NORMAL && strncmp(code->source, "class", 5) != 0) {
-        js_free_source_text(ctx->rt, code->text);
-        code->text = NULL;
-        code->source = NULL;
-        code->source_len = 0;
+    if (js_code_text(code) && js_code_kind(code) == JS_FUNC_NORMAL && strncmp(js_code_text(code), "class", 5) != 0) {
+        js_code_drop_text(ctx->rt, code);
     }
 #ifdef JS_READ_OBJ_BUILTIN
-    if (!code->source)
-        code->is_builtin = true;
+    if (!js_code_text(code))
+        js_code_mark_builtin(code);
 #endif
-    for (int i = 0; i < code->cpool_count; i++)
-        builtins_drop_source(ctx, code->cpool[i]);
+    uint32_t cursor = 0;
+    for (JSCode *inner; (inner = js_code_next_inner(code, &cursor));)
+        builtins_drop_source(ctx, js_code_value(inner));
 }
 
 LkValue lk_async_context_is_always_tracked(JSContext *ctx, LkCallFrame *frame)
