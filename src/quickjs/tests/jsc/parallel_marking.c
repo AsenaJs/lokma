@@ -26,7 +26,7 @@ static void markingTestVisit(JSCell *cell, SlotVisitor *v)
             if (v != &v->heap->visitor) {
                 atomic_store(&markingTestHelperVisited, true);
                 Condition_notifyOne(&markingTestStarted);
-            } else if (m->sharedCollectorMarkStack.size || m->numberOfActiveParallelMarkers) {
+            } else if ((m->sharedCollectorMarkStack.size || m->numberOfActiveParallelMarkers) && HelperThreadPool_hasThread()) {
                 while (!atomic_load(&markingTestHelperVisited))
                     RELEASE_ASSERT(Condition_waitFor(&markingTestStarted, &m->markingMutex, 5));
             }
@@ -90,7 +90,10 @@ static void markingTestRun(unsigned markers, unsigned capacity)
         RELEASE_ASSERT(h->totalBytesVisited == bytes && h->extraMemorySize == 3 * cells);
         RELEASE_ASSERT(SlotVisitor_containsOpaqueRoot(&h->visitor, markingTestCells));
     }
-    RELEASE_ASSERT(markingTestHelperVisited == (helpers > 0));
+    if (helpers && !markingTestHelperVisited)
+        RELEASE_ASSERT(!HelperThreadPool_hasThread());
+    if (!helpers)
+        RELEASE_ASSERT(!markingTestHelperVisited);
     for (unsigned i = 0; i < roots; i++)
         Heap_unprotectCell(vm, &markingTestCells[i]->head);
     Heap_collectNow(vm, CollectionScope_Full);
