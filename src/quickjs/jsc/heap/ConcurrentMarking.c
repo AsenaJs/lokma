@@ -2,7 +2,7 @@
 /// heap/MarkingConstraintSolver.cpp (two-clause BSD) say of the collector's fields; Heap.cpp and Collector.cpp (LGPL) were not read.
 #include "HeapInternals.h"
 
-static TaskResult runMarker(HelperThreadClient *client)
+static TaskResult ParallelMarkers_runMarker(HelperThreadClient *client)
 {
     ParallelMarkers *m = (ParallelMarkers *)client;
     SlotVisitor *v = NULL;
@@ -20,7 +20,7 @@ static TaskResult runMarker(HelperThreadClient *client)
     return TaskResult_Ran;
 }
 
-static void createVisitors(Heap *h, uint32_t count)
+static void ParallelMarkers_createVisitors(Heap *h, uint32_t count)
 {
     ParallelMarkers *m = &h->markers;
     m->visitors = calloc(count, sizeof *m->visitors);
@@ -34,7 +34,7 @@ static void createVisitors(Heap *h, uint32_t count)
     }
     m->visitorCount = m->availableVisitorCount = count;
 }
-static void destroyVisitors(ParallelMarkers *m)
+static void ParallelMarkers_destroyVisitors(ParallelMarkers *m)
 {
     for (uint32_t i = 0; i < m->visitorCount; i++) {
         MarkStack_clear(&m->visitors[i].collectorStack);
@@ -50,14 +50,16 @@ void ParallelMarkers_begin(Heap *h)
 {
     ParallelMarkers *m = &h->markers;
     uint32_t count = Options.numberOfGCMarkers > 1 ? HelperThreadPool_maxConcurrency(HelperThreadClass_GC) : 0;
+    if (count && count >= Options.numberOfGCMarkers)
+        count = Options.numberOfGCMarkers - 1;
     if (count != m->visitorCount) {
-        destroyVisitors(m);
+        ParallelMarkers_destroy(h);
         if (count)
-            createVisitors(h, count);
+            ParallelMarkers_createVisitors(h, count);
     }
     if (count && !m->isRegistered) {
+        m->client.runOneTask = ParallelMarkers_runMarker;
         HelperThreadPool_registerClient(&m->client, HelperThreadClass_GC, count);
-        m->client.runOneTask = runMarker;
         m->isRegistered = true;
     }
     for (uint32_t i = 0; i < count; i++)
@@ -77,6 +79,11 @@ void ParallelMarkers_end(Heap *h)
     Lock_unlock(&m->markingMutex);
     HelperThreadPool_setDemand(&m->client, 0);
     HelperThreadPool_waitUntilIdle(&m->client);
+    for (uint32_t i = 0; i < m->visitorCount; i++) {
+        SlotVisitor *visitor = &m->visitors[i];
+        h->visitor.bytesMarked += visitor->bytesMarked;
+        SlotVisitor_reset(visitor);
+    }
     RELEASE_ASSERT(m->availableVisitorCount == m->visitorCount && !m->sharedCollectorMarkStack.size && !m->sharedMutatorMarkStack.size);
     RELEASE_ASSERT(!m->numberOfActiveParallelMarkers && !m->numberOfWaitingParallelMarkers && !m->bonusVisitorTask);
 }
@@ -86,7 +93,7 @@ void ParallelMarkers_destroy(Heap *h)
     if (m->isRegistered)
         HelperThreadPool_unregisterClient(&m->client);
     m->isRegistered = false;
-    destroyVisitors(m);
+    ParallelMarkers_destroyVisitors(m);
     MarkStack_clear(&m->sharedCollectorMarkStack);
     MarkStack_clear(&m->sharedMutatorMarkStack);
 }

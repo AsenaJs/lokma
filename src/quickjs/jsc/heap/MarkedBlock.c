@@ -220,8 +220,9 @@ void MarkedBlock_resetStaleMarks(MarkedBlockHeader *block, HeapVersion markingVe
     bool isAllocated = BlockDirectory_is(directory, Block_allocated, h->index);
     MutateGrowLock_mutateUnlock(&directory->bitvectorLock);
     if (!isAllocated && staleMarksStillRecordSurvivors(space, block->markingVersion, markingVersion) && block->newlyAllocatedVersion != space->newlyAllocatedVersion) {
-        memcpy(block->newlyAllocated, block->marks, sizeof block->marks);
-        block->newlyAllocatedVersion = space->newlyAllocatedVersion;
+        for (uint32_t i = 0; i < atomsPerBlock / 64; i++)
+            __atomic_store_n(&block->newlyAllocated[i], __atomic_load_n(&block->marks[i], __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+        __atomic_store_n(&block->newlyAllocatedVersion, space->newlyAllocatedVersion, __ATOMIC_RELAXED);
     }
     clearBits(block->marks);
     clearHasAnyMarked(block);
@@ -267,7 +268,7 @@ uint32_t MarkedBlock_markCount(MarkedBlockHeader *block)
 static bool isLiveByBits(MarkedSpace *space, MarkedBlockHeader *block, const void *cell)
 {
     uint32_t atom = MarkedBlock_atomNumber(cell);
-    if (block->newlyAllocatedVersion == space->newlyAllocatedVersion)
+    if (__atomic_load_n(&block->newlyAllocatedVersion, __ATOMIC_RELAXED) == space->newlyAllocatedVersion)
         return Bits_get(block->newlyAllocated, atom);
     HeapVersion version = __atomic_load_n(&block->markingVersion, __ATOMIC_ACQUIRE);
     if (version != space->markingVersion && (!space->isMarking || !staleMarksStillRecordSurvivors(space, version, space->markingVersion)))
