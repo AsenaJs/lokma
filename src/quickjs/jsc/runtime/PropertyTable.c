@@ -5,7 +5,7 @@ enum { minimumIndexSize = 16, PropertyTable_lockStripeCount = 64 };
 static Lock PropertyTable_metadataLocks[PropertyTable_lockStripeCount];
 static inline Lock *PropertyTable_metadataLockFor(const PropertyTable *t) { return &PropertyTable_metadataLocks[((uintptr_t)t >> 6) & (PropertyTable_lockStripeCount - 1)]; }
 
-static uint32_t sizeForCapacity(uint32_t capacity)
+static uint32_t PropertyTable_sizeForCapacity(uint32_t capacity)
 {
     uint32_t size = minimumIndexSize;
     while (size / 2 < capacity)
@@ -13,77 +13,77 @@ static uint32_t sizeForCapacity(uint32_t capacity)
     return size;
 }
 
-static inline uint32_t tableCapacity(const PropertyTable *t) { return t->indexSize / 2; }
-static inline uint32_t usedCount(const PropertyTable *t) { return t->keyCount + t->deletedCount; }
-static inline void *indexOf(const PropertyTable *t) { return (void *)(t->indexVector & ~(uintptr_t)1); }
+static inline uint32_t PropertyTable_tableCapacity(const PropertyTable *t) { return t->indexSize / 2; }
+static inline uint32_t PropertyTable_usedCount(const PropertyTable *t) { return t->keyCount + t->deletedCount; }
+static inline void *PropertyTable_indexOf(const PropertyTable *t) { return (void *)(t->indexVector & ~(uintptr_t)1); }
 
-static inline size_t dataSize(bool compact, uint32_t indexSize)
+static inline size_t PropertyTable_dataSize(bool compact, uint32_t indexSize)
 {
     return compact ? indexSize + (size_t)indexSize / 2 * sizeof(CompactPropertyTableEntry)
                    : (size_t)indexSize * sizeof(uint32_t) + (size_t)indexSize / 2 * sizeof(PropertyTableEntry);
 }
 
-static inline CompactPropertyTableEntry *compactEntries(const PropertyTable *t) { return (CompactPropertyTableEntry *)(void *)((uint8_t *)indexOf(t) + t->indexSize); }
-static inline PropertyTableEntry *wideEntries(const PropertyTable *t) { return (PropertyTableEntry *)(void *)((uint32_t *)indexOf(t) + t->indexSize); }
+static inline CompactPropertyTableEntry *PropertyTable_compactEntries(const PropertyTable *t) { return (CompactPropertyTableEntry *)(void *)((uint8_t *)PropertyTable_indexOf(t) + t->indexSize); }
+static inline PropertyTableEntry *PropertyTable_wideEntries(const PropertyTable *t) { return (PropertyTableEntry *)(void *)((uint32_t *)PropertyTable_indexOf(t) + t->indexSize); }
 
-static inline uint32_t indexAt(const PropertyTable *t, uint32_t place)
+static inline uint32_t PropertyTable_indexAt(const PropertyTable *t, uint32_t place)
 {
-    return PropertyTable_isCompact(t) ? ((uint8_t *)indexOf(t))[place] : ((uint32_t *)indexOf(t))[place];
+    return PropertyTable_isCompact(t) ? ((uint8_t *)PropertyTable_indexOf(t))[place] : ((uint32_t *)PropertyTable_indexOf(t))[place];
 }
 
-static inline JSAtom keyAt(const PropertyTable *t, uint32_t i) { return PropertyTable_isCompact(t) ? compactEntries(t)[i].key : wideEntries(t)[i].key; }
+static inline JSAtom PropertyTable_keyAt(const PropertyTable *t, uint32_t i) { return PropertyTable_isCompact(t) ? PropertyTable_compactEntries(t)[i].key : PropertyTable_wideEntries(t)[i].key; }
 
-static inline PropertyTableEntry entryAt(const PropertyTable *t, uint32_t i)
+static inline PropertyTableEntry PropertyTable_readEntryAt(const PropertyTable *t, uint32_t i)
 {
     if (!PropertyTable_isCompact(t))
-        return wideEntries(t)[i];
-    CompactPropertyTableEntry *entry = &compactEntries(t)[i];
+        return PropertyTable_wideEntries(t)[i];
+    CompactPropertyTableEntry *entry = &PropertyTable_compactEntries(t)[i];
     return (PropertyTableEntry){ entry->key, entry->offset, entry->attributes };
 }
 
-static inline void setEntryAt(PropertyTable *t, uint32_t i, PropertyTableEntry entry)
+static inline void PropertyTable_setEntryAt(PropertyTable *t, uint32_t i, PropertyTableEntry entry)
 {
     if (PropertyTable_isCompact(t))
-        compactEntries(t)[i] = (CompactPropertyTableEntry){ entry.key, (uint8_t)entry.offset, entry.attributes };
+        PropertyTable_compactEntries(t)[i] = (CompactPropertyTableEntry){ entry.key, (uint8_t)entry.offset, entry.attributes };
     else
-        wideEntries(t)[i] = entry;
+        PropertyTable_wideEntries(t)[i] = entry;
 }
 
-static uint32_t findEntry(const PropertyTable *t, JSAtom key)
+static uint32_t PropertyTable_findEntry(const PropertyTable *t, JSAtom key)
 {
     for (uint32_t place = JSAtom_hash(key) & t->indexMask;; place = (place + 1) & t->indexMask) {
-        uint32_t index = indexAt(t, place);
+        uint32_t index = PropertyTable_indexAt(t, place);
         if (!index)
             return UINT32_MAX;
-        if (keyAt(t, index - 1) == key)
+        if (PropertyTable_keyAt(t, index - 1) == key)
             return index - 1;
     }
 }
 
-static void reinsert(PropertyTable *t, PropertyTableEntry entry)
+static void PropertyTable_reinsert(PropertyTable *t, PropertyTableEntry entry)
 {
     uint32_t place = JSAtom_hash(entry.key) & t->indexMask;
-    while (indexAt(t, place))
+    while (PropertyTable_indexAt(t, place))
         place = (place + 1) & t->indexMask;
-    uint32_t i = usedCount(t);
-    setEntryAt(t, i, entry);
+    uint32_t i = PropertyTable_usedCount(t);
+    PropertyTable_setEntryAt(t, i, entry);
     if (PropertyTable_isCompact(t))
-        ((uint8_t *)indexOf(t))[place] = (uint8_t)(i + 1);
+        ((uint8_t *)PropertyTable_indexOf(t))[place] = (uint8_t)(i + 1);
     else
-        ((uint32_t *)indexOf(t))[place] = i + 1;
+        ((uint32_t *)PropertyTable_indexOf(t))[place] = i + 1;
     t->keyCount++;
 }
 
-static void allocateIndexVector(PropertyTable *t, bool compact, uint32_t capacity)
+static void PropertyTable_allocateIndexVector(PropertyTable *t, bool compact, uint32_t capacity)
 {
-    t->indexSize = sizeForCapacity(capacity);
+    t->indexSize = PropertyTable_sizeForCapacity(capacity);
     t->indexMask = t->indexSize - 1;
-    compact = compact && tableCapacity(t) < UINT8_MAX;
-    t->indexVector = (uintptr_t)fastZeroedMalloc(dataSize(compact, t->indexSize)) | compact;
+    compact = compact && PropertyTable_tableCapacity(t) < UINT8_MAX;
+    t->indexVector = (uintptr_t)fastZeroedMalloc(PropertyTable_dataSize(compact, t->indexSize)) | compact;
     t->keyCount = t->deletedCount = 0;
 }
 
-static PropertyTable *allocateTable(VM *vm)
+static PropertyTable *PropertyTable_allocateTable(VM *vm)
 {
     PropertyTable *t = VM_allocatePropertyTable(vm);
     Structure *structure = VM_structures(vm)->propertyTableStructure;
@@ -93,20 +93,20 @@ static PropertyTable *allocateTable(VM *vm)
     return t;
 }
 
-static PropertyTable *finishCreation(VM *vm, PropertyTable *t)
+static PropertyTable *PropertyTable_finishCreation(VM *vm, PropertyTable *t)
 {
-    Heap_reportExtraMemoryAllocated(vm, &t->cell, dataSize(PropertyTable_isCompact(t), t->indexSize));
+    Heap_reportExtraMemoryAllocated(vm, &t->cell, PropertyTable_dataSize(PropertyTable_isCompact(t), t->indexSize));
     return JSCell_finishCreation(vm, t);
 }
 
 PropertyTable *PropertyTable_create(VM *vm, uint32_t initialCapacity)
 {
-    PropertyTable *t = allocateTable(vm);
-    allocateIndexVector(t, true, initialCapacity);
-    return finishCreation(vm, t);
+    PropertyTable *t = PropertyTable_allocateTable(vm);
+    PropertyTable_allocateIndexVector(t, true, initialCapacity);
+    return PropertyTable_finishCreation(vm, t);
 }
 
-static void copyDeletedOffsets(PropertyTable *t, const PropertyTable *other)
+static void PropertyTable_copyDeletedOffsets(PropertyTable *t, const PropertyTable *other)
 {
     if (!other->deletedOffsetCount)
         return;
@@ -115,7 +115,7 @@ static void copyDeletedOffsets(PropertyTable *t, const PropertyTable *other)
     t->deletedOffsetCount = t->deletedOffsetCapacity = other->deletedOffsetCount;
 }
 
-static void refKeys(VM *vm, const PropertyTable *t)
+static void PropertyTable_refKeys(VM *vm, const PropertyTable *t)
 {
     PropertyTableEntry entry;
     for (uint32_t cursor = 0; PropertyTable_next(t, &cursor, &entry);)
@@ -124,43 +124,43 @@ static void refKeys(VM *vm, const PropertyTable *t)
 
 PropertyTable *PropertyTable_clone(VM *vm, const PropertyTable *other)
 {
-    PropertyTable *t = allocateTable(vm);
+    PropertyTable *t = PropertyTable_allocateTable(vm);
     bool compact = PropertyTable_isCompact(other);
-    size_t bytes = dataSize(compact, other->indexSize);
+    size_t bytes = PropertyTable_dataSize(compact, other->indexSize);
     t->indexSize = other->indexSize;
     t->indexMask = other->indexMask;
     t->indexVector = (uintptr_t)fastZeroedMalloc(bytes) | compact;
-    memcpy(indexOf(t), indexOf(other), bytes);
+    memcpy(PropertyTable_indexOf(t), PropertyTable_indexOf(other), bytes);
     t->keyCount = other->keyCount;
     t->deletedCount = other->deletedCount;
-    refKeys(vm, t);
-    copyDeletedOffsets(t, other);
-    return finishCreation(vm, t);
+    PropertyTable_refKeys(vm, t);
+    PropertyTable_copyDeletedOffsets(t, other);
+    return PropertyTable_finishCreation(vm, t);
 }
 
 PropertyTable *PropertyTable_copy(VM *vm, const PropertyTable *other, uint32_t newCapacity)
 {
     ASSERT(newCapacity >= other->keyCount);
-    if (sizeForCapacity(newCapacity) <= other->indexSize)
+    if (PropertyTable_sizeForCapacity(newCapacity) <= other->indexSize)
         return PropertyTable_clone(vm, other);
-    PropertyTable *t = allocateTable(vm);
-    allocateIndexVector(t, PropertyTable_isCompact(other), newCapacity);
+    PropertyTable *t = PropertyTable_allocateTable(vm);
+    PropertyTable_allocateIndexVector(t, PropertyTable_isCompact(other), newCapacity);
     PropertyTableEntry entry;
     for (uint32_t cursor = 0; PropertyTable_next(other, &cursor, &entry);) {
         JS_DupAtomRT(vm, entry.key);
-        reinsert(t, entry);
+        PropertyTable_reinsert(t, entry);
     }
-    copyDeletedOffsets(t, other);
-    return finishCreation(vm, t);
+    PropertyTable_copyDeletedOffsets(t, other);
+    return PropertyTable_finishCreation(vm, t);
 }
 
 static void PropertyTable_rehash(VM *vm, PropertyTable *t, uint32_t newCapacity, bool compact)
 {
     PropertyTable old = *t, fresh = { 0 };
-    allocateIndexVector(&fresh, compact, newCapacity);
+    PropertyTable_allocateIndexVector(&fresh, compact, newCapacity);
     PropertyTableEntry entry;
     for (uint32_t cursor = 0; PropertyTable_next(&old, &cursor, &entry);)
-        reinsert(&fresh, entry);
+        PropertyTable_reinsert(&fresh, entry);
     Lock *lock = PropertyTable_metadataLockFor(t);
     Lock_lock(lock);
     t->indexSize = fresh.indexSize;
@@ -169,18 +169,18 @@ static void PropertyTable_rehash(VM *vm, PropertyTable *t, uint32_t newCapacity,
     t->keyCount = fresh.keyCount;
     t->deletedCount = fresh.deletedCount;
     Lock_unlock(lock);
-    free(indexOf(&old));
-    size_t before = dataSize(PropertyTable_isCompact(&old), old.indexSize), now = dataSize(PropertyTable_isCompact(&fresh), fresh.indexSize);
+    free(PropertyTable_indexOf(&old));
+    size_t before = PropertyTable_dataSize(PropertyTable_isCompact(&old), old.indexSize), now = PropertyTable_dataSize(PropertyTable_isCompact(&fresh), fresh.indexSize);
     if (now > before)
         Heap_reportExtraMemoryAllocated(vm, &t->cell, now - before);
 }
 
 PropertyOffset PropertyTable_get(const PropertyTable *t, JSAtom key, uint8_t *attributes)
 {
-    uint32_t i = findEntry(t, key);
+    uint32_t i = PropertyTable_findEntry(t, key);
     if (i == UINT32_MAX)
         return invalidOffset;
-    PropertyTableEntry entry = entryAt(t, i);
+    PropertyTableEntry entry = PropertyTable_readEntryAt(t, i);
     *attributes = entry.attributes;
     return entry.offset;
 }
@@ -194,27 +194,27 @@ PropertyOffset PropertyTable_nextOffset(const PropertyTable *t, uint32_t inlineC
 
 void PropertyTable_add(VM *vm, PropertyTable *t, PropertyTableEntry entry)
 {
-    ASSERT(findEntry(t, entry.key) == UINT32_MAX);
+    ASSERT(PropertyTable_findEntry(t, entry.key) == UINT32_MAX);
     if (t->deletedOffsetCount) {
         ASSERT(entry.offset == t->deletedOffsets[t->deletedOffsetCount - 1]);
         t->deletedOffsetCount--;
     }
     bool compact = PropertyTable_isCompact(t) && entry.offset <= UINT8_MAX;
-    if (usedCount(t) == tableCapacity(t))
-        PropertyTable_rehash(vm, t, t->deletedCount >= tableCapacity(t) / 4 ? t->keyCount + 1 : tableCapacity(t) * 2, compact);
+    if (PropertyTable_usedCount(t) == PropertyTable_tableCapacity(t))
+        PropertyTable_rehash(vm, t, t->deletedCount >= PropertyTable_tableCapacity(t) / 4 ? t->keyCount + 1 : PropertyTable_tableCapacity(t) * 2, compact);
     else if (compact != PropertyTable_isCompact(t))
-        PropertyTable_rehash(vm, t, tableCapacity(t), false);
+        PropertyTable_rehash(vm, t, PropertyTable_tableCapacity(t), false);
     JS_DupAtomRT(vm, entry.key);
-    reinsert(t, entry);
+    PropertyTable_reinsert(t, entry);
 }
 
 PropertyOffset PropertyTable_take(VM *vm, PropertyTable *t, JSAtom key)
 {
-    uint32_t i = findEntry(t, key);
+    uint32_t i = PropertyTable_findEntry(t, key);
     if (i == UINT32_MAX)
         return invalidOffset;
-    PropertyTableEntry entry = entryAt(t, i);
-    setEntryAt(t, i, (PropertyTableEntry){ 0, 0, 0 });
+    PropertyTableEntry entry = PropertyTable_readEntryAt(t, i);
+    PropertyTable_setEntryAt(t, i, (PropertyTableEntry){ 0, 0, 0 });
     t->keyCount--;
     t->deletedCount++;
     JS_FreeAtomRT(vm, key);
@@ -236,28 +236,28 @@ void PropertyTable_addDeletedOffset(PropertyTable *t, PropertyOffset offset)
 
 PropertyOffset PropertyTable_updateAttributeIfExists(PropertyTable *t, JSAtom key, uint8_t attributes)
 {
-    uint32_t i = findEntry(t, key);
+    uint32_t i = PropertyTable_findEntry(t, key);
     if (i == UINT32_MAX)
         return invalidOffset;
-    PropertyTableEntry entry = entryAt(t, i);
+    PropertyTableEntry entry = PropertyTable_readEntryAt(t, i);
     entry.attributes = attributes;
-    setEntryAt(t, i, entry);
+    PropertyTable_setEntryAt(t, i, entry);
     return entry.offset;
 }
 
-uint32_t PropertyTable_end(const PropertyTable *t) { return usedCount(t); }
-PropertyTableEntry PropertyTable_entryAt(const PropertyTable *t, uint32_t at) { return entryAt(t, at); }
+uint32_t PropertyTable_end(const PropertyTable *t) { return PropertyTable_usedCount(t); }
+PropertyTableEntry PropertyTable_entryAt(const PropertyTable *t, uint32_t at) { return PropertyTable_readEntryAt(t, at); }
 bool PropertyTable_next(const PropertyTable *t, uint32_t *cursor, PropertyTableEntry *entry)
 {
-    for (uint32_t end = usedCount(t); *cursor < end;) {
-        *entry = entryAt(t, (*cursor)++);
+    for (uint32_t end = PropertyTable_usedCount(t); *cursor < end;) {
+        *entry = PropertyTable_readEntryAt(t, (*cursor)++);
         if (entry->key)
             return true;
     }
     return false;
 }
 
-static void addAttributes(VM *vm, PropertyTable *t, bool freeze)
+static void PropertyTable_addAttributes(VM *vm, PropertyTable *t, bool freeze)
 {
     PropertyTableEntry entry;
     for (uint32_t cursor = 0; PropertyTable_next(t, &cursor, &entry);) {
@@ -266,12 +266,12 @@ static void addAttributes(VM *vm, PropertyTable *t, bool freeze)
         entry.attributes |= DontDelete;
         if (freeze && !(entry.attributes & (Accessor | CustomAccessor)))
             entry.attributes |= ReadOnly;
-        setEntryAt(t, cursor - 1, entry);
+        PropertyTable_setEntryAt(t, cursor - 1, entry);
     }
 }
 
-void PropertyTable_seal(VM *vm, PropertyTable *t) { addAttributes(vm, t, false); }
-void PropertyTable_freeze(VM *vm, PropertyTable *t) { addAttributes(vm, t, true); }
+void PropertyTable_seal(VM *vm, PropertyTable *t) { PropertyTable_addAttributes(vm, t, false); }
+void PropertyTable_freeze(VM *vm, PropertyTable *t) { PropertyTable_addAttributes(vm, t, true); }
 
 bool PropertyTable_isSealed(VM *vm, const PropertyTable *t)
 {
@@ -301,7 +301,7 @@ PropertyOffset PropertyTable_renumberPropertyOffsets(PropertyTable *t, JSObject 
     for (uint32_t cursor = 0; PropertyTable_next(t, &cursor, &entry); i++) {
         values[i] = *JSObject_locationForOffset(object, entry.offset);
         entry.offset = offset = offsetForPropertyNumber(i, inlineCapacity);
-        setEntryAt(t, cursor - 1, entry);
+        PropertyTable_setEntryAt(t, cursor - 1, entry);
     }
     t->deletedOffsetCount = 0;
     return offset;
@@ -312,7 +312,7 @@ static void PropertyTable_visitChildren(JSCell *cell, SlotVisitor *v)
     PropertyTable *t = (PropertyTable *)cell;
     Lock *lock = PropertyTable_metadataLockFor(t);
     Lock_lock(lock);
-    size_t bytes = dataSize(PropertyTable_isCompact(t), t->indexSize);
+    size_t bytes = PropertyTable_dataSize(PropertyTable_isCompact(t), t->indexSize);
     Lock_unlock(lock);
     SlotVisitor_reportExtraMemoryVisited(v, bytes);
 }
@@ -323,7 +323,7 @@ void PropertyTable_destroy(VM *vm, JSCell *cell)
     PropertyTableEntry entry;
     for (uint32_t cursor = 0; PropertyTable_next(t, &cursor, &entry);)
         JS_FreeAtomRT(vm, entry.key);
-    free(indexOf(t));
+    free(PropertyTable_indexOf(t));
     free(t->deletedOffsets);
 }
 

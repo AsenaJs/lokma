@@ -181,6 +181,8 @@ void Structure_cacheSpecialProperty(VM *vm, JSGlobalObject *ctx, Structure *own,
         StructureRareDataCaches_giveUp(r, key);
     else {
         SpecialPropertyCacheEntry *e = StructureRareDataCaches_ensureEntry(r, key);
+        if (key != ToJSON)
+            r->cachedHasDefaultToPrimitiveFastAndNonObservable = TriState_Indeterminate;
         StructureRareDataCaches_install(vm, r, e, set, &equivalence);
         __atomic_store_n(&e->value, value, __ATOMIC_RELAXED);
         Heap_writeBarrier(vm, &r->cell, value);
@@ -243,8 +245,10 @@ JSCell *Structure_defaultToPrimitiveFastAndNonObservable(VM *vm, Structure *s)
     const RealmIntrinsics *in = JSGlobalObject_intrinsics(s->realm);
     const JSValue toPrimitive = Structure_cachedSpecialProperty(s, ToPrimitive), valueOf = Structure_cachedSpecialProperty(s, ValueOf);
     const JSValue toString = Structure_cachedSpecialProperty(s, ToStringProperty), text = Structure_cachedSpecialProperty(s, ToStringTag);
+    const SpecialPropertyCacheEntry *tagEntry = r->specialPropertyCache ? &r->specialPropertyCache->cache[ToStringTag] : NULL;
+    const bool hasInheritedCustomToStringTag = text != ValueEmpty && tagEntry && tagEntry->equivalenceWatchpoint != NULL;
     if ((toPrimitive != ValueEmpty && toPrimitive != ValueUndefined) || (valueOf != ValueEmpty && valueOf != JSValue_fromCell(in->objectProtoValueOfFunction))
-        || (toString != ValueEmpty && toString != JSValue_fromCell(in->objectProtoToStringFunction))) {
+        || (toString != ValueEmpty && toString != JSValue_fromCell(in->objectProtoToStringFunction)) || hasInheritedCustomToStringTag) {
         r->cachedHasDefaultToPrimitiveFastAndNonObservable = TriState_False;
         return NULL;
     }
