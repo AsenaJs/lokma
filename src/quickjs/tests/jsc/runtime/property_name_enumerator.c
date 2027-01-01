@@ -1510,11 +1510,18 @@ static void testHasOwnPropertyCache(VM *vm, JSGlobalObject *ctx)
     DeferredWatchpointFire dictObjFire;
     DeferredWatchpointFire_init(&dictObjFire);
     Structure *dictObjBefore = JSCell_structure(&dictObj->cell);
-    JSObject_setStructure(vm, dictObj, Structure_toUncacheableDictionaryTransition(vm, dictObjBefore, &dictObjFire));
+    JSObject_setStructure(vm, dictObj, Structure_toCacheableDictionaryTransition(vm, dictObjBefore, &dictObjFire));
     Structure_fireDeferred(vm, dictObjBefore, &dictObjFire);
-    assert(Structure_isDictionary(JSCell_structure(&dictObj->cell)));
+    Structure *cacheableDictStruct = JSCell_structure(&dictObj->cell);
+    assert(Structure_isDictionary(cacheableDictStruct));
+    assert(Structure_propertyAccessesAreCacheable(cacheableDictStruct));
     assert(objectPrototypeHasOwnProperty(ctx, dictObj, bar) == 1);
-    assert(HasOwnPropertyCache_get(vm, JSCell_structure(&dictObj->cell), bar) == -1);
+    assert(HasOwnPropertyCache_get(vm, cacheableDictStruct, bar) == -1);
+    JSAtom dictMiss = internAtom(vm, "dictMiss", false, false);
+    assert(objectPrototypeHasOwnProperty(ctx, dictObj, dictMiss) == 0);
+    assert(HasOwnPropertyCache_get(vm, cacheableDictStruct, dictMiss) == -1);
+    JSObject_putDirect(vm, dictObj, dictMiss, JSValue_fromInt32(3), 0, NULL);
+    assert(objectPrototypeHasOwnProperty(ctx, dictObj, dictMiss) == 1);
 
     Structure *gpStruct = Structure_create(vm, ctx, ValueNull, (TypeInfo){ GlobalProxyType, 0 }, &testFinalObjectInfo, 0, defaultInlineCapacity);
     JSObject *gp = makeObject(vm, gpStruct);

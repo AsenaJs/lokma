@@ -418,7 +418,7 @@ JSPropertyNameEnumerator *propertyNameEnumerator(JSGlobalObject *ctx, JSObject *
     }
     PropertyNames names = { .vm = vm, .ctx = ctx };
     JSPropertyNameEnumerator *e = NULL;
-    bool allCacheable = normalizePrototypeChain(vm, base);
+    bool allCacheable = Structure_canCacheOwnPropertyNames(s) && normalizePrototypeChain(vm, base);
     s = JSCell_structure(&base->cell);
     if (getEnumerablePropertyNames(&names, base, &indexedLength, &numberStructureProperties, &allCacheable)) {
         Structure *after = JSCell_structure(&base->cell);
