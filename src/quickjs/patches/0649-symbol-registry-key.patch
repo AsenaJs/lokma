@@ -1,0 +1,54 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -65109,2 +65109,5 @@
+         return JS_UNDEFINED;
++#ifdef LOKMA_CORE
++    return js_copy_symbol_text(ctx, p);
++#else
+ #ifdef LOKMA_JSVALUE64
+@@ -65114,2 +65117,3 @@
+ #endif
++#endif
+ }
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -57,21 +57,21 @@
+ library/reflect.c	shared	63732
+ library/proxy.c	shared	63911
+ library/symbol.c	shared	65006
+-core/weak_keys.c	core	65137
+-library/map.c	shared	65312
+-library/generator.c	shared	66938
+-library/promise.c	shared	67630
+-library/async.c	shared	69283
+-library/uri.c	shared	69640
+-library/date.c	shared	69931
+-library/bigint_object.c	shared	71182
+-library/base_objects.c	shared	71443
+-library/typed_array.c	shared	71841
+-library/atomics.c	shared	75211
+-library/performance.c	shared	75765
+-library/weak.c	shared	75915
+-core/weak_dead.c	core	76335
+-library/callsite.c	shared	76645
+-library/domexception.c	shared	76841
+-library/base64.c	shared	77073
+-library/end.c	shared	78121
++core/weak_keys.c	core	65141
++library/map.c	shared	65316
++library/generator.c	shared	66942
++library/promise.c	shared	67634
++library/async.c	shared	69287
++library/uri.c	shared	69644
++library/date.c	shared	69935
++library/bigint_object.c	shared	71186
++library/base_objects.c	shared	71447
++library/typed_array.c	shared	71845
++library/atomics.c	shared	75215
++library/performance.c	shared	75769
++library/weak.c	shared	75919
++core/weak_dead.c	core	76339
++library/callsite.c	shared	76649
++library/domexception.c	shared	76845
++library/base64.c	shared	77077
++library/end.c	shared	78125
