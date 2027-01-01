@@ -118,6 +118,7 @@ typedef struct TestState {
     uint32_t strideSparseStep;
     JSObject *errorWithLazyStack;
     JSAtom lazyStackAtom;
+    JSAtom hiddenBySlotOverride;
 } TestState;
 
 static TestState *ts;
@@ -308,7 +309,10 @@ static const PropertyMethods testProxyPropertyMethods = {
 static bool testCountingGetOwnPropertySlot(JSGlobalObject *ctx, JSObject *o, JSAtom name, PropertySlot *slot)
 {
     ts->getOwnSlotCalls++;
-    return JSObject_getOwnPropertySlotOrdinary(ctx, o, name, slot);
+    bool found = JSObject_getOwnPropertySlotOrdinary(ctx, o, name, slot);
+    if (found && ts->hiddenBySlotOverride && name == ts->hiddenBySlotOverride)
+        slot->attributes |= DontEnum;
+    return found;
 }
 
 static bool testCountingGetOwnPropertySlotByIndex(JSGlobalObject *ctx, JSObject *o, uint32_t index, PropertySlot *slot)
@@ -1253,16 +1257,34 @@ static void testIndexedArraysHolesAndSpecialObjects(VM *vm, JSGlobalObject *ctx)
 
     Structure *proxyStruct = Structure_create(vm, ctx, ValueNull, (TypeInfo){ ProxyObjectType, OverridesGetOwnPropertySlot | OverridesGetOwnPropertyNames | OverridesGetPrototype | ProhibitsPropertyCaching }, &testProxyInfo, 0, defaultInlineCapacity);
     JSObject *proxyProto = makeObject(vm, proxyStruct);
+    JSObject_putDirect(vm, proxyProto, internAtom(vm, "fromProxy", false, false), JSValue_fromInt32(9), 0, NULL);
     JSObject_didBecomePrototype(vm, proxyProto);
     ts->proxyExtraKey = internAtom(vm, "0", false, false);
     ts->proxyExtraDontEnum = false;
     Structure *arrOverProxyStruct = Structure_create(vm, ctx, JSValue_fromCell(proxyProto), (TypeInfo){ ArrayType, OverridesGetOwnPropertySlot | OverridesGetOwnSpecialPropertyNames | OverridesPut }, &testArrayInfo, IsArray | Int32Shape, defaultInlineCapacity);
     JSObject *arrOverProxy = makeObject(vm, arrOverProxyStruct);
     arrOverProxy->butterfly = makeIndexedButterfly(vm, 2, 2, Int32Shape, elems);
+    uint32_t proxyNamesBefore = ts->getOwnNamesCalls;
     JSPropertyNameEnumerator *eap = propertyNameEnumerator(ctx, arrOverProxy);
+    assert(ts->getOwnNamesCalls == proxyNamesBefore + 1);
     n = collectEnumNames(ctx, eap, arrOverProxy, names, 16);
-    assert(n == 2 && strcmp(names[0], "0") == 0 && strcmp(names[1], "1") == 0);
+    assert(n == 3 && strcmp(names[0], "0") == 0 && strcmp(names[1], "1") == 0 && strcmp(names[2], "fromProxy") == 0);
     ts->proxyExtraKey = 0;
+
+    Structure *exoticSlotStruct0 = Structure_create(vm, ctx, ValueNull, (TypeInfo){ HostObjectType, OverridesGetOwnPropertySlot }, &testCountingObjectInfo, 0, defaultInlineCapacity);
+    JSObject *exoticSlotObj = makeObject(vm, exoticSlotStruct0);
+    JSAtom hiddenKey = internAtom(vm, "hiddenByHost", false, false);
+    JSAtom visibleKey = internAtom(vm, "visibleOnHost", false, false);
+    JSObject_putDirect(vm, exoticSlotObj, hiddenKey, JSValue_fromInt32(1), 0, NULL);
+    JSObject_putDirect(vm, exoticSlotObj, visibleKey, JSValue_fromInt32(2), 0, NULL);
+    Structure *exoticSlotStruct = JSCell_structure(&exoticSlotObj->cell);
+    assert(!Structure_canAccessPropertiesQuicklyForEnumeration(exoticSlotStruct));
+    ts->hiddenBySlotOverride = hiddenKey;
+    JSPropertyNameEnumerator *eex = propertyNameEnumerator(ctx, exoticSlotObj);
+    assert(eex && eex->endStructurePropertyIndex == 0 && eex->cachedStructureIDForNamesAndOffsets == 0);
+    n = collectEnumNames(ctx, eex, exoticSlotObj, names, 16);
+    assert(n == 1 && strcmp(names[0], "visibleOnHost") == 0);
+    ts->hiddenBySlotOverride = 0;
 
     Structure *fnStruct = Structure_create(vm, ctx, ValueNull, (TypeInfo){ JSFunctionType, OverridesGetOwnPropertySlot | OverridesGetOwnSpecialPropertyNames | OverridesPut }, &testFunctionInfo, 0, defaultInlineCapacity);
     JSObject *fn = makeObject(vm, fnStruct);

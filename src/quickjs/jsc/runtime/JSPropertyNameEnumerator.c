@@ -87,8 +87,10 @@ bool Structure_canCacheOwnPropertyNames(const Structure *s)
 }
 bool Structure_canAccessPropertiesQuicklyForEnumeration(const Structure *s)
 {
-    return Structure_hasAnyOfBitFieldFlags(s, Structure_isQuickPropertyAccessAllowedForEnumeration) && !Structure_hasAnyOfBitFieldFlags(s, Structure_hasAnyKindOfGetterSetterProperties)
-        && !Structure_isUncacheableDictionary(s) && !(flagsOf(s) & OverridesGetOwnPropertyNames);
+    TypeInfo info = Structure_typeInfo(s);
+    bool ordinarySlots = !(info.flags & OverridesGetOwnPropertySlot) || info.type == ArrayType || info.type == DerivedArrayType;
+    return ordinarySlots && Structure_hasAnyOfBitFieldFlags(s, Structure_isQuickPropertyAccessAllowedForEnumeration) && !Structure_hasAnyOfBitFieldFlags(s, Structure_hasAnyKindOfGetterSetterProperties)
+        && !Structure_isUncacheableDictionary(s) && !(info.flags & OverridesGetOwnPropertyNames);
 }
 JSPropertyNameEnumerator *Structure_cachedPropertyNameEnumerator(const Structure *s)
 {
