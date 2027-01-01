@@ -5,8 +5,8 @@
 #include "StructureRareDataCaches.h"
 
 struct StructureSpaces { IsoSubspace propertyTables, rareData; };
-static const HeapCellType propertyTableType = { NeedsDestruction, HeapCell_JSCell, PropertyTable_destroy, false };
-static const HeapCellType rareDataType = { NeedsDestruction, HeapCell_JSCell, StructureRareData_destroy, false };
+static const HeapCellType propertyTableType = { .destruction = NeedsDestruction, .cellKind = HeapCell_JSCell, .isSweptLast = false, .destroy = PropertyTable_destroy };
+static const HeapCellType rareDataType = { .destruction = NeedsDestruction, .cellKind = HeapCell_JSCell, .isSweptLast = false, .destroy = StructureRareData_destroy };
 
 static struct StructureSpaces *spacesOf(VM *vm)
 {
@@ -41,12 +41,18 @@ void VMStructures_forEachMarkedRareData(VM *vm, void (*functor)(VM *vm, Structur
 void VMStructures_visit(VM *vm, SlotVisitor *v)
 {
     const VMStructures *s = VM_structures(vm);
-    SlotVisitor_appendCell(v, s->structureStructure);
-    SlotVisitor_appendCell(v, s->propertyTableStructure);
-    SlotVisitor_appendCell(v, s->structureRareDataStructure);
-    SlotVisitor_appendCell(v, s->structureChainStructure);
-    SlotVisitor_appendCell(v, s->getterSetterStructure);
-    SlotVisitor_appendCell(v, s->customGetterSetterStructure);
+    if (s->structureStructure)
+        SlotVisitor_appendCell(v, s->structureStructure);
+    if (s->propertyTableStructure)
+        SlotVisitor_appendCell(v, s->propertyTableStructure);
+    if (s->structureRareDataStructure)
+        SlotVisitor_appendCell(v, s->structureRareDataStructure);
+    if (s->structureChainStructure)
+        SlotVisitor_appendCell(v, s->structureChainStructure);
+    if (s->getterSetterStructure)
+        SlotVisitor_appendCell(v, s->getterSetterStructure);
+    if (s->customGetterSetterStructure)
+        SlotVisitor_appendCell(v, s->customGetterSetterStructure);
 }
 
 void VMStructures_end(VM *vm)

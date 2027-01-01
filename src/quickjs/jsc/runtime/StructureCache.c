@@ -41,7 +41,7 @@ static bool keepAll(const StructureCacheEntry *e, const void *opaque) { return (
 static bool isAlive(const StructureCacheEntry *e, const void *opaque)
 {
     (void)opaque;
-    return Heap_isMarked(e->structure) && (!e->prototype || Heap_isMarked(e->prototype)) && (!e->executable || Heap_isMarked(e->executable)) && Heap_isMarked(JSGlobalObject_cell(e->realm));
+    return Heap_isMarked(e->structure) && (!e->prototype || Heap_isMarked(e->prototype)) && (!e->executable || Heap_isMarked(e->executable)) && (!e->realm || Heap_isMarked(JSGlobalObject_cell(e->realm)));
 }
 static bool isOfAnotherRealm(const StructureCacheEntry *e, const void *realm) { return e->realm != realm; }
 static void reconcile(VM *vm, WeakGCHashTable *table)
@@ -53,22 +53,25 @@ static void reconcile(VM *vm, WeakGCHashTable *table)
 static StructureCache *cacheOf(VM *vm)
 {
     StructureCache **at = VM_structureCache(vm);
-    if (!*at) {
-        *at = zeroedMalloc(sizeof **at);
-        rebuild(*at, 64, keepAll, NULL);
-        (*at)->table.reconcile = reconcile;
-        Heap_registerWeakGCHashTable(vm, &(*at)->table);
+    StructureCache *c = *at;
+    if (!c) {
+        c = zeroedMalloc(sizeof *c);
+        rebuild(c, 64, keepAll, NULL);
+        c->table.reconcile = reconcile;
+        Heap_registerWeakGCHashTable(vm, &c->table);
+        __atomic_store_n(at, c, __ATOMIC_RELEASE);
     }
-    return *at;
+    return c;
 }
 void StructureCache_end(VM *vm)
 {
-    StructureCache *c = *VM_structureCache(vm);
+    StructureCache **at = VM_structureCache(vm);
+    StructureCache *c = *at;
     if (c) {
         free(c->entries);
         free(c);
     }
-    *VM_structureCache(vm) = NULL;
+    __atomic_store_n(at, NULL, __ATOMIC_RELEASE);
 }
 Structure *StructureCache_structureFor(VM *vm, JSGlobalObject *ctx, JSObject *prototype, TypeInfo typeInfo, const ClassInfo *classInfo, uint8_t indexingType, uint32_t inlineCapacity, FunctionExecutable *polyProtoExecutable)
 {
@@ -79,13 +82,17 @@ Structure *StructureCache_structureFor(VM *vm, JSGlobalObject *ctx, JSObject *pr
         return found->structure;
     key.structure = polyProtoExecutable ? Structure_createPolyProto(vm, ctx, prototype, typeInfo, classInfo, indexingType, inlineCapacity)
         : Structure_create(vm, ctx, prototype ? JSValue_fromCell(prototype) : ValueNull, typeInfo, classInfo, indexingType, inlineCapacity);
-    if (4 * (c->size + 1) > 3 * c->capacity)
+    if (4 * (uint64_t)(c->size + 1) > 3 * (uint64_t)c->capacity)
         rebuild(c, 2 * c->capacity, keepAll, NULL);
     Lock_lock(&c->lock);
-    *placeFor(c, &key) = key;
+    StructureCacheEntry *slot = placeFor(c, &key);
+    if (!slot->structure) {
+        *slot = key;
+        c->size++;
+    }
+    Structure *result = slot->structure;
     Lock_unlock(&c->lock);
-    c->size++;
-    return key.structure;
+    return result;
 }
 extern const ClassInfo JSFinalObject_info;
 extern const TypeInfo JSFinalObject_typeInfo;
@@ -109,18 +116,21 @@ Structure *StructureCache_emptyStructureForPrototypeFromBaseStructure(JSGlobalOb
     VM *vm = HeapCell_vm(base);
     uint8_t indexingType = Structure_indexingType(base);
     if (!shouldCacheStructure)
-        return Structure_create(vm, ctx, JSValue_fromCell(prototype), Structure_typeInfo(base), base->classInfo, indexingType, base->inlineCapacity);
+        return Structure_create(vm, ctx, prototype ? JSValue_fromCell(prototype) : ValueNull, Structure_typeInfo(base), base->classInfo, indexingType, base->inlineCapacity);
     return StructureCache_structureFor(vm, ctx, prototype, Structure_typeInfo(base), base->classInfo, indexingType, base->inlineCapacity, NULL);
 }
 void JSGlobalObject_clearStructureCache(VM *vm, JSGlobalObject *ctx)
 {
-    StructureCache *c = cacheOf(vm);
-    rebuild(c, c->capacity, isOfAnotherRealm, ctx);
+    StructureCache *c = *VM_structureCache(vm);
+    if (c)
+        rebuild(c, c->capacity, isOfAnotherRealm, ctx);
     WatchpointSet_fireAll(vm, &JSGlobalObject_watchpoints(ctx)->structureCacheClearedWatchpointSet, &(FireDetail){ "The structure cache was cleared", ctx, false, NULL });
 }
 Structure *JSGlobalObject_nextCachedStructure(JSGlobalObject *ctx, uint32_t *cursor)
 {
-    StructureCache *c = cacheOf(HeapCell_vm(JSGlobalObject_cell(ctx)));
+    StructureCache *c = *VM_structureCache(HeapCell_vm(JSGlobalObject_cell(ctx)));
+    if (!c)
+        return NULL;
     while (*cursor < c->capacity) {
         const StructureCacheEntry *e = &c->entries[(*cursor)++];
         if (e->structure && e->realm == ctx)

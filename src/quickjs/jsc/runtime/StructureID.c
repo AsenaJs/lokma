@@ -64,8 +64,8 @@ void StructureMemoryManager_initialize(size_t preferredSize, uintptr_t forcedSta
     pthread_mutex_lock(&lock);
     if (!startOfStructureHeap) {
         size_t size = preferredSize ? preferredSize : (size_t)4 << 30;
-        RELEASE_ASSERT(!(size & (size - 1)) && size - 1 <= UINT32_MAX);
-        for (unsigned i = 0; i < 8; i++, size /= 2) {
+        RELEASE_ASSERT(size >= 2 * blockSize && !(size & (size - 1)) && size - 1 <= UINT32_MAX);
+        for (unsigned i = 0; i < 8 && size >= 2 * blockSize; i++, size /= 2) {
             startOfStructureHeap = (uintptr_t)tryReserveUncommittedAligned(size, forcedStart);
             if (startOfStructureHeap)
                 break;

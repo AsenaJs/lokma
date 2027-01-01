@@ -159,7 +159,7 @@ void Structure_cacheSpecialProperty(VM *vm, JSGlobalObject *ctx, Structure *own,
     if (before && before->specialPropertyCache && before->specialPropertyCache->cache[key].value == gaveUp)
         return;
     const bool isValue = slot->propertyType == PropertySlot_Value, isUnset = slot->propertyType == PropertySlot_Unset;
-    if (isValue ? !slot->isCacheable || JSCell_structure((const JSCell *)slot->slotBase) == own : !isUnset || slot->isTaintedByOpaqueObject)
+    if (isValue ? !slot->isCacheable || !slot->slotBase || JSCell_structure((const JSCell *)slot->slotBase) == own : !isUnset || slot->isTaintedByOpaqueObject)
         return;
     const JSAtom uid = nameOfKey(vm, key);
     JSObject *base = isValue ? (JSObject *)slot->slotBase : NULL;
@@ -230,8 +230,12 @@ JSCell *Structure_defaultToPrimitiveFastAndNonObservable(VM *vm, Structure *s)
     StructureRareData *r = Structure_type(s) == FinalObjectType && s->realm ? Structure_tryRareData(s) : NULL;
     if (!r || !WatchpointSet_isStillValid(&JSGlobalObject_watchpoints(s->realm)->objectPrototypeChainIsSaneWatchpointSet))
         return NULL;
-    if (r->cachedHasDefaultToPrimitiveFastAndNonObservable != TriState_Indeterminate)
-        return r->cachedHasDefaultToPrimitiveFastAndNonObservable == TriState_True ? JSValue_asCell(Structure_cachedSpecialProperty(s, ToStringTag)) : NULL;
+    if (r->cachedHasDefaultToPrimitiveFastAndNonObservable != TriState_Indeterminate) {
+        if (r->cachedHasDefaultToPrimitiveFastAndNonObservable != TriState_True)
+            return NULL;
+        const JSValue cached = Structure_cachedSpecialProperty(s, ToStringTag);
+        return JSValue_isCell(cached) ? JSValue_asCell(cached) : NULL;
+    }
     const RealmIntrinsics *in = JSGlobalObject_intrinsics(s->realm);
     const JSValue toPrimitive = Structure_cachedSpecialProperty(s, ToPrimitive), valueOf = Structure_cachedSpecialProperty(s, ValueOf);
     const JSValue toString = Structure_cachedSpecialProperty(s, ToStringProperty), text = Structure_cachedSpecialProperty(s, ToStringTag);
@@ -240,7 +244,7 @@ JSCell *Structure_defaultToPrimitiveFastAndNonObservable(VM *vm, Structure *s)
         r->cachedHasDefaultToPrimitiveFastAndNonObservable = TriState_False;
         return NULL;
     }
-    if (toPrimitive != ValueEmpty && valueOf != ValueEmpty && toString != ValueEmpty && text != ValueEmpty) {
+    if (toPrimitive != ValueEmpty && valueOf != ValueEmpty && toString != ValueEmpty && JSValue_isCell(text)) {
         r->cachedHasDefaultToPrimitiveFastAndNonObservable = TriState_True;
         return JSValue_asCell(text);
     }

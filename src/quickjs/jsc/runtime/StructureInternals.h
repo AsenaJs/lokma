@@ -7,13 +7,23 @@
 
 #if defined(LOKMA_JSC_ASSERTS)
 #include <stdio.h>
+#ifndef ASSERT
 #define ASSERT(x) ((x) ? (void)0 : (fprintf(stderr, "%s:%d: ASSERT(%s)\n", __FILE__, __LINE__, #x), abort()))
+#endif
+#ifndef ASSERT_ENABLED
 #define ASSERT_ENABLED 1
+#endif
 #else
+#ifndef ASSERT
 #define ASSERT(x) ((void)sizeof(x))
+#endif
+#ifndef ASSERT_ENABLED
 #define ASSERT_ENABLED 0
 #endif
+#endif
+#ifndef RELEASE_ASSERT
 #define RELEASE_ASSERT(x) ((x) ? (void)0 : abort())
+#endif
 
 static inline void *fastZeroedMalloc(size_t bytes)
 {

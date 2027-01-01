@@ -265,7 +265,7 @@ static void addTransitionLocked(VM *vm, Structure *s, Structure *transition)
     unlockForMutation(vm, s);
 }
 
-static void transitionFireDetail(FireDetail *detail, const Structure *s) { *detail = (FireDetail){ "Structure transition", s }; }
+static void transitionFireDetail(FireDetail *detail, const Structure *s) { *detail = (FireDetail){ "Structure transition", s, false, NULL }; }
 
 static void fireStructureTransitionWatchpoint(VM *vm, Structure *s, DeferredWatchpointFire *deferred)
 {
@@ -1320,7 +1320,7 @@ WatchpointSet *Structure_firePropertyReplacementWatchpointSet(VM *vm, Structure 
     WatchpointSet *set = Structure_ensurePropertyReplacementWatchpointSet(vm, s, offset);
     if (set && WatchpointSet_state(set) == IsWatched) {
         StructureRareData *rareData = Structure_tryRareData(s);
-        WatchpointSet_fireAll(vm, set, &(FireDetail){ reason, s });
+        WatchpointSet_fireAll(vm, set, &(FireDetail){ reason, s, false, NULL });
         if (!--rareData->activeReplacementWatchpointSet)
             setBits(s, Structure_isWatchingReplacement, false);
     }
@@ -1370,7 +1370,7 @@ bool Structure_canAllocatePropertyStorageInJIT(const Structure *s)
 bool Structure_markIfCheap(Structure *s, SlotVisitor *v)
 {
     JSObject *prototype = Structure_hasPolyProto(s) ? NULL : storedPrototypeObject(s, NULL);
-    if ((s->realm && !Heap_isMarked(s->realm)) || (prototype && !Heap_isMarked(prototype)))
+    if ((s->realm && !Heap_isMarked(JSGlobalObject_cell(s->realm))) || (prototype && !Heap_isMarked(prototype)))
         return Heap_isMarked(s);
     SlotVisitor_appendCell(v, (JSCell *)s);
     return true;
@@ -1569,16 +1569,14 @@ static void registerPasses(void)
 }
 void VMStructures_initialize(VM *vm)
 {
-    static atomic_flag registered = ATOMIC_FLAG_INIT;
-    if (!atomic_flag_test_and_set(&registered))
-        registerPasses();
+    registerPasses();
     Heap_incrementDeferralDepth(vm);
     VMStructures *structures = VM_structures(vm);
     ASSERT(!structures->structureStructure);
     Structure *s = allocateStructure(vm, sizeof *s);
     initializeStructure(vm, s, NULL, ValueNull, (TypeInfo){ StructureType, StructureIsImmortal }, &Structure_info, 0, 0);
     initializeCell(&s->cell, s);
-    structures->structureStructure = s;
+    structures->structureStructure = JSCell_finishCreation(vm, s);
     const TypeInfo cell = { CellType, StructureIsImmortal };
     structures->propertyTableStructure = Structure_create(vm, NULL, ValueNull, cell, &PropertyTable_info, 0, 0);
     structures->structureRareDataStructure = Structure_create(vm, NULL, ValueNull, cell, &StructureRareData_info, 0, 0);
