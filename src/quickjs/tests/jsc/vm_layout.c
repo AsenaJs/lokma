@@ -1,4 +1,5 @@
 #include "VM.h"
+#include "HeapInternals.h"
 #include "LowLevelInterpreter.h"
 #include <assert.h>
 
@@ -9,6 +10,19 @@ _Static_assert(_Generic(((VM *)0)->codeLife, struct CodeLife *: 1, default: 0));
 int main(void)
 {
     static JSRuntime runtime;
+    static JSRuntime other;
+    static Heap heap;
+    static JSBigInt zero;
+    assert(!VM_heap(&runtime));
+    runtime.heap = &heap;
+    assert(VM_heap(&runtime) == &heap);
+    assert(VM_fields(&runtime) == &runtime.fields);
+    assert(VM_structures(&runtime) == &runtime.structures);
+    assert(VM_texts(&runtime) == &runtime.texts);
+    assert(VM_bigInts(&runtime) == &runtime.bigInts);
+    VM_bigInts(&runtime)->zero = &zero;
+    assert(runtime.bigInts.zero == &zero);
+    assert(!VM_bigInts(&other)->zero);
     VMEntryScope entry = { .vm = &runtime };
     unsigned char *base = (unsigned char *)entry.vm;
     VMFields *fields = (VMFields *)(void *)(base + LLInt_VMFieldsOffset);
