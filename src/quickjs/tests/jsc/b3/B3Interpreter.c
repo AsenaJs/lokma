@@ -197,7 +197,7 @@ static uint64_t unary(const B3Value *v, uint64_t a)
     case B3_SExt16: case B3_SExt16To64: return (uint64_t)(int64_t)(int16_t)a;
     case B3_SExt32: return (uint64_t)(int64_t)(int32_t)a;
     case B3_ZExt32: return (uint32_t)a;
-    case B3_Trunc: return isDouble ? ofFloat((float)d) : (uint32_t)a;
+    case B3_Trunc: return (uint32_t)a;
     case B3_IToD: return ofDouble(from == B3_Int64 ? (double)(int64_t)a : (double)(int32_t)a);
     case B3_IToF: return ofFloat(from == B3_Int64 ? (float)(int64_t)a : (float)(int32_t)a);
     case B3_FloatToDouble: return ofDouble(asFloat(a));
