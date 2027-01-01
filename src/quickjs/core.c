@@ -2,7 +2,11 @@
 #if !defined(_WIN32)
 #include "local_time.h"
 #endif
+#ifdef LOKMA_CORE
+#include "jsc/engine.c"
+#else
 #include "engine/quickjs.c"
+#endif
 #include "lokma.h"
 
 /// A slot is a WriteBarrier. `slots` itself is one as soon as nobody in `glue/` reads it as a row of values any more.

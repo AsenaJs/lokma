@@ -259,12 +259,7 @@ def select(paths):
     return {name: suites[name][1] for name in sorted(selected)}
 
 
-def main(paths):
-    selected = select(paths)
-    if not os.environ.get("OUT"):
-        raise ValueError("set a unique OUT directory")
-    out = Path(os.environ["OUT"]).resolve()
-    out.mkdir(parents=True, exist_ok=True)
+def test_environment(out):
     env = dict(os.environ, OUT=str(out), TMPDIR=str(out))
     for key in (
         "MODES", "BORDERS", "WTF", "WTF_SOURCES", "GRAPH_SOURCES", "AIR_SOURCES", "JIT_SOURCES",
@@ -272,6 +267,16 @@ def main(paths):
         "NO_VALIDATION", "QUICKJS", "PARTS", "FLAGS", "MARKS_OUT",
     ):
         env.pop(key, None)
+    return env
+
+
+def main(paths):
+    selected = select(paths)
+    if not os.environ.get("OUT"):
+        raise ValueError("set a unique OUT directory")
+    out = Path(os.environ["OUT"]).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    env = test_environment(out)
     failed = 0
     for name, command in selected.items():
         log = out / (name.replace("/", "-") + ".log")

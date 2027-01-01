@@ -1189,7 +1189,7 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
         return;
     }
     dbuf_putstr(out, JS_AtomGetStr(ctx, buf, sizeof(buf),
-                                   ctx->rt->class_array[js_class_of(p)].class_name));
+                                   js_class_name(ctx->rt, js_class_of(p))));
 }
 
 /// A stop that comes meanwhile stays pending, and js_throw_type_error_text() leaves it at that.

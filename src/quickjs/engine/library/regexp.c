@@ -1037,7 +1037,7 @@ static bool js_regexp_has_own_matches(JSContext *ctx, JSValueConst rx);
 /// writes it before the first match and not at each one. What an `exec` of the script has written stays.
 static void js_regexp_rewind(JSContext *ctx, JSValueConst rx)
 {
-    if (!JS_IsUncatchableError(ctx->rt->current_exception) || !js_get_regexp(ctx, rx, false) ||
+    if (!JS_IsUncatchableError(js_exception_get(ctx->rt)) || !js_get_regexp(ctx, rx, false) ||
         !js_regexp_has_own_matches(ctx, rx))
         return;
     JSValue error = JS_GetException(ctx);
@@ -1373,7 +1373,7 @@ static int js_is_standard_regexp(JSContext *ctx, JSValueConst rx)
 static bool js_regexp_has_own_matches(JSContext *ctx, JSValueConst rx)
 {
     JSObject *p = JS_VALUE_GET_OBJ(rx);
-    JSObject *proto = p->shape->proto;
+    JSObject *proto = js_proto_of(p);
     JSProperty *pr;
     JSShapeProperty *prs;
 
@@ -1436,7 +1436,7 @@ static inline bool js_is_own_method(JSContext *ctx, JSValueConst v, JSCFunction 
 static bool js_regexp_has_plain_match(JSObject *p)
 {
     JSProperty *pr;
-    JSShapeProperty *prs = js_class_of(p) == JS_CLASS_REGEXP && p->shape->proto ? find_own_property(&pr, p->shape->proto, JS_ATOM_Symbol_match) : NULL;
+    JSShapeProperty *prs = js_class_of(p) == JS_CLASS_REGEXP && js_proto_of(p) ? find_own_property(&pr, js_proto_of(p), JS_ATOM_Symbol_match) : NULL;
     return prs && (prs->flags & JS_PROP_TMASK) != JS_PROP_GETSET;
 }
 
@@ -1470,7 +1470,7 @@ static bool js_regexp_matches_plainly(JSContext *ctx, JSObject *p)
 {
     if (js_class_of(p) != JS_CLASS_REGEXP || p->shape != ctx->regexp_shape)
         return false;
-    JSObject *proto = p->shape->proto;
+    JSObject *proto = js_proto_of(p);
     if (unlikely(proto->shape != ctx->regexp_proto_shape) && !js_regexp_find_places(ctx, proto))
         return false;
     const JSProperty *at = proto->prop;
@@ -1494,7 +1494,7 @@ static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p)
     if (!js_regexp_matches_plainly(ctx, p))
         return false;
     int place = ctx->regexp_places[REGEXP_REPLACE];
-    return place != REGEXP_MISSING && js_is_own_method(ctx, p->shape->proto->prop[place].u.value, js_regexp_Symbol_replace);
+    return place != REGEXP_MISSING && js_is_own_method(ctx, js_proto_of(p)->prop[place].u.value, js_regexp_Symbol_replace);
 }
 
 /// Whether there is a `$` in a replacement. Most are a few letters long.
@@ -1529,9 +1529,9 @@ static no_inline JSValue js_regexp_replace_found(JSContext *ctx, JSValueConst te
             copied = end;
         }
         int64_t from = end > start ? end : string_advance_index(string, end, by_code_points);
-        p->prop[0].u.value = js_int32(from);
+        js_regexp_set_int_index(p, from);
         if (js_poll_interrupts(ctx)) {
-            p->prop[0].u.value = js_int32(0);
+            js_regexp_set_int_index(p, 0);
             string_buffer_free(b);
             return JS_EXCEPTION;
         }
@@ -1540,11 +1540,11 @@ static no_inline JSValue js_regexp_replace_found(JSContext *ctx, JSValueConst te
     if (rc < 0) {
         string_buffer_free(b);
         if (rc == LRE_RET_TIMEOUT)
-            p->prop[0].u.value = js_int32(0);
+            js_regexp_set_int_index(p, 0);
         js_regexp_throw(ctx, rc);
         return JS_EXCEPTION;
     }
-    p->prop[0].u.value = js_int32(0);
+    js_regexp_set_int_index(p, 0);
     string_buffer_concat(b, string, copied, js_text_length(string));
     return string_buffer_end(b);
 }
@@ -1560,9 +1560,9 @@ static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValu
     const uint8_t *code = str8(js_fields(p, regexp).bytecode);
     JSString *string = JS_VALUE_GET_STRING(text), *with = JS_VALUE_GET_STRING(by);
     if ((lre_get_flags(code) & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) != LRE_FLAG_GLOBAL || lre_get_alloc_count(code) > countof(capture)
-        || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT || js_has_dollar(with))
+        || JS_VALUE_GET_TAG(js_regexp_last_index(p)) != JS_TAG_INT || js_has_dollar(with))
         return JS_UNINITIALIZED;
-    p->prop[0].u.value = js_int32(0);
+    js_regexp_set_int_index(p, 0);
     int rc = js_lre_exec(ctx, capture, code, str8(string), 0, js_text_length(string), js_text_is_wide(string));
     if (rc == 1)
         return js_regexp_replace_found(ctx, text, p, with, capture);
@@ -1582,9 +1582,9 @@ static int js_regexp_place(JSContext *ctx, JSValueConst rx, JSValueConst text, b
     uint8_t *capture[16];
     JSProperty *exec;
     if (js_class_of(p) != JS_CLASS_REGEXP || p->shape != ctx->regexp_shape || JS_VALUE_GET_TAG(text) != JS_TAG_STRING
-        || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT)
+        || JS_VALUE_GET_TAG(js_regexp_last_index(p)) != JS_TAG_INT)
         return REGEXP_ASK;
-    const JSShapeProperty *prs = find_own_property(&exec, p->shape->proto, JS_ATOM_exec);
+    const JSShapeProperty *prs = find_own_property(&exec, js_proto_of(p), JS_ATOM_exec);
     if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || !js_is_own_method(ctx, exec->u.value, js_regexp_exec))
         return REGEXP_ASK;
     const uint8_t *code = str8(js_fields(p, regexp).bytecode);
@@ -1595,16 +1595,16 @@ static int js_regexp_place(JSContext *ctx, JSValueConst rx, JSValueConst text, b
     int shift = js_text_is_wide(string), from = 0, rc;
     bool moves = !from_start && (lre_get_flags(code) & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY));
     if (moves)
-        from = max_int(JS_VALUE_GET_INT(p->prop[0].u.value), 0);
+        from = max_int(JS_VALUE_GET_INT(js_regexp_last_index(p)), 0);
     rc = from > js_text_length(string) ? 0 : js_lre_exec(ctx, capture, code, characters, from, js_text_length(string), shift);
     if (unlikely(rc < 0)) {
         if (from_start)
-            p->prop[0].u.value = js_int32(0);
+            js_regexp_set_int_index(p, 0);
         js_regexp_throw(ctx, rc);
         return REGEXP_THROWN;
     }
     if (moves)
-        p->prop[0].u.value = js_int32(rc == 1 ? (capture[1] - characters) >> shift : 0);
+        js_regexp_set_int_index(p, rc == 1 ? (capture[1] - characters) >> shift : 0);
     if (rc != 1)
         return REGEXP_NOWHERE;
     int start = (capture[0] - characters) >> shift;
@@ -1921,14 +1921,14 @@ static JSValue js_regexp_match_plain(JSContext *ctx, JSValueConst rx, JSValueCon
     const uint8_t *code = str8(js_fields(p, regexp).bytecode);
     int flags = lre_get_flags(code);
     if (!(flags & LRE_FLAG_GLOBAL) || lre_get_alloc_count(code) > countof(capture) || !js_regexp_matches_plainly(ctx, p)
-        || JS_VALUE_GET_TAG(text) != JS_TAG_STRING || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT)
+        || JS_VALUE_GET_TAG(text) != JS_TAG_STRING || JS_VALUE_GET_TAG(js_regexp_last_index(p)) != JS_TAG_INT)
         return JS_UNINITIALIZED;
     bool by_code_points = flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS), found = false;
     JSString *string = JS_VALUE_GET_STRING(text);
     uint8_t *characters = str8(string);
     int shift = js_text_is_wide(string), rc;
     int64_t from = 0;
-    p->prop[0].u.value = js_int32(0);
+    js_regexp_set_int_index(p, 0);
     JSValue list = JS_NewArray(ctx);
     if (JS_IsException(list))
         return list;
@@ -1939,17 +1939,17 @@ static JSValue js_regexp_match_plain(JSContext *ctx, JSValueConst rx, JSValueCon
         found = true;
         int start = (capture[0] - characters) >> shift, end = (capture[1] - characters) >> shift;
         js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, js_fields(p, regexp).bytecode), start);
-        p->prop[0].u.value = js_int32(end);
+        js_regexp_set_int_index(p, end);
         if (js_poll_interrupts(ctx) || js_regexp_add_piece(ctx, list, string, start, end) < 0)
             goto fail;
         from = end > start ? end : string_advance_index(string, end, by_code_points);
-        p->prop[0].u.value = js_int32(from);
+        js_regexp_set_int_index(p, from);
     }
     if (unlikely(rc < 0)) {
         js_regexp_throw(ctx, rc);
         goto fail;
     }
-    p->prop[0].u.value = js_int32(0);
+    js_regexp_set_int_index(p, 0);
     if (found)
         return list;
     JS_FreeValue(ctx, list);
@@ -1966,7 +1966,7 @@ static bool js_regexp_splits_plainly(JSContext *ctx, JSObject *p)
     JSProperty *pr;
     if (!js_regexp_matches_plainly(ctx, p) || !js_regexp_has_plain_match(p))
         return false;
-    JSShapeProperty *prs = find_own_property(&pr, p->shape->proto, JS_ATOM_constructor);
+    JSShapeProperty *prs = find_own_property(&pr, js_proto_of(p), JS_ATOM_constructor);
     if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || JS_VALUE_GET_TAG(pr->u.value) != JS_TAG_OBJECT
         || JS_VALUE_GET_PTR(pr->u.value) != JS_VALUE_GET_PTR(ctx->regexp_ctor))
         return false;
