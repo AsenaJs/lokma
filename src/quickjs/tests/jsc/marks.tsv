@@ -1,0 +1,80 @@
+kind	field	reason
+ProgramExecutable	jitCodeForCall	the four entries are bare: they lead into the JITCode of the CodeBlock beside them, install() writes both and FunctionExecutable_reconcileWeakReferencesAtGCEnd empties both
+ProgramExecutable	jitCodeForConstruct	the four entries are bare: they lead into the JITCode of the CodeBlock beside them, install() writes both and FunctionExecutable_reconcileWeakReferencesAtGCEnd empties both
+ProgramExecutable	jitCodeForCallWithArityCheck	the four entries are bare: they lead into the JITCode of the CodeBlock beside them, install() writes both and FunctionExecutable_reconcileWeakReferencesAtGCEnd empties both
+ProgramExecutable	jitCodeForConstructWithArityCheck	the four entries are bare: they lead into the JITCode of the CodeBlock beside them, install() writes both and FunctionExecutable_reconcileWeakReferencesAtGCEnd empties both
+ModuleProgramExecutable	jitCodeForCall	the four entries are bare: they lead into the JITCode of the CodeBlock beside them, install() writes both and FunctionExecutable_reconcileWeakReferencesAtGCEnd empties both
+ModuleProgramExecutable	jitCodeForConstruct	the four entries are bare: they lead into the JITCode of the CodeBlock beside them, install() writes both and FunctionExecutable_reconcileWeakReferencesAtGCEnd empties both
+ModuleProgramExecutable	jitCodeForCallWithArityCheck	the four entries are bare: they lead into the JITCode of the CodeBlock beside them, install() writes both and FunctionExecutable_reconcileWeakReferencesAtGCEnd empties both
+ModuleProgramExecutable	jitCodeForConstructWithArityCheck	the four entries are bare: they lead into the JITCode of the CodeBlock beside them, install() writes both and FunctionExecutable_reconcileWeakReferencesAtGCEnd empties both
+EvalExecutable	jitCodeForCall	the four entries are bare: they lead into the JITCode of the CodeBlock beside them, install() writes both and FunctionExecutable_reconcileWeakReferencesAtGCEnd empties both
+EvalExecutable	jitCodeForConstruct	the four entries are bare: they lead into the JITCode of the CodeBlock beside them, install() writes both and FunctionExecutable_reconcileWeakReferencesAtGCEnd empties both
+EvalExecutable	jitCodeForCallWithArityCheck	the four entries are bare: they lead into the JITCode of the CodeBlock beside them, install() writes both and FunctionExecutable_reconcileWeakReferencesAtGCEnd empties both
+EvalExecutable	jitCodeForConstructWithArityCheck	the four entries are bare: they lead into the JITCode of the CodeBlock beside them, install() writes both and FunctionExecutable_reconcileWeakReferencesAtGCEnd empties both
+FunctionExecutable	jitCodeForCall	the four entries are bare: they lead into the JITCode of the CodeBlock beside them, install() writes both and FunctionExecutable_reconcileWeakReferencesAtGCEnd empties both
+FunctionExecutable	jitCodeForConstruct	the four entries are bare: they lead into the JITCode of the CodeBlock beside them, install() writes both and FunctionExecutable_reconcileWeakReferencesAtGCEnd empties both
+FunctionExecutable	jitCodeForCallWithArityCheck	the four entries are bare: they lead into the JITCode of the CodeBlock beside them, install() writes both and FunctionExecutable_reconcileWeakReferencesAtGCEnd empties both
+FunctionExecutable	jitCodeForConstructWithArityCheck	the four entries are bare: they lead into the JITCode of the CodeBlock beside them, install() writes both and FunctionExecutable_reconcileWeakReferencesAtGCEnd empties both
+NativeExecutable	jitCodeForCallWithArityCheck	a function of C or of the thunks of the VM, no memory of its own
+NativeExecutable	jitCodeForConstructWithArityCheck	a function of C or of the thunks of the VM, no memory of its own
+NativeExecutable	function	a function of C or of the thunks of the VM, no memory of its own
+NativeExecutable	constructor	a function of C or of the thunks of the VM, no memory of its own
+NativeExecutable	target.f_f	a function of C or of the thunks of the VM, no memory of its own
+NativeExecutable	target.f_f_f	a function of C or of the thunks of the VM, no memory of its own
+NativeExecutable	signature	a function of C or of the thunks of the VM, no memory of its own
+CustomGetterSetter	getter	a function of C or of the thunks of the VM, no memory of its own
+CustomGetterSetter	setter	a function of C or of the thunks of the VM, no memory of its own
+LateValue	custom.getter	a function of C or of the thunks of the VM, no memory of its own
+LateValue	custom.setter	a function of C or of the thunks of the VM, no memory of its own
+LateValue	make	a function of C or of the thunks of the VM, no memory of its own
+JSGlobalObject	compile_regexp	a function of C or of the thunks of the VM, no memory of its own
+JSGlobalObject	eval_internal	a function of C or of the thunks of the VM, no memory of its own
+JSGlobalObject	variables.symbolTableCache.table.reconcile	a function of C or of the thunks of the VM, no memory of its own
+JSModuleRecord	init_func	a function of C or of the thunks of the VM, no memory of its own
+JSModuleRecord	read_export	a function of C or of the thunks of the VM, no memory of its own
+JSModuleRecord	read_import	a function of C or of the thunks of the VM, no memory of its own
+JSCellButterfly	header.arrayBuffer	a union: a cell butterfly has lengths there and never a buffer
+JSPropertyNameEnumerator	cachedStructureIDForNamesAndOffsets	0 or the same number as cachedStructureIDForNames, which is marked (JavaScriptCore marks both)
+FunctionRareData	objectAllocationProfile.allocator	an allocator of the heap, it lives as long as the VM
+RegExp	firstCharacterBitmap	a constant or memory of the compiled pattern
+JSArrayBuffer	impl	counted for all cells together: VMArrayBuffers sweeps by the marks and counts down once (ArrayBuffer.c, filter)
+JS_CLASS_SHARED_ARRAY_BUFFER	impl	as JSArrayBuffer.impl
+JSGlobalObject	user_opaque	belongs to the host
+JSGlobalObject	watch.arena.current	into blocks of watch.arena, which goes as a whole
+JSGlobalObject	watch.arena.end	into blocks of watch.arena, which goes as a whole
+JSGlobalObject	watch.referencedPropertySets.index	of the table that JSGlobalObject_destroyWatchpoints ends
+JSGlobalObject	legacy_input	in FOR_EACH_VALUE_OF_REALM, visitFields() names all of them; empty in every program that was run
+JSGlobalObject	legacy_bytecode	in FOR_EACH_VALUE_OF_REALM, visitFields() names all of them; empty in every program that was run
+JSGlobalObject	legacy_assigned_input	in FOR_EACH_VALUE_OF_REALM, visitFields() names all of them; empty in every program that was run
+JSGlobalObject	error_back_trace	in FOR_EACH_VALUE_OF_REALM, visitFields() names all of them; empty in every program that was run
+JSGlobalObject	error_stack_trace_limit	in FOR_EACH_VALUE_OF_REALM, visitFields() names all of them; empty in every program that was run
+JSGlobalObject	iterator_proto	in FOR_EACH_VALUE_OF_REALM, visitFields() names all of them; empty in every program that was run
+JSGlobalObject	array_iterator_next	in FOR_EACH_VALUE_OF_REALM, visitFields() names all of them; empty in every program that was run
+JSGlobalObject	promises.callableProxy	RealmPromises_visit goes over the structures as one list; empty in every program that was run
+JSModuleEnvironment	environment.scope.object.butterfly	JSLexicalEnvironment's mark function goes through JSObject_visitChildren; a module's environment has none
+JS_CLASS_ITERATOR_CONCAT	internalFields	another layout: JSIteratorConcat_visitChildren goes over the list behind `state`
+JSModuleRecord	stack_prev	only while modules are linked or evaluated; the list of the realm holds them
+CodeBlock	incomingCalls.next	a list through the call links of others (their metadata); a dying CodeBlock takes its links out itself
+CodeBlock	incomingCalls.prev	a list through the call links of others (their metadata); a dying CodeBlock takes its links out itself
+CodeBlock	metadata	weak: the caches of the interpreter, CodeBlock_reconcileLLIntPropertyCachesAtGCEnd and the links; CodeBlock_visitChildren names the structures of new_object
+CodeBlock	jitData	weak: the caches of Baseline, reconciled at the end of each collection
+UnlinkedCodeBlock	metadata	the table of the CodeBlock that is linked at the moment; see CodeBlock.metadata
+ErrorInstance	stackTrace	weak: frames whose code dies are turned into text at the end of the collection (End_errorInstances)
+FunctionRareData	allocationProfileClearingWatchpoint	a list through the watchpoints of others; the finalizer takes its own out
+JSArrayBuffer	impl	weak: the views, filtered in each collection; behind `count` lie old words
+JSDataView	buffer	as JSArrayBuffer.impl
+JSArrayBufferView	buffer	as JSArrayBuffer.impl
+JSContext	variables.symbolTableCache.entries	weak: a WeakGCHashTable, reconciled in each collection; `prev` and `next` lead into the tables of the VM
+JSContext	variables.symbolTableCache.table.prev	weak: a WeakGCHashTable, reconciled in each collection; `prev` and `next` lead into the tables of the VM
+JSContext	variables.symbolTableCache.table.next	weak: a WeakGCHashTable, reconciled in each collection; `prev` and `next` lead into the tables of the VM
+JSContext	watch.blocks	weak: watchpoints of the realm; their keys are held by the prototypes that they watch
+JSContext	watchpoints.objectPrototypeChainIsSaneWatchpointSet.set.next	a list through watchpoints, see watch.blocks
+JSContext	watchpoints.objectPrototypeChainIsSaneWatchpointSet.set.prev	a list through watchpoints, see watch.blocks
+JSWeakMap	buffer	weak: keys; the values are named in visitOutputConstraints, the dead ones go at End_weakMaps
+JSWeakMap	inlineStorage	weak: keys; the values are named in visitOutputConstraints, the dead ones go at End_weakMaps
+JSWeakSet	buffer	weak: keys; the values are named in visitOutputConstraints, the dead ones go at End_weakMaps
+JSWeakSet	inlineStorage	weak: keys; the values are named in visitOutputConstraints, the dead ones go at End_weakMaps
+Structure	transitionTable	weak: the transitions, reconciled at the end of a collection
+JSModuleRecord	link.prev	the list of the realm's modules; who dies is taken out by the pass over the list, not by the finalizer
+JSModuleRecord	link.next	as link.prev
+JSModuleRecord	body	only filled by functions of parser/modules.c that jsc/ replaces on the new core; NULL there
