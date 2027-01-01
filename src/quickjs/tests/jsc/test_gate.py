@@ -21,6 +21,12 @@ def copy_fixture(source, root):
 
 
 class GateTests(unittest.TestCase):
+    def test_llint_protocol(self):
+        for file in ("protocol.c", "instructions.c", "arm64_run.c", "registers.sh", "run.sh"):
+            self.assertEqual(list(SELECT([f"src/quickjs/tests/jsc/llint/{file}"])), ["llint/protocol"])
+        for file in ("LLIntStubs.c", "LowLevelInterpreter.c", "LowLevelInterpreter.h", "LLIntWidths.h"):
+            self.assertIn("llint/protocol", SELECT([f"src/quickjs/jsc/llint/{file}"]))
+
     def test_megamorphic_selection(self):
         for path in ("jsc/runtime/MegamorphicCache.c", "jsc/runtime/MegamorphicCache.h",
                      "jsc/borders/inline_cache.h", "tests/jsc/runtime/megamorphic.c",
