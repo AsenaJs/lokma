@@ -11,7 +11,7 @@ static int JS_ToInt32SatFree(JSContext *ctx, int *pres, JSValue val)
     case JS_TAG_BOOL:
     case JS_TAG_NULL:
     case JS_TAG_UNDEFINED:
-        ret = JS_VALUE_GET_INT(val);
+        ret = JS_VALUE_GET_INT_LIKE(val);
         break;
     case JS_TAG_EXCEPTION:
         *pres = 0;
@@ -76,7 +76,7 @@ static int JS_ToInt64SatFree(JSContext *ctx, int64_t *pres, JSValue val)
     case JS_TAG_BOOL:
     case JS_TAG_NULL:
     case JS_TAG_UNDEFINED:
-        *pres = JS_VALUE_GET_INT(val);
+        *pres = JS_VALUE_GET_INT_LIKE(val);
         return 0;
     case JS_TAG_EXCEPTION:
         *pres = 0;
@@ -140,7 +140,7 @@ static int JS_ToInt64Free(JSContext *ctx, int64_t *pres, JSValue val)
     case JS_TAG_BOOL:
     case JS_TAG_NULL:
     case JS_TAG_UNDEFINED:
-        ret = JS_VALUE_GET_INT(val);
+        ret = JS_VALUE_GET_INT_LIKE(val);
         break;
     case JS_TAG_FLOAT64:
         {
@@ -206,7 +206,7 @@ static int JS_ToInt32Free(JSContext *ctx, int32_t *pres, JSValue val)
     case JS_TAG_BOOL:
     case JS_TAG_NULL:
     case JS_TAG_UNDEFINED:
-        ret = JS_VALUE_GET_INT(val);
+        ret = JS_VALUE_GET_INT_LIKE(val);
         break;
     case JS_TAG_FLOAT64:
         {
@@ -269,7 +269,7 @@ static int JS_ToUint8ClampFree(JSContext *ctx, int32_t *pres, JSValue val)
     case JS_TAG_BOOL:
     case JS_TAG_NULL:
     case JS_TAG_UNDEFINED:
-        res = JS_VALUE_GET_INT(val);
+        res = JS_VALUE_GET_INT_LIKE(val);
         res = max_int(0, min_int(255, res));
         break;
     case JS_TAG_FLOAT64:
@@ -311,7 +311,7 @@ static __exception int JS_ToArrayLengthFree(JSContext *ctx, uint32_t *plen,
     case JS_TAG_NULL:
         {
             int v;
-            v = JS_VALUE_GET_INT(val);
+            v = JS_VALUE_GET_INT_LIKE(val);
             if (v < 0)
                 goto fail;
             len = v;

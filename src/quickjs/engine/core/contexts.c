@@ -102,6 +102,15 @@ void JS_FreeRuntime(JSRuntime *rt)
     js_free_rt(rt, rt->images);
     j2_close(rt);
     t2_close(rt);
+#ifdef LOKMA_JSVALUE64
+    if (rt->symbol_descriptions) {
+        for (i = 0; i < JS_ATOM_END - JS_ATOM_Symbol_toPrimitive; i++) {
+            if (rt->symbol_descriptions[i])
+                js_free_string(rt, rt->symbol_descriptions[i]);
+        }
+        js_free_rt(rt, rt->symbol_descriptions);
+    }
+#endif
 
 #ifdef ENABLE_DUMPS // JS_DUMP_ATOM_LEAKS
     /* only the atoms defined in JS_InitAtoms() should be left */

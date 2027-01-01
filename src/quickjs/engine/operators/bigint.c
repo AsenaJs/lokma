@@ -309,6 +309,7 @@ static JSBigInt *js_bigint_new(JSContext *ctx, int len)
     if (!r)
         return NULL;
     JS_REF_COUNT(r) = 1;
+    JS_CELL_KIND(r, JS_TAG_BIG_INT);
     r->len = len;
     return r;
 }
@@ -1678,7 +1679,7 @@ static JSValue JS_ToNumberHintFree(JSContext *ctx, JSValue val,
         break;
     case JS_TAG_BOOL:
     case JS_TAG_NULL:
-        ret = js_int32(JS_VALUE_GET_INT(val));
+        ret = js_int32(JS_VALUE_GET_INT_LIKE(val));
         break;
     case JS_TAG_UNDEFINED:
         ret = JS_NAN;
@@ -1781,7 +1782,7 @@ static inline int JS_ToFloat64Free(JSContext *ctx, double *pres, JSValue val)
 
     tag = JS_VALUE_GET_TAG(val);
     if (tag <= JS_TAG_NULL) {
-        *pres = JS_VALUE_GET_INT(val);
+        *pres = JS_VALUE_GET_INT_LIKE(val);
         return 0;
     } else if (JS_TAG_IS_FLOAT64(tag)) {
         *pres = JS_VALUE_GET_FLOAT64(val);
@@ -1814,7 +1815,7 @@ static __maybe_unused JSValue JS_ToIntegerFree(JSContext *ctx, JSValue val)
     case JS_TAG_BOOL:
     case JS_TAG_NULL:
     case JS_TAG_UNDEFINED:
-        ret = js_int32(JS_VALUE_GET_INT(val));
+        ret = js_int32(JS_VALUE_GET_INT_LIKE(val));
         break;
     case JS_TAG_FLOAT64:
         {

@@ -836,7 +836,7 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
         bc_put_u8(s, BC_TAG_UNDEFINED);
         break;
     case JS_TAG_BOOL:
-        bc_put_u8(s, BC_TAG_BOOL_FALSE + JS_VALUE_GET_INT(obj));
+        bc_put_u8(s, BC_TAG_BOOL_FALSE + JS_VALUE_GET_INT_LIKE(obj));
         break;
     case JS_TAG_INT:
         bc_put_u8(s, BC_TAG_INT32);

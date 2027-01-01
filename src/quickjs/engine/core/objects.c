@@ -441,8 +441,23 @@ static inline __attribute__((always_inline)) JSValue js_new_object_of_values(JSC
     for (int i = 0; i < count; i++)
         assert(!(get_shape_prop(sh)[i].flags & JS_PROP_TMASK));
 #endif
+#ifdef LOKMA_JSVALUE64
+    if (unlikely(sh->prop_size > JS_PROPS_INSIDE_MAX)) {
+        JSValue object = JS_NewObjectFromShape(ctx, js_dup_shape(sh), JS_CLASS_OBJECT, NULL);
+        if (unlikely(JS_IsException(object))) {
+            for (int i = 0; i < count; i++)
+                JS_FreeValue(ctx, values[i]);
+            return object;
+        }
+        p = JS_VALUE_GET_OBJ(object);
+        for (int i = 0; i < count; i++)
+            p->prop[i].u.value = values[i];
+        return object;
+    }
+#else
     if (unlikely(sh->prop_size > JS_PROPS_INSIDE_MAX))
         return JS_NewObjectFromShape(ctx, js_dup_shape(sh), JS_CLASS_OBJECT, (JSProperty *)values);
+#endif
     p = js_birth(ctx, sh, (JSObject){ .extensible = true, .class_id = JS_CLASS_OBJECT }, 0);
     if (unlikely(!p)) {
         for (int i = 0; i < count; i++)
@@ -450,8 +465,13 @@ static inline __attribute__((always_inline)) JSValue js_new_object_of_values(JSC
         return JS_EXCEPTION;
     }
     p->u.opaque = NULL;
+#ifdef LOKMA_JSVALUE64
+    for (int i = 0; i < count; i++)
+        js_props_inside(p)[i].u.value = values[i];
+#else
     _Static_assert(sizeof(JSProperty) == sizeof(JSValue), "properties lie as values do");
     js_move_values(&js_props_inside(p)->u.value, values, count);
+#endif
     return JS_MKPTR(JS_TAG_OBJECT, p);
 }
 
@@ -627,7 +647,7 @@ static void js_method_set_home_object(JSContext *ctx, JSValue func_obj,
 static JSValue js_get_function_name(JSContext *ctx, JSAtom name)
 {
     if (JS_AtomSymbolHasDescription(ctx, name))
-        return JS_ConcatString3(ctx, "[", js_dup(JS_MKPTR(JS_TAG_STRING, js_atom_string(ctx->rt, name))), "]");
+        return js_wrap_text(ctx, "[", js_atom_string(ctx->rt, name), "]");
     return JS_AtomToString(ctx, name);
 }
 

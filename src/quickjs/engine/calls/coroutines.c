@@ -159,14 +159,14 @@ static inline __attribute__((always_inline)) JSValue async_func_go_on(JSContext 
                     rt->current_stack_frame = sf->prev_frame;
                     return ret_val;
                 }
-                return JS_CallInternal(ctx, JS_MKPTR(JS_TAG_INT, sf), s->this_val, JS_UNDEFINED,
+                return JS_CallInternal(ctx, JS_VALUE_OF_FRAME(sf), s->this_val, JS_UNDEFINED,
                                        s->argc, vc(sf->arg_buf), JS_CALL_FLAG_T2_FRAME);
             }
         }
     }
 
     /* the tag does not matter provided it is not an object */
-    func_obj = JS_MKPTR(JS_TAG_INT, s);
+    func_obj = JS_VALUE_OF_FRAME(s);
     return JS_CallInternal(ctx, func_obj, s->this_val, JS_UNDEFINED,
                            s->argc, vc(s->frame.arg_buf),
                            JS_CALL_FLAG_GENERATOR);

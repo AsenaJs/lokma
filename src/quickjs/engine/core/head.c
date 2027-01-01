@@ -474,6 +474,9 @@ struct JSRuntime {
     int atom_count_resize; /* resize hash table at this count */
     uint32_t *atom_hash;
     JSAtomStruct **atom_array;
+#ifdef LOKMA_JSVALUE64
+    JSString **symbol_descriptions;
+#endif
     struct T2Known *t2_lookups;
     /// The size of the table less one place, in bytes: machine code takes the place of a key with it. How often an entry has come back that had found its places taken,
     /// since the table has this size or a full collection has emptied it. And what is kept beside the table (jit/t2_looks.h).
@@ -800,6 +803,23 @@ static inline JSMallocBlockHeader *js_rc(const void *p) {
 }
 #define JS_REF_COUNT(p) (js_rc(p)->ref_count)
 #define JS_GC_TYPE(p)   (js_rc(p)->gc_obj_type)
+/// Values without a tag (LOKMA_JSVALUE64) ask the cell itself. Behind every birth of something that a value can point to and that no list of the collector holds.
+#ifdef LOKMA_JSVALUE64
+_Static_assert(!(offsetof(JSMallocBlockHeader, user_data) - 8), "js_cell_tag() looks at the byte behind block_size_idx");
+_Static_assert(-1 - JS_GC_OBJ_TYPE_JS_OBJECT == JS_TAG_OBJECT && -1 - JS_GC_OBJ_TYPE_FUNCTION_BYTECODE == JS_TAG_FUNCTION_BYTECODE, "the kinds of the collector are the kinds of values");
+_Static_assert(JS_GC_OBJ_TYPE_ASYNC_FUNCTION == JS_CELL_KIND_OF_COROUTINE, "as js_cell_tag() has it");
+#define JS_CELL_KIND(p, tag) ((void)(js_rc(p)->gc_obj_type = -1 - (tag)))
+/// What JS_CallInternal() gets in place of a function when a frame goes on: an address in the middle of a cell. The two lowest bits keep it from being taken for one.
+#define JS_VALUE_OF_FRAME(p) (JSValue_fromCell(p) | 3)
+#define JS_VALUE_GET_FRAME(v) ((void *)(uintptr_t)((v) & ~UINT64_C(3)))
+#ifdef LOKMA_JIT
+#error "the compilers of today know values of 16 bytes only"
+#endif
+#else
+#define JS_VALUE_OF_FRAME(p) JS_MKPTR(JS_TAG_INT, p)
+#define JS_VALUE_GET_FRAME(v) JS_VALUE_GET_PTR(v)
+#define JS_CELL_KIND(p, tag) ((void)0)
+#endif
 #define JS_GC_MARK(p)   (js_rc(p)->mark)
 #define JS_GC_AGE(p)    (js_rc(p)->gc_age)
 #define JS_GC_IN_SET(p) (js_rc(p)->gc_in_set)
@@ -1104,7 +1124,12 @@ struct JSString {
     uint32_t kind : 2;
     uint32_t atom_type : 2; /* != 0 if atom, JS_ATOM_TYPE_x */
     uint32_t hash_next; /* atom_index for JS_ATOM_TYPE_SYMBOL */
-    JSWeakRefRecord *first_weak_ref;
+    union {
+        JSWeakRefRecord *first_weak_ref;
+#ifdef LOKMA_JSVALUE64
+        JSString *registry_key;
+#endif
+    };
 #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
     struct list_head link; /* string list */
 #endif

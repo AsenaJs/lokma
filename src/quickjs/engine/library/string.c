@@ -100,8 +100,7 @@ static JSValue js_string_constructor(JSContext *ctx, JSValueConst new_target,
     } else {
         if (JS_IsUndefined(new_target) && JS_IsSymbol(argv[0])) {
             JSAtomStruct *p = JS_VALUE_GET_PTR(argv[0]);
-            JSValue text = js_text_length(p) ? js_dup(JS_MKPTR(JS_TAG_STRING, p)) : js_empty_string(ctx->rt);
-            val = JS_ConcatString3(ctx, "Symbol(", text, ")");
+            val = js_wrap_text(ctx, "Symbol(", p, ")");
         } else {
             val = JS_ToString(ctx, argv[0]);
         }

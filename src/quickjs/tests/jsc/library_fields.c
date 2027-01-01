@@ -69,6 +69,12 @@ static const Ring rings[] = {
 
 /// Programs whose answers were written down from the specification, not from a run.
 static const struct { const char *name, *code, *answer; } programs[] = {
+    { "symbol retains separate text", "const s = ['wide', 'Ω'].join(''), k = Symbol.for(s); collect(); return [typeof s, s, String(k), String(Symbol()), String(Symbol('')), k.description]", "string,wideΩ,Symbol(wideΩ),Symbol(),Symbol(),wideΩ" },
+    { "symbol keys stay strings", "const key = Symbol.for('wide-Ω'), obj = { [key]() {}, [Symbol.iterator]() {} }; collect(); return [typeof key, typeof key.description, key.description, Symbol.keyFor(key), obj[key].name, obj[Symbol.iterator].name]", "symbol,string,wide-Ω,wide-Ω,[wide-Ω],[Symbol.iterator]" },
+    { "packed numbers and booleans", "const m = new Map([[true,1],[1,2],[1n,3],[false,4],[0,5]]); return [m.size, m.get(true), m.get(1), m.get(1n), m.get(false), m.get(-0), +null, BigInt(true), BigInt(false), true + 2, false == 0]", "5,1,2,3,4,5,0,1,0,3,true" },
+    { "noncanonical NaNs remain numbers", "const raw = new BigUint64Array([0xfffe000000001000n,0xffffffffffffffffn,0xfffc000000000007n]), a = new Float64Array(raw.buffer), d = new DataView(raw.buffer); return [a[0], a.at(1), d.getFloat64(16,true), ...a].every(x => typeof x === 'number' && Number.isNaN(x))", "true" },
+    { "properties beyond inline storage", "const make = v => ({a:v,b:2,c:3,d:4,e:5,f:6,g:7,h:8,i:9,j:10,k:11,l:v}); const first = make(witness()), second = make(witness()); collect(); return [alive(), first.a === first.l, second.a === second.l, first.l !== second.l, second.k]", "2,true,true,true,11" },
+    { "iterator resumes after exception", "function* g() { try { yield 1; throw 2 } catch (v) { yield v } finally { yield 3 } } const out = []; for (const x of [4,5,6]) { collect(); out.push(x) } return [...g(),...out]", "1,2,3,4,5,6" },
     { "push and pop", "const l = []; for (let i = 0; i < 40; i++) l.push(i, 'x' + i); let s = 0; for (let i = 0; i < 38; i++) { l.pop(); s += l.pop() } return [s, l.length, ...l]", "779,4,0,x0,1,x1" },
     { "empty push on empty array", "const a = []; return [a.push(), a.length, 0 in a]", "0,0,false" },
     { "push of nothing", "const l = [1]; return [l.push(), l.length]", "1,1" },
@@ -364,6 +370,28 @@ static void check_callback(int count)
 
 int main(void)
 {
+    int index = 1;
+    JSValue cursor = JS_MKVAL(JS_TAG_UNINITIALIZED, index++);
+    if (index != 2 || JS_VALUE_GET_PAYLOAD(cursor) != 1)
+        wrong++;
+    JSContext *ctx;
+    JSRuntime *rt = open_runtime(&ctx);
+    JSValue key = run(ctx, "key", "globalThis.k = Symbol.for('registry-Ω'); Symbol.keyFor(k)");
+    JSValue description = run(ctx, "description", "collect(); k.description");
+    JSValue again = run(ctx, "again", "Symbol.keyFor(k)");
+    if (!JS_IsString(key) || !JS_IsString(description) || !JS_IsString(again) ||
+        JS_VALUE_GET_PTR(key) != JS_VALUE_GET_PTR(description) || JS_VALUE_GET_PTR(key) != JS_VALUE_GET_PTR(again))
+        wrong++;
+    JS_FreeValue(ctx, again);
+    JS_FreeValue(ctx, description);
+    JS_FreeValue(ctx, key);
+    JSValue first = run(ctx, "first", "Symbol.iterator.description");
+    JSValue second = run(ctx, "second", "collect(); Symbol.iterator.description");
+    if (!JS_IsString(first) || !JS_IsString(second) || JS_VALUE_GET_PTR(first) != JS_VALUE_GET_PTR(second))
+        wrong++;
+    JS_FreeValue(ctx, second);
+    JS_FreeValue(ctx, first);
+    close_runtime(rt, ctx, "registry");
     check_reentry();
     const int lengths[] = { 0, 1, 8, 9, 257 };
     for (size_t i = 0; i < countof(lengths); i++)

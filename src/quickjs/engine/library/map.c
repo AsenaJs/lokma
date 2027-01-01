@@ -157,7 +157,7 @@ static uint32_t map_hash_key(JSContext *ctx, JSValueConst key)
         u.u64 = (uintptr_t)JS_VALUE_GET_PTR(key);
         break;
     case JS_TAG_BOOL:
-        u.u64 = JS_VALUE_GET_INT(key);
+        u.u64 = JS_VALUE_GET_INT_LIKE(key);
         break;
     case JS_TAG_SHORT_BIG_INT:
         u.u64 = (uint32_t)JS_VALUE_GET_SHORT_BIG_INT(key);
@@ -296,6 +296,10 @@ static JSWeakRefRecord **get_first_weak_ref(JSValueConst key)
 
 static inline JSKeySymbol *js_key_symbol_of(const JSString *symbol)
 {
+#ifdef LOKMA_JSVALUE64
+    if (symbol->atom_type == JS_ATOM_TYPE_GLOBAL_SYMBOL)
+        return NULL;
+#endif
     JSWeakRefRecord *wr = symbol->first_weak_ref;
 
     return wr && wr->kind == JS_WEAK_REF_KIND_KEY_SYMBOL ? container_of(wr, JSKeySymbol, weak) : NULL;
