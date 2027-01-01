@@ -17,10 +17,16 @@ void LocalAllocator_prepareForAllocation(LocalAllocator *a)
     FreeList_clear(&a->freeList);
     a->currentBlock = a->lastActiveBlock = NULL;
     a->allocationCursor = 0;
+#ifdef HEAP_POISON
+    a->isHidden = false;
+#endif
 }
 
 static void stopAllocating(LocalAllocator *a, bool forGood)
 {
+#ifdef HEAP_POISON
+    Poison_show(a);
+#endif
     ASSERT(!a->lastActiveBlock);
     if (!a->currentBlock) {
         ASSERT(FreeList_allocationWillFail(&a->freeList));
@@ -42,6 +48,9 @@ void LocalAllocator_resumeAllocating(LocalAllocator *a)
     if (!a->lastActiveBlock)
         return;
     MarkedBlockHandle_resumeAllocating(a->lastActiveBlock, &a->freeList);
+#ifdef HEAP_POISON
+    Poison_hide(a);
+#endif
     a->currentBlock = a->lastActiveBlock;
     a->lastActiveBlock = NULL;
 }
@@ -108,7 +117,11 @@ static void doTestCollectionsIfNeeded(VM *vm)
         allocationCount = 0;
 }
 
+#ifdef HEAP_POISON
+static void *allocateSlowCase(VM *vm, LocalAllocator *a, AllocationFailureMode mode)
+#else
 void *LocalAllocator_allocateSlowCase(VM *vm, LocalAllocator *a, AllocationFailureMode mode)
+#endif
 {
     BlockDirectory *d = a->directory;
     MarkedSpace *space = d->subspace->space;
@@ -146,3 +159,15 @@ void *LocalAllocator_allocateSlowCase(VM *vm, LocalAllocator *a, AllocationFailu
     RELEASE_ASSERT(result);
     return result;
 }
+
+#ifdef HEAP_POISON
+void *LocalAllocator_allocateSlowCase(VM *vm, LocalAllocator *a, AllocationFailureMode mode)
+{
+    Poison_show(a);
+    void *result = FreeList_allocateWithCellSize(&a->freeList, a->freeList.cellSize);
+    if (!result)
+        result = allocateSlowCase(vm, a, mode);
+    Poison_hide(a);
+    return Poison_born(a, result);
+}
+#endif

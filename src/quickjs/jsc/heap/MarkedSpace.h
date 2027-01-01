@@ -2,6 +2,10 @@
 #define LOKMA_MARKED_SPACE_H
 
 #include "layout.h"
+#ifdef HEAP_POISON
+#include "Poison.h"
+#include <sanitizer/asan_interface.h>
+#endif
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -171,6 +175,9 @@ struct MarkedSpace {
     AlignedMemoryAllocator defaultAllocator;
     HeapCellType cellTypes[5];
     CompleteSubspace subspaces[5];
+#ifdef HEAP_POISON
+    PoisonState *poison;
+#endif
 };
 
 enum { noBlockIndex = UINT32_MAX, endAtom = atomsPerBlock };
@@ -466,12 +473,18 @@ static inline bool Heap_testAndSetMarkedCell(HeapVersion version, const void *ce
     return true;
 }
 
+#ifdef HEAP_POISON
+__attribute__((no_sanitize("address")))
+#endif
 static inline void FreeCell_setNext(FreeCell *cell, FreeCell *next, uint32_t bytes, uint64_t secret)
 {
     uint32_t offset = (uint32_t)((uintptr_t)next - (uintptr_t)cell);
     cell->scrambledBits = (((uint64_t)bytes << 32) | offset) ^ secret;
 }
 
+#ifdef HEAP_POISON
+__attribute__((no_sanitize("address")))
+#endif
 static inline void FreeCell_makeLast(FreeCell *cell, uint32_t bytes, uint64_t secret)
 {
     cell->scrambledBits = (((uint64_t)bytes << 32) | 1) ^ secret;
@@ -495,6 +508,9 @@ static inline bool FreeList_allocationWillFail(const FreeList *list)
     return list->intervalStart == list->intervalEnd && ((uintptr_t)list->nextInterval & 1);
 }
 
+#ifdef HEAP_POISON
+__attribute__((no_sanitize("address")))
+#endif
 static inline FreeCell *FreeCell_decode(FreeCell *cell, uint64_t secret, char **start, char **end)
 {
     uint64_t bits = cell->scrambledBits ^ secret;
@@ -538,7 +554,16 @@ static inline void *FreeList_allocateWithCellSize(FreeList *list, size_t size)
 
 static inline void *LocalAllocator_allocate(VM *vm, LocalAllocator *allocator, size_t size, AllocationFailureMode mode)
 {
+#ifdef HEAP_POISON
+    Poison_show(allocator);
+#endif
     void *cell = FreeList_allocateWithCellSize(&allocator->freeList, size);
+#ifdef HEAP_POISON
+    if (cell) {
+        Poison_hide(allocator);
+        return Poison_born(allocator, cell);
+    }
+#endif
     return cell ? cell : LocalAllocator_allocateSlowCase(vm, allocator, mode);
 }
 

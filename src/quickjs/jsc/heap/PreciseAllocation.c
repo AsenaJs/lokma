@@ -71,6 +71,13 @@ void PreciseAllocation_sweep(PreciseAllocation *p)
     if (p->weakSet.head)
         WeakSet_sweep(&p->weakSet);
     if (p->hasValidCell && !PreciseAllocation_isLive(p)) {
+#ifdef HEAP_POISON
+        if (Poison_seed && __asan_address_is_poisoned(PreciseAllocation_cell(p))) {
+            p->hasValidCell = false;
+            space->isSweeping = wasSweeping;
+            return;
+        }
+#endif
         if (p->subspace->heapCellType->destruction != DoesNotNeedDestruction && !HeapCell_isZapped(PreciseAllocation_cell(p)))
             p->subspace->heapCellType->destroy(space->vm, PreciseAllocation_cell(p));
         p->hasValidCell = false;
@@ -93,5 +100,8 @@ void PreciseAllocation_destroy(PreciseAllocation *p)
         ListNode_remove(&p->weakSet.node);
     if (ListNode_isOnList(&p->node))
         ListNode_remove(&p->node);
+#ifdef HEAP_POISON
+    Poison_open(PreciseAllocation_cell(p), p->cellSize);
+#endif
     p->subspace->alignedMemoryAllocator->freeMemory(basePointer(p));
 }

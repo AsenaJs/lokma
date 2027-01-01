@@ -217,10 +217,17 @@ static void collect(Heap *h, CollectionScope scope, bool sweepNow)
 
     Heap_finalizeUnconditionally(h->vm, scope);
     h->wantsSweep = true;
+#ifdef HEAP_POISON
+    Poison_destroyDead(space, false);
+#endif
     MarkedSpace_sweepPreciseAllocations(space);
     if (sweepNow || Options.sweepSynchronously || Options.useZombieMode)
         sweepSynchronously(h);
+#ifdef HEAP_POISON
+    if (Options.useZombieMode && !Poison_seed) {
+#else
     if (Options.useZombieMode) {
+#endif
         MarkedSpace_willStartIterating(space);
         MarkedSpace_forEachDeadCell(space, scribbleDeadCell, h);
         MarkedSpace_didFinishIterating(space);

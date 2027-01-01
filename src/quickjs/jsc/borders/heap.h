@@ -74,6 +74,10 @@ typedef struct LocalAllocator {
     MarkedBlockHandle *currentBlock, *lastActiveBlock;
     uint32_t allocationCursor;
     struct LocalAllocator *next;
+#ifdef HEAP_POISON
+    FreeList hidden;
+    bool isHidden;
+#endif
 } LocalAllocator;
 /// What a compiler builds into code for a size that it knows. NULL if cells of this size have no allocator yet: then the slow path makes one.
 LocalAllocator *Heap_allocatorFor(VM *vm, size_t size, CellAttributes attributes, bool mayCreate);
