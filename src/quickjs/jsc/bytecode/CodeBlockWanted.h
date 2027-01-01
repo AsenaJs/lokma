@@ -31,6 +31,7 @@ void *VM_allocateCellFor(VM *vm, const Structure *structure);
 
 /// The lists: the constant of a tagged template. createTemplateObject runs no script, but may throw for memory.
 bool JSCell_isTemplateObjectDescriptor(const JSCell *cell);
+uint32_t JSTemplateObjectDescriptor_startOffset(const JSCell *descriptor);
 uint32_t JSTemplateObjectDescriptor_endOffset(const JSCell *descriptor);
 JSObject *JSTemplateObjectDescriptor_createTemplateObject(JSGlobalObject *ctx, JSCell *descriptor);
 

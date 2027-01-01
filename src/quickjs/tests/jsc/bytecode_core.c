@@ -66,8 +66,10 @@ static bool failTemplateCreate;
 static uint32_t templateCreateCalls;
 static uint32_t lastTemplateStartOffset, lastTemplateEndOffset;
 static FunctionExecutable *lastTemplateExecutable;
+static bool sawOwnerBarrierBeforeTemplate;
 static JSObject templateResultObject;
 static JSCell templateDescriptorCell;
+static uint32_t templateDescriptorStartOffset = 1010;
 static uint32_t templateDescriptorEndOffset = 4242;
 static int codeBlockSetAdded, codeBlockSetRemoved, codeBlockSetVisited;
 static int unlinkedSourceRetained, unlinkedSourceReleased;
@@ -78,8 +80,7 @@ static int jitCodeDestroyed;
 static int watchpointsCleared, jitCodeInvalidated, exitTalliedCount;
 static CodeBlock *installedCode;
 static bool removedCode;
-static int objectAllocProfileInitCount, arrayAllocProfileInitCount;
-static uint8_t lastArrayIndexingMode;
+static int objectAllocProfileInitCount;
 static int llintWatchpointMapDestroyed, directEvalVisited, directEvalDestroyed;
 
 static SymbolTable *cachedOrigSymTable, *cachedCloneSymTable;
@@ -122,6 +123,7 @@ static void resetCounters(void)
     lastTemplateStartOffset = 0;
     lastTemplateEndOffset = 0;
     lastTemplateExecutable = NULL;
+    sawOwnerBarrierBeforeTemplate = false;
     failScopedArgsCreate = false;
     failTemplateCreate = false;
     codeBlockSetAdded = 0;
@@ -145,7 +147,6 @@ static void resetCounters(void)
     installedCode = NULL;
     removedCode = false;
     objectAllocProfileInitCount = 0;
-    arrayAllocProfileInitCount = 0;
     llintWatchpointMapDestroyed = 0;
     directEvalVisited = 0;
     directEvalDestroyed = 0;
@@ -475,6 +476,7 @@ void CodeBlockSet_didVisit(VM *vm, CodeBlock *code) { (void)vm; (void)code; code
 size_t CodeBlock_predictedMachineCodeSize(CodeBlock *code) { return (size_t)code->bytecodeCost * 16; }
 
 bool JSCell_isTemplateObjectDescriptor(const JSCell *cell) { return cell == &templateDescriptorCell; }
+uint32_t JSTemplateObjectDescriptor_startOffset(const JSCell *descriptor) { assert(descriptor == &templateDescriptorCell); return templateDescriptorStartOffset; }
 uint32_t JSTemplateObjectDescriptor_endOffset(const JSCell *descriptor) { assert(descriptor == &templateDescriptorCell); return templateDescriptorEndOffset; }
 
 JSObject *ScriptExecutable_createTemplateObject(JSGlobalObject *ctx, FunctionExecutable *executable, JSCell *descriptor, uint32_t startOffset, uint32_t endOffset)
@@ -482,6 +484,7 @@ JSObject *ScriptExecutable_createTemplateObject(JSGlobalObject *ctx, FunctionExe
     (void)ctx;
     assert(descriptor == &templateDescriptorCell);
     templateCreateCalls++;
+    sawOwnerBarrierBeforeTemplate = sawWriteBarrierFor(&lastAllocatedCodeBlock->cell);
     lastTemplateExecutable = executable;
     lastTemplateStartOffset = startOffset;
     lastTemplateEndOffset = endOffset;
@@ -552,7 +555,10 @@ void ObjectAllocationProfile_initializeProfile(VM *vm, JSGlobalObject *ctx, Obje
     p->structure = objAllocStructure;
     objectAllocProfileInitCount++;
 }
-void ArrayAllocationProfile_initializeIndexingMode(ArrayAllocationProfile *p, uint8_t indexingMode) { (void)p; lastArrayIndexingMode = indexingMode; arrayAllocProfileInitCount++; }
+void ArrayAllocationProfile_initializeIndexingMode(ArrayAllocationProfile *p, uint8_t indexingMode)
+{
+    __atomic_store_n(&p->storage, (uint64_t)indexingMode << ArrayAllocationProfile_indexingTypeShift, __ATOMIC_RELAXED);
+}
 
 void SymbolTable_destroy(VM *vm, JSCell *cell);
 
@@ -1045,11 +1051,15 @@ static void testCodeBlockAndLifecycle(void)
     assert(cb->constantRegisters[2] == cb->constantRegisters[1]);
     assert(cb->constantRegisters[3] == JSValue_fromCell(&templateResultObject));
     assert(templateCreateCalls == 1 && lastTemplateExecutable == topLevel);
-    assert(lastTemplateStartOffset == templateDescriptorEndOffset && lastTemplateEndOffset == templateDescriptorEndOffset);
+    assert(lastTemplateStartOffset == templateDescriptorStartOffset && lastTemplateEndOffset == templateDescriptorEndOffset);
+    assert(sawOwnerBarrierBeforeTemplate);
     assert(cb->constantRegisterCount == 5);
     assert(JSValue_asCell(cb->constantRegisters[4]) == &fakeModuleLexEnv.scope.object.cell);
     assert(cb->numberOfArgumentsToSkip == 2);
-    assert(objectAllocProfileInitCount == 1 && arrayAllocProfileInitCount == 2 && lastArrayIndexingMode == (Int32Shape | IsArray));
+    ObjectAllocationProfile *newObjProfile = MetadataTable_get(cb->metadata, op_new_object, newObjId);
+    ArrayAllocationProfile *newArrProfile = MetadataTable_get(cb->metadata, op_new_array_buffer, newArrId);
+    assert(objectAllocProfileInitCount == 1 && newObjProfile->structure == objAllocStructure);
+    assert(ArrayAllocationProfile_selectIndexingTypeConcurrently(newArrProfile) == (Int32Shape | IsArray));
     assert(callLinkInitCount == 1 && writeBarrierCount > 0 && sawWriteBarrierFor(&cb->cell));
     assert(CodeBlock_bytecodeCost(cb) > 0);
     assert(InlineWatchpointSet_hasBeenInvalidated(&closureVarWatchpoint));
@@ -1235,8 +1245,12 @@ static void testModuleCodeBlockSymbolTableIndex(void)
     };
     UnlinkedCodeBlock *u0 = UnlinkedCodeBlock_create(&testVM, &proto0);
     assert(u0);
+    testVM.barrier.barrierThreshold = UINT32_MAX;
+    writeBarrierCount = 0;
+    writeBarrierCellCount = 0;
     CodeBlock *cb0 = CodeBlock_create(&testGlobal, modOwner, u0, (JSScope *)&fakeModuleLexEnv, CodeForCall);
-    assert(cb0 && cb0->constantRegisters[0] == JSValue_fromCell(modEnvSymTable));
+    assert(cb0 && sawWriteBarrierFor(&cb0->cell));
+    assert(cb0->constantRegisters[0] == JSValue_fromCell(modEnvSymTable));
     assert(cb0->constantRegisters[1] == JSValue_fromInt32(22));
 
     UnlinkedCodeBlock proto1 = proto0;

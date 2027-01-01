@@ -67,8 +67,12 @@ void CodeBlock_setupWithUnlinkedBaselineCode(CodeBlock *code, BaselineJITCode *j
     CodeBlock_optimizeAfterWarmUp(code);
 
     UnlinkedCodeBlock *text = code->unlinkedCode;
-    if (jitCode->isShareable && !text->unlinkedBaselineCode && Options.useBaselineJITCodeSharing) {
-        JITCode_ref(&jitCode->base);
-        text->unlinkedBaselineCode = jitCode;
+    if (jitCode->isShareable && Options.useBaselineJITCodeSharing) {
+        Lock_lock(&text->lock);
+        if (!text->unlinkedBaselineCode) {
+            JITCode_ref(&jitCode->base);
+            text->unlinkedBaselineCode = jitCode;
+        }
+        Lock_unlock(&text->lock);
     }
 }

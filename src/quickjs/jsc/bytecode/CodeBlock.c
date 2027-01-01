@@ -325,8 +325,9 @@ CodeBlock *CodeBlock_create(JSGlobalObject *ctx, FunctionExecutable *owner, Unli
         JSValue constant = code->constantRegisters[i];
         if (!JSValue_isCell(constant) || constant == ValueEmpty || !JSCell_isTemplateObjectDescriptor(JSValue_asCell(constant)))
             continue;
+        uint32_t startOffset = JSTemplateObjectDescriptor_startOffset(JSValue_asCell(constant));
         uint32_t endOffset = JSTemplateObjectDescriptor_endOffset(JSValue_asCell(constant));
-        JSObject *object = ScriptExecutable_createTemplateObject(ctx, owner->topLevelExecutable, JSValue_asCell(constant), endOffset, endOffset);
+        JSObject *object = ScriptExecutable_createTemplateObject(ctx, owner->topLevelExecutable, JSValue_asCell(constant), startOffset, endOffset);
         if (!object) {
             code = NULL;
             break;
