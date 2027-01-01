@@ -1,0 +1,94 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -62720,6 +62720,16 @@
+     pr->u.primitive.source_len = source_len;
+ }
+ 
++static inline uint32_t json_parse_record_hash(JSContext *ctx, JSAtom atom, uint32_t hash_size)
++{
++#ifndef LOKMA_CORE
++    return hash_atom(atom, hash_size - 1, ctx->rt->prop_hash_seed);
++#else
++    int shift = 1 + (int)clz_uintptr((uintptr_t)hash_size);
++    return (uint32_t)(hash_uintptr((uintptr_t)atom ^ (uintptr_t)ctx->rt->hash_key[0]) >> shift);
++#endif
++}
++
+ static int json_parse_record_resize_hash(JSContext *ctx, JSONParseRecordObject *po, uint32_t new_hash_size)
+ {
+     uint32_t i, h, *new_hash_table;
+@@ -62737,7 +62747,7 @@
+     }
+     for(i = 0; i < po->count; i++) {
+         e = &po->entries[i];
+-        h = hash_atom(e->atom, po->hash_size - 1, ctx->rt->prop_hash_seed);
++        h = json_parse_record_hash(ctx, e->atom, po->hash_size);
+         e->hash_next = po->hash_table[h];
+         po->hash_table[h] = i;
+     }
+@@ -62767,7 +62777,7 @@
+     pr1 = &e->parse_record;
+     pr1->value = JS_UNDEFINED;
+     if (po->hash_size != 0) {
+-        h = hash_atom(key, po->hash_size - 1, ctx->rt->prop_hash_seed);
++        h = json_parse_record_hash(ctx, key, po->hash_size);
+         e->hash_next = po->hash_table[h];
+         po->hash_table[h] = po->count - 1;
+     }
+@@ -62786,7 +62796,7 @@
+                 return &po->entries[i].parse_record;
+         }
+     } else {
+-        h = hash_atom(key, po->hash_size - 1, ctx->rt->prop_hash_seed);
++        h = json_parse_record_hash(ctx, key, po->hash_size);
+         i = po->hash_table[h];
+         while (i != -1) {
+             e = &po->entries[i];
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -54,24 +54,24 @@
+ library/math.c	shared	59615
+ library/regexp.c	shared	60287
+ library/json.c	shared	62669
+-library/reflect.c	shared	63732
+-library/proxy.c	shared	63911
+-library/symbol.c	shared	65006
+-core/weak_keys.c	core	65137
+-library/map.c	shared	65312
+-library/generator.c	shared	66938
+-library/promise.c	shared	67630
+-library/async.c	shared	69283
+-library/uri.c	shared	69640
+-library/date.c	shared	69931
+-library/bigint_object.c	shared	71182
+-library/base_objects.c	shared	71443
+-library/typed_array.c	shared	71841
+-library/atomics.c	shared	75211
+-library/performance.c	shared	75765
+-library/weak.c	shared	75915
+-core/weak_dead.c	core	76335
+-library/callsite.c	shared	76645
+-library/domexception.c	shared	76841
+-library/base64.c	shared	77073
+-library/end.c	shared	78121
++library/reflect.c	shared	63742
++library/proxy.c	shared	63921
++library/symbol.c	shared	65016
++core/weak_keys.c	core	65147
++library/map.c	shared	65322
++library/generator.c	shared	66948
++library/promise.c	shared	67640
++library/async.c	shared	69293
++library/uri.c	shared	69650
++library/date.c	shared	69941
++library/bigint_object.c	shared	71192
++library/base_objects.c	shared	71453
++library/typed_array.c	shared	71851
++library/atomics.c	shared	75221
++library/performance.c	shared	75775
++library/weak.c	shared	75925
++core/weak_dead.c	core	76345
++library/callsite.c	shared	76655
++library/domexception.c	shared	76851
++library/base64.c	shared	77083
++library/end.c	shared	78131
