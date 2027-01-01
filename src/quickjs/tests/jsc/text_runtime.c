@@ -1,11 +1,189 @@
 #include "VM.h"
+#include "HeapInternals.h"
 #include "JSStringJoiner.h"
+#include "quickjs.h"
+#include "cutils.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
+
+struct JSContext { VM *rt; JSValue exception; };
+typedef JSString JSAtomStruct;
+
+#define __exception
+#define JS_STRING_LEN_MAX JSString_MaxLength
+#define JS_CLASS_ERROR 1
+#define JS_VALUE_GET_STRING(v) ((JSString *)JSValue_asCell(v))
+#define js_int32(x) JSValue_fromInt32(x)
+#define js_number(x) JSValue_fromDouble(x)
+
+enum {
+    JS_ATOM_TYPE_STRING = 1,
+    JS_ATOM_TYPE_GLOBAL_SYMBOL = 2,
+    JS_ATOM_TYPE_SYMBOL = 3,
+    JS_ATOM_TYPE_PRIVATE = 4,
+};
+typedef enum {
+    JS_ATOM_KIND_STRING = 0,
+    JS_ATOM_KIND_SYMBOL = 1,
+    JS_ATOM_KIND_PRIVATE = 2,
+} JSAtomKindEnum;
+enum {
+    JS_ATOM_NONE,
+#define DEF(name, str) JS_ATOM_##name,
+#include "quickjs-atom.h"
+#undef DEF
+    JS_ATOM_END,
+};
+
+static const char builtin[JS_ATOM_END] = { 0 };
+static bool is_builtin_name(const char *name) { return name >= builtin && name < builtin + JS_ATOM_END; }
+static JSValue js_dup(JSValue v)
+{
+    if (JSValue_isCell(v))
+        Heap_protectCell(HeapCell_vm(JSValue_asCell(v)), JSValue_asCell(v));
+    return v;
+}
+void JS_FreeValue(JSContext *ctx, JSValue v)
+{
+    if (JSValue_isCell(v))
+        Heap_unprotect(ctx->rt, v);
+}
+bool JS_HasException(JSContext *ctx) { return ctx->exception != ValueEmpty; }
+static JSValue JS_ThrowStringTooLong(JSContext *ctx)
+{
+    ctx->exception = ValueNull;
+    ctx->rt->fields.exception = (JSCell *)(uintptr_t)2;
+    return JS_EXCEPTION;
+}
+JSClassID JS_GetClassID(JSValueConst v) { (void)v; return 0; }
+JSValue JS_GetProperty(JSContext *ctx, JSValueConst v, JSAtom a) { (void)ctx; (void)v; (void)a; return JS_UNDEFINED; }
+static no_inline int js_count_work(JSContext *ctx, uint64_t w) { (void)ctx; (void)w; return 0; }
+static inline void js_count_quietly(JSContext *ctx, uint32_t w) { (void)ctx; (void)w; }
+static uint64_t js_steps_of_letters(uint32_t n) { return n; }
+static void js_count_steps(JSRuntime *rt, uint64_t w) { (void)rt; (void)w; }
+static JSValue JS_ToStringFree(JSContext *ctx, JSValue v) { (void)ctx; return v; }
+static size_t u32toa(char *buf, uint32_t n) { return (size_t)snprintf(buf, 16, "%u", n); }
+static size_t i64toa(char *buf, int64_t n) { return (size_t)snprintf(buf, 24, "%lld", (long long)n); }
+
+const TypeInfo JSString_typeInfo = { 0 };
+const TypeInfo Symbol_typeInfo = { 0 };
+const ClassInfo JSString_info = { .className = "String", .methodTable = { .visitChildren = JSString_visitChildren, .destroy = JSString_destroy } };
+const ClassInfo Symbol_info = { .className = "Symbol", .methodTable = { .visitChildren = Symbol_visitChildren, .destroy = Symbol_destroy } };
+
+const ClassInfo *JSCell_classInfo(const JSCell *cell)
+{
+    return cell->type == SymbolType ? &Symbol_info : &JSString_info;
+}
+
+VM *JS_GetRuntime(JSGlobalObject *ctx) { return ((JSContext *)ctx)->rt; }
+
+JSValue JS_ThrowOutOfMemory(JSGlobalObject *ctx)
+{
+    JSContext *c = (JSContext *)ctx;
+    c->exception = ValueNull;
+    c->rt->fields.exception = (JSCell *)(uintptr_t)1;
+    return ValueException;
+}
+
+JSValue JS_ToString(JSGlobalObject *ctx, JSValue value)
+{
+    (void)ctx;
+    return js_dup(value);
+}
+
+static StringImpl *testNumericStrings[32];
+static size_t testNumericCount;
+
+static StringImpl *storeNumeric(StringImpl *s)
+{
+    if (s) {
+        assert(testNumericCount < sizeof testNumericStrings / sizeof *testNumericStrings);
+        testNumericStrings[testNumericCount++] = s;
+    }
+    return s;
+}
+
+StringImpl *NumericStrings_addInt(VM *vm, NumericStrings *n, int32_t i)
+{
+    (void)vm;
+    (void)n;
+    char buf[32];
+    int len = snprintf(buf, sizeof buf, "%d", i);
+    return storeNumeric(StringImpl_create8((const Latin1Character *)buf, (uint32_t)len));
+}
+
+StringImpl *NumericStrings_addUnsigned(VM *vm, NumericStrings *n, uint32_t i)
+{
+    (void)vm;
+    (void)n;
+    char buf[32];
+    int len = snprintf(buf, sizeof buf, "%u", i);
+    return storeNumeric(StringImpl_create8((const Latin1Character *)buf, (uint32_t)len));
+}
+
+StringImpl *NumericStrings_addDouble(VM *vm, NumericStrings *n, double d)
+{
+    (void)vm;
+    (void)n;
+    char buf[64];
+    int len = snprintf(buf, sizeof buf, "%.17g", d);
+    return storeNumeric(StringImpl_create8((const Latin1Character *)buf, (uint32_t)len));
+}
+
+JSString *NumericStrings_addJSStringInt(VM *vm, NumericStrings *n, int32_t i)
+{
+    StringImpl *impl = NumericStrings_addInt(vm, n, i);
+    return impl ? jsStringFromImpl(vm, StringImpl_ref(impl)) : NULL;
+}
+
+JSString *NumericStrings_addJSStringDouble(VM *vm, NumericStrings *n, double d)
+{
+    StringImpl *impl = NumericStrings_addDouble(vm, n, d);
+    return impl ? jsStringFromImpl(vm, StringImpl_ref(impl)) : NULL;
+}
+
+void NumericStrings_initializeSmallIntCache(VM *vm, NumericStrings *n)
+{
+    (void)vm;
+    (void)n;
+}
+
+void NumericStrings_visitAggregate(const NumericStrings *n, SlotVisitor *v)
+{
+    (void)n;
+    (void)v;
+}
+
+void NumericStrings_clearOnGarbageCollection(NumericStrings *n)
+{
+    (void)n;
+}
+
+void NumericStrings_end(VM *vm, NumericStrings *n)
+{
+    (void)n;
+    while (testNumericCount)
+        StringImpl_deref(vm, testNumericStrings[--testNumericCount]);
+}
+
+#include "jsc/core/texts_make.c"
+#include "jsc/core/names.c"
+#include "jsc/core/texts.c"
 
 static StringView view(const char *s)
 {
     return (StringView){ s, (uint32_t)strlen(s), true };
+}
+
+static JSString *make8(VM *vm, const char *s)
+{
+    return jsStringFromImpl(vm, StringImpl_create8((const Latin1Character *)s, (uint32_t)strlen(s)));
+}
+
+static JSString *make16(VM *vm, const uint16_t *s, uint32_t len)
+{
+    return jsStringFromImpl(vm, StringImpl_create16(s, len));
 }
 
 static void checkNames(VM *vm)
@@ -14,10 +192,10 @@ static void checkNames(VM *vm)
     AtomStringTable_freeAtomsOfBefore(t);
     assert(AtomStringTable_initialize(t));
     assert(!JSAtom_string(vm, 0));
-    StringImpl *builtin = JSAtom_string(vm, t->propertyNames.toPrimitiveSymbol);
-    assert(builtin && StringImpl_isStatic(builtin) && !builtin->atom);
-    StringImpl *local = AtomStringImpl_addImpl(vm, t, builtin);
-    assert(local && local != builtin && !builtin->atom && !StringImpl_isAtom(builtin));
+    StringImpl *builtinImpl = JSAtom_string(vm, t->propertyNames.toPrimitiveSymbol);
+    assert(builtinImpl && StringImpl_isStatic(builtinImpl) && !builtinImpl->atom);
+    StringImpl *local = AtomStringImpl_addImpl(vm, t, builtinImpl);
+    assert(local && local != builtinImpl && !builtinImpl->atom && !StringImpl_isAtom(builtinImpl));
     assert(JSAtom_impl(vm, local->atom) == local);
     StringImpl_deref(vm, local);
     assert(StringView_toAtom(vm, view("2147483647")) == UINT32_MAX);
@@ -95,6 +273,176 @@ static void checkNames(VM *vm)
     AtomStringTable_end(t);
 }
 
+static void checkHeapTexts(void)
+{
+    static VM vm;
+    memset(&vm, 0, sizeof vm);
+    vm.fields.softStackLimit = (uint8_t *)__builtin_frame_address(0) - 256 * 1024;
+    vm.heap = Heap_create(&vm, HeapType_Large);
+    assert(vm.heap);
+    assert(VMTexts_initialize(&vm, &vm.texts, NULL, NULL));
+    JSContext ctx = { .rt = &vm, .exception = ValueEmpty };
+
+    JSString *left = make8(&vm, "hello-");
+    JSString *right = make8(&vm, "world");
+    JSString *rope = jsString2(&ctx, left, right);
+    assert(rope && JSString_isNonSubstringRope(rope));
+    assert(JSCell_sameText(&rope->cell, &rope->cell));
+    assert(js_string_eq(rope, rope));
+    assert(js_string_compare(rope, rope) == 0);
+    assert(string_get(rope, 6) == 'w');
+    assert(JSString_isNonSubstringRope(rope));
+
+    AtomStringTable *t = VM_atomStringTable(&vm);
+    StringImpl *fooAtom = AtomStringImpl_add(t, view("foobar"));
+    StringImpl *barAtom = AtomStringImpl_add(t, view("bazqux"));
+    assert(fooAtom && barAtom);
+    JSString *fooA = JSString_create(&vm, StringImpl_ref(fooAtom));
+    JSString *fooB = JSString_create(&vm, StringImpl_ref(fooAtom));
+    JSString *barA = JSString_create(&vm, StringImpl_ref(barAtom));
+    assert(fooA != fooB);
+    assert(JSString_isDefinitelyAtom(fooA) && JSString_isDefinitelyAtom(fooB) && JSString_isDefinitelyAtom(barA));
+    assert(JSCell_sameText(&fooA->cell, &fooB->cell));
+    assert(!JSCell_sameText(&fooA->cell, &barA->cell));
+
+    JSString *cachedA = jsStringFromImpl(&vm, StringImpl_ref(fooAtom));
+    JSString *cachedB = jsStringFromImpl(&vm, StringImpl_ref(fooAtom));
+    assert(cachedA && cachedA == cachedB);
+    assert(JSAtom_toJSString(&ctx, fooAtom->atom) == cachedA);
+    assert(js_name_letters(&ctx, fooAtom->atom) == cachedA);
+    assert(js_name_cell(&vm, fooAtom->atom) == cachedA);
+    StringImpl_deref(&vm, fooAtom);
+    StringImpl_deref(&vm, barAtom);
+
+    Symbol *symNone = Symbol_create(&ctx, NULL);
+    assert(symNone);
+    assert(!JSCell_sameText(&symNone->cell, &left->cell));
+    JSString *descNone = Symbol_descriptiveString(&ctx, symNone);
+    assert(descNone && !JSString_isRope(descNone) && JSString_is8Bit(descNone));
+    assert(StringView_equal(StringImpl_view(JSString_valueInternal(descNone)), view("Symbol()")));
+    assert(!symNone->description);
+    assert(Symbol_descriptiveString(&ctx, symNone) == descNone);
+
+    Symbol *symEmpty = Symbol_create(&ctx, jsEmptyString(&vm));
+    assert(symEmpty);
+    JSString *descEmpty = Symbol_descriptiveString(&ctx, symEmpty);
+    assert(descEmpty && !JSString_isRope(descEmpty) && JSString_is8Bit(descEmpty));
+    assert(StringView_equal(StringImpl_view(JSString_valueInternal(descEmpty)), view("Symbol()")));
+    assert(!symEmpty->description);
+
+    Symbol *symAscii = Symbol_create(&ctx, make8(&vm, "tag"));
+    assert(symAscii);
+    JSString *descAscii = Symbol_descriptiveString(&ctx, symAscii);
+    assert(descAscii && !JSString_isRope(descAscii) && JSString_is8Bit(descAscii));
+    assert(StringView_equal(StringImpl_view(JSString_valueInternal(descAscii)), view("Symbol(tag)")));
+    assert(!symAscii->description);
+    assert(Symbol_descriptiveString(&ctx, symAscii) == descAscii);
+
+    const uint16_t wideTag[] = { 0x03b1, 0x03b2 };
+    const uint16_t wideExpected[] = { 'S', 'y', 'm', 'b', 'o', 'l', '(', 0x03b1, 0x03b2, ')' };
+    Symbol *symWide = Symbol_create(&ctx, make16(&vm, wideTag, 2));
+    assert(symWide);
+    JSString *descWide = Symbol_descriptiveString(&ctx, symWide);
+    assert(descWide && !JSString_isRope(descWide) && !JSString_is8Bit(descWide));
+    assert(StringView_equal(StringImpl_view(JSString_valueInternal(descWide)), (StringView){ wideExpected, 10, false }));
+    assert(!symWide->description);
+    assert(Symbol_descriptiveString(&ctx, symWide) == descWide);
+
+    JSValue regSym = JS_NewSymbol(&ctx, "regKey", true);
+    assert(!JS_IsException(regSym));
+    JSAtom regAtom = js_get_atom_index(&vm, JS_VALUE_GET_PTR(regSym));
+    assert(js_name_letters(&ctx, regAtom) == NULL);
+    JSValue wrappedSym = js_wrap_text(&ctx, "Symbol(", JS_VALUE_GET_PTR(regSym), ")");
+    assert(!JS_IsException(wrappedSym) && !js_text_is_wide(JS_VALUE_GET_STRING(wrappedSym)));
+    assert(StringView_equal(js_view_of_text(JS_VALUE_GET_STRING(wrappedSym)), view("Symbol(regKey)")));
+    JS_FreeValue(&ctx, wrappedSym);
+    JSValue bracketedSym = js_wrap_text(&ctx, "[", js_atom_string(&vm, regAtom), "]");
+    assert(!JS_IsException(bracketedSym));
+    assert(StringView_equal(js_view_of_text(JS_VALUE_GET_STRING(bracketedSym)), view("[regKey]")));
+    JS_FreeValue(&ctx, bracketedSym);
+    JSValue keyForText = js_symbol_text(&ctx, JS_VALUE_GET_PTR(regSym));
+    assert(!JS_IsException(keyForText));
+    assert(StringView_equal(js_view_of_text(JS_VALUE_GET_STRING(keyForText)), view("regKey")));
+    JS_FreeValue(&ctx, keyForText);
+    JS_FreeValue(&ctx, regSym);
+
+    JSValue bareSym = JS_NewSymbol(&ctx, NULL, false);
+    JSValue wrappedBare = js_wrap_text(&ctx, "Symbol(", JS_VALUE_GET_PTR(bareSym), ")");
+    assert(!JS_IsException(wrappedBare) && !js_text_is_wide(JS_VALUE_GET_STRING(wrappedBare)));
+    assert(StringView_equal(js_view_of_text(JS_VALUE_GET_STRING(wrappedBare)), view("Symbol()")));
+    JS_FreeValue(&ctx, wrappedBare);
+    JS_FreeValue(&ctx, bareSym);
+
+    JSValue wrappedWide = js_wrap_text(&ctx, "Symbol(", (JSString *)(void *)symWide, ")");
+    assert(!JS_IsException(wrappedWide) && js_text_is_wide(JS_VALUE_GET_STRING(wrappedWide)));
+    assert(StringView_equal(js_view_of_text(JS_VALUE_GET_STRING(wrappedWide)), (StringView){ wideExpected, 10, false }));
+    JS_FreeValue(&ctx, wrappedWide);
+
+    JSValue concat3 = JS_ConcatString3(&ctx, "<", JS_ConcatString(&ctx, JS_NewStringLen(&ctx, "ab", 2), JS_NewStringLen(&ctx, "cd", 2)), ">");
+    assert(!JS_IsException(concat3));
+    assert(StringView_equal(js_view_of_text(JS_VALUE_GET_STRING(concat3)), view("<abcd>")));
+    JS_FreeValue(&ctx, concat3);
+
+    assert(!vm.heap->protectedValues.size);
+    JSStringJoiner singleJoiner;
+    JSStringJoiner_begin(&singleJoiner, &vm, view(","));
+    assert(JSStringJoiner_append(&ctx, &singleJoiner, JSValue_fromCell(rope)));
+    assert(JSString_isNonSubstringRope(rope));
+    assert(vm.heap->protectedValues.size == 1);
+    JSString *singleOut = JSStringJoiner_join(&ctx, &singleJoiner);
+    assert(singleOut == rope);
+    assert(JSString_isNonSubstringRope(rope));
+    JSStringJoiner_end(&singleJoiner);
+    assert(!vm.heap->protectedValues.size);
+
+    JSStringJoiner mixedJoiner;
+    JSStringJoiner_begin(&mixedJoiner, &vm, view("|"));
+    assert(JSStringJoiner_append(&ctx, &mixedJoiner, JSValue_fromCell(rope)));
+    assert(JSStringJoiner_append(&ctx, &mixedJoiner, JSValue_fromCell(rope)));
+    assert(vm.heap->protectedValues.size == 1);
+    JSStringJoiner_appendDouble(&mixedJoiner, 1.5);
+    assert(JSString_isNonSubstringRope(rope));
+    JSString *mixedOut = JSStringJoiner_join(&ctx, &mixedJoiner);
+    assert(mixedOut && JSString_isNonSubstringRope(rope));
+    assert(StringView_equal(StringImpl_view(JSString_value(&ctx, mixedOut)), view("hello-world|hello-world|1.5")));
+    JSStringJoiner_end(&mixedJoiner);
+    assert(!vm.heap->protectedValues.size);
+
+    const uint16_t wideA[] = { 0x03b1 }, wideB[] = { 0x03b2 };
+    JSString *wideRope = jsString2(&ctx, make16(&vm, wideA, 1), make16(&vm, wideB, 1));
+    assert(wideRope && JSString_isNonSubstringRope(wideRope));
+    JSStringJoiner wideJoiner;
+    JSStringJoiner_begin(&wideJoiner, &vm, view(":"));
+    assert(JSStringJoiner_append(&ctx, &wideJoiner, JSValue_fromCell(rope)));
+    assert(JSStringJoiner_append(&ctx, &wideJoiner, JSValue_fromCell(wideRope)));
+    assert(vm.heap->protectedValues.size == 2);
+    JSString *wideOut = JSStringJoiner_join(&ctx, &wideJoiner);
+    assert(wideOut && !JSString_is8Bit(wideOut));
+    assert(JSString_isNonSubstringRope(rope) && JSString_isNonSubstringRope(wideRope));
+    const uint16_t wideJoinExpected[] = { 'h', 'e', 'l', 'l', 'o', '-', 'w', 'o', 'r', 'l', 'd', ':', 0x03b1, 0x03b2 };
+    assert(StringView_equal(StringImpl_view(JSString_value(&ctx, wideOut)), (StringView){ wideJoinExpected, 14, false }));
+    JSStringJoiner_end(&wideJoiner);
+    assert(!vm.heap->protectedValues.size);
+
+    JSStringJoiner manyRopes;
+    JSStringJoiner_begin(&manyRopes, &vm, view(","));
+    for (int i = 0; i < 20; ++i) {
+        JSString *item = jsString2(&ctx, make8(&vm, "a"), make8(&vm, "b"));
+        assert(item && JSString_isNonSubstringRope(item));
+        assert(JSStringJoiner_append(&ctx, &manyRopes, JSValue_fromCell(item)));
+    }
+    assert(manyRopes.size == 20 && vm.heap->protectedValues.size == 20);
+    JSString *manyOut = JSStringJoiner_join(&ctx, &manyRopes);
+    assert(manyOut && JSString_length(manyOut) == 20 * 2 + 19);
+    JSStringJoiner_end(&manyRopes);
+    assert(!vm.heap->protectedValues.size);
+
+    assert(!vm.fields.exception && ctx.exception == ValueEmpty);
+    Heap_destroy(vm.heap);
+    vm.heap = NULL;
+    VMTexts_end(&vm, &vm.texts);
+}
+
 int main(void)
 {
     static VM vm;
@@ -115,5 +463,6 @@ int main(void)
         JSStringJoiner_appendEmptyString(&joiner);
     assert(joiner.size == 40 && joiner.stringsCount == 40 && !joiner.hasOverflowed);
     JSStringJoiner_end(&joiner);
+    checkHeapTexts();
     return 0;
 }

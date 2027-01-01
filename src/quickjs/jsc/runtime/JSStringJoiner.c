@@ -1,4 +1,4 @@
-/// See JSStringJoiner.h (after runtime/JSStringJoiner.{h,cpp}, two-clause BSD). A text that is a deep rope is resolved here, where JavaScriptCore writes its letters straight into the result (JSString::resolveToBuffer).
+/// See JSStringJoiner.h (after runtime/JSStringJoiner.{h,cpp}, two-clause BSD). Unresolved ropes stay rooted until joining writes their letters straight into the result (JSString_resolveToBuffer).
 #include "JSStringJoiner.h"
 #include "HeapInternals.h"
 #include "frame.h"
@@ -14,7 +14,9 @@ void JSStringJoiner_begin(JSStringJoiner *j, VM *vm, StringView separator)
 void JSStringJoiner_end(JSStringJoiner *j)
 {
     for (size_t i = 0; i < j->size; i++) {
-        if (j->strings[i].owner)
+        if (j->strings[i].isRope)
+            Heap_unprotectCell(j->vm, &j->strings[i].rope->cell);
+        else if (j->strings[i].owner)
             StringImpl_deref(j->vm, j->strings[i].owner);
     }
     if (j->strings != j->inlineStrings)
@@ -47,7 +49,9 @@ static void add(JSStringJoiner *j, JSStringJoiner_Entry entry)
         j->hasOverflowed = true;
         return;
     }
-    if (entry.owner)
+    if (entry.isRope)
+        Heap_protectCell(j->vm, &entry.rope->cell);
+    else if (entry.owner)
         StringImpl_ref(entry.owner);
     j->isAll8Bit &= entry.view.is8Bit;
     j->strings[j->size++] = entry;
@@ -55,7 +59,7 @@ static void add(JSStringJoiner *j, JSStringJoiner_Entry entry)
 static void append8Bit(JSStringJoiner *j, StringImpl *string)
 {
     if (string)
-        add(j, (JSStringJoiner_Entry){ StringImpl_view(string), string, 0 });
+        add(j, (JSStringJoiner_Entry){ .view = StringImpl_view(string), .owner = string });
     else
         j->hasOverflowed = true;
     j->lastString = NULL;
@@ -81,10 +85,15 @@ static bool appendString(JSGlobalObject *ctx, JSStringJoiner *j, JSString *strin
         j->accumulatedStringsLength += entry->view.length;
         return true;
     }
+    if (JSString_isNonSubstringRope(string)) {
+        add(j, (JSStringJoiner_Entry){ .view = { NULL, JSString_length(string), JSString_is8Bit(string) }, .rope = string, .isRope = true });
+        j->lastString = string;
+        return true;
+    }
     StringView view;
     if (!JSString_view(ctx, string, &view))
         return false;
-    add(j, (JSStringJoiner_Entry){ view, JSString_tryGetValueImpl(JSString_isSubstring(string) ? JSRopeString_substringBase((const JSRopeString *)string) : string), 0 });
+    add(j, (JSStringJoiner_Entry){ .view = view, .owner = JSString_tryGetValueImpl(JSString_isSubstring(string) ? JSRopeString_substringBase((const JSRopeString *)string) : string) });
     j->lastString = string;
     return true;
 }
@@ -174,11 +183,25 @@ JSString *JSStringJoiner_join(JSGlobalObject *ctx, JSStringJoiner *j)
         return NULL;
     for (size_t i = 0; i < j->size; i++) {
         const JSStringJoiner_Entry *entry = &j->strings[i];
+        char *first = NULL;
         for (uint32_t n = 0; n <= entry->additional; n++) {
             if (i || n)
                 putSeparator(&out, j->separator);
-            if (entry->view.length)
+            if (!entry->view.length)
+                continue;
+            if (!entry->isRope) {
                 put(&out, entry->view);
+                continue;
+            }
+            size_t bytes = (size_t)entry->view.length << !out.is8Bit;
+            if (first) {
+                memcpy(out.at, first, bytes);
+            } else {
+                first = out.at;
+                if (!JSString_resolveToBuffer(ctx, entry->rope, out.at, out.is8Bit))
+                    return StringImpl_deref(j->vm, result), NULL;
+            }
+            out.at += bytes;
         }
     }
     return jsStringOrThrow(ctx, result);

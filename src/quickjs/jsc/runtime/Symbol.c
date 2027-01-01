@@ -88,11 +88,32 @@ JSString *Symbol_descriptiveString(JSGlobalObject *ctx, Symbol *symbol)
 {
     VM *vm = JS_GetRuntime(ctx);
     if (!symbol->string) {
-        StringImpl *impl = StringImpl_create8((const Latin1Character *)"Symbol(", 7);
-        JSString *start = jsStringOrThrow(ctx, impl), *description = start ? Symbol_description(ctx, symbol) : NULL;
-        JSString *whole = start ? jsString3(ctx, start, description ? description : VM_texts(vm)->smallStrings.emptyString, jsSingleCharacterString(vm, ')')) : NULL;
-        if (!whole || !JSString_value(ctx, whole))
+        const StringImpl *description = symbol->symbolImpl->owner;
+        uint32_t descriptionLength = description ? description->length : 0;
+        if (descriptionLength > JSString_MaxLength - 8) {
+            JSString_throwTooLong(ctx);
             return NULL;
+        }
+        bool is8Bit = !descriptionLength || StringImpl_is8Bit(description);
+        void *letters;
+        StringImpl *impl = StringImpl_tryCreateUninitialized(descriptionLength + 8, is8Bit, &letters);
+        if (!impl) {
+            JS_ThrowOutOfMemory(ctx);
+            return NULL;
+        }
+        if (is8Bit) {
+            Latin1Character *to = letters;
+            memcpy(to, "Symbol(", 7);
+            if (descriptionLength)
+                memcpy(to + 7, description->data, descriptionLength);
+            to[7 + descriptionLength] = ')';
+        } else {
+            uint16_t *to = letters;
+            StringView_getCharacters16((StringView){ "Symbol(", 7, true }, to);
+            memcpy(to + 7, description->data, (size_t)descriptionLength * 2);
+            to[7 + descriptionLength] = ')';
+        }
+        JSString *whole = JSString_create(vm, impl);
         symbol->string = whole;
         Heap_writeBarrier(vm, &symbol->cell, JSValue_fromCell(whole));
     }

@@ -290,26 +290,31 @@ JSValue JS_NewStringUTF16(JSContext *ctx, const uint16_t *buf, size_t len)
     return js_new_string16_len(ctx, buf, len);
 }
 
-static JSValue JS_ConcatString3(JSContext *ctx, const char *str1, JSValue str2, const char *str3)
+static JSValue js_wrap_text(JSContext *ctx, const char *str1, JSString *p, const char *str3)
 {
     StringBuffer b;
-    int len1 = strlen(str1), len3 = strlen(str3);
+    size_t len1 = strlen(str1), len3 = strlen(str3);
+    uint32_t len2 = js_text_length(p);
+    if (len1 > JS_STRING_LEN_MAX || len3 > JS_STRING_LEN_MAX || (uint64_t)len1 + len2 + len3 > JS_STRING_LEN_MAX)
+        return JS_ThrowStringTooLong(ctx);
+    if (!js_text_letters(ctx, p))
+        return JS_EXCEPTION;
+    if (string_buffer_init2(ctx, &b, (int)(len1 + len2 + len3), !js_view_of_text(p).is8Bit))
+        return JS_EXCEPTION;
+    string_buffer_write8(&b, (const uint8_t *)str1, (int)len1);
+    string_buffer_concat(&b, p, 0, len2);
+    string_buffer_write8(&b, (const uint8_t *)str3, (int)len3);
+    return string_buffer_end(&b);
+}
+
+static JSValue JS_ConcatString3(JSContext *ctx, const char *str1, JSValue str2, const char *str3)
+{
     if (unlikely(JS_VALUE_GET_TAG(str2) != JS_TAG_STRING)) {
         str2 = JS_ToStringFree(ctx, str2);
         if (JS_IsException(str2))
             return JS_EXCEPTION;
     }
-    JSString *p = JS_VALUE_GET_STRING(str2);
-    uint64_t len = (uint64_t)len1 + JSString_length(p) + len3;
-    JSValue result = JS_EXCEPTION;
-    if (len > JS_STRING_LEN_MAX) {
-        JS_ThrowStringTooLong(ctx);
-    } else if (js_text_letters(ctx, p) && !string_buffer_init2(ctx, &b, (int)len, js_text_is_wide(p))) {
-        string_buffer_write8(&b, (const uint8_t *)str1, len1);
-        string_buffer_concat(&b, p, 0, JSString_length(p));
-        string_buffer_write8(&b, (const uint8_t *)str3, len3);
-        result = string_buffer_end(&b);
-    }
+    JSValue result = js_wrap_text(ctx, str1, JS_VALUE_GET_STRING(str2), str3);
     JS_FreeValue(ctx, str2);
     return result;
 }
@@ -455,10 +460,15 @@ void JS_FreeCStringRT_UTF16(JSRuntime *rt, const uint16_t *ptr) { js_free_cstrin
 
 static int js_string_memcmp(JSString *p1, JSString *p2, int len)
 {
+    if (p1 == p2 || len <= 0)
+        return 0;
     return StringView_compare(StringView_substring(js_view_of_text(p1), 0, len), StringView_substring(js_view_of_text(p2), 0, len));
 }
 static bool js_string_eq(JSString *p1, JSString *p2) { return JSCell_sameText(&p1->cell, &p2->cell); }
-static int js_string_compare(JSString *p1, JSString *p2) { return StringView_compare(js_view_of_text(p1), js_view_of_text(p2)); }
+static int js_string_compare(JSString *p1, JSString *p2)
+{
+    return p1 == p2 ? 0 : StringView_compare(js_view_of_text(p1), js_view_of_text(p2));
+}
 
 static inline bool tag_is_string(int tag) { return tag == JS_TAG_STRING; }
 static uint32_t string_rope_get_len(JSValueConst val) { return JSString_length(JS_VALUE_GET_STRING(val)); }

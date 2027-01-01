@@ -79,7 +79,15 @@ static inline StringView js_view_of_text(const JSString *s)
 static inline void *strv(JSString *p) { return (void *)(uintptr_t)js_view_of_text(p).data; }
 static inline uint8_t *str8(JSString *p) { return strv(p); }
 static inline uint16_t *str16(JSString *p) { return strv(p); }
-static inline int string_get(JSString *p, int idx) { return StringView_at(js_view_of_text(p), idx); }
+static inline int string_get(JSString *p, int idx)
+{
+    if (unlikely(p->cell.type == StringType && JSString_isNonSubstringRope(p))) {
+        int32_t c = JSString_tryGetCharAt(p, (uint32_t)idx);
+        if (c >= 0)
+            return c;
+    }
+    return StringView_at(js_view_of_text(p), idx);
+}
 
 /// The doors for texts (borders/doors.h).
 static inline uint32_t js_text_length(const JSString *s)

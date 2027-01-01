@@ -66,11 +66,22 @@ JSString *jsStringFromImpl(VM *vm, StringImpl *impl)
 {
     if (!impl)
         return NULL;
+    VMTexts *t = VM_texts(vm);
     JSString *known = NULL;
     if (!impl->length)
-        known = VM_texts(vm)->smallStrings.emptyString;
+        known = t->smallStrings.emptyString;
     else if (impl->length == 1 && StringView_at(StringImpl_view(impl), 0) <= maxSingleCharacterString)
-        known = VM_texts(vm)->smallStrings.singleCharacterStrings[StringView_at(StringImpl_view(impl), 0)];
+        known = t->smallStrings.singleCharacterStrings[StringView_at(StringImpl_view(impl), 0)];
+    else if (StringImpl_isAtom(impl)) {
+        JSString **slot = &t->keyAtomStringCache[StringImpl_hash(impl) % KeyAtomStringCache_capacity];
+        if (*slot && JSString_valueInternal(*slot) == impl) {
+            known = *slot;
+        } else {
+            JSString *s = JSString_create(vm, impl);
+            *slot = s;
+            return s;
+        }
+    }
     if (!known)
         return JSString_create(vm, impl);
     StringImpl_deref(vm, impl);
@@ -650,13 +661,20 @@ bool JSCell_sameText(const JSCell *a, const JSCell *b)
 {
     if (a->type != StringType || b->type != StringType)
         return false;
+    if (a == b)
+        return true;
     JSString *s = (JSString *)(uintptr_t)a, *t = (JSString *)(uintptr_t)b;
     if (JSString_length(s) != JSString_length(t))
         return false;
+    if (JSString_isDefinitelyAtom(s) && JSString_isDefinitelyAtom(t))
+        return JSString_valueInternal(s) == JSString_valueInternal(t);
     VM *vm = HeapCell_vm(a);
     if ((JSString_isNonSubstringRope(s) && !JSString_tryResolve(vm, s)) || (JSString_isNonSubstringRope(t) && !JSString_tryResolve(vm, t)))
         crashBecauseMemoryIsExhausted("a text");
-    return StringView_equal(viewOfResolved(s), viewOfResolved(t));
+    bool equal = StringView_equal(viewOfResolved(s), viewOfResolved(t));
+    ensureStillAlive(s);
+    ensureStillAlive(t);
+    return equal;
 }
 
 bool JSString_equal(JSGlobalObject *ctx, JSString *a, JSString *b)

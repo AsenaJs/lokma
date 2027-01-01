@@ -265,6 +265,7 @@ static JSValue js_copy_symbol_text(JSContext *ctx, JSString *symbol)
     JSString *text = Symbol_description(ctx, (Symbol *)(void *)symbol);
     return text ? js_text_value(ctx, text) : JS_HasException(ctx) ? JS_EXCEPTION : js_text_value(ctx, ctx->rt->texts.smallStrings.emptyString);
 }
+static JSValue js_symbol_text(JSContext *ctx, JSString *symbol) { return js_copy_symbol_text(ctx, symbol); }
 
 static JSValue __JS_AtomToValue(JSContext *ctx, JSAtom atom, bool force_string)
 {
@@ -278,12 +279,25 @@ static JSValue __JS_AtomToValue(JSContext *ctx, JSAtom atom, bool force_string)
 JSValue JS_AtomToValue(JSContext *ctx, JSAtom atom) { return __JS_AtomToValue(ctx, atom, false); }
 JSValue JS_AtomToString(JSContext *ctx, JSAtom atom) { return __JS_AtomToValue(ctx, atom, true); }
 
+static JSString *js_atom_cell(JSRuntime *rt, StringImpl *impl)
+{
+    VMTexts *t = VM_texts(rt);
+    if (!impl->length)
+        return t->smallStrings.emptyString;
+    if (impl->length == 1 && StringView_at(StringImpl_view(impl), 0) <= maxSingleCharacterString)
+        return t->smallStrings.singleCharacterStrings[StringView_at(StringImpl_view(impl), 0)];
+    JSString **slot = &t->keyAtomStringCache[StringImpl_hash(impl) % KeyAtomStringCache_capacity];
+    if (*slot && JSString_valueInternal(*slot) == impl)
+        return *slot;
+    return jsStringFromImpl(rt, StringImpl_ref(impl));
+}
+
 /// The cell of a name that is no number: a text, or the symbol itself. Borrowed: the stack holds it, or whoever takes it.
 static JSString *js_name_cell(JSRuntime *rt, JSAtom name)
 {
     StringImpl *impl = JSAtom_impl(rt, name);
     if (!StringImpl_isSymbol(impl))
-        return jsStringFromImpl(rt, StringImpl_ref(impl));
+        return js_atom_cell(rt, impl);
     Symbol *symbol = Symbol_createFromImpl(rt, impl);
     if (!symbol)
         crashBecauseMemoryIsExhausted("a symbol");
@@ -292,7 +306,11 @@ static JSString *js_name_cell(JSRuntime *rt, JSAtom name)
 #undef js_atom_string
 #define js_atom_string(rt, atom) js_name_cell(rt, atom)
 static inline const JSString *js_name_text(JSContext *ctx, JSAtom name) { return js_name_cell(ctx->rt, name); }
-static inline JSString *js_name_letters(JSContext *ctx, JSAtom name) { return JSAtom_isSymbol(ctx->rt, name) ? NULL : js_name_cell(ctx->rt, name); }
+static inline JSString *js_name_letters(JSContext *ctx, JSAtom name)
+{
+    StringImpl *impl = JSAtom_impl(ctx->rt, name);
+    return !impl || StringImpl_isSymbol(impl) ? NULL : js_atom_cell(ctx->rt, impl);
+}
 
 /// 0 <= index <= 2^32 - 2.
 static bool JS_AtomIsArrayIndex(JSContext *ctx, uint32_t *pval, JSAtom atom)

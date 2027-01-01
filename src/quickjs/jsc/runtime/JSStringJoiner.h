@@ -3,8 +3,13 @@
 #define LOKMA_JS_STRING_JOINER_H
 #include "JSString.h"
 
-/// Letters with a count on whoever has them, and how often the same text follows once more.
-typedef struct JSStringJoiner_Entry { StringView view; StringImpl *owner; uint16_t additional; } JSStringJoiner_Entry;
+/// Letters with a count on whoever has them, or a rooted rope, and how often the same text follows once more.
+typedef struct JSStringJoiner_Entry {
+    StringView view;
+    union { StringImpl *owner; JSString *rope; };
+    uint16_t additional;
+    bool isRope;
+} JSStringJoiner_Entry;
 /// Lies on the stack of whoever joins: the collector finds `lastString` there. `separator` is held by the caller.
 typedef struct JSStringJoiner {
     VM *vm;
