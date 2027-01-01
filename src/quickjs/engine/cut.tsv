@@ -50,10 +50,10 @@ library/date.c	shared	69727
 library/bigint_object.c	shared	70979
 library/base_objects.c	shared	71240
 library/typed_array.c	shared	71665
-library/atomics.c	shared	75038
-library/performance.c	shared	75592
-library/weak.c	shared	75742
-library/callsite.c	shared	76477
-library/domexception.c	shared	76657
-library/base64.c	shared	76887
-library/end.c	shared	77944
+library/atomics.c	shared	75048
+library/performance.c	shared	75602
+library/weak.c	shared	75752
+library/callsite.c	shared	76487
+library/domexception.c	shared	76667
+library/base64.c	shared	76897
+library/end.c	shared	77954

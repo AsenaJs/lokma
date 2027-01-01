@@ -1057,9 +1057,19 @@ static JSValue js_typed_array_set_internal(JSContext *ctx,
                     src_abuf->data + src_ta->offset, src_len << shift);
             goto done;
         }
-        if (dest_abuf->data == src_abuf->data) {
-            /* copying between the same buffer using different types of mappings
-               would require a temporary buffer */
+        uintptr_t to = (uintptr_t)dest_abuf->data + dest_ta->offset + (offset << shift);
+        uintptr_t from = (uintptr_t)src_abuf->data + src_ta->offset;
+        int src_shift = typed_array_size_log2(js_class_of(src_p));
+        int64_t boundary = shift > src_shift ? src_len - 1 : 1;
+        if (src_len > 1 && to < from + (src_len << src_shift) &&
+            to + (boundary << shift) > from + (boundary << src_shift)) {
+            if (js_poll_work(ctx, src_len / 64))
+                goto fail;
+            JSValue copy = js_typed_array_constructor_ta(ctx, JS_UNDEFINED, src_obj, js_class_of(src_p), src_len);
+            JS_FreeValue(ctx, src_obj);
+            src_obj = copy;
+            if (JS_IsException(src_obj))
+                goto fail;
         }
         /* otherwise, default behavior is slow but correct */
     } else {
