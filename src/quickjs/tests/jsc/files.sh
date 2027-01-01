@@ -59,6 +59,7 @@ if [ -s "$out/failed" ]; then
 fi
 cd "$out"
 awk -F '\t' '$2 == "-"' program.tsv > core.tsv
+[ -s core.tsv ] || { echo "error: empty core manifest" >&2; exit 1; }
 for each in program tests core; do
   awk '{ gsub("/", "_", $1); print (FILENAME == "tests.tsv" ? "tests/" : "") $1 ".o" }' "$each.tsv" > "$each.objects"
   xargs -r llvm-nm -g --format=sysv < "$each.objects" > "$each.nm" ||

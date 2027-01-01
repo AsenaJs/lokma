@@ -51,7 +51,15 @@ class ShellComments(unittest.TestCase):
         self.check_script(r"for await (const x of /\//.exec(s)) {}", suffix=".mjs")
         self.check_script("for (const of of arr) { use(of / 2); // note\n}", [(1, "// note")], ".js")
 
+    def test_regexp_after_condition(self):
+        for prefix in ("if (ok)", "while (f(x))", "for (const v of xs)", "for await (const v of xs)", "with (o)"):
+            self.check_script(prefix + " /[//]/.test(s);", suffix=".js")
+        for prefix in ("f(n)", "o.if(n)", "o?.while(n)", "(n + 1)"):
+            self.check_script(prefix + " / d; // note", [(1, "// note")], ".js")
+
     def test_digit_separators(self):
+        self.check_script("int a = 0b1'000; /* note */ int b = 0B1'001;", [(1, "/* note */")], ".c")
+        self.check_script("double a = 0x1.A'Bp2; /* note */ double b = 1e1'2;", [(1, "/* note */")], ".c")
         self.check_script("int a = 1'000; /* note */ int b = 2'000;", [(1, "/* note */")], ".c")
         self.check_script("int a = 0xA'B; /* note */ int b = 0xC'D;", [(1, "/* note */")], ".h")
         self.check_script("int a = 1'000; int b = '/';", suffix=".c")

@@ -83,6 +83,12 @@ class Files(unittest.TestCase):
             self.assertIn(f"{target}: 1 files, 1 of them for a program", log)
         return self.out / f"objects-{target}"
 
+    def test_empty_core(self):
+        tier = self.jsc / "dfg"
+        tier.mkdir()
+        self.source.rename(tier / "Example.c")
+        self.check(error="empty core manifest")
+
     def test_disabled_tier(self):
         self.source.write_text("extern int operation(void); int example(void) { return operation(); }\n")
         tier = self.jsc / "dfg"

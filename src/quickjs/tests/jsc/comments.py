@@ -4,7 +4,7 @@ Allowed: doc comments (`///`, `//!`, `/** */`), the first line of a script (`#!`
 import io, pathlib, re, shlex, sys, tokenize
 
 top = pathlib.Path(__file__).resolve().parents[2]
-C = re.compile(r"\b(?:0[xX][\da-fA-F]+(?:'[\da-fA-F]+)+|\d+(?:'\d+)+)|" r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*', re.S)
+C = re.compile(r"(?:\d|\.\d)(?:[eEpP][+-]|[\w.]|'[\w])*|" r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*', re.S)
 JS_TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*.*?\*/|//[^\n]*|\.\.\.|\+\+|--|[\w$]+|\s+|.', re.S)
 JS_REGEXP = re.compile(r"/(?![/*])(?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*")
 JS_TEMPLATE = re.compile(r"\\.|\$\{|`|[^\\`$]+|.", re.S)
@@ -17,7 +17,7 @@ def js_comments(text, pos):
     expression = True
     after_dot = False
     parentheses = []
-    previous = before = ""
+    control = ""
     while pos < len(text):
         if template:
             token = JS_TEMPLATE.match(text, pos)
@@ -53,15 +53,16 @@ def js_comments(text, pos):
                 substitutions.pop()
                 template = True
         if word == "(":
-            parentheses.append(previous == "for" or (previous == "await" and before == "for"))
-        elif word == ")" and parentheses:
-            parentheses.pop()
-        if word not in ("++", "--"):
+            parentheses.append(control)
+        if word == ")" and parentheses:
+            expression = bool(parentheses.pop())
+        elif word not in ("++", "--"):
             keyword = not after_dot and word in ("return", "throw", "case", "yield", "await", "typeof", "void", "delete", "in")
-            for_of = word == "of" and not after_dot and parentheses and parentheses[-1] and not expression
+            for_of = word == "of" and not after_dot and parentheses and parentheses[-1] == "for" and not expression
             expression = keyword or for_of or word == "..." or word in "=(:,;!&|?{[~^%*<>+-/"
+        if not (control == "for" and word == "await"):
+            control = word if not after_dot and word in ("if", "while", "for", "with", "switch", "catch") else ""
         after_dot = word == "."
-        before, previous = previous, word
 
 
 def shell_comments(text):
