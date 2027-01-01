@@ -86,21 +86,38 @@ END
       for processor in x64 arm64; do add "files-$processor" 300 "sh tests/jsc/files.sh $processor"; done
       ;;
     units)
-      awk -F '\t' -v only="$only" '
-        BEGIN { count = split("marks bindings promise_fields code_doors library_fields operator_values host_doors map_fields", required, " ") }
-        NR == 1 { if ($0 != "unit\tseconds\tcommand") exit 1; next }
-        NF != 3 || $1 !~ /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/ || seen[$1]++ || $2 !~ /^[0-9]+$/ || !$3 { exit 1 }
-        { rows[NR] = $0; names[NR] = $1 }
-        END {
-          for (i = 1; i <= count; i++) {
-            if (!seen[required[i]]) {
-              print "error: missing mandatory unit " required[i] > "/dev/stderr"
-              exit 1
-            }
-          }
-          for (i = 2; i <= NR; i++) if (index(names[i], only)) print rows[i] "\tunit"
-        }
-      ' "$here/units.tsv" >> "$list" || { echo "error: invalid unit manifest" >&2; exit 1; }
+      python3 -I - "$here" "$only" >> "$list" <<'END'
+from pathlib import Path
+import runpy, sys
+
+here, only = Path(sys.argv[1]), sys.argv[2]
+unit_script = runpy.run_path(str(here / "gate.py"))["unit_script"]
+required = "marks bindings promise_fields code_doors library_fields operator_values host_doors map_fields".split()
+scripts = set()
+units = {}
+try:
+    header, *rows = (here / "units.tsv").read_text().splitlines()
+    if header != "unit\tseconds\tcommand":
+        raise ValueError("invalid header")
+    for row in rows:
+        name, seconds, command = row.split("\t")
+        if not name or name in units or not seconds.isdecimal():
+            raise ValueError(f"invalid or duplicate name {name!r}")
+        script = unit_script(command)
+        expected = {"marks": "marks/marks", "bindings": "bindings_test"}.get(name, name) + ".sh"
+        if script in scripts or (name in required and script != expected):
+            raise ValueError(f"wrong or duplicate script for {name}: {script}")
+        scripts.add(script)
+        units[name] = row
+    for name in required:
+        if name not in units:
+            raise ValueError(f"missing mandatory unit {name}")
+except ValueError as error:
+    sys.exit(f"error: invalid unit manifest: {error}")
+for name, row in units.items():
+    if only in name:
+        print(row + "\tunit")
+END
       ;;
   esac
 done

@@ -17,6 +17,7 @@ class UnitManifest(unittest.TestCase):
         source = Path(__file__).resolve().parent
         self.runner = here / "both.sh"
         shutil.copy(source / "both.sh", self.runner)
+        shutil.copy(source / "gate.py", here)
         self.manifest = here / "units.tsv"
         self.header, *self.rows = (source / "units.tsv").read_text().splitlines()
         self.required = "marks bindings promise_fields code_doors library_fields operator_values host_doors map_fields".split()
@@ -36,9 +37,25 @@ class UnitManifest(unittest.TestCase):
                     self.assertIn("missing mandatory unit " + name, result.stderr)
                     self.assertFalse(list(self.out.glob("*.log")))
 
+    def test_duplicate_unit_before_selection(self):
+        promise = next(row.split("\t")[2] for row in self.rows if row.startswith("promise_fields\t"))
+        for command in (promise, promise.replace("sh ", "bash ", 1), "sh tests/jsc/wrong.sh"):
+            rows = [f"host_doors\t60\t{command}" if row.startswith("host_doors\t") else row for row in self.rows]
+            for args in ((), ("--only", "bindings"), ("--share", "1/2")):
+                with self.subTest(command=command, args=args):
+                    result = self.invoke(rows, *args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("host_doors", result.stderr)
+                    self.assertFalse(list(self.out.glob("*.log")))
+
     def test_complete_and_filtered_manifest(self):
-        (self.runner.parent / "one.sh").write_text('printf "%s\\n" "$1"\n')
-        rows = [f"{name}\t10\tsh tests/jsc/one.sh {name}" for name in self.required + ["extra"]]
+        rows = []
+        for name in self.required + ["extra"]:
+            script = {"marks": "marks/marks", "bindings": "bindings_test"}.get(name, name) + ".sh"
+            path = self.runner.parent / script
+            path.parent.mkdir(exist_ok=True)
+            path.write_text('printf "%s\\n" "$0"\n')
+            rows.append(f"{name}\t10\tsh tests/jsc/{script}")
         for args, expected in [(("--only", "bindings"), ["bindings"]), (("--only", "extra"), ["extra"]), (("--share", "1/2"), self.required[::2] + ["extra"]), ((), self.required + ["extra"])]:
             with self.subTest(args=args):
                 self.out = self.out / "run"
