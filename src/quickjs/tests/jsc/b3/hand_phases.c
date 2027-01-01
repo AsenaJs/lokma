@@ -454,9 +454,35 @@ static uint32_t hoisting(InLoop how, bool traps, uint64_t third)
     return invariant->owner->index;
 }
 
+static void bypassLoop(void)
+{
+    B3BasicBlock *entry = start(3);
+    B3Value *test = argument(2), *again = argument(1), *invalid = number(B3_Int64, 0);
+    branch(test, 1, 2);
+    in(1);
+    B3BasicBlock *header = block;
+    B3MemoryValue *load = access(B3_Load, B3_Int64, NULL, invalid, 0, 8);
+    load->base.kind.traps = true;
+    branch(again, 1, 2);
+    in(2);
+    add(B3_Return, B3_Void, test, NULL);
+    finish();
+    B3Run bypass = run(0), entered = run(1);
+    CHECK(bypass.resultType == B3_Int64 && entered.resultType == B3_Void);
+    CHECK(B3_hoistLoopInvariantValues(p));
+    B3_validate(p, NULL);
+    B3BasicBlock *preHeader = entry->successors.data[0].block;
+    CHECK(preHeader != entry && preHeader != header && preHeader == load->base.owner);
+    CHECK(preHeader->successors.size == 1 && preHeader->successors.data[0].block == header);
+    B3Run afterBypass = run(0), afterEntered = run(1);
+    CHECK(B3Run_isSame(&bypass, &afterBypass));
+    CHECK(B3Run_isSame(&entered, &afterEntered));
+}
+
 int main(void)
 {
     Arena_begin(&arena);
+    bypassLoop();
     storeOfTheNextTurn();
     CHECK(twoStores(B3_Int32, false, 0) == 1);
     CHECK(twoStores(B3_Int32, true, 0) == 1);

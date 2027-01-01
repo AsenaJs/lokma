@@ -22,7 +22,7 @@ static void append(void *data, const char *piece)
 
 static void numberAnew(B3Procedure *p)
 {
-    uint32_t values = 0, variables = 0;
+    uint32_t blocks = 0, values = 0, variables = 0;
     BitVector seen = { 0 };
     Vector_for(&p->variables, i) {
         if (p->variables.data[i])
@@ -31,6 +31,7 @@ static void numberAnew(B3Procedure *p)
     Vector_for(&p->blocks, b) {
         if (!p->blocks.data[b])
             continue;
+        p->blocks.data[b]->index = blocks++;
         Vector_for(&p->blocks.data[b]->values, i) {
             B3Value *v = p->blocks.data[b]->values.data[i];
             B3_check(!BitVector_set(p->arena, &seen, v->index), "a value stands twice");
@@ -55,11 +56,18 @@ static char *load(const char *name)
     FILE *f = fopen(name, "rb");
     if (!f)
         return NULL;
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    rewind(f);
+    long size;
+    if (fseek(f, 0, SEEK_END) || (size = ftell(f)) < 0 || fseek(f, 0, SEEK_SET)) {
+        fclose(f);
+        return NULL;
+    }
     char *text = malloc((size_t)size + 1);
-    text[fread(text, 1, (size_t)size, f)] = 0;
+    if (!text || fread(text, 1, (size_t)size, f) != (size_t)size) {
+        free(text);
+        fclose(f);
+        return NULL;
+    }
+    text[size] = 0;
     fclose(f);
     return text;
 }
@@ -77,21 +85,26 @@ static uint32_t cut(char *file, char **pieces, uint32_t most)
 {
     uint32_t count = 0;
     for (char *line = file; line && *line;) {
-        if (!strncmp(line, "B3 after ", 9) && count < most) {
+        if (!strncmp(line, "B3 after ", 9)) {
+            B3_check(count < most, "too many phase dumps");
             if (line != file)
                 line[-1] = 0;
             pieces[count++] = line;
         }
-        line = memchr(line, '\n', 1 << 20);
-        line += line != NULL;
+        line = strchr(line, '\n');
+        if (line)
+            line++;
     }
     return count;
 }
 
 static const char *nextLine(const char *at)
 {
-    while (*at && isLeftOut(at))
-        at += strcspn(at, "\n") + 1;
+    while (*at && isLeftOut(at)) {
+        at += strcspn(at, "\n");
+        if (*at)
+            at++;
+    }
     return at;
 }
 
@@ -137,6 +150,8 @@ int main(int argc, char **argv)
     uint32_t tried[numB3TestPhases] = { 0 }, same[numB3TestPhases] = { 0 }, changed[numB3TestPhases] = { 0 }, seen = 0;
     double took[numB3TestPhases] = { 0 };
     const char *share = getenv("SHARE"), *only = getenv("PHASE");
+    if (argc < 2 || (share && (strlen(share) != 3 || share[1] != '/' || share[0] < '0' || share[0] >= share[2] || share[2] > '9')))
+        return 2;
     for (int a = 1; a < argc; a++) {
         char *file = load(argv[a]), after[128], before[128], nextAfter[128], nextBefore[128];
         if (!file)
@@ -172,18 +187,24 @@ int main(int argc, char **argv)
             if (getenv("TIMES"))
                 took[phase] += bestTime(&B3TestPhases[phase], at, (uint32_t)atoi(getenv("TIMES")));
             tried[phase]++;
-            same[phase] += isSame(before, want.data, got.data);
+            if (isSame(before, want.data, got.data))
+                same[phase]++;
+            else if (getenv("SHOW"))
+                printf("    %s pair %u after %s, block slots %u expected, %u actual\n", argv[a], piece, after, theirs->blocks.size, ours->blocks.size);
             free(want.data);
             free(got.data);
             Arena_end(&arena);
         }
         free(file);
     }
+    unsigned comparisons = 0, differences = 0;
     for (uint32_t i = 0; i < numB3TestPhases; i++) {
+        comparisons += tried[i];
+        differences += tried[i] - same[i];
         if (tried[i])
             printf("%-32s %4u procedures, %4u the same as bun's, %4u changed\n", B3TestPhases[i].name, tried[i], same[i], changed[i]);
         if (tried[i] && getenv("TIMES"))
             printf("    %.2f ms\n", took[i]);
     }
-    return 0;
+    return !comparisons ? 2 : differences != 0;
 }
