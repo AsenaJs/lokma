@@ -129,7 +129,6 @@ function namesPiece(named: Set<string>, file: string) {
   let target = join(engineFolder, file);
   if (existsSync(path)) return sameFile(path, target);
   const parent = dirname(path);
-  if (!existsSync(parent)) return foldsCase(engineFolder);
   if (existsSync(target)) return false;
   const seen = new Set<string>();
   while (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) {
@@ -137,9 +136,10 @@ function namesPiece(named: Set<string>, file: string) {
     seen.add(target);
     const link = readlinkSync(target);
     const raw = isAbsolute(link) ? link : dirname(target) + sep + link;
-    if (!existsSync(dirname(raw))) return false;
+    if (!existsSync(dirname(raw))) throw new Error("unresolved include alias: " + file);
     target = join(realpathSync.native(dirname(raw)), basename(raw));
   }
+  if (!existsSync(parent)) return foldsCase(engineFolder);
   const name = basename(path), other = basename(target);
   return name.toLowerCase() === other.toLowerCase() && sameFile(parent, dirname(target)) && (name === other || foldsCase(parent));
 }

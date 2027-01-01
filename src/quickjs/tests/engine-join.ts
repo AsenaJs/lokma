@@ -143,6 +143,21 @@ try {
     assert.equal(existsSync(join(engine, "core/new.c")), false);
     rmSync(join(engine, "core/New.C"));
     rmSync(join(engine, "alias"));
+    if (!existsSync(join(engine, "Core"))) {
+      mkdirSync(join(engine, "Fresh"));
+      symlinkSync("../fresh/new.c", join(engine, "Fresh/New.C"));
+      writeFileSync(change, duplicateTail.replace("core/new.c", "Fresh/New.C") + addPiece.replace("core/new.c", "fresh/new.c"));
+      assert.match(run("patch", change).stderr.toString(), /unresolved include alias/);
+      assert.equal(existsSync(join(engine, "fresh")), false);
+      rmSync(join(engine, "Fresh"), { recursive: true });
+    }
+    const twoPieces = addPiece.replace("+2,3", "+2,4").replace(" shared/b.c", "+extra/b.c\tcore\t3\n shared/b.c");
+    writeFileSync(change, duplicateTail.replace("core/new.c", "core/New.C") + twoPieces);
+    symlinkSync("../extra/../core/new.c", join(engine, "core/New.C"));
+    assert.match(run("patch", change).stderr.toString(), /unresolved include alias/);
+    assert.equal(existsSync(join(engine, "core/new.c")), false);
+    rmSync(join(engine, "core/New.C"));
+    writeFileSync(change, duplicateTail.replace("core/new.c", "core/New.C") + addPiece);
     mkdirSync(join(root, "other/sub"), { recursive: true });
     writeFileSync(join(root, "other/new.c"), "int other;\n");
     symlinkSync(join(root, "other/sub"), join(engine, "core/sub"));
