@@ -674,6 +674,7 @@ static void Structure_invalidateRareDataCaches(Structure *s)
         StructureRareData_clearCachedPropertyNameEnumerator(rareData);
     else
         __atomic_store_n(&rareData->cachedPropertyNameEnumeratorAndFlag, 0, __ATOMIC_RELEASE);
+    rareData->cachedPropertyNamesEpoch++;
     for (uint32_t i = 0; i < numberOfCachedPropertyNames; i++)
         __atomic_store_n(&rareData->cachedPropertyNames[i], NULL, __ATOMIC_RELEASE);
     if (StructureRareData_clearSpecialPropertyCache)
@@ -1093,9 +1094,9 @@ static bool Structure_shouldDoCacheableDictionaryTransitionForAdd(const Structur
     return count > (context == PutContext_PutById || goesOn ? maxTransitionLengthForNonEvalPutById : maxTransitionLength);
 }
 
-static bool Structure_shouldDoCacheableDictionaryTransitionForRemoveAndAttributeChange(const Structure *s)
+static bool Structure_shouldDoUncacheableDictionaryTransitionForRemoveAndAttributeChange(const Structure *s)
 {
-    return Structure_transitionCountEstimate(s) > maxTransitionLengthForRemove || Structure_transitionCountHasOverflowed(s);
+    return Structure_isDictionary(s) || Structure_transitionCountEstimate(s) > maxTransitionLengthForRemove || Structure_transitionCountHasOverflowed(s);
 }
 
 static Structure *Structure_toDictionaryTransition(VM *vm, Structure *s, DictionaryKind kind, DeferredWatchpointFire *deferred)
@@ -1224,7 +1225,7 @@ Structure *Structure_removePropertyTransition(VM *vm, Structure *s, JSAtom name,
     Structure *existing = Structure_findPropertyTransition(s, name, 0, PropertyDeletion, offset);
     if (existing)
         return existing;
-    if (Structure_shouldDoCacheableDictionaryTransitionForRemoveAndAttributeChange(s)) {
+    if (Structure_shouldDoUncacheableDictionaryTransitionForRemoveAndAttributeChange(s)) {
         Structure *transition = Structure_toUncacheableDictionaryTransition(vm, s, deferred);
         *offset = Structure_removeProperty(vm, transition, name, false, NULL, NULL);
         return transition;
@@ -1249,7 +1250,7 @@ Structure *Structure_attributeChangeTransition(VM *vm, Structure *s, JSAtom name
     Structure *existing = Structure_findPropertyTransition(s, name, attributes, PropertyAttributeChange, &offset);
     if (existing)
         return existing;
-    if (Structure_shouldDoCacheableDictionaryTransitionForRemoveAndAttributeChange(s)) {
+    if (Structure_shouldDoUncacheableDictionaryTransitionForRemoveAndAttributeChange(s)) {
         Structure *transition = Structure_toUncacheableDictionaryTransition(vm, s, deferred);
         Structure_attributeChange(vm, transition, name, attributes, false, NULL, NULL);
         return transition;
@@ -1477,7 +1478,7 @@ Structure *Structure_flattenDictionaryStructure(VM *vm, Structure *s, JSObject *
     Heap_incrementDeferralDepth(vm);
     PropertyTable *table = Structure_propertyTableLocked(s);
     uint32_t before = Structure_outOfLineCapacity(Structure_maxOffset(s)), after = before, count = 0;
-    bool pack = Structure_isUncacheableDictionary(s) || (table && table->deletedOffsetCount);
+    bool pack = Structure_isUncacheableDictionary(s);
     PropertyOffset maxOffset = Structure_maxOffset(s);
     if (pack) {
         count = PropertyTable_size(table);

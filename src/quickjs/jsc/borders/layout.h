@@ -270,7 +270,7 @@ PropertyOffset Structure_addPropertyWithoutTransition(VM *vm, Structure *s, JSAt
 PropertyOffset Structure_removePropertyWithoutTransition(VM *vm, Structure *s, JSAtom name, StructureChangeFunc *func, void *opaque_);
 PropertyOffset Structure_attributeChangeWithoutTransition(VM *vm, Structure *s, JSAtom name, uint32_t attributes, StructureChangeFunc *func, void *opaque_);
 bool Structure_canFlattenForCaching(const Structure *s);
-/// The only object with this dictionary gets its values packed, and the structure is an ordinary one again, the same one.
+/// The only object with this dictionary gets its values packed if uncacheable (a cacheable dictionary keeps its offsets), and the structure is an ordinary one again, the same one.
 Structure *Structure_flattenDictionaryStructure(VM *vm, Structure *s, JSObject *object);
 
 /// Watching a value: for every offset at most one set, made here, fired by didReplaceProperty. NULL for invalidOffset.
@@ -475,6 +475,7 @@ struct StructureRareData {
     PropertyOffset maxOffset, transitionOffset;
     /// The second is a TriState, TriState_Indeterminate at first.
     uint32_t activeReplacementWatchpointSet : 30, cachedHasDefaultToPrimitiveFastAndNonObservable : 2;
+    uint64_t cachedPropertyNamesEpoch;
 };
 
 /// JSInternalFieldObjectImpl: generators, iterators, proxies, wrappers. DFG reads and writes a field by its number, with a barrier. JSPromise and DateInstance are not of this kind.

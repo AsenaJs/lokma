@@ -61,8 +61,11 @@ static uint32_t PropertyTable_findEntry(const PropertyTable *t, JSAtom key)
 static void PropertyTable_reinsert(PropertyTable *t, PropertyTableEntry entry)
 {
     uint32_t place = JSAtom_hash(entry.key) & t->indexMask;
-    while (PropertyTable_indexAt(t, place))
-        place = (place + 1) & t->indexMask;
+    for (;; place = (place + 1) & t->indexMask) {
+        uint32_t index = PropertyTable_indexAt(t, place);
+        if (!index || !PropertyTable_keyAt(t, index - 1))
+            break;
+    }
     uint32_t i = PropertyTable_usedCount(t);
     ASSERT(!PropertyTable_isCompact(t) || (i < UINT8_MAX && entry.offset <= UINT8_MAX));
     PropertyTable_setEntryAt(t, i, entry);
@@ -205,12 +208,14 @@ void PropertyTable_add(VM *vm, PropertyTable *t, PropertyTableEntry entry)
         ASSERT(entry.offset == t->deletedOffsets[t->deletedOffsetCount - 1]);
         t->deletedOffsetCount--;
     }
-    bool canStayCompact = PropertyTable_isCompact(t) && entry.offset <= UINT8_MAX && t->keyCount < UINT8_MAX;
-    if (PropertyTable_usedCount(t) == PropertyTable_tableCapacity(t)) {
-        uint32_t nextCapacity = t->deletedCount >= PropertyTable_tableCapacity(t) / 4 ? t->keyCount + 1 : PropertyTable_tableCapacity(t) * 2;
+    uint32_t capacity = PropertyTable_tableCapacity(t);
+    bool compact = PropertyTable_isCompact(t);
+    bool canStayCompact = compact && entry.offset <= UINT8_MAX && t->keyCount < UINT8_MAX;
+    if (PropertyTable_usedCount(t) == capacity || (compact && PropertyTable_usedCount(t) == UINT8_MAX)) {
+        uint32_t nextCapacity = t->deletedCount >= capacity / 4 ? t->keyCount + 1 : capacity * 2;
         PropertyTable_rehash(vm, t, nextCapacity, canStayCompact);
-    } else if (PropertyTable_isCompact(t) && (!canStayCompact || PropertyTable_usedCount(t) == UINT8_MAX)) {
-        PropertyTable_rehash(vm, t, PropertyTable_tableCapacity(t), canStayCompact);
+    } else if (compact && !canStayCompact) {
+        PropertyTable_rehash(vm, t, capacity, false);
     }
     JS_DupAtomRT(vm, entry.key);
     PropertyTable_reinsert(t, entry);

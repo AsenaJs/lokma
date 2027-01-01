@@ -272,16 +272,29 @@ void JSObject_noteOwnPropertyNames(VM *vm, JSObject *o, CachedPropertyNamesKind 
     if (!count || !Structure_canCacheOwnPropertyNames(s))
         return;
     StructureRareData *r = Structure_ensureRareData(vm, s);
+    Lock_lock(&s->lock);
     JSCellButterfly *existing = __atomic_load_n(&r->cachedPropertyNames[kind], __ATOMIC_ACQUIRE);
     if (!existing) {
-        if (__atomic_compare_exchange_n(&r->cachedPropertyNames[kind], &existing, StructureRareDataCaches_askedOnce, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
-            return;
-    }
-    if (existing != StructureRareDataCaches_askedOnce)
+        __atomic_store_n(&r->cachedPropertyNames[kind], StructureRareDataCaches_askedOnce, __ATOMIC_RELEASE);
+        Lock_unlock(&s->lock);
         return;
+    }
+    if (existing != StructureRareDataCaches_askedOnce) {
+        Lock_unlock(&s->lock);
+        return;
+    }
+    uint64_t epoch = r->cachedPropertyNamesEpoch;
+    Lock_unlock(&s->lock);
     JSCellButterfly *kept = JSCellButterfly_tryCreate(vm, names, count);
     if (!kept)
         return;
-    if (__atomic_compare_exchange_n(&r->cachedPropertyNames[kind], &existing, kept, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+    Lock_lock(&s->lock);
+    bool published = r->cachedPropertyNamesEpoch == epoch
+        && __atomic_load_n(&r->cachedPropertyNames[kind], __ATOMIC_ACQUIRE) == StructureRareDataCaches_askedOnce
+        && Structure_canCacheOwnPropertyNames(s);
+    if (published)
+        __atomic_store_n(&r->cachedPropertyNames[kind], kept, __ATOMIC_RELEASE);
+    Lock_unlock(&s->lock);
+    if (published)
         Heap_writeBarrierOwner(vm, &r->cell);
 }
