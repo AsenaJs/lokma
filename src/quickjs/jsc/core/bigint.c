@@ -144,11 +144,14 @@ static int js_bigint_cmp(JSContext *ctx, const JSBigInt *a, const JSBigInt *b) {
 static JSBigInt *js_bigint_from_string(JSContext *ctx, const char *str, int radix)
 {
     bool is_neg = *str == '-';
-    str += is_neg;
-    size_t length = strlen(str);
-    if (length < JSBigInt_maxLengthBits * 2 && js_poll_work(ctx, (uint64_t)length * length / (radix == 10 ? 30000 : 20000)))
+    const char *p = str + is_neg;
+    for (size_t zeros = 0; *p == '0'; zeros++, p++)
+        if (js_poll_letter(ctx, zeros))
+            return NULL;
+    size_t length = strlen(p);
+    if (length <= JSBigInt_maxLengthBits && js_poll_work(ctx, (uint64_t)length * length / (radix == 10 ? 30000 : 20000)))
         return NULL;
-    return JSBigInt_parseInt(ctx, str, length, radix, is_neg);
+    return JSBigInt_parseInt(ctx, p, length, radix, is_neg);
 }
 static JSValue js_bigint_to_string1(JSContext *ctx, JSValueConst val, int radix)
 {
