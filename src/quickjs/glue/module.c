@@ -995,18 +995,16 @@ static ModuleEntry *module_entry_get_source(JSContext *ctx, ModuleState *state, 
     return entry;
 }
 
-static JSFunctionBytecode *module_bytecode(JSModuleDef *definition)
+static JSCode *module_bytecode(const JSModuleDef *definition)
 {
-    if (JS_VALUE_GET_TAG(definition->func_obj) == JS_TAG_FUNCTION_BYTECODE)
-        return JS_VALUE_GET_PTR(definition->func_obj);
-    if (JS_VALUE_GET_TAG(definition->func_obj) == JS_TAG_OBJECT)
-        return JS_VALUE_GET_OBJ(definition->func_obj)->u.func.function_bytecode;
-    return NULL;
+    JSValueConst function = WriteBarrier_get(&definition->func_obj);
+    JSCode *code = js_value_code(function);
+    return code ? code : js_function_code(function);
 }
 
 static void module_rename_to(JSContext *ctx, JSModuleDef *definition, JSAtom renamed)
 {
-    JSFunctionBytecode *bytecode = module_bytecode(definition);
+    JSCode *bytecode = module_bytecode(definition);
     if (bytecode)
         lk_compiled_rename(ctx, bytecode, definition->module_name, renamed);
     JS_FreeAtom(ctx, definition->module_name);
@@ -1104,7 +1102,7 @@ static JSModuleDef *module_placeholder(JSContext *ctx, ModuleState *state)
     if (!placeholder)
         return NULL;
     placeholder->resolved = true;
-    placeholder->attributes = JS_NULL;
+    WriteBarrier_setOwned(ctx->rt, &placeholder->attributes, placeholder, JS_NULL);
     list_del(&placeholder->link);
     list_add(&placeholder->link, &ctx->loaded_modules);
     state->placeholder = placeholder;
@@ -1217,7 +1215,7 @@ static bool module_entry_synthesize(JSContext *ctx, ModuleEntry *entry, const Mo
         js_free_module_def(ctx, definition);
         return false;
     }
-    definition->private_value = kept;
+    WriteBarrier_setOwned(ctx->rt, &definition->private_value, definition, kept);
     entry->definition = definition;
     return true;
 }
@@ -1278,7 +1276,7 @@ static bool module_has_marker(JSContext *ctx, JSValueConst value, JSAtom marker)
 
 static bool module_is_plain_object(JSContext *ctx, JSValueConst object, const JSPropertyEnum *names, uint32_t count)
 {
-    if (JS_VALUE_GET_OBJ(object)->is_exotic || JS_IsFunction(ctx, object) || JS_IsArray(object))
+    if (js_is_exotic(JS_VALUE_GET_OBJ(object)) || JS_IsFunction(ctx, object) || JS_IsArray(object))
         return false;
     const LkModuleObserver *observer = module_observer(ctx);
     for (uint32_t i = 0; i < count; i++) {
@@ -1304,7 +1302,7 @@ static bool module_exports_of_commonjs(JSContext *ctx, ModuleExports *exports, J
     JSAtom marker = JS_NewAtom(ctx, "__esModule");
     if (marker == JS_ATOM_NULL)
         return false;
-    bool is_namespace = JS_VALUE_GET_OBJ(value)->class_id == JS_CLASS_MODULE_NS;
+    bool is_namespace = js_class_of(JS_VALUE_GET_OBJ(value)) == JS_CLASS_MODULE_NS;
     bool has_marker = !ignores_marker && !is_namespace && module_has_marker(ctx, value, marker);
     JSAtom skipped = has_marker ? marker : JS_ATOM_default;
     JSPropertyEnum *names = NULL;
@@ -1355,7 +1353,7 @@ static int module_read_export(JSContext *ctx, ModuleEntry *entry, int index)
     JSVarRef *variable = exported->u.local.var_ref;
     if (!JS_IsUninitialized(*variable->pvalue))
         return 0;
-    JSValueConst source = entry->definition->private_value;
+    JSValueConst source = WriteBarrier_get(&entry->definition->private_value);
     JSValue value = entry->is_lazy ? JS_GetProperty(ctx, source, exported->export_name) : JS_GetPropertyUint32(ctx, source, index);
     if (JS_IsException(value))
         return -1;
@@ -1392,7 +1390,7 @@ static ModuleEntry *module_entry_of_namespace(ModuleState *state, JSValueConst n
     for (int i = 0; i < countof(lists); i++) {
         list_for_each(el, lists[i]) {
             ModuleEntry *entry = list_entry(el, ModuleEntry, link);
-            if (entry->definition && JS_IsObject(entry->definition->module_ns) && JS_VALUE_GET_PTR(entry->definition->module_ns) == JS_VALUE_GET_PTR(namespace))
+            if (entry->definition && JS_IsObject(WriteBarrier_get(&entry->definition->module_ns)) && JS_VALUE_GET_PTR(WriteBarrier_get(&entry->definition->module_ns)) == JS_VALUE_GET_PTR(namespace))
                 return entry;
         }
     }
@@ -1553,8 +1551,8 @@ static void module_fill_captured(JSContext *ctx, ModuleEntry *entry)
     JSModuleDef *definition = entry->definition;
     int count = definition->export_entries_count;
     for (int i = 0; i < count; i++)
-        set_value(ctx, definition->export_entries[i].u.local.var_ref->pvalue, JS_GetPropertyUint32(ctx, definition->private_value, i));
-    set_value(ctx, &definition->private_value, JS_GetPropertyUint32(ctx, definition->private_value, count));
+        set_value(ctx, definition->export_entries[i].u.local.var_ref->pvalue, JS_GetPropertyUint32(ctx, WriteBarrier_get(&definition->private_value), i));
+    WriteBarrier_setOwned(ctx->rt, &definition->private_value, definition, JS_GetPropertyUint32(ctx, WriteBarrier_get(&definition->private_value), count));
 }
 
 static int module_prepare_synthetic(JSContext *ctx, ModuleEntry *entry)
@@ -1580,10 +1578,10 @@ static bool module_sync_inherited(JSContext *ctx, JSValueConst object, JSAtom na
     if (JS_IsException(inherited))
         return false;
     bool is_same = js_same_value(ctx, inherited, *current);
-    const JSBoundFunction *bound = JS_GetClassID(*current) == JS_CLASS_BOUND_FUNCTION ? JS_VALUE_GET_OBJ(*current)->u.bound_function : NULL;
-    bool follows = bound && js_same_value(ctx, bound->this_val, object);
+    const JSBoundFunction *bound = JS_GetClassID(*current) == JS_CLASS_BOUND_FUNCTION ? js_fields(JS_VALUE_GET_OBJ(*current), bound_function) : NULL;
+    bool follows = bound && js_same_value(ctx, WriteBarrier_get(&bound->this_val), object);
     if (follows)
-        is_same = is_same || js_same_value(ctx, inherited, bound->func_obj);
+        is_same = is_same || js_same_value(ctx, inherited, WriteBarrier_get(&bound->func_obj));
     JSValue value = JS_UNDEFINED;
     if (!is_same && follows)
         value = JS_IsFunction(ctx, inherited) ? module_bind_inherited(ctx, object, name, inherited) : js_dup(inherited);
@@ -1630,7 +1628,7 @@ static bool module_sync_export(JSContext *ctx, JSValueConst object, JSAtom name,
 static JSValue module_sync_read(JSContext *ctx, ModuleEntry *entry, int index)
 {
     if (!entry->is_prepared)
-        return JS_GetPropertyUint32(ctx, entry->definition->private_value, index);
+        return JS_GetPropertyUint32(ctx, WriteBarrier_get(&entry->definition->private_value), index);
     JSVarRef *variable = entry->definition->export_entries[index].u.local.var_ref;
     return variable ? js_dup(*variable->pvalue) : JS_UNINITIALIZED;
 }
@@ -1639,7 +1637,7 @@ static JSValue module_sync_read(JSContext *ctx, ModuleEntry *entry, int index)
 static bool module_sync_write(JSContext *ctx, ModuleEntry *entry, int index, JSValue value)
 {
     if (!entry->is_prepared)
-        return JS_SetPropertyUint32(ctx, entry->definition->private_value, index, value) >= 0;
+        return JS_SetPropertyUint32(ctx, WriteBarrier_get(&entry->definition->private_value), index, value) >= 0;
     set_value(ctx, entry->definition->export_entries[index].u.local.var_ref->pvalue, value);
     return true;
 }
@@ -1651,7 +1649,7 @@ static JSValue module_sync_default(JSContext *ctx, ModuleEntry *entry, int index
     if (!JS_IsUninitialized(value))
         return value;
     JSModuleDef *definition = entry->definition;
-    JSValue source = entry->is_prepared ? js_dup(definition->private_value) : JS_GetPropertyUint32(ctx, definition->private_value, definition->export_entries_count);
+    JSValue source = entry->is_prepared ? js_dup(WriteBarrier_get(&definition->private_value)) : JS_GetPropertyUint32(ctx, WriteBarrier_get(&definition->private_value), definition->export_entries_count);
     value = JS_IsException(source) ? JS_EXCEPTION : JS_GetProperty(ctx, source, JS_ATOM_default);
     JS_FreeValue(ctx, source);
     if (JS_IsException(value)) {
@@ -2155,11 +2153,11 @@ void lk_module_each_child(JSRuntime *rt, JSValueConst value, void (*child)(void 
     if (!instance || ((ModuleObject *)instance->native)->are_children_exposed)
         return;
     JSValueConst children = instance->slots[MODULE_SLOT_CHILDREN];
-    if (!JS_IsObject(children) || !JS_VALUE_GET_OBJ(children)->fast_array)
+    if (!JS_IsObject(children) || !js_has_fast_elements(JS_VALUE_GET_OBJ(children)))
         return;
     const JSObject *array = JS_VALUE_GET_OBJ(children);
-    for (uint32_t i = 0; i < array->u.array.count; i++)
-        child(opaque, array->u.array.u.values[i]);
+    for (uint32_t i = 0; i < js_elements_length(array); i++)
+        child(opaque, js_elements_as_values(array)[i]);
 }
 
 static LkInstance *module_instance(JSContext *ctx, JSValueConst value)
@@ -2278,7 +2276,7 @@ static JSValue module_directory(JSContext *ctx, JSValueConst filename, JSValueCo
 
 static JSValue module_node_dirname(JSContext *ctx, JSValueConst path)
 {
-    JSValueConst text = JS_GetClassID(path) == JS_CLASS_STRING ? JS_VALUE_GET_OBJ(path)->u.object_data : path;
+    JSValueConst text = JS_GetClassID(path) == JS_CLASS_STRING ? WriteBarrier_get(&js_fields(JS_VALUE_GET_OBJ(path), object_data)) : path;
     if (!JS_IsString(text))
         return module_throw_invalid_type(ctx, "path", text);
 #ifdef _WIN32
@@ -2370,7 +2368,7 @@ static JSValueConst module_requirer_of(JSContext *ctx, JSValueConst function)
 {
     if (JS_GetClassID(function) != JS_CLASS_BOUND_FUNCTION)
         return JS_UNDEFINED;
-    JSValueConst bound = JS_VALUE_GET_OBJ(function)->u.bound_function->this_val;
+    JSValueConst bound = WriteBarrier_get(&js_fields(JS_VALUE_GET_OBJ(function), bound_function)->this_val);
     return module_instance(ctx, bound) ? bound : JS_UNDEFINED;
 }
 
@@ -2463,7 +2461,7 @@ static int module_parameter_count(JSValueConst function)
 {
     if (JS_GetClassID(function) != JS_CLASS_BYTECODE_FUNCTION)
         return 0;
-    return JS_VALUE_GET_OBJ(function)->u.func.function_bytecode->arg_count;
+    return js_code_argument_count(js_object_code(JS_VALUE_GET_OBJ(function)));
 }
 
 static bool module_define_global(JSContext *ctx, const char *name, JSValue value)
@@ -2853,7 +2851,7 @@ static bool module_entry_compile(JSContext *ctx, ModuleEntry *entry, ModuleSourc
     JS_FreeValue(ctx, key);
     if (JS_IsException(meta))
         return false;
-    set_value(ctx, &definition->meta_obj, meta);
+    WriteBarrier_setOwned(ctx->rt, &definition->meta_obj, definition, meta);
     entry->definition = definition;
     if (entry->is_evicted && !isBunTest)
         module_rename(ctx, module_state(ctx), definition);
@@ -3133,10 +3131,10 @@ static bool module_getter_is_ours(JSContext *ctx, const JSObject *getter)
 {
     if (!getter)
         return false;
-    if (getter->class_id == JS_CLASS_C_FUNCTION || getter->class_id == JS_CLASS_C_FUNCTION_DATA || getter->class_id == JS_CLASS_C_CLOSURE
-        || getter->class_id == lk_runtime(ctx)->host_function_class)
+    if (js_class_of(getter) == JS_CLASS_C_FUNCTION || js_class_of(getter) == JS_CLASS_C_FUNCTION_DATA || js_class_of(getter) == JS_CLASS_C_CLOSURE
+        || js_class_of(getter) == lk_runtime(ctx)->host_function_class)
         return true;
-    return js_class_has_bytecode(getter->class_id) && getter->u.func.function_bytecode->is_builtin;
+    return js_class_has_bytecode(js_class_of(getter)) && js_code_is(js_object_code(getter), JSCodeFlag_builtin);
 }
 
 /// Whether `holder` has the property itself. Looking runs no code, so a proxy counts as having none.
@@ -3146,7 +3144,7 @@ static bool module_holds(JSContext *ctx, JSValueConst holder, JSAtom name)
     JSProperty *property;
     if (find_own_property(&property, object, name))
         return true;
-    return object->is_exotic && !JS_IsProxy(holder) && JS_GetOwnProperty(ctx, NULL, holder, name) > 0;
+    return js_is_exotic(object) && !JS_IsProxy(holder) && JS_GetOwnProperty(ctx, NULL, holder, name) > 0;
 }
 
 /// Whether an own property is read when somebody asks for the export, not while the module is made: Bun makes its value,
@@ -3506,7 +3504,7 @@ static bool module_transpile_contents(JSContext *ctx, const BunString *key, JSVa
         if (JS_GetTypedArrayType(contents) >= 0) {
             buffer = JS_GetTypedArrayBuffer(ctx, contents, &offset, &length, NULL);
         } else if (JS_IsDataView(contents)) {
-            JSTypedArray *data = JS_VALUE_GET_OBJ(contents)->u.typed_array;
+            JSTypedArray *data = js_fields(JS_VALUE_GET_OBJ(contents), typed_array);
             buffer = js_dup(JS_MKPTR(JS_TAG_OBJECT, data->buffer));
             offset = data->offset;
             length = data->length;
@@ -3602,7 +3600,7 @@ static bool module_entry_set_object(JSContext *ctx, ModuleEntry *entry, JSValueC
 
 static bool module_is_live(const JSModuleDef *definition)
 {
-    return definition && lk_module_live_is(definition->module_ns);
+    return definition && lk_module_live_is(WriteBarrier_get(&definition->module_ns));
 }
 
 /// Gives the module of a mock the export `name`, unless it has it. False with an exception.
@@ -3610,7 +3608,7 @@ static bool module_add_live_export(JSContext *ctx, JSModuleDef *definition, JSAt
 {
     if (find_export_entry(ctx, definition, name))
         return true;
-    JSVarRef *variable = lk_module_live_variable(ctx, definition->module_ns, name, false);
+    JSVarRef *variable = lk_module_live_variable(ctx, WriteBarrier_get(&definition->module_ns), name, false);
     JSExportEntry *exported = variable ? add_export_entry2(ctx, NULL, definition, JS_ATOM_NULL, name, JS_EXPORT_TYPE_LOCAL) : NULL;
     if (!exported) {
         free_var_ref(JS_GetRuntime(ctx), variable);
@@ -3646,7 +3644,7 @@ static bool module_entry_set_mock(JSContext *ctx, ModuleEntry *entry, JSValueCon
     definition->func_created = true;
     JSValue namespace = lk_module_live_namespace(ctx, mock);
     if (!JS_IsException(namespace))
-        definition->module_ns = namespace;
+        WriteBarrier_setOwned(ctx->rt, &definition->module_ns, definition, namespace);
     if (JS_IsException(namespace) || !module_add_live_exports(ctx, definition, mock)) {
         js_free_module_def(ctx, definition);
         return false;
@@ -3707,8 +3705,8 @@ static bool module_entry_set_mock_ahead(JSContext *ctx, ModuleState *state, Modu
         js_free_module_def(ctx, definition);
         return false;
     }
-    definition->module_ns = namespace;
-    definition->func_obj = body;
+    WriteBarrier_setOwned(ctx->rt, &definition->module_ns, definition, namespace);
+    WriteBarrier_setOwned(ctx->rt, &definition->func_obj, definition, body);
     js_free(ctx, entry->dependencies);
     entry->dependencies = dependencies;
     entry->definition = definition;
@@ -4350,7 +4348,7 @@ static ModuleEntry *module_entry_dependency(JSContext *ctx, ModuleState *state, 
     JSReqModuleEntry *request = &entry->definition->req_module_entries[index];
     JSValue specifier = JS_AtomToString(ctx, request->module_name);
     ModuleEntry *dependency = JS_IsException(specifier) ? NULL
-        : (request->phase == JS_IMPORT_PHASE_SOURCE ? module_entry_resolve_source : module_entry_resolve)(ctx, state, specifier, request->attributes, entry->key, true);
+        : (request->phase == JS_IMPORT_PHASE_SOURCE ? module_entry_resolve_source : module_entry_resolve)(ctx, state, specifier, WriteBarrier_get(&request->attributes), entry->key, true);
     JS_FreeValue(ctx, specifier);
     entry->dependencies[index] = dependency;
     return dependency;
@@ -4706,15 +4704,11 @@ static void module_load_advance(JSContext *ctx, ModuleState *state, ModuleLoad *
 /// of the variable of a local export, not the name of the export entry.
 static bool module_default_is_named(const JSModuleDef *definition, JSAtom name)
 {
-    const JSFunctionBytecode *code = NULL;
-    if (JS_VALUE_GET_TAG(definition->func_obj) == JS_TAG_FUNCTION_BYTECODE)
-        code = JS_VALUE_GET_PTR(definition->func_obj);
-    else if (JS_IsObject(definition->func_obj) && js_class_has_bytecode(JS_VALUE_GET_OBJ(definition->func_obj)->class_id))
-        code = JS_VALUE_GET_OBJ(definition->func_obj)->u.func.function_bytecode;
+    const JSCode *code = module_bytecode(definition);
     for (int i = 0; code && i < definition->export_entries_count; i++) {
         const JSExportEntry *exported = &definition->export_entries[i];
         if (exported->export_name == JS_ATOM_default && exported->export_type == JS_EXPORT_TYPE_LOCAL)
-            return exported->u.local.var_idx < code->closure_var_count && code->closure_var[exported->u.local.var_idx].var_name == name;
+            return exported->u.local.var_idx >= 0 && exported->u.local.var_idx < js_code_captured_count(code) && js_code_captured_name(code, exported->u.local.var_idx) == name;
     }
     return false;
 }
@@ -4847,7 +4841,7 @@ static JSVarRef *module_variable_of(JSContext *ctx, JSModuleDef **holder, JSAtom
     JSExportEntry *exported = find_export_entry(ctx, *holder, name);
     if (exported)
         return exported->u.local.var_ref;
-    JSVarRef *variable = mock ? lk_module_live_variable(ctx, mock->module_ns, name, is_direct) : js_create_module_var(ctx, false);
+    JSVarRef *variable = mock ? lk_module_live_variable(ctx, WriteBarrier_get(&mock->module_ns), name, is_direct) : js_create_module_var(ctx, false);
     if (!variable)
         return NULL;
     exported = add_export_entry2(ctx, NULL, *holder, name, name, JS_EXPORT_TYPE_LOCAL);
@@ -5164,7 +5158,7 @@ void Bun__noteEntryEvaluation(JSContext *ctx)
 static JSValue module_on_completion(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
 {
     JSModuleDef *definition = JS_VALUE_GET_PTR(data[0]);
-    Bun__VM__setEntryPointEvalResultESM(lk_context(ctx)->bun_vm, lk_own(ctx, js_dup(definition->completion)));
+    Bun__VM__setEntryPointEvalResultESM(lk_context(ctx)->bun_vm, lk_own(ctx, js_dup(WriteBarrier_get(&definition->completion))));
     return JS_UNDEFINED;
 }
 
@@ -5622,10 +5616,9 @@ static void module_give_up_waiting(JSContext *ctx, int64_t since)
             m->async_evaluation = false;
             m->pending_async_dependencies = 0;
             m->cycle_root = NULL;
-            JS_FreeValue(ctx, m->promise);
-            JS_FreeValue(ctx, m->resolving_funcs[0]);
-            JS_FreeValue(ctx, m->resolving_funcs[1]);
-            m->promise = m->resolving_funcs[0] = m->resolving_funcs[1] = JS_UNDEFINED;
+            WriteBarrier_setOwned(ctx->rt, &m->promise, m, JS_UNDEFINED);
+            WriteBarrier_setOwned(ctx->rt, &m->resolving_funcs[0], m, JS_UNDEFINED);
+            WriteBarrier_setOwned(ctx->rt, &m->resolving_funcs[1], m, JS_UNDEFINED);
             has_changed = true;
         }
     }
@@ -5747,7 +5740,7 @@ static JSValue module_import_watched(JSContext *ctx, JSValueConst this_value, in
         JS_FreeValue(ctx, JS_Call(ctx, data[1], JS_UNDEFINED, 0, NULL));
         return JS_Call(ctx, data[0], JS_UNDEFINED, argc, argv);
     }
-    JSValue promise = js_dup(JS_VALUE_GET_OBJ(data[0])->u.promise_function_data->promise);
+    JSValue promise = js_dup(WriteBarrier_get(&js_fields(JS_VALUE_GET_OBJ(data[0]), promise_function_data)->promise));
     JSValue result = JS_Call(ctx, data[0], JS_UNDEFINED, argc, argv);
     if (!JS_IsException(result))
         module_watch_adopted(ctx, promise, data[1]);
@@ -5799,7 +5792,7 @@ static void module_name_watched_import(JSContext *ctx, JSValueConst watched, JSA
 /// Settles the caller's promise once `observed` is settled.
 static bool module_forward_import(JSContext *ctx, JSValueConst observed, JSValueConst resolve)
 {
-    JSValue *promise = &JS_VALUE_GET_OBJ(resolve)->u.promise_function_data->promise;
+    JSValue *promise = WriteBarrier_values(&js_fields(JS_VALUE_GET_OBJ(resolve), promise_function_data)->promise);
     JSValue handlers[] = {
         JS_NewCFunctionData(ctx, module_import_settled, 1, 0, 1, vc(promise)),
         JS_NewCFunctionData(ctx, module_import_settled, 1, 1, 1, vc(promise)),
@@ -6011,10 +6004,10 @@ static bool module_load_has_begun(JSContext *ctx, const ModuleLoad *load)
     if (load->root->status == MODULE_RUNNING)
         return true;
     const JSModuleDef *definition = load->root->definition;
-    if (!definition || definition->init_func || JS_VALUE_GET_TAG(definition->func_obj) != JS_TAG_OBJECT)
+    if (!definition || definition->init_func || JS_VALUE_GET_TAG(WriteBarrier_get(&definition->func_obj)) != JS_TAG_OBJECT)
         return false;
     for (const JSStackFrame *frame = ctx->rt->current_stack_frame; frame; frame = frame->prev_frame)
-        if (JS_VALUE_GET_TAG(frame->cur_func) == JS_TAG_OBJECT && JS_VALUE_GET_PTR(frame->cur_func) == JS_VALUE_GET_PTR(definition->func_obj))
+        if (JS_VALUE_GET_TAG(frame->cur_func) == JS_TAG_OBJECT && JS_VALUE_GET_PTR(frame->cur_func) == JS_VALUE_GET_PTR(WriteBarrier_get(&definition->func_obj)))
             return true;
     return false;
 }
@@ -6051,12 +6044,10 @@ static void module_forbid_evaluation(JSContext *ctx, ModuleState *state)
         if (!definition || definition->status != JS_MODULE_STATUS_LINKED || module_is_synthetic(definition))
             continue;
         module_throw_disposed(ctx);
-        JSValue previous = definition->eval_exception;
-        definition->eval_exception = JS_GetException(ctx);
+        WriteBarrier_setOwned(ctx->rt, &definition->eval_exception, definition, JS_GetException(ctx));
         definition->eval_has_exception = true;
         definition->status = JS_MODULE_STATUS_EVALUATED;
         definition->cycle_root = definition;
-        JS_FreeValue(ctx, previous);
     }
 }
 
@@ -6189,28 +6180,28 @@ static void module_drop_old_metas(JSContext *ctx, ModuleState *state)
 /// object or written to it, so a new one is the same to a script.
 static JSValue module_old_import_meta(JSContext *ctx, JSValueConst function, bool is_before_body, void *opaque)
 {
-    const JSFunctionBytecode *code = is_before_body ? NULL : JS_GetFunctionBytecode(function);
+    const JSCode *code = is_before_body ? NULL : js_function_code(function);
     ModuleState *state = module_state(ctx);
     if (!code || !state->has_let_go)
         return JS_UNDEFINED;
-    const char *name = JS_AtomToCString(ctx, code->filename);
+    const char *name = JS_AtomToCString(ctx, js_code_file(code));
     if (!name)
         return JS_EXCEPTION;
     size_t length = strlen(name), shown = lk_module_key_length(name, length);
-    bool is_gone = shown < length && !js_find_loaded_module_by_name(ctx, code->filename);
+    bool is_gone = shown < length && !js_find_loaded_module_by_name(ctx, js_code_file(code));
     JSValue key = is_gone ? JS_NewStringLen(ctx, name, shown) : JS_UNDEFINED;
     JS_FreeCString(ctx, name);
     if (!is_gone)
         return key;
     for (int i = 0; i < state->old_meta_count; i++) {
-        if (state->old_metas[i].name == code->filename) {
+        if (state->old_metas[i].name == js_code_file(code)) {
             JS_FreeValue(ctx, key);
             return js_dup(state->old_metas[i].meta);
         }
     }
     JSValue meta = JS_IsException(key) ? key : lk_module_import_meta(ctx, key);
     JS_FreeValue(ctx, key);
-    if (!JS_IsException(meta) && !module_add_old_meta(ctx, state, code->filename, meta)) {
+    if (!JS_IsException(meta) && !module_add_old_meta(ctx, state, js_code_file(code), meta)) {
         JS_FreeValue(ctx, meta);
         return JS_EXCEPTION;
     }
@@ -6232,7 +6223,7 @@ static bool module_has_unread(const JSObject *namespace)
 /// or evaluates one.
 static bool module_is_unheld(const JSRuntime *rt, const JSModuleDef *definition)
 {
-    bool has_own = JS_IsObject(definition->deferred_ns) && JS_REF_COUNT(JS_VALUE_GET_PTR(definition->deferred_ns)) == 1 && !rt->deferred_evaluations;
+    bool has_own = JS_IsObject(WriteBarrier_get(&definition->deferred_ns)) && JS_REF_COUNT(JS_VALUE_GET_PTR(WriteBarrier_get(&definition->deferred_ns))) == 1 && !rt->deferred_evaluations;
     return JS_REF_COUNT(definition) == 1 + has_own;
 }
 
@@ -6247,7 +6238,7 @@ static bool module_entry_may_go(const JSRuntime *rt, const ModuleEntry *entry)
         return false;
     if (definition->body || !module_is_unheld(rt, definition))
         return false;
-    return !JS_IsObject(definition->module_ns) || JS_REF_COUNT(JS_VALUE_GET_PTR(definition->module_ns)) == 1 || !module_has_unread(JS_VALUE_GET_OBJ(definition->module_ns));
+    return !JS_IsObject(WriteBarrier_get(&definition->module_ns)) || JS_REF_COUNT(JS_VALUE_GET_PTR(WriteBarrier_get(&definition->module_ns))) == 1 || !module_has_unread(JS_VALUE_GET_OBJ(WriteBarrier_get(&definition->module_ns)));
 }
 
 static void module_definition_stays(JSModuleDef *definition, bool *has_changed)
@@ -6315,9 +6306,9 @@ static void module_mark_what_goes(JSContext *ctx, ModuleState *state)
 /// script holds. The namespaces that come of it can have such properties too.
 static bool module_fill_reexports(JSContext *ctx, const JSModuleDef *definition, bool *has_changed)
 {
-    if (!JS_IsObject(definition->module_ns) || JS_REF_COUNT(JS_VALUE_GET_PTR(definition->module_ns)) == 1)
+    if (!JS_IsObject(WriteBarrier_get(&definition->module_ns)) || JS_REF_COUNT(JS_VALUE_GET_PTR(WriteBarrier_get(&definition->module_ns))) == 1)
         return true;
-    JSObject *namespace = JS_VALUE_GET_OBJ(definition->module_ns);
+    JSObject *namespace = JS_VALUE_GET_OBJ(WriteBarrier_get(&definition->module_ns));
     for (int i = 0; i < namespace->shape->prop_count; i++) {
         JSShapeProperty *shape = &get_shape_prop(namespace->shape)[i];
         JSProperty *property = &namespace->prop[i];
@@ -6354,13 +6345,13 @@ static bool module_keep_old_metas(JSContext *ctx, ModuleState *state)
     struct list_head *el;
     list_for_each(el, &state->evicted) {
         const ModuleEntry *entry = list_entry(el, ModuleEntry, link);
-        if (!entry->goes || !entry->definition || !JS_IsObject(entry->definition->meta_obj))
+        if (!entry->goes || !entry->definition || !JS_IsObject(WriteBarrier_get(&entry->definition->meta_obj)))
             continue;
-        const JSObject *meta = JS_VALUE_GET_OBJ(entry->definition->meta_obj);
-        const LkInstance *instance = module_meta_instance(ctx, entry->definition->meta_obj);
-        bool is_known = JS_REF_COUNT(meta) > 1 || meta->first_weak_ref || meta->shape->prop_count || meta->shape->proto || !meta->extensible
+        const JSObject *meta = JS_VALUE_GET_OBJ(WriteBarrier_get(&entry->definition->meta_obj));
+        const LkInstance *instance = module_meta_instance(ctx, WriteBarrier_get(&entry->definition->meta_obj));
+        bool is_known = JS_REF_COUNT(meta) > 1 || meta->first_weak_ref || meta->shape->prop_count || meta->shape->proto || !js_is_extensible(meta)
             || (instance && JS_IsObject(instance->slots[MODULE_META_REQUIRE]));
-        if (is_known && !module_add_old_meta(ctx, state, entry->definition->module_name, entry->definition->meta_obj))
+        if (is_known && !module_add_old_meta(ctx, state, entry->definition->module_name, WriteBarrier_get(&entry->definition->meta_obj)))
             return false;
     }
     return true;
@@ -6766,7 +6757,7 @@ void lk_module_evict_all(JSContext *ctx, bool keeps_packages)
     list_for_each_safe(el, next, &map->records) {
         JSMapRecord *record = list_entry(el, JSMapRecord, link);
         LkStringView view;
-        if (!keeps_packages || !lk_view(ctx, record->key, &view) || !lk_module_is_in_package(&view))
+        if (!keeps_packages || !lk_view(ctx, WriteBarrier_get(&record->key), &view) || !lk_module_is_in_package(&view))
             map_delete_record(ctx->rt, map, record);
     }
 }
@@ -6784,7 +6775,7 @@ static void module_keep_required(JSContext *ctx, ModuleState *state)
         list_for_each(el, &map->records) {
             const JSMapRecord *record = list_entry(el, JSMapRecord, link);
             if (succeeded && !record->empty)
-                succeeded = module_map_set(ctx, kept, record->key, record->value);
+                succeeded = module_map_set(ctx, kept, WriteBarrier_get(&record->key), WriteBarrier_get(&record->value));
         }
     }
     if (succeeded) {
@@ -6902,7 +6893,7 @@ JSValue lk_module_unread_export(JSContext *ctx, JSModuleDef *definition, JSAtom 
     if (!variable || !JS_IsUninitialized(*variable->pvalue))
         return JS_UNDEFINED;
     ModuleEntry *entry = module_entry_of_definition(module_state(ctx), holder);
-    return entry && entry->is_lazy ? js_dup(holder->private_value) : JS_UNDEFINED;
+    return entry && entry->is_lazy ? js_dup(WriteBarrier_get(&holder->private_value)) : JS_UNDEFINED;
 }
 
 bool lk_module_read_export(JSContext *ctx, JSModuleDef *definition, JSAtom name, JSValue *value)
@@ -7170,9 +7161,9 @@ static bool module_add_importers(JSContext *ctx, ModuleState *state, ModuleKeys 
     if (records) {
         list_for_each(el, &records->records) {
             const JSMapRecord *record = list_entry(el, JSMapRecord, link);
-            if (!succeeded || record->empty || !module_has_required(ctx, record->value, required))
+            if (!succeeded || record->empty || !module_has_required(ctx, WriteBarrier_get(&record->value), required))
                 continue;
-            JSAtom requirer = JS_ValueToAtom(ctx, record->key);
+            JSAtom requirer = JS_ValueToAtom(ctx, WriteBarrier_get(&record->key));
             succeeded = requirer != JS_ATOM_NULL && module_keys_add(ctx, &found, requirer);
             JS_FreeAtom(ctx, requirer);
         }
@@ -7330,15 +7321,15 @@ static void module_require_preloaded(JSContext *ctx, ModuleState *state)
         if (record->empty)
             continue;
         JSValueConst map = module_require_map(ctx, state);
-        if (module_map_has(ctx, map, record->key)) {
-            JSValue current = module_map_get(ctx, map, record->key);
-            bool is_same = JS_IsSameValue(ctx, current, record->value);
+        if (module_map_has(ctx, map, WriteBarrier_get(&record->key))) {
+            JSValue current = module_map_get(ctx, map, WriteBarrier_get(&record->key));
+            bool is_same = JS_IsSameValue(ctx, current, WriteBarrier_get(&record->value));
             JS_FreeValue(ctx, current);
             if (is_same)
                 continue;
         }
-        module_let_go(ctx, state, record->key);
-        module_map_set(ctx, map, record->key, record->value);
+        module_let_go(ctx, state, WriteBarrier_get(&record->key));
+        module_map_set(ctx, map, WriteBarrier_get(&record->key), WriteBarrier_get(&record->value));
     }
 }
 
@@ -7367,10 +7358,10 @@ static void module_let_go_of_dependents(JSContext *ctx, ModuleState *state)
             continue;
         list_for_each_safe(el, next, &map->records) {
             const JSMapRecord *record = list_entry(el, JSMapRecord, link);
-            if (record->empty || module_is_required_by_preloads(ctx, state, record->key, record->value) || !module_has_required_replaced(ctx, record->value))
+            if (record->empty || module_is_required_by_preloads(ctx, state, WriteBarrier_get(&record->key), WriteBarrier_get(&record->value)) || !module_has_required_replaced(ctx, WriteBarrier_get(&record->value)))
                 continue;
             has_changed = true;
-            JSValue name = js_dup(record->key);
+            JSValue name = js_dup(WriteBarrier_get(&record->key));
             module_let_go(ctx, state, name);
             JS_FreeValue(ctx, name);
         }
@@ -7396,7 +7387,7 @@ static bool module_definition_re_exports(JSContext *ctx, ModuleState *state, con
     for (int at = 0; at < seen->count; at++) {
         definition = seen->definitions[at];
         if (module_is_live(definition)) {
-            JSValue mock = lk_module_live_mock(ctx, definition->module_ns);
+            JSValue mock = lk_module_live_mock(ctx, WriteBarrier_get(&definition->module_ns));
             JSValue exports = lk_module_mock_exports(ctx, mock);
             const ModuleEntry *source = JS_IsObject(exports) ? module_entry_of_namespace(state, exports) : NULL;
             JS_FreeValue(ctx, exports);
@@ -7478,7 +7469,7 @@ bool lk_module_set_mock(JSContext *ctx, JSModuleDef *definition, JSValueConst mo
     ctx = module_file_ctx(ctx);
     if (!module_add_live_exports(ctx, definition, mock))
         return false;
-    lk_module_live_set_mock(ctx, definition->module_ns, mock);
+    lk_module_live_set_mock(ctx, WriteBarrier_get(&definition->module_ns), mock);
     return true;
 }
 
@@ -7634,8 +7625,8 @@ static int module_line_of_await(JSContext *ctx, JSModuleDef *definition, int *co
     *column = 0;
     if (!body || !body->is_active || !body->func_state.frame.cur_pc)
         return 0;
-    JSFunctionBytecode *bytecode = module_bytecode(definition);
-    return find_line_num(ctx, bytecode, body->func_state.frame.cur_pc - bytecode->byte_code_buf - 1, column);
+    JSCode *bytecode = module_bytecode(definition);
+    return js_code_position(ctx, bytecode, js_frame_position(&body->func_state.frame, bytecode), column);
 }
 
 static bool module_entry_is_settled(ModuleEntry *entry)
@@ -8251,13 +8242,13 @@ static void module_fetch_waiting_imports(JSContext *ctx)
     struct list_head *el;
     list_for_each(el, &JS_GetRuntime(ctx)->job_list) {
         JSJobEntry *job = list_entry(el, JSJobEntry, link);
-        if (job->job_func != module_import_job || JS_VALUE_GET_INT(job->argv[5]) != JS_IMPORT_PHASE_EVALUATION)
+        if (job->job_func != module_import_job || JS_VALUE_GET_INT(WriteBarrier_get(&job->argv[5])) != JS_IMPORT_PHASE_EVALUATION)
             continue;
         ModuleState *state = module_state(job->ctx);
         if (state->is_disposed || state->enter_graph)
             continue;
-        JSAtom referrer = JS_ValueToAtom(job->ctx, job->argv[2]);
-        ModuleEntry *entry = referrer == JS_ATOM_NULL ? NULL : module_entry_resolve(job->ctx, state, job->argv[3], job->argv[4], referrer, false);
+        JSAtom referrer = JS_ValueToAtom(job->ctx, WriteBarrier_get(&job->argv[2]));
+        ModuleEntry *entry = referrer == JS_ATOM_NULL ? NULL : module_entry_resolve(job->ctx, state, WriteBarrier_get(&job->argv[3]), WriteBarrier_get(&job->argv[4]), referrer, false);
         if (entry && entry->status == MODULE_NEW && !js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, count + 1)) {
             module_hold(entry);
             waiting[count++] = (ModuleWaiting){ JS_DupContext(job->ctx), entry, JS_DupAtom(ctx, referrer) };
@@ -8888,7 +8879,7 @@ static int module_cache_get_own_property_names(JSContext *caller, JSPropertyEnum
         JSMapRecord *record = list_entry(el, JSMapRecord, link);
         if (record->empty || length == capacity)
             continue;
-        JSAtom key = JS_ValueToAtom(ctx, record->key);
+        JSAtom key = JS_ValueToAtom(ctx, WriteBarrier_get(&record->key));
         if (key == JS_ATOM_NULL) {
             js_free_prop_enum(ctx, list, length);
             return -1;
@@ -9306,8 +9297,8 @@ bool lk_module_is_module_class(JSRuntime *rt, JSClassID class_id)
 
 bool lk_module_is_field_getter(JSValueConst getter)
 {
-    return JS_IsObject(getter) && JS_VALUE_GET_OBJ(getter)->class_id == JS_CLASS_C_FUNCTION
-        && JS_VALUE_GET_OBJ(getter)->u.cfunc.c_function.getter_magic == module_get_field;
+    return JS_IsObject(getter) && js_class_of(JS_VALUE_GET_OBJ(getter)) == JS_CLASS_C_FUNCTION
+        && js_fields(JS_VALUE_GET_OBJ(getter), cfunc).c_function.getter_magic == module_get_field;
 }
 
 JSValue lk_module_prototype(JSContext *ctx)

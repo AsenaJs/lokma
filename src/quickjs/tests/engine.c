@@ -260,7 +260,7 @@ static int completion_of(const char *text)
     JS_FreeValue(ctx, JS_EvalFunction(ctx, module));
     jobs();
     int number = -3;
-    if (!JS_IsUndefined(definition->completion) && JS_ToInt32(ctx, &number, definition->completion))
+    if (!JS_IsUndefined(WriteBarrier_get(&definition->completion)) && JS_ToInt32(ctx, &number, WriteBarrier_get(&definition->completion)))
         number = -4;
     return number;
 }
@@ -603,10 +603,10 @@ static void a_waiting_function_needs_no_resolving_functions(void)
 {
     js("globalThis.waited = new Promise(go => { globalThis.go = go }); globalThis.result = (async () => await waited + 1)(); undefined");
     JSJobEntry *reaction = reaction_of("waited");
-    CHECK(reaction && js_async_handler_of(reaction) && JS_IsUndefined(reaction->argv[0]));
+    CHECK(reaction && js_async_handler_of(reaction) && JS_IsUndefined(WriteBarrier_get(&reaction->argv[0])));
     js("globalThis.other = new Promise(() => {}); globalThis.derived = other.then(x => x); undefined");
     reaction = reaction_of("other");
-    CHECK(reaction && JS_IsStrictEqual(ctx, reaction->argv[0], lk_decode(js("derived"))));
+    CHECK(reaction && JS_IsStrictEqual(ctx, WriteBarrier_get(&reaction->argv[0]), lk_decode(js("derived"))));
     js("go(1)");
     jobs();
     CHECK(JS_PromiseState(ctx, lk_decode(js("result"))) == JS_PROMISE_FULFILLED);
