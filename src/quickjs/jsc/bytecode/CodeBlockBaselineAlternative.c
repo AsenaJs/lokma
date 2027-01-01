@@ -4,7 +4,8 @@
 CodeBlock *CodeBlock_baselineAlternative(CodeBlock *code)
 {
     CodeBlock *result = code->alternative ? code->alternative : code;
-    if (JITCode_isOptimizingJIT(CodeBlock_jitType(result)))
+    JITType type = CodeBlock_jitType(result);
+    if (type != JITType_None && !JITCode_isBaselineCode(type))
         __builtin_trap();
     return result;
 }

@@ -14,7 +14,8 @@ static void expectTrap(CodeBlock *block)
     }
     int status;
     pid_t waited = waitpid(child, &status, 0);
-    assert(waited == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGILL);
+    assert(waited == child && WIFSIGNALED(status));
+    assert(WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGTRAP);
 }
 
 int main(void)
@@ -42,6 +43,11 @@ int main(void)
     mid.alternative = NULL;
     top.alternative = NULL;
     expectTrap(&mid);
+    expectTrap(&top);
+    JITCode host = { .jitType = JITType_HostCallThunk };
+    CodeBlock thunk = { .jitCode = &host };
+    expectTrap(&thunk);
+    top.alternative = &thunk;
     expectTrap(&top);
     return 0;
 }
