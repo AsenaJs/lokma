@@ -18,6 +18,20 @@ class ShellComments(unittest.TestCase):
                 f"1 files, {len(expected)} comments",
             ])
 
+    def test_template_substitutions(self):
+        for suffix in (".js", ".ts", ".mjs"):
+            self.check_script("const s = `// text ${value /* note */}`;", [(1, "/* note */")], suffix)
+            self.check_script("const s = `${{a: `b ${x // nested\n}`}.a} /* text */`;", [(1, "// nested")], suffix)
+            self.check_script(r"const s = `\${x /* text */} ${/}/.test('}')} // text`;", suffix=suffix)
+
+    def test_postfix_division(self):
+        for op in ("++", "--"):
+            self.check_script("const ratio = n" + op + " / d; // note", [(1, "// note")], ".js")
+
+    def test_python_shebang_position(self):
+        self.check_script("#!/usr/bin/python3\nx = 1 #! inline\n#! later\n", [(2, "#! inline"), (3, "#! later")], ".py")
+        self.check_script("  #! indented\n", [(1, "#! indented")], ".py")
+
     def test_comments_after_punctuation(self):
         for suffix in (".js", ".ts", ".mjs"):
             self.check_script("const x = /* note */ 1;\nf( // note\n1);", [(1, "/* note */"), (2, "// note")], suffix)

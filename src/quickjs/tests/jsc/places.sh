@@ -2,7 +2,9 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../.." && pwd)
-out=${OUT:-$TMPDIR/jsc-both}
+out=${OUT:-${TMPDIR:-/tmp}/jsc-both}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
 cd "$top"
 include=$(clang -print-resource-dir)/include
 export CPATH="$include"
