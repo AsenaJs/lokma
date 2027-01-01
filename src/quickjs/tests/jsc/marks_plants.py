@@ -25,14 +25,20 @@ PLANTS = [
 found = 0
 for family, name, file, old, new in PLANTS:
     path = top / file
+    if not path.is_file():
+        print(f"{family}\t{name}\tNOT PLANTED: missing {file}", flush=True)
+        continue
     text = path.read_text()
     if text.count(old) != 1:
         print(f"{family}\t{name}\tNOT PLANTED: {text.count(old)} places", flush=True)
         continue
-    path.write_text(text.replace(old, new))
-    built = subprocess.run(sys.argv[2], shell=True, capture_output=True, text=True)
-    said = subprocess.run(sys.argv[3], shell=True, capture_output=True, text=True).stdout.strip() if "linked, with" in built.stdout else "does not build: " + built.stdout[-200:]
-    path.write_text(text)
+    try:
+        path.write_text(text.replace(old, new))
+        built = subprocess.run(sys.argv[2], shell=True, capture_output=True, text=True)
+        said = subprocess.run(sys.argv[3], shell=True, capture_output=True, text=True).stdout.strip() if built.returncode == 0 and "linked, with" in built.stdout else "does not build: " + built.stdout[-200:]
+    finally:
+        path.write_text(text)
     found += said.startswith("found")
     print(f"{family}\t{name}\t{said}", flush=True)
 print(f"{found} of {len(PLANTS)} found")
+sys.exit(found != len(PLANTS))

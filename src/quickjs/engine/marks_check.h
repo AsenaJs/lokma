@@ -7,6 +7,8 @@
 /// `named`: the mark function did name what lies there; so a field without any row was empty in every program.
 /// `nobody`: the marking has just ended, every weak record was cleared, and the place still has the address of a dead cell.
 /// A row is a question and no fault: a weak address has to be there, with a reason in marks.tsv.
+#include "HeapInternals.h"
+#include <sanitizer/asan_interface.h>
 #include <fcntl.h>
 #include <sanitizer/allocator_interface.h>
 #include <unistd.h>
@@ -83,6 +85,24 @@ __attribute__((no_sanitize("address"))) static void marksScan(MarksLook *l, uint
     }
 }
 
+static void marksInspect(MarksLook *l, void *cell)
+{
+    Heap *h = l->heap;
+    AddressMap named = { 0 };
+    SlotVisitor v = { .heap = h, .verifier = &named, .scope = CollectionScope_Full, .markingVersion = h->visitor.markingVersion, .currentCell = cell };
+    const ClassInfo *info = JSCell_classInfo(cell);
+    info->methodTable.visitChildren(cell, &v);
+    AddressMap_add(&named, (uintptr_t)cell)->count = 1;
+    l->named = &named;
+    l->holder = info->className;
+    marksCells++;
+    marksScan(l, 0, cell, HeapCell_cellSize(cell));
+    AddressMap_clear(&named);
+    AddressMap_clear(&v.opaqueRoots);
+    MarkStack_clear(&v.collectorStack);
+    MarkStack_clear(&v.mutatorStack);
+}
+
 static void marksCheck(Heap *h)
 {
     MarkedSpace *s = &h->objectSpace;
@@ -92,7 +112,8 @@ static void marksCheck(Heap *h)
             AddressMap_add(&l.precise, (uintptr_t)PreciseAllocation_cell(s->preciseAllocations[i]))->count = 1;
     const void *known[] = { h, h->vm, __sanitizer_get_allocated_begin(h->vm) };
     for (uint32_t i = 0; i < sizeof known / sizeof *known; i++)
-        AddressMap_add(&l.ours, (uintptr_t)known[i])->count = 1;
+        if (known[i])
+            AddressMap_add(&l.ours, (uintptr_t)known[i])->count = 1;
     for (BlockDirectory *d = s->firstDirectory; d; d = d->nextDirectory) {
         AddressMap_add(&l.ours, (uintptr_t)d)->count = 1;
         for (LocalAllocator *a = d->localAllocators; a; a = a->next) {
@@ -108,21 +129,14 @@ static void marksCheck(Heap *h)
                 void *cell = (char *)b->block + atom * atomSize;
                 if (__asan_address_is_poisoned(cell) || !Heap_isMarked(cell))
                     continue;
-                AddressMap named = { 0 };
-                SlotVisitor v = { .heap = h, .verifier = &named, .scope = CollectionScope_Full, .markingVersion = h->visitor.markingVersion, .currentCell = cell };
-                const ClassInfo *info = JSCell_classInfo(cell);
-                info->methodTable.visitChildren(cell, &v);
-                AddressMap_add(&named, (uintptr_t)cell)->count = 1;
-                l.named = &named;
-                l.holder = info->className;
-                marksCells++;
-                marksScan(&l, 0, cell, d->cellSize);
-                AddressMap_clear(&named);
-                AddressMap_clear(&v.opaqueRoots);
-                MarkStack_clear(&v.collectorStack);
-                MarkStack_clear(&v.mutatorStack);
+                marksInspect(&l, cell);
             }
         }
+    for (uint32_t i = 0; i < s->preciseAllocationCount; i++) {
+        PreciseAllocation *p = s->preciseAllocations[i];
+        if (p->hasValidCell && isJSCellKind(p->subspace->heapCellType->cellKind) && Heap_isMarked(PreciseAllocation_cell(p)))
+            marksInspect(&l, PreciseAllocation_cell(p));
+    }
     AddressMap_clear(&l.precise);
     AddressMap_clear(&l.ours);
 }
@@ -132,9 +146,8 @@ static void marksSay(const char *path)
     char *text = NULL;
     size_t size = 0;
     FILE *f = open_memstream(&text, &size);
-    int to = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (!f || to < 0)
-        return;
+    if (!f)
+        crashBecauseMemoryIsExhausted("mark report");
     for (uint32_t i = 0; i < marksRowCount; i++) {
         MarksRow *r = &marksRows[i];
         fprintf(f, "%s\t%u", r->holder, r->place[0]);
@@ -148,9 +161,12 @@ static void marksSay(const char *path)
     AddressMap_clear(&marksNamed);
     fprintf(f, "#\t%lu cells\t%lu words\n", (unsigned long)marksCells, (unsigned long)marksWords);
     fclose(f);
-    if (write(to, text, size) != (ssize_t)size)
+    int to = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (to < 0 || write(to, text, size) != (ssize_t)size)
         perror(path);
-    close(to);
+    if (to >= 0)
+        close(to);
     free(text);
     marksRowCount = 0;
+    marksCells = marksWords = 0;
 }
