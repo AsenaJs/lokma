@@ -19,9 +19,11 @@ static const DFGNodeOrigin noOrigin = { .semantic.bytecodeIndex = invalidBytecod
 
 _Noreturn void SELF(crash)(J *j, const char *why, const char *file, int line)
 {
+#if defined(LOKMA_DFG_GATE_INTERCEPT_ABORT) && defined(DFG_GATE_H)
     char text[160];
     snprintf(text, sizeof text, "%s at %s, %s", why, j->currentNode ? DFG_nodeNames[j->currentNode->op] : "none", strrchr(file, '/') ? strrchr(file, '/') + 1 : file);
     DFGGate_leave("assertion of the generator", text, line);
+#endif
     fprintf(stderr, "DFG ASSERTION FAILED: %s (%s:%d) while handling node %s, D@%u\n", why, file, line, j->currentNode ? DFG_nodeNames[j->currentNode->op] : "none", j->currentNode ? j->currentNode->index : 0);
     abort();
 }
