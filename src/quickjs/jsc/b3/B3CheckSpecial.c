@@ -263,6 +263,7 @@ static Jump B3CheckSpecial_generate(AirSpecial *base, AirInst *i, MacroAssembler
     return (Jump){ 0 };
 }
 
+#ifdef LOKMA_JIT_TESTS
 static void B3CheckSpecial_dump(const AirSpecial *base, void (*print)(void *, const char *), void *data)
 {
     const B3CheckSpecial *s = (const B3CheckSpecial *)base;
@@ -276,11 +277,15 @@ static void B3CheckSpecial_deepDump(const AirSpecial *base, void (*print)(void *
     B3Printer out = { print, data };
     B3Printer_format(&out, "B3::CheckValue lowered to %s%s with %u args.", AirOpcode_name((AirOpcode)s->opcode), s->effects ? "<Effects>" : "", s->numCheckArgs);
 }
+#endif
 
 static const AirSpecialType B3CheckSpecial_checkSpecialType = {
     .name = "Check", .forEachArg = B3CheckSpecial_forEachArg, .isValid = B3CheckSpecial_isValid, .admitsStack = B3CheckSpecial_admitsStack, .admitsExtendedOffsetAddr = B3CheckSpecial_admitsExtendedOffsetAddr,
     .shouldTryAliasingDef = B3CheckSpecial_shouldTryAliasingDef, .reportUsedRegisters = B3StackmapSpecial_reportUsedRegisters, .generate = B3CheckSpecial_generate,
-    .extraEarlyClobberedRegs = B3StackmapSpecial_extraEarlyClobberedRegs, .extraClobberedRegs = B3StackmapSpecial_extraClobberedRegs, .dump = B3CheckSpecial_dump, .deepDump = B3CheckSpecial_deepDump,
+    .extraEarlyClobberedRegs = B3StackmapSpecial_extraEarlyClobberedRegs, .extraClobberedRegs = B3StackmapSpecial_extraClobberedRegs,
+#ifdef LOKMA_JIT_TESTS
+    .dump = B3CheckSpecial_dump, .deepDump = B3CheckSpecial_deepDump,
+#endif
 };
 
 AirSpecial *AirCode_checkSpecial(AirCode *c, AirOpcode branchOpcode, bool branchEffects, uint32_t numArgs, B3StackmapSpecialRoleMode role)
