@@ -75,8 +75,18 @@ export function pieceOf(line: number, engine = engineFolder): { file: string; li
   return { file: "quickjs.c", line: line - before + all.length + 1 };
 }
 
+function directiveSource(source: string, file: string) {
+  return source.replace(/\\[ \t]*\r?\n/g, "").replace(
+    /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
+    token => {
+      if (token.startsWith("/*") && (token.length < 4 || !token.endsWith("*/"))) throw new Error("unterminated comment in " + file);
+      return token.startsWith("/") ? " " : token;
+    },
+  );
+}
+
 function checkIncludes(named: Set<string>, folder: string, source: string) {
-  for (const match of source.matchAll(included)) {
+  for (const match of directiveSource(source, folder).matchAll(included)) {
     const file = match[1] ?? match[2];
     const roots = match[1] ? [folder, engineFolder] : [engineFolder];
     if (roots.some(root => named.has(relative(engineFolder, resolve(root, file)).replaceAll("\\", "/"))))
@@ -85,13 +95,7 @@ function checkIncludes(named: Set<string>, folder: string, source: string) {
 }
 
 function checkCut(source: string, file: string) {
-  const code = source.replace(/\\[ \t]*\r?\n/g, "").replace(
-    /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
-    token => {
-      if (token.startsWith("/*") && (token.length < 4 || !token.endsWith("*/"))) throw new Error("unterminated comment in " + file);
-      return token.startsWith("/") ? " " : ".";
-    },
-  );
+  const code = directiveSource(source, file);
   let depth = 0;
   for (const [, directive] of code.matchAll(/^[^\S\n]*(?:#|%:)[^\S\n]*(if|ifdef|ifndef|else|elif|endif)\b/gm)) {
     if (directive.startsWith("if")) depth++;
@@ -167,7 +171,7 @@ function moveBorders(borders: number[], before: string, after: string) {
       if (at === 0 || border < start) return;
       if (border > start && border < start + gone) throw new Error(`a change at line ${start} goes over the border at line ${border}: cut by hand`);
       if (border === start && gone > 0) return;
-      if (border !== start) earliest[at] += more;
+      earliest[at] += border === start + gone ? -gone : more;
       moved[at] += more;
     });
   }

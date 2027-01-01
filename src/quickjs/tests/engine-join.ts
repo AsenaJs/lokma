@@ -92,19 +92,23 @@ try {
   assert.equal(get("quickjs.c"), driver);
   const duplicate = '--- a/quickjs.c\n+++ b/quickjs.c\n@@ -1 +1 @@\n-  # include "quickjs.h"\n+#include "core/new.c"\n';
   const duplicateTail = '--- a/quickjs.c\n+++ b/quickjs.c\n@@ -6 +6,2 @@\n #undef malloc\n+#include "core/new.c"\n';
-  for (const patch of [duplicate, duplicateTail]) {
+  const spliced = duplicateTail.replace("+6,2", "+6,3").replace("#include", "#inc\\\n+lude");
+  for (const patch of [duplicate, duplicateTail, spliced]) {
     writeFileSync(change, patch + addPiece);
     assert.match(run("patch", change).stderr.toString(), /included twice/);
     assert.equal(get("core/a.c"), original);
     assert.equal(get("quickjs.c"), driver);
   }
+  const example = spaced.match(/\/\*.*?\*\//)![0].replace("JIT", '\n#include "core/new.c"\n') + "\n";
+  put("quickjs.c", driver + example);
   writeFileSync(change, addPiece);
   succeeds("patch", change);
   succeeds("check");
   assert.equal(get("core/a.c"), '  # include "../quickjs.h"\n');
   assert.equal(get("core/new.c"), '\t#\tinclude"../local.h"\n#include "/absolute.h"\n');
   succeeds("join", "joined.c");
-  assert.equal(readFileSync(join(root, "joined.c"), "utf8"), spaced);
+  assert.equal(readFileSync(join(root, "joined.c"), "utf8"), spaced + example);
+  put("quickjs.c", get("quickjs.c").slice(0, -example.length));
   const guarded = "#if'A' == 65\nint feature;\n#endif\n";
   put("shared/b.c", guarded);
   succeeds("check");
@@ -189,8 +193,10 @@ try {
 `;
   writeFileSync(change, extract.replace(`+${kept}`, "+int other;"));
   assert.match(run("patch", change).stderr.toString(), /does not match/);
-  writeFileSync(change, extract);
+  const simultaneous = extract.replace("@@ -4,5 +4,5 @@", '@@ -3,6 +3,6 @@\n-#include "/absolute.h"\n+#include "/replacement.h"');
+  writeFileSync(change, simultaneous);
   succeeds("patch", change);
+  assert.equal(get("core/new.c"), preceding.replace("/absolute.h", "/replacement.h"));
   succeeds("check");
   assert.equal(get("shared/b.c"), `${kept}\n\n`);
   assert.equal(get("shared/first.c"), `${moved}\n`);
