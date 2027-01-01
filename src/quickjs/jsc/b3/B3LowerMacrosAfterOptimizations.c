@@ -152,6 +152,14 @@ static void moveChunks(MacroLowering *m, B3BasicBlock *block, uint32_t size, uin
         appendStore(m, block, width, tails[i], destinationEnd, (int32_t)(i * chunk) - (int32_t)size, memoryMove->writeRange);
 }
 
+static uint32_t inlineLimit(const B3Value *pointer, uint32_t limit)
+{
+    if (pointer->kind.opcode != B3_SlotBase)
+        return limit;
+    uint32_t bytes = ((const B3SlotBaseValue *)pointer)->slot->byteSize;
+    return bytes < limit ? bytes : limit;
+}
+
 static void lowerMemoryMove(MacroLowering *m)
 {
     enum { maxInlineByteCount = 32 };
@@ -161,7 +169,8 @@ static void lowerMemoryMove(MacroLowering *m)
     B3_check(!isGCSafe || !B3Value_hasInt(byteCount) || !((uint64_t)B3Value_asInt(byteCount) % sizeof(uint64_t)), "a move for the collector that is no whole number of words");
     B3BasicBlock *before = splitForBulk(m), *done = m->block;
 
-    ByteCountBranch ways = branchOnByteCount(m, before, byteCount, maxInlineByteCount + 1, NULL);
+    uint32_t limit = inlineLimit(destination, inlineLimit(source, maxInlineByteCount));
+    ByteCountBranch ways = limit < elementSize ? (ByteCountBranch){ before, NULL } : branchOnByteCount(m, before, byteCount, limit + 1, NULL);
     if (ways.atLeast) {
         appendCall(m, ways.atLeast, isGCSafe ? (const void *)operationGCSafeMemoryMove : (const void *)operationMemoryMove, 3, (B3Value *const[]){ destination, source, byteCount });
         appendJump(m, ways.atLeast, done);
@@ -170,6 +179,8 @@ static void lowerMemoryMove(MacroLowering *m)
         B3Value *sourceEnd = append(m, ways.below, B3_Add, source, byteCount), *destinationEnd = append(m, ways.below, B3_Add, destination, byteCount);
         B3BasicBlock *check = ways.below;
         for (uint32_t size = 16; check && size >= elementSize; size /= 2) {
+            if (size > limit)
+                continue;
             ByteCountBranch next = branchOnByteCount(m, check, byteCount, size, size > elementSize ? NULL : done);
             if (next.atLeast) {
                 moveChunks(m, next.atLeast, size, elementSize, sourceEnd, destinationEnd);
@@ -287,7 +298,11 @@ static void lowerMemoryFill(MacroLowering *m)
     else if (elementSize > 1)
         byteCount = append(m, before, B3_Shl, count, appendInt(m, before, B3_Int32, __builtin_ctz(elementSize)));
 
-    ByteCountBranch ways = branchOnByteCount(m, before, byteCount, maxInlineByteCount + 1, NULL);
+    uint32_t limit = inlineLimit(destination, maxInlineByteCount);
+    while (unitSize > limit && unitSize > elementSize)
+        unitSize /= 2;
+    unitWidth = widthForBytes(unitSize);
+    ByteCountBranch ways = limit < elementSize ? (ByteCountBranch){ before, NULL } : branchOnByteCount(m, before, byteCount, limit + 1, NULL);
     if (ways.atLeast) {
         emitMemoryFillCall(m, ways.atLeast, byteCount);
         appendJump(m, ways.atLeast, done);

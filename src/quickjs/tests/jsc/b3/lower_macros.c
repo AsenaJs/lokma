@@ -166,6 +166,40 @@ static void bulk(B3Opcode op, uint32_t bytes, bool collector)
     Arena_end(&arena);
 }
 
+static void stackBulk(B3Opcode op, bool fromSlot, bool simd)
+{
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    p->usesSIMD = simd;
+    B3BasicBlock *b = B3Procedure_addBlock(p, 1);
+    AirStackSlot slot = { .byteSize = op == B3_MemoryMove ? 8 : 4 };
+    B3Value *base = B3BasicBlock_appendValue(p, b, B3Procedure_add(p, B3Kind_make(B3_SlotBase), B3_Int64, NULL, 0, NULL));
+    ((B3SlotBaseValue *)base)->slot = &slot;
+    B3Value *other = op == B3_MemoryMove ? argument(p, b, argumentGPR1) : B3BasicBlock_appendIntConstant(p, b, NULL, B3_Int32, 42);
+    B3Value *count = argument(p, b, argumentGPR0);
+    B3Value *args[] = { fromSlot ? other : base, fromSlot ? base : other, count };
+    B3BasicBlock_append(p, b, B3Procedure_add(p, B3Kind_make(op), B3_Void, NULL, 3, args));
+    finish(p, b, NULL);
+    validate(p);
+    B3_check(B3_lowerMacrosAfterOptimizations(p), "unchanged stack operation");
+    validate(p);
+    for (unsigned n = 0; n <= slot.byteSize; n++) {
+        uint8_t memory[128], expected[128];
+        for (unsigned i = 0; i < sizeof memory; i++)
+            memory[i] = expected[i] = i;
+        if (op == B3_MemoryMove)
+            memmove(expected + (fromSlot ? 32 : 16), expected + (fromSlot ? 16 : 32), n);
+        else
+            memset(expected + 16, 42, n);
+        B3Run run = { .memory = memory, .size = sizeof memory, .immutableFrom = sizeof memory, .maxSteps = 1000,
+            .slotBase = B3InterpreterBase + 16, .arguments = { [argumentGPR0] = n, [argumentGPR1] = B3InterpreterBase + 32 } };
+        B3Interpreter_run(p, &run);
+        B3_check(!run.error && !memcmp(memory, expected, sizeof memory), "stack bulk bytes");
+    }
+    Arena_end(&arena);
+}
+
 static void purify(void)
 {
     Arena arena;
@@ -287,6 +321,11 @@ int main(void)
     dynamicFill();
     if (B3_isX86)
         vectorRules();
+    for (int simd = 0; simd < 2; simd++) {
+        stackBulk(B3_MemoryMove, true, simd);
+        stackBulk(B3_MemoryMove, false, simd);
+        stackBulk(B3_MemoryFill8, false, simd);
+    }
     purify();
     division(B3_Div);
     division(B3_Mod);
