@@ -1,0 +1,5 @@
+B3 after initial, before validation:
+Opt Level: 2
+b3  BB#0: ; frequency = 1.000000
+b3      Int32 b@0 = Const32(7)
+b3      Void b@1 = Return($7(b@0), Terminal)
