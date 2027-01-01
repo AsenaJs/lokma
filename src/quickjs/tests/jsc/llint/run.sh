@@ -31,6 +31,21 @@ check_reg_accept() {
         | clang $1 -c -x assembler - -o "$dir/reg_pos.o"
     sh "$here/registers.sh" "$dir/reg_pos.o" >/dev/null
 }
+check_init_call_reject() {
+    printf '.globl llint_op_probe\nllint_op_probe:\nret\n.globl llint_function_initialization\nllint_function_initialization:\n%s\nret\n' "$2" \
+        | clang $1 -c -x assembler - -o "$dir/reg_init_call.o"
+    if out_msg=$(sh "$here/registers.sh" "$dir/reg_init_call.o" 2>&1); then
+        echo "registers.sh accepted call in initialization: $2" >&2
+        exit 1
+    fi
+    case "$out_msg" in
+        *"calls:"*) ;;
+        *)
+            echo "registers.sh failed without calls diagnostic for: $2 ($out_msg)" >&2
+            exit 1
+            ;;
+    esac
+}
 for arch do
     dir=$out/$arch
     case "$host/$arch" in
@@ -62,6 +77,7 @@ for arch do
         check_reg_accept "$asm_target" "str x25, [x0]
 cmp x26, x27
 add x9, x2, #0x28"
+        check_init_call_reject "$asm_target" "bl llint_op_probe"
         ld.lld --gc-sections -static --image-base=0x10000000 -o "$dir/protocol" "$dir/protocol.o" "$dir/stubs.o" "$dir/frame.o" "$dir/instructions.o"
         if [ "$host" = x86_64 ]; then
             clang -std=gnu23 -O2 -Wall -Wextra "$here/arm64_run.c" -o "$dir/arm64_run"
@@ -78,6 +94,7 @@ add x9, x2, #0x28"
         check_reg_accept "$asm_target" "testq %rax, %r15
 cmpq %rax, %r12
 movq (%r13,%rsi), %rax"
+        check_init_call_reject "$asm_target" "callq llint_op_probe"
         clang -fuse-ld=lld -Wl,--gc-sections -no-pie "$dir/protocol.o" "$dir/stubs.o" "$dir/frame.o" "$dir/instructions.o" -o "$dir/protocol"
     fi
     "$dir/protocol"

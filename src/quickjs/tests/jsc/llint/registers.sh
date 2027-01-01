@@ -25,7 +25,7 @@ for object in "$@"; do
     }
     /file format/ { arm = /aarch64|arm64/ }
     /^[0-9a-f]+ <.*>:$/ { body = $2; if (body ~ /llint_(op|after|step|catch)_/) bodies++; next }
-    body !~ /llint_/ || body ~ /initialization/ { next }
+    body !~ /llint_/ { next }
     !/^[ \t]*[0-9a-f]+:[ \t]*\t/ { next }
     {
       pos = index($0, "\t")
@@ -46,27 +46,29 @@ for object in "$@"; do
       }
       n = split_ops(ops, arg)
       writes = 0
-      if (!arm) {
-        xreg = "^%r1[2-5][dwb]?$"
-        if (n == 1) {
-          if (arg[1] ~ xreg && op !~ /^(push|mul|imul|div|idiv|jmp|call)[a-z]*$/) writes = 1
-        } else if (n >= 2) {
-          if (arg[n] ~ xreg && op !~ /^(cmp|test|bt)[bwlq]?$/ && op !~ /^v?u?comis[sdh]$/ && op !~ /^v?p?test(p[sd]|s[sd])?$/) writes = 1
-          if (op ~ /^(xchg|xadd)[bwlq]?$/ && arg[1] ~ xreg) writes = 1
-          if (op ~ /^mulx[lq]?$/ && arg[2] ~ xreg) writes = 1
-        }
-      } else {
-        areg = "^[wx]2[5-8]$"
-        if (ops ~ /\[x2[5-8](,[^]]*)?\]!|\[x2[5-8]\],/) {
-          writes = 1
-        } else if (op ~ /^(ldp|ldnp|ldpsw|ldxp|ldaxp|casp)[a-z]*$/) {
-          if ((n >= 1 && arg[1] ~ areg) || (n >= 2 && arg[2] ~ areg)) writes = 1
-        } else if (op ~ /^(ldadd|ldclr|ldeor|ldset|ldsmax|ldsmin|ldumax|ldumin|swp)[a-z]*$/) {
-          if (n >= 2 && arg[2] ~ areg) writes = 1
-        } else if (op ~ /^(stxr|stlxr|stxp|stlxp)[a-z]*$/) {
-          if (n >= 1 && arg[1] ~ areg) writes = 1
-        } else if (!(op ~ /^(str[bh]?|stur[bh]?|stp|stnp|stlr[bh]?|sttr[bh]?|st[1-4]|stll?r[bh]?|st(add|clr|eor|set|smax|smin|umax|umin)[a-z]*|cmp|cmn|tst|ccmp|ccmn|fcmpe?|fccmpe?|cbn?z|tbn?z|b|b\.[a-z]+|br|bl|blr|ret|prfum?|dc|ic|at|tlbi|msr|sys|hint|nop|dmb|dsb|isb)$/) && n >= 1 && arg[1] ~ areg) {
-          writes = 1
+      if (body !~ /initialization/) {
+        if (!arm) {
+          xreg = "^%r1[2-5][dwb]?$"
+          if (n == 1) {
+            if (arg[1] ~ xreg && op !~ /^(push|mul|imul|div|idiv|jmp|call)[a-z]*$/) writes = 1
+          } else if (n >= 2) {
+            if (arg[n] ~ xreg && op !~ /^(cmp|test|bt)[bwlq]?$/ && op !~ /^v?u?comis[sdh]$/ && op !~ /^v?p?test(p[sd]|s[sd])?$/) writes = 1
+            if (op ~ /^(xchg|xadd)[bwlq]?$/ && arg[1] ~ xreg) writes = 1
+            if (op ~ /^mulx[lq]?$/ && arg[2] ~ xreg) writes = 1
+          }
+        } else {
+          areg = "^[wx]2[5-8]$"
+          if (ops ~ /\[x2[5-8](,[^]]*)?\]!|\[x2[5-8]\],/) {
+            writes = 1
+          } else if (op ~ /^(ldp|ldnp|ldpsw|ldxp|ldaxp|casp)[a-z]*$/) {
+            if ((n >= 1 && arg[1] ~ areg) || (n >= 2 && arg[2] ~ areg)) writes = 1
+          } else if (op ~ /^(ldadd|ldclr|ldeor|ldset|ldsmax|ldsmin|ldumax|ldumin|swp)[a-z]*$/) {
+            if (n >= 2 && arg[2] ~ areg) writes = 1
+          } else if (op ~ /^(stxr|stlxr|stxp|stlxp)[a-z]*$/) {
+            if (n >= 1 && arg[1] ~ areg) writes = 1
+          } else if (!(op ~ /^(str[bh]?|stur[bh]?|stp|stnp|stlr[bh]?|sttr[bh]?|st[1-4]|stll?r[bh]?|st(add|clr|eor|set|smax|smin|umax|umin)[a-z]*|cmp|cmn|tst|ccmp|ccmn|fcmpe?|fccmpe?|cbn?z|tbn?z|b|b\.[a-z]+|br|bl|blr|ret|prfum?|dc|ic|at|tlbi|msr|sys|hint|nop|dmb|dsb|isb)$/) && n >= 1 && arg[1] ~ areg) {
+            writes = 1
+          }
         }
       }
       if (writes) {

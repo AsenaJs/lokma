@@ -191,6 +191,7 @@ PROBE_NEXT(narrow, 1) PROBE_NEXT(wide16, 2) PROBE_NEXT(wide32, 4)
 
 const void *innerMetadata, *innerInstructions, *exitTo;
 uint32_t innerAt;
+const uint64_t exitResult = UINT64_C(0x123456789abcdef0);
 /// An exit that merged code has left by: the frame of `inner` is built by hand below this one and the interpreter goes on in it, although nobody has called.
 static Function *innerOfExit;
 static uint32_t innerPC;
@@ -204,7 +205,7 @@ LLIntHandler op_exit;
 __attribute__((naked)) void op_exit(LLINT_PARAMS)
 {
     __asm__("subq $1064, %rsp\n movq %r12, (%rsp)\n movq %r13, 8(%rsp)\n movq %r14, 16(%rsp)\n movq %r15, 24(%rsp)\n movq %rsp, %rdx\n call build_exit\n"
-            "movq %rax, %rbp\n movq innerMetadata(%rip), %r12\n movq innerInstructions(%rip), %r13\n leaq -320(%rbp), %rsp\n movl innerAt(%rip), %r8d\n" SPOIL "jmp *exitTo(%rip)\n");
+            "movq %rax, %rbp\n movq innerMetadata(%rip), %r12\n movq innerInstructions(%rip), %r13\n leaq -320(%rbp), %rsp\n movl innerAt(%rip), %r8d\n" SPOIL "movq exitResult(%rip), %rax\n jmp *exitTo(%rip)\n");
 }
 __attribute__((naked)) void llint_test_native(void)
 {
@@ -215,7 +216,8 @@ __attribute__((naked)) void llint_test_native(void)
 extern const void *entryPiece;
 __attribute__((naked)) EncodedJSValue guarded_entry(const void *, VM *, const ProtoCallFrame *, uint64_t *)
 {
-    __asm__("pushq %rbp\n pushq %rbx\n pushq %r12\n pushq %r13\n pushq %r14\n pushq %r15\n pushq %rcx\n movq $101, %rbx\n movq $102, %r12\n movq $103, %r13\n movq $104, %r14\n movq $105, %r15\n movq $106, %rbp\n"
+    __asm__("pushq %rbp\n pushq %rbx\n pushq %r12\n pushq %r13\n pushq %r14\n pushq %r15\n pushq %rcx\n"
+            "movq (%rcx), %rbx\n movq 8(%rcx), %r12\n movq 16(%rcx), %r13\n movq 24(%rcx), %r14\n movq 32(%rcx), %r15\n movq 40(%rcx), %rbp\n"
             "call *entryPiece(%rip)\n popq %rcx\n movq %rbx, (%rcx)\n movq %r12, 8(%rcx)\n movq %r13, 16(%rcx)\n movq %r14, 24(%rcx)\n movq %r15, 32(%rcx)\n movq %rbp, 40(%rcx)\n"
             "popq %r15\n popq %r14\n popq %r13\n popq %r12\n popq %rbx\n popq %rbp\n ret\n");
 }
@@ -225,7 +227,8 @@ enum { Guards = 6 };
 __attribute__((naked)) void op_exit(LLINT_PARAMS)
 {
     __asm__("sub sp, sp, #1056\n stp x25, x26, [sp]\n stp x27, x28, [sp, #16]\n mov x2, sp\n bl build_exit\n mov x29, x0\n adrp x9, innerMetadata\n ldr x25, [x9, :lo12:innerMetadata]\n"
-            "adrp x9, innerInstructions\n ldr x26, [x9, :lo12:innerInstructions]\n sub sp, x29, #320\n adrp x9, innerAt\n ldr w4, [x9, :lo12:innerAt]\n adrp x9, exitTo\n ldr x18, [x9, :lo12:exitTo]\n" SPOIL "br x18\n");
+            "adrp x9, innerInstructions\n ldr x26, [x9, :lo12:innerInstructions]\n sub sp, x29, #320\n adrp x9, innerAt\n ldr w4, [x9, :lo12:innerAt]\n adrp x9, exitTo\n ldr x18, [x9, :lo12:exitTo]\n" SPOIL
+            "adrp x0, exitResult\n ldr x0, [x0, :lo12:exitResult]\n br x18\n");
 }
 __attribute__((naked)) void llint_test_native(void)
 {
@@ -236,13 +239,14 @@ __attribute__((naked)) void llint_test_native(void)
     op " d8, d9, [" base ", #80]\n" op " d10, d11, [" base ", #96]\n" op " d12, d13, [" base ", #112]\n" op " d14, d15, [" base ", #128]\n"
 __attribute__((naked)) EncodedJSValue guarded_entry(const void *, VM *, const ProtoCallFrame *, uint64_t *)
 {
-    __asm__("sub sp, sp, #176\n" PAIRS("stp", "sp") "stp x29, x30, [sp, #144]\n str x3, [sp, #160]\n" PAIRS("ldp", "x3") "mov x29, #119\n adrp x16, entryPiece\n ldr x16, [x16, :lo12:entryPiece]\n blr x16\n"
+    __asm__("sub sp, sp, #176\n" PAIRS("stp", "sp") "stp x29, x30, [sp, #144]\n str x3, [sp, #160]\n" PAIRS("ldp", "x3") "ldr x29, [x3, #144]\n adrp x16, entryPiece\n ldr x16, [x16, :lo12:entryPiece]\n blr x16\n"
             "ldr x3, [sp, #160]\n" PAIRS("stp", "x3") "str x29, [x3, #144]\n" PAIRS("ldp", "sp") "ldp x29, x30, [sp, #144]\n add sp, sp, #176\n ret\n");
 }
 enum { Guards = 19 };
 #endif
 
 const void *entryPiece = (const void *)llint_vm_entry_to_javascript;
+#define GUARD_MARK(i) (UINT64_C(0x5a00000000000000) | (((uint64_t)(i) + 1) << 32) | (101 + (uint64_t)(i)))
 /// Entry from C, as each function of C in this test does it.
 static __attribute__((noinline)) EncodedJSValue enterCount(Function *f, int argc, const EncodedJSValue *argv)
 {
@@ -252,9 +256,9 @@ static __attribute__((noinline)) EncodedJSValue enterCount(Function *f, int argc
     CallFrame *top = vm.fields.topCallFrame;
     struct EntryFrame *entry = vm.fields.topEntryFrame;
     uint64_t marks[Guards];
-    for (int i = 0; i < Guards; i++) marks[i] = 101 + (uint64_t)i;
+    for (int i = 0; i < Guards; i++) marks[i] = GUARD_MARK(i);
     EncodedJSValue result = guarded_entry(entryOverride ? entryOverride : (const void *)llint_function_for_call_arity_check, &vm, &proto, marks);
-    for (int i = 0; i < Guards; i++) check("a callee-save register of the caller", marks[i], 101 + (uint64_t)i);
+    for (int i = 0; i < Guards; i++) check("a callee-save register of the caller", marks[i], GUARD_MARK(i));
     check("topCallFrame behind an entry", (uintptr_t)vm.fields.topCallFrame, (uintptr_t)top);
     check("topEntryFrame behind an entry", (uintptr_t)vm.fields.topEntryFrame, (uintptr_t)entry);
     check("the result tells of an exception", result == ValueException, vm.fields.exception != NULL);
@@ -435,7 +439,7 @@ static inline __attribute__((always_inline)) UGPRPair finishCheckpoint(CallFrame
 UGPRPair llint_slow_path_checkpoint_osr_exit(CallFrame *frame, EncodedJSValue unused) { (void)unused; return finishCheckpoint(frame); }
 UGPRPair llint_slow_path_checkpoint_osr_exit_from_inlined_call(CallFrame *frame, EncodedJSValue result)
 {
-    check("the result of the merged call", result, UINT64_MAX);
+    check("the result of the merged call", result, exitResult);
     return finishCheckpoint(frame);
 }
 UGPRPair llint_default_call(CallFrame *calleeFrame, CallLinkInfo *info)
@@ -974,12 +978,18 @@ static void nativeEntries(void)
         for (int i = 0; i < 6; i++) arguments[i] = INT(40 + i);
         wantedArguments = wantedArgc = argc, wantedRealm = 0x4ea10, wantedThis = INT(77), wantedValues = arguments, cellGiven = 0;
         entryPiece = (const void *)llint_vm_entry_to_native, entryOverride = (const void *)realNative;
+        int beforeRuns = nativeRuns;
         check("result", enterCount(n, argc, arguments), INT(700 + argc));
+        check("direct native callback count", (uint64_t)(nativeRuns - beforeRuns), 1);
         thrown = -1000;
+        beforeRuns = nativeRuns;
         check("result", enterCount(n, argc, arguments), ValueException);
+        check("direct native throw callback count", (uint64_t)(nativeRuns - beforeRuns), 1);
         vm.fields.exception = NULL, thrown = 0;
         vm.fields.softStackLimit = (char *)__builtin_frame_address(0) - 200;
+        beforeRuns = nativeRuns;
         check("no room", enterCount(n, argc, arguments), ValueException);
+        check("refused direct native skipped callback", (uint64_t)(nativeRuns - beforeRuns), 0);
         entryPiece = (const void *)llint_vm_entry_to_javascript;
     }
 }
