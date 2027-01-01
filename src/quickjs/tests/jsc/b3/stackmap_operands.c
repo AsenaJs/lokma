@@ -52,6 +52,11 @@ int main(void)
         AirArg_bigImm(INT64_MIN), AirArg_tmp(AirTmp_fromReg(regT1)), AirArg_tmp(AirTmp_fromReg(regT2)), AirArg_tmp(AirTmp_fromReg(firstFPRIndex)));
     const AirSpecialType *type = special->type;
     assert(type->isValid(special, &inst));
+    patch->resultConstraints.data[0] = B3ValueRep_make(B3ValueRep_WarmAny);
+    AirInst_args(&inst)[1] = AirArg_bigImm(42);
+    assert(!type->isValid(special, &inst));
+    AirInst_args(&inst)[1] = AirArg_tmp(AirTmp_fromReg(regT0));
+    patch->resultConstraints.data[0] = B3ValueRep_make(B3ValueRep_SomeEarlyRegister);
     assert(!type->admitsStack(special, &inst, 1) && type->admitsStack(special, &inst, 2) && !type->admitsStack(special, &inst, 3));
     unsigned visited = 0;
     type->forEachArg(special, &inst, visit, &visited);

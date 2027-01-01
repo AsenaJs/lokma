@@ -12,7 +12,7 @@ void B3StackmapSpecial_reportUsedRegisters(AirSpecial *s, AirInst *i, const Regi
 RegisterSet B3StackmapSpecial_extraClobberedRegs(AirSpecial *s, AirInst *i) { (void)s; return B3StackmapSpecial_valueOf(i)->lateClobbered; }
 RegisterSet B3StackmapSpecial_extraEarlyClobberedRegs(AirSpecial *s, AirInst *i) { (void)s; return B3StackmapSpecial_valueOf(i)->earlyClobbered; }
 
-static AirArgRole roleForRep(B3ValueRepKind kind)
+static AirArgRole B3StackmapSpecial_roleForRep(B3ValueRepKind kind)
 {
     switch (kind) {
     case B3ValueRep_WarmAny: case B3ValueRep_SomeRegister: case B3ValueRep_Register: case B3ValueRep_Stack: case B3ValueRep_StackArgument: case B3ValueRep_Constant:
@@ -48,7 +48,7 @@ void B3StackmapSpecial_forEachArgImpl(B3StackmapArgs ignored, AirInst *i, B3Stac
             isAsRep = AirArg_equals(arg, &args[firstRecoverableIndex]) || AirArg_equals(arg, &args[firstRecoverableIndex + 1]);
         }
         if (isAsRep) {
-            role = roleForRep((B3ValueRepKind)B3StackmapValue_rep(value, n + ignored.numIgnoredB3Args).kind);
+            role = B3StackmapSpecial_roleForRep((B3ValueRepKind)B3StackmapValue_rep(value, n + ignored.numIgnoredB3Args).kind);
             if (!AirArg_isLateUse(role) && defArgWidth != B3StackmapSpecial_none && defArgWidth < (int)B3Type_width(child->type)) {
                 B3_check(!AirArg_isAnyDef(role), "a check that clobbers an operand of its stackmap");
                 role = AirArg_isColdUse(role) ? AirArg_LateColdUse : AirArg_LateUse;
@@ -101,9 +101,9 @@ bool B3StackmapSpecial_isArgValidForType(const AirArg *arg, B3Type type)
     return AirArg_canRepresent(arg, type);
 }
 
-static bool isRegister(const AirArg *arg, Reg reg) { return arg->kind == AirArg_Tmp && arg->base == AirTmp_fromReg(reg); }
+static bool B3StackmapSpecial_isRegister(const AirArg *arg, Reg reg) { return arg->kind == AirArg_Tmp && arg->base == AirTmp_fromReg(reg); }
 
-static bool isArgumentPlace(const AirCode *c, const AirArg *arg, int32_t offsetFromSP)
+static bool B3StackmapSpecial_isArgumentPlace(const AirCode *c, const AirArg *arg, int32_t offsetFromSP)
 {
     if (arg->kind == AirArg_CallArg)
         return arg->offset == offsetFromSP;
@@ -121,9 +121,9 @@ bool B3StackmapSpecial_isArgValidForRep(const AirCode *c, const AirArg *arg, B3V
     case B3ValueRep_SomeRegister: case B3ValueRep_SomeRegisterWithClobber: case B3ValueRep_SomeEarlyRegister: case B3ValueRep_SomeLateRegister:
         return arg->kind == AirArg_Tmp;
     case B3ValueRep_LateRegister: case B3ValueRep_Register:
-        return isRegister(arg, rep.reg);
+        return B3StackmapSpecial_isRegister(arg, rep.reg);
     case B3ValueRep_StackArgument:
-        return isArgumentPlace(c, arg, rep.offset);
+        return B3StackmapSpecial_isArgumentPlace(c, arg, rep.offset);
     case B3ValueRep_Stack: case B3ValueRep_Constant:
         break;
     }

@@ -1,9 +1,9 @@
 /// JavaScriptCore: b3/B3StackmapValue.h, B3StackmapValue.cpp, B3CheckValue.cpp (BSD, two clauses): what B3Value.c does not have. Written anew in C.
 #include "B3Internal.h"
 
-static void merge(RegisterSet *into, RegisterSet set) { into->bits |= set.bits, into->upper |= set.upper; }
-void B3StackmapValue_clobberEarly(B3StackmapValue *v, RegisterSet set) { merge(&v->earlyClobbered, set); }
-void B3StackmapValue_clobberLate(B3StackmapValue *v, RegisterSet set) { merge(&v->lateClobbered, set); }
+static void B3StackmapValue_merge(RegisterSet *into, RegisterSet set) { into->bits |= set.bits, into->upper |= set.upper; }
+void B3StackmapValue_clobberEarly(B3StackmapValue *v, RegisterSet set) { B3StackmapValue_merge(&v->earlyClobbered, set); }
+void B3StackmapValue_clobberLate(B3StackmapValue *v, RegisterSet set) { B3StackmapValue_merge(&v->lateClobbered, set); }
 
 void B3StackmapValue_setConstraint(B3Procedure *p, B3StackmapValue *v, uint32_t index, B3ValueRep rep)
 {

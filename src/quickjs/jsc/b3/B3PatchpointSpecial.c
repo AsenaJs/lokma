@@ -2,25 +2,25 @@
 /// for fractions.
 #include "B3StackmapSpecial.h"
 
-static const B3PatchpointValue *patchpointOf(const AirInst *i)
+static const B3PatchpointValue *B3PatchpointSpecial_patchpointOf(const AirInst *i)
 {
     B3_check(i->origin && i->origin->kind.opcode == B3_Patchpoint, "a Patch whose origin is no patchpoint");
     return (const B3PatchpointValue *)i->origin;
 }
 
-static uint32_t resultCount(const B3Procedure *p, B3Type type) { return type == B3_Void ? 0 : B3Type_isTuple(type) ? p->tuples.data[type & ~(uint32_t)B3_Tuple].count : 1; }
-static B3Type resultType(const B3Procedure *p, B3Type type, uint32_t n) { return B3Type_isTuple(type) ? p->tuples.data[type & ~(uint32_t)B3_Tuple].types[n] : type; }
+static uint32_t B3PatchpointSpecial_resultCount(const B3Procedure *p, B3Type type) { return type == B3_Void ? 0 : B3Type_isTuple(type) ? p->tuples.data[type & ~(uint32_t)B3_Tuple].count : 1; }
+static B3Type B3PatchpointSpecial_resultType(const B3Procedure *p, B3Type type, uint32_t n) { return B3Type_isTuple(type) ? p->tuples.data[type & ~(uint32_t)B3_Tuple].types[n] : type; }
 
-static void forEachArg(AirSpecial *s, AirInst *i, AirArgCallback *f, void *data)
+static void B3PatchpointSpecial_forEachArg(AirSpecial *s, AirInst *i, AirArgCallback *f, void *data)
 {
     const B3Procedure *proc = s->code->proc;
-    const B3PatchpointValue *patchpoint = patchpointOf(i);
+    const B3PatchpointValue *patchpoint = B3PatchpointSpecial_patchpointOf(i);
     B3Type type = i->origin->type;
     AirArg *args = AirInst_args(i);
-    uint32_t at = 1, results = resultCount(proc, type);
+    uint32_t at = 1, results = B3PatchpointSpecial_resultCount(proc, type);
     for (uint32_t n = 0; n < results; n++) {
         AirArgRole role = patchpoint->resultConstraints.data[n].kind == B3ValueRep_SomeEarlyRegister ? AirArg_EarlyDef : AirArg_Def;
-        B3Type part = resultType(proc, type, n);
+        B3Type part = B3PatchpointSpecial_resultType(proc, type, n);
         f(data, &args[at++], role, B3StackmapSpecial_bankForType(part), B3Type_width(part));
     }
     B3StackmapSpecial_forEachArgImpl((B3StackmapArgs){ 0, at }, i, RoleMode_SameAsRep, B3StackmapSpecial_none, f, data, B3StackmapSpecial_none);
@@ -31,14 +31,15 @@ static void forEachArg(AirSpecial *s, AirInst *i, AirArgCallback *f, void *data)
         f(data, &args[at++], AirArg_Scratch, FP, proc->usesSIMD ? Width128 : Width64);
 }
 
-static bool isValid(AirSpecial *s, AirInst *i)
+static bool B3PatchpointSpecial_isValid(AirSpecial *s, AirInst *i)
 {
     const B3Procedure *proc = s->code->proc;
-    const B3PatchpointValue *patchpoint = patchpointOf(i);
+    const B3PatchpointValue *patchpoint = B3PatchpointSpecial_patchpointOf(i);
     const AirArg *args = AirInst_args(i);
-    uint32_t at = 1, results = resultCount(proc, i->origin->type);
+    uint32_t at = 1, results = B3PatchpointSpecial_resultCount(proc, i->origin->type);
     for (uint32_t n = 0; n < results; n++, at++) {
-        if (at >= i->numArgs || !B3StackmapSpecial_isArgValidForType(&args[at], resultType(proc, i->origin->type, n))
+        if (at >= i->numArgs || (args[at].kind != AirArg_Tmp && !AirArg_isStackMemory(&args[at]))
+            || !B3StackmapSpecial_isArgValidForType(&args[at], B3PatchpointSpecial_resultType(proc, i->origin->type, n))
             || !B3StackmapSpecial_isArgValidForRep(s->code, &args[at], patchpoint->resultConstraints.data[n]))
             return false;
     }
@@ -58,13 +59,13 @@ static bool isValid(AirSpecial *s, AirInst *i)
     return true;
 }
 
-static bool admitsStack(AirSpecial *s, AirInst *i, uint32_t argIndex)
+static bool B3PatchpointSpecial_admitsStack(AirSpecial *s, AirInst *i, uint32_t argIndex)
 {
     B3_check(argIndex, "the special itself is no operand");
-    uint32_t results = resultCount(s->code->proc, i->origin->type);
+    uint32_t results = B3PatchpointSpecial_resultCount(s->code->proc, i->origin->type);
     if (argIndex > results)
         return B3StackmapSpecial_admitsStackImpl((B3StackmapArgs){ 0, results + 1 }, i, argIndex);
-    switch ((B3ValueRepKind)patchpointOf(i)->resultConstraints.data[argIndex - 1].kind) {
+    switch ((B3ValueRepKind)B3PatchpointSpecial_patchpointOf(i)->resultConstraints.data[argIndex - 1].kind) {
     case B3ValueRep_WarmAny: case B3ValueRep_ColdAny: case B3ValueRep_LateColdAny: case B3ValueRep_StackArgument:
         return true;
     case B3ValueRep_SomeRegister: case B3ValueRep_SomeRegisterWithClobber: case B3ValueRep_SomeEarlyRegister: case B3ValueRep_SomeLateRegister: case B3ValueRep_Register:
@@ -76,12 +77,12 @@ static bool admitsStack(AirSpecial *s, AirInst *i, uint32_t argIndex)
     B3_unreachable("Stack and Constant are no wishes for a result");
 }
 
-static Jump generate(AirSpecial *s, AirInst *i, MacroAssembler *jit, AirGenerationContext *context)
+static Jump B3PatchpointSpecial_generate(AirSpecial *s, AirInst *i, MacroAssembler *jit, AirGenerationContext *context)
 {
     AirCode *code = s->code;
-    const B3PatchpointValue *patchpoint = patchpointOf(i);
+    const B3PatchpointValue *patchpoint = B3PatchpointSpecial_patchpointOf(i);
     const AirArg *args = AirInst_args(i);
-    uint32_t results = resultCount(code->proc, i->origin->type), children = B3Value_numChildren(i->origin), numGP = patchpoint->numGPScratchRegisters, numFP = patchpoint->numFPScratchRegisters;
+    uint32_t results = B3PatchpointSpecial_resultCount(code->proc, i->origin->type), children = B3Value_numChildren(i->origin), numGP = patchpoint->numGPScratchRegisters, numFP = patchpoint->numFPScratchRegisters;
     B3ValueRep *reps = Arena_allocate(code->arena, (results + children + 1) * sizeof *reps);
     for (uint32_t n = 0; n < results; n++)
         reps[n] = B3StackmapSpecial_repForArg(context->code, &args[1 + n]);
@@ -99,14 +100,14 @@ static Jump generate(AirSpecial *s, AirInst *i, MacroAssembler *jit, AirGenerati
     return (Jump){ 0 };
 }
 
-static bool isTerminal(AirSpecial *s, AirInst *i) { (void)s; return patchpointOf(i)->effects.terminal; }
-static void dump(const AirSpecial *s, void (*print)(void *, const char *), void *data) { (void)s; print(data, "Patchpoint"); }
-static void deepDump(const AirSpecial *s, void (*print)(void *, const char *), void *data) { (void)s; print(data, "Lowered B3::PatchpointValue."); }
+static bool B3PatchpointSpecial_isTerminal(AirSpecial *s, AirInst *i) { (void)s; return B3PatchpointSpecial_patchpointOf(i)->effects.terminal; }
+static void B3PatchpointSpecial_dump(const AirSpecial *s, void (*print)(void *, const char *), void *data) { (void)s; print(data, "Patchpoint"); }
+static void B3PatchpointSpecial_deepDump(const AirSpecial *s, void (*print)(void *, const char *), void *data) { (void)s; print(data, "Lowered B3::PatchpointValue."); }
 
 static const AirSpecialType patchpointSpecialType = {
-    .name = "Patchpoint", .forEachArg = forEachArg, .isValid = isValid, .admitsStack = admitsStack, .admitsExtendedOffsetAddr = admitsStack,
-    .reportUsedRegisters = B3StackmapSpecial_reportUsedRegisters, .generate = generate, .extraEarlyClobberedRegs = B3StackmapSpecial_extraEarlyClobberedRegs,
-    .extraClobberedRegs = B3StackmapSpecial_extraClobberedRegs, .isTerminal = isTerminal, .dump = dump, .deepDump = deepDump,
+    .name = "Patchpoint", .forEachArg = B3PatchpointSpecial_forEachArg, .isValid = B3PatchpointSpecial_isValid, .admitsStack = B3PatchpointSpecial_admitsStack, .admitsExtendedOffsetAddr = B3PatchpointSpecial_admitsStack,
+    .reportUsedRegisters = B3StackmapSpecial_reportUsedRegisters, .generate = B3PatchpointSpecial_generate, .extraEarlyClobberedRegs = B3StackmapSpecial_extraEarlyClobberedRegs,
+    .extraClobberedRegs = B3StackmapSpecial_extraClobberedRegs, .isTerminal = B3PatchpointSpecial_isTerminal, .dump = B3PatchpointSpecial_dump, .deepDump = B3PatchpointSpecial_deepDump,
 };
 
 AirSpecial *AirCode_patchpointSpecial(AirCode *c)

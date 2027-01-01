@@ -27,14 +27,14 @@ RegisterSet B3ValueRep_usedRegistersOfList(const B3ValueRep *reps, uint32_t coun
     return result;
 }
 
-static bool isRegister(B3ValueRep r) { return r.kind == B3ValueRep_Register || r.kind == B3ValueRep_LateRegister; }
+static bool B3ValueRep_isRegister(B3ValueRep r) { return r.kind == B3ValueRep_Register || r.kind == B3ValueRep_LateRegister; }
 
 void B3ValueRep_emitRestore(B3ValueRep r, MacroAssembler *jit, Reg reg)
 {
-    B3_check(isRegister(r) || r.kind == B3ValueRep_Stack || r.kind == B3ValueRep_Constant, "a rep without a place");
+    B3_check(B3ValueRep_isRegister(r) || r.kind == B3ValueRep_Stack || r.kind == B3ValueRep_Constant, "a rep without a place");
     bool toGPR = reg < firstFPRIndex, fromGPR = r.reg < firstFPRIndex;
     Address place = { callFrameRegister, r.offset };
-    if (isRegister(r)) {
+    if (B3ValueRep_isRegister(r)) {
         if (toGPR)
             fromGPR ? move_rr(jit, r.reg, reg) : moveDoubleTo64_fr(jit, r.reg, reg);
         else
@@ -52,7 +52,7 @@ void B3ValueRep_emitRestore(B3ValueRep r, MacroAssembler *jit, Reg reg)
 ValueRecovery B3ValueRep_recoveryForJSValue(B3ValueRep r)
 {
     ValueRecovery result = { 0 };
-    if (isRegister(r)) {
+    if (B3ValueRep_isRegister(r)) {
         B3_check(r.reg < firstFPRIndex, "a JSValue in a register for fractions");
         result.technique = InGPR;
         result.source.gpr = r.reg;
