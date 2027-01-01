@@ -68,7 +68,7 @@ bool MacroAssembler_supportsFloat16(void) { return CPUFeatures_supported() & CPU
 
 enum { DataTemp, MemoryTemp };
 static const U tempRegister[2] = { dataTempRegister, memoryTempRegister };
-static const U dT = dataTempRegister, mT = memoryTempRegister, fT = fpTempRegister - firstFPRIndex;
+static const U dT = dataTempRegister, mT = memoryTempRegister;
 
 static U registerIDNoInvalidate(J *jit, int which)
 {
@@ -1069,7 +1069,12 @@ Label MacroAssembler_label(J *jit)
     MacroAssembler_invalidateAllTempRegisters(jit);
     return result;
 }
-Label MacroAssembler_watchpointLabel(J *jit) { return ARM64Assembler_labelForWatchpoint(jit); }
+Label MacroAssembler_watchpointLabel(J *jit)
+{
+    Label result = ARM64Assembler_labelForWatchpoint(jit);
+    MacroAssembler_invalidateAllTempRegisters(jit);
+    return result;
+}
 Label MacroAssembler_align(J *jit, uint32_t alignment)
 {
     A(align, alignment);
@@ -2082,13 +2087,15 @@ Jump branchTruncateDoubleToInt32_fr(J *jit, FPRReg src, GPRReg dest, bool ifSucc
 }
 void branchConvertDoubleToInt32(J *jit, FPRReg src, GPRReg dest, JumpList *failureCases, FPRReg fpTemp, bool negZeroCheck)
 {
-    (void)fpTemp;
+    FPRReg temp = src == fpTempRegister ? fpTemp : fpTempRegister;
+    assert(temp != src);
+    U t = d(temp);
     A(floatingPointInteger, false, FP_D, FP_FCVTNS, dest, d(src));
     if (supportsRoundFloatToIntegerFloat())
-        A(floatingPoint1, FP_D, FP_FRINT32Z, fT, d(src));
+        A(floatingPoint1, FP_D, FP_FRINT32Z, t, d(src));
     else
-        A(floatingPointInteger, false, FP_D, FP_SCVTF, fT, dest);
-    JumpList_append(jit, failureCases, branchDouble_cff(jit, DoubleNotEqualOrUnordered, src, fpTempRegister));
+        A(floatingPointInteger, false, FP_D, FP_SCVTF, t, dest);
+    JumpList_append(jit, failureCases, branchDouble_cff(jit, DoubleNotEqualOrUnordered, src, temp));
     if (negZeroCheck) {
         Jump valueIsNonZero = branchTest32_cri(jit, NonZero, dest, TrustedImm(-1));
         GPRReg scratch = memoryTemp(jit);
@@ -2166,26 +2173,52 @@ static JumpList branchWeakCAS(J *jit, U log, bool isRelaxed, StatusCondition con
 }
 static void needsLSE(void) { assert(CPUFeatures_supported() & CPU_ARM64_LSE); }
 
-#define ATOMIC_ADDRESS(size, log, type, letter, simple) \
+static GPRReg prepareCASAddress(J *jit, U log, Address a, GPRReg expected)
+{
+    if (a.base == expected) {
+        GPRReg addr = simpleAddress(jit, a);
+        if (addr == expected) {
+            GPRReg temp = memoryTemp(jit);
+            move_rr(jit, addr, temp);
+            addr = temp;
+        }
+        zeroExtendSized(jit, log, expected);
+        return addr;
+    }
+    zeroExtendSized(jit, log, expected);
+    return simpleAddress(jit, a);
+}
+static GPRReg prepareCASIndex(J *jit, U log, BaseIndex a, GPRReg expected)
+{
+    if (a.base == expected || a.index == expected) {
+        GPRReg addr = simpleIndex(jit, a);
+        zeroExtendSized(jit, log, expected);
+        return addr;
+    }
+    zeroExtendSized(jit, log, expected);
+    return simpleIndex(jit, a);
+}
+
+#define ATOMIC_ADDRESS(size, log, type, letter, simple, prepareCAS) \
     void atomicStrongCAS##size##_crr##letter##r(J *jit, StatusCondition cond, GPRReg expectedAndResult, GPRReg newValue, type a, GPRReg dest) \
     { \
-        zeroExtendSized(jit, log, expectedAndResult); \
-        strongCAS(jit, log, false, cond, expectedAndResult, newValue, simple(jit, a), dest); \
+        GPRReg addr = prepareCAS(jit, log, a, expectedAndResult); \
+        strongCAS(jit, log, false, cond, expectedAndResult, newValue, addr, dest); \
     } \
     void atomicRelaxedStrongCAS##size##_crr##letter##r(J *jit, StatusCondition cond, GPRReg expectedAndResult, GPRReg newValue, type a, GPRReg dest) \
     { \
-        zeroExtendSized(jit, log, expectedAndResult); \
-        strongCAS(jit, log, true, cond, expectedAndResult, newValue, simple(jit, a), dest); \
+        GPRReg addr = prepareCAS(jit, log, a, expectedAndResult); \
+        strongCAS(jit, log, true, cond, expectedAndResult, newValue, addr, dest); \
     } \
     JumpList branchAtomicWeakCAS##size##_crr##letter(J *jit, StatusCondition cond, GPRReg expectedAndClobbered, GPRReg newValue, type a) \
     { \
-        zeroExtendSized(jit, log, expectedAndClobbered); \
-        return branchWeakCAS(jit, log, false, cond, expectedAndClobbered, newValue, simple(jit, a)); \
+        GPRReg addr = prepareCAS(jit, log, a, expectedAndClobbered); \
+        return branchWeakCAS(jit, log, false, cond, expectedAndClobbered, newValue, addr); \
     } \
     JumpList branchAtomicRelaxedWeakCAS##size##_crr##letter(J *jit, StatusCondition cond, GPRReg expectedAndClobbered, GPRReg newValue, type a) \
     { \
-        zeroExtendSized(jit, log, expectedAndClobbered); \
-        return branchWeakCAS(jit, log, true, cond, expectedAndClobbered, newValue, simple(jit, a)); \
+        GPRReg addr = prepareCAS(jit, log, a, expectedAndClobbered); \
+        return branchWeakCAS(jit, log, true, cond, expectedAndClobbered, newValue, addr); \
     } \
     void loadAcq##size##_##letter##r(J *jit, type a, GPRReg dest) { A(loadStoreExclusive, Exclusive_LDAR, log, 0, dest, simple(jit, a)); } \
     void storeRel##size##_r##letter(J *jit, GPRReg src, type a) { A(loadStoreExclusive, Exclusive_STLR, log, 0, src, simple(jit, a)); }
@@ -2196,8 +2229,8 @@ static void needsLSE(void) { assert(CPUFeatures_supported() & CPU_ARM64_LSE); }
         A(atomic, op, log, src, dest, simpleAddress(jit, a)); \
     }
 #define ATOMIC(size, log) \
-    ATOMIC_ADDRESS(size, log, Address, m, simpleAddress) \
-    ATOMIC_ADDRESS(size, log, BaseIndex, x, simpleIndex) \
+    ATOMIC_ADDRESS(size, log, Address, m, simpleAddress, prepareCASAddress) \
+    ATOMIC_ADDRESS(size, log, BaseIndex, x, simpleIndex, prepareCASIndex) \
     void atomicStrongCAS##size##_rrm(J *jit, GPRReg expectedAndResult, GPRReg newValue, Address a) \
     { \
         needsLSE(); \
