@@ -44,7 +44,10 @@ def headers_of_arm64():
 
 
 target = headers_of_arm64() if arch == "arm64" else []
-FLAGS = [*target, "-std=gnu23", "-DLOKMA_CORE=1", "-DLOKMA_JSVALUE64", "-DLOKMA_REGISTERS", "-DLOKMA_JIT_TESTS", "-D_GNU_SOURCE", "-funsigned-char", "-mno-implicit-float" if kind == "fast" else "-w", "-w", f"-I{out}", "-Ijsc/borders", f"-I{out}/engine", *(f"-I{f}" for f in FOLDERS)]
+FLAGS = [*target, "-std=gnu23", "-DLOKMA_CORE=1", "-DLOKMA_JSVALUE64", "-DLOKMA_REGISTERS",
+         "-DLOKMA_JIT", "-DLOKMA_DFG", "-DLOKMA_FTL", "-DLOKMA_JIT_TESTS",
+         "-D_GNU_SOURCE", "-funsigned-char", "-mno-implicit-float" if kind == "fast" else "-w", "-w",
+         f"-I{out}", "-Ijsc/borders", f"-I{out}/engine", *(f"-I{f}" for f in FOLDERS)]
 
 
 def as_core(source):

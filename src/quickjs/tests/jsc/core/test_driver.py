@@ -152,6 +152,20 @@ int main(int argc, char **argv)
             self.assertEqual(objects.read_text(), source if flags else "typedef int JSValue;\n" + "\n" * 5 + "int after;\n")
             subprocess.run(["limited", "free", "clang", *flags, "-fsyntax-only", unit], check=True)
 
+    def test_compiler_tiers(self):
+        build = HERE.parents[2] / "tools/jsc/build.py"
+        tree = ast.parse(build.read_text())
+        tree.body = [node for node in tree.body if isinstance(node, ast.Assign)
+                     and isinstance(node.targets[0], ast.Name)
+                     and node.targets[0].id in ("FOLDERS", "SANITIZERS", "FLAGS", "common")]
+        for kind in ("test", "fast", "full", "tsan"):
+            with self.subTest(kind=kind):
+                scope = dict(kind=kind, out=self.root, target=[])
+                exec(compile(tree, str(build), "exec"), scope)
+                for flags in (scope["FLAGS"], scope["common"]):
+                    for name in ("LOKMA_JIT", "LOKMA_DFG", "LOKMA_FTL", "LOKMA_JIT_TESTS"):
+                        self.assertIn("-D" + name, flags)
+
     def test_compiler_failure(self):
         build = HERE.parents[2] / "tools/jsc/build.py"
         tree = ast.parse(build.read_text())
