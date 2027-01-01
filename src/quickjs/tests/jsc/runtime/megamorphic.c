@@ -126,7 +126,7 @@ int main(int argc, char **argv)
             static const PropertyOffset offsets[] = { 0, 5, 63, 64, 65, 1000, 32830 };
             const PropertyOffset offset = offsets[rnd(7)];
             const int32_t encoded = offset < 64 ? offset + 2 : 62 - offset;
-            JSObject *holder = &holders[rnd(k == 3 ? 2 : 3)];
+            JSObject *holder = &holders[rnd(3)];
             const bool own = rnd(2), yes = rnd(2);
             const void *expected = own && holder != &holders[2] ? (void *)1 : holder;
             const uint32_t to = ids[rnd(structures)];

@@ -60,7 +60,7 @@ DEFINE_FIND(MegamorphicCache_findHas, MegamorphicHasEntry, hasCachePrimaryEntrie
 #undef DEFINE_FIND
 
 static bool canEncode(PropertyOffset offset) { return offset >= 0 && offset <= MegamorphicCache_maxOffset; }
-static JSCell *holderOf(JSCell *holder, bool ownProperty) { return ownProperty ? JSCell_seenMultipleCalleeObjects : holder; }
+static JSCell *holderOf(JSCell *holder, bool ownProperty) { return ownProperty && holder->type != DerivedStringObjectType ? JSCell_seenMultipleCalleeObjects : holder; }
 
 void MegamorphicCache_initAsMiss(VM *vm, MegamorphicCache *c, StructureID id, JSAtom uid)
 {
@@ -72,8 +72,6 @@ void MegamorphicCache_initAsHit(VM *vm, MegamorphicCache *c, StructureID id, JSA
 {
     if (!canEncode(offset))
         return;
-    if (holder->type == DerivedStringObjectType)
-        ownProperty = false;
     MegamorphicLoadEntry *entry = makeRoomForLoad(vm, c, id, uid);
     entry->encodedOffset = (int16_t)MegamorphicCache_encodeOffset(offset);
     entry->holder = holderOf(holder, ownProperty);
