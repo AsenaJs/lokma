@@ -73,7 +73,7 @@ static int JS_AddIntrinsicBasicObjects(JSContext *ctx)
     static const uint32_t arguments_attributes[] = { JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_PROP_GETSET };
     static const uint32_t mapped_arguments_attributes[] = { JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE };
     if (js_make_intrinsic_structure(ctx, Ready_array, ctx->class_proto[JS_CLASS_ARRAY], JS_CLASS_ARRAY,
-        array_names, array_attributes, countof(array_names))
+                                    array_names, array_attributes, countof(array_names))
         || js_make_intrinsic_structure(ctx, Ready_arguments, ctx->class_proto[JS_CLASS_OBJECT], JS_CLASS_ARGUMENTS,
                                        arguments_names, arguments_attributes, countof(arguments_names))
         || js_make_intrinsic_structure(ctx, Ready_mappedArguments, ctx->class_proto[JS_CLASS_OBJECT], JS_CLASS_MAPPED_ARGUMENTS,
@@ -139,7 +139,7 @@ int JS_AddIntrinsicBaseObjects(JSContext *ctx)
         static const JSAtom function_names[] = { JS_ATOM_length, JS_ATOM_name };
         static const uint32_t function_attributes[] = { JS_PROP_CONFIGURABLE, JS_PROP_CONFIGURABLE };
         if (js_make_intrinsic_structure(ctx, Ready_function, ctx->function_proto, JS_CLASS_BOUND_FUNCTION,
-            function_names, function_attributes, countof(function_names)))
+                                        function_names, function_attributes, countof(function_names)))
             return -1;
     }
 
