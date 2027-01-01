@@ -32,7 +32,6 @@ JSAtom JSAtom_fromIndex(JSGlobalObject *ctx, uint32_t index) { return JS_NewAtom
 bool JSValue_toArrayLength(JSGlobalObject *ctx, JSValue value, uint32_t *length) { return !JS_ToArrayLengthFree(ctx, length, js_dup(value), false); }
 void JSGlobalObject_throwNotAnObject(JSGlobalObject *ctx, JSValue base, JSAtom name) { js_throw_not_an_object(ctx, base, name); }
 
-static bool js_is_numeric_name(JSContext *ctx, JSAtom name) { return JS_AtomIsNumericIndex(ctx, name) > 0; }
 /// The definition of an element of a typed array, that would be another than writable, enumerable, configurable and in bounds.
 static int js_refuse_element(JSContext *ctx, const JSObject *o, PropertyRefusal refusal, JSAtom name, int flags)
 {
@@ -51,10 +50,15 @@ static int js_refuse_element(JSContext *ctx, const JSObject *o, PropertyRefusal 
 static int js_refuse(JSContext *ctx, PropertyRefusal refusal, JSValueConst base, JSAtom name, int flags, bool defines)
 {
     uint32_t index;
-    bool is_array = JS_IsObject(base) && JSObject_isJSArray(js_cell_object(base));
-    uint8_t type = JS_IsObject(base) ? js_cell_object(base)->cell.type : 0;
-    if (defines && refusal != PropertyRefusal_None && refusal != PropertyRefusal_Threw && type >= FirstTypedArrayType && type <= LastTypedArrayTypeExcludingDataView && js_is_numeric_name(ctx, name))
-        return js_refuse_element(ctx, js_cell_object(base), refusal, name, flags);
+    bool is_array = js_is_object(base) && JSObject_isJSArray(js_cell_object(base));
+    uint8_t type = js_is_object(base) ? js_cell_object(base)->cell.type : 0;
+    if (defines && refusal != PropertyRefusal_None && refusal != PropertyRefusal_Threw && type >= FirstTypedArrayType && type <= LastTypedArrayTypeExcludingDataView) {
+        int numeric = JS_AtomIsNumericIndex(ctx, name);
+        if (numeric < 0)
+            return -1;
+        if (numeric > 0)
+            return js_refuse_element(ctx, js_cell_object(base), refusal, name, flags);
+    }
     switch (refusal) {
     case PropertyRefusal_None: return true;
     case PropertyRefusal_Ignored: return false;
@@ -97,16 +101,16 @@ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj, JSAtom p
 {
     PropertySlot slot;
     uint32_t index;
-    if (JS_IsException(obj))
+    if (js_is_exception(obj))
         return JS_EXCEPTION;
-    if (!__JS_AtomIsTaggedInt(prop) && JS_IsObject(obj) && js_is_index(ctx, prop, &index)) {
+    if (!__JS_AtomIsTaggedInt(prop) && js_is_object(obj) && js_is_index(ctx, prop, &index)) {
         PropertySlot_init(&slot);
         slot.thisValue = this_obj;
         if (JSObject_getPropertySlotByIndex(ctx, js_cell_object(obj), index, &slot))
             return js_dup(PropertySlot_getValue(ctx, &slot, prop, this_obj));
     } else {
         JSValue value = JSValue_get(ctx, obj, prop, this_obj, &slot);
-        if (JS_IsException(value) || slot.propertyType != PropertySlot_Unset)
+        if (js_is_exception(value) || slot.propertyType != PropertySlot_Unset)
             return js_dup(value);
     }
     if (JS_HasException(ctx))
@@ -119,7 +123,7 @@ static int JS_SetPropertyInternal2(JSContext *ctx, JSValueConst obj, JSAtom prop
     uint32_t index;
     int answer;
     bool throws = flags & JS_PROP_THROW || (flags & JS_PROP_THROW_STRICT && is_strict_mode(ctx));
-    if (flags & JS_PROP_NO_ADD && JS_IsObject(obj)) {
+    if (flags & JS_PROP_NO_ADD && js_is_object(obj)) {
         int found = JS_HasProperty(ctx, obj, prop);
         if (!found)
             JS_ThrowReferenceErrorNotDefined(ctx, prop);
@@ -128,7 +132,7 @@ static int JS_SetPropertyInternal2(JSContext *ctx, JSValueConst obj, JSAtom prop
             return -1;
         }
     }
-    if (!__JS_AtomIsTaggedInt(prop) && JS_IsObject(obj) && js_is_index(ctx, prop, &index))
+    if (!__JS_AtomIsTaggedInt(prop) && js_is_object(obj) && js_is_index(ctx, prop, &index))
         answer = js_refuse(ctx, JSObject_putByIndexWithReceiver(ctx, js_cell_object(obj), index, val, this_obj, throws), this_obj, prop, throws ? JS_PROP_THROW : 0, false);
     else {
         PutPropertySlot slot = { .isStrictMode = throws };
@@ -153,7 +157,7 @@ static int JS_GetOwnPropertyInternal2(JSContext *ctx, JSPropertyDescriptor *desc
 int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValueConst val, JSValueConst getter, JSValueConst setter, int flags)
 {
     uint32_t index;
-    if (!JS_IsObject(this_obj)) {
+    if (!js_is_object(this_obj)) {
         JS_ThrowTypeErrorNotAnObject(ctx);
         return -1;
     }
@@ -183,7 +187,7 @@ enum { JS_DEF_LATE_BYTECODE = 200 };
 #endif
 static JSValue js_own_of_c(JSContext *ctx, JSValue owned)
 {
-    if (JS_IsException(owned))
+    if (js_is_exception(owned))
         return ValueEmpty;
     JS_FreeValue(ctx, owned);
     return owned;
@@ -197,7 +201,7 @@ static JSValue js_accessor_function(JSContext *ctx, JSAtom name, const JSCFuncti
         return JS_UNDEFINED;
     JSValue made = JS_NewCFunction4(ctx, function.generic, JS_ATOM_empty_string, is_setter, is_setter ? (has_magic ? JS_CFUNC_setter_magic : JS_CFUNC_setter) : (has_magic ? JS_CFUNC_getter_magic : JS_CFUNC_getter),
                                     e->magic, ctx->function_proto, 0);
-    if (!JS_IsException(made) && js_method_set_properties(ctx, made, name, is_setter ? JS_PROP_HAS_SET : JS_PROP_HAS_GET, JS_UNDEFINED)) {
+    if (!js_is_exception(made) && js_method_set_properties(ctx, made, name, is_setter ? JS_PROP_HAS_SET : JS_PROP_HAS_GET, JS_UNDEFINED)) {
         JS_FreeValue(ctx, made);
         return JS_EXCEPTION;
     }
@@ -221,10 +225,10 @@ JSValue JSGlobalObject_valueOfStaticEntry(JSGlobalObject *caller, JSObject *o, J
     case JS_DEF_CGETSET:
     case JS_DEF_CGETSET_MAGIC: {
         JSValue getter = js_accessor_function(ctx, name, e, false);
-        if (JS_IsException(getter))
+        if (js_is_exception(getter))
             return ValueEmpty;
         JSValue setter = js_accessor_function(ctx, name, e, true);
-        if (JS_IsException(setter)) {
+        if (js_is_exception(setter)) {
             JS_FreeValue(ctx, getter);
             return ValueEmpty;
         }
@@ -253,7 +257,7 @@ JSValue JSGlobalObject_valueOfStaticEntry(JSGlobalObject *caller, JSObject *o, J
 }
 int JS_SetPropertyFunctionList(JSContext *ctx, JSValueConst obj, const JSCFunctionListEntry *tab, int len)
 {
-    if (!JS_IsObject(obj)) {
+    if (!js_is_object(obj)) {
         JS_ThrowTypeErrorNotAnObject(ctx);
         return -1;
     }
@@ -291,12 +295,13 @@ int JS_SetPropertyFunctionList(JSContext *ctx, JSValueConst obj, const JSCFuncti
 /// JS_AUTOINIT_ID_PROTOTYPE is JSFunction_reifyLazyProperty() here (the scopes), the namespaces of modules answer by their class (the modules), JS_AUTOINIT_ID_HOST wants a lazy property (4.K).
 static int JS_DefineAutoInitProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSAutoInitIDEnum id, void *opaque, int flags)
 {
+    (void)prop;
     static const JSCFunctionListEntry late[] = {
 #define LATE(name, id) { name, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_DEF_LATE_BYTECODE, id, { .i32 = 0 } }
         LATE("fromAsync", JS_BUILTIN_ARRAY_FROMASYNC), LATE("zip", JS_BUILTIN_ITERATOR_ZIP), LATE("zipKeyed", JS_BUILTIN_ITERATOR_ZIP_KEYED),
 #undef LATE
     };
-    if (!JS_IsObject(this_obj))
+    if (!js_is_object(this_obj))
         return false;
     if (id == JS_AUTOINIT_ID_PROP)
         return JS_SetPropertyFunctionList(ctx, this_obj, opaque, 1) < 0 ? -1 : true;
@@ -340,7 +345,7 @@ static int JS_GetOwnPropertyInternal2(JSContext *ctx, JSPropertyDescriptor *desc
         return true;
     }
     desc->value = js_dup(PropertySlot_getValue(ctx, &slot, prop, JSValue_fromCell(p)));
-    return JS_IsException(desc->value) ? -1 : true;
+    return js_is_exception(desc->value) ? -1 : true;
 }
 
 typedef struct JSNameList { JSContext *ctx; JSPropertyEnum *data; uint32_t count, size, unknown; int flags; bool has_symbol, failed; } JSNameList;
@@ -367,7 +372,13 @@ static void js_add_name(JSNameList *list, JSAtom name, uint32_t attributes)
 static void js_add_index(void *opaque, uint32_t index, uint32_t attributes)
 {
     JSNameList *list = opaque;
+    if (list->failed || !(list->flags & JS_GPN_STRING_MASK))
+        return;
     JSAtom name = JS_NewAtomUInt32(list->ctx, index);
+    if (name == JS_ATOM_NULL) {
+        list->failed = true;
+        return;
+    }
     js_add_name(list, name, attributes);
     JS_FreeAtom(list->ctx, name);
 }
@@ -418,7 +429,7 @@ static int JS_GetOwnPropertyNamesInternal(JSContext *ctx, JSPropertyEnum **ptab,
 
 int JS_PreventExtensions(JSContext *ctx, JSValueConst obj)
 {
-    if (!JS_IsObject(obj))
+    if (!js_is_object(obj))
         return false;
     bool done = JSObject_preventExtensions(ctx, js_cell_object(obj));
     return JS_HasException(ctx) ? -1 : done;
@@ -443,7 +454,7 @@ int JS_HasProperty(JSContext *ctx, JSValueConst obj, JSAtom prop)
 {
     PropertySlot slot;
     uint32_t index;
-    if (!JS_IsObject(obj))
+    if (!js_is_object(obj))
         return false;
     PropertySlot_init(&slot);
     slot.internalMethodType = InternalMethodType_HasProperty;
@@ -453,15 +464,15 @@ int JS_HasProperty(JSContext *ctx, JSValueConst obj, JSAtom prop)
 
 static int JS_SetPrototypeInternal(JSContext *ctx, JSValueConst obj, JSValueConst proto_val, bool throw_flag)
 {
-    if (throw_flag && (JS_IsNull(obj) || JS_IsUndefined(obj))) {
+    if (throw_flag && JSValue_isUndefinedOrNull(obj)) {
         JS_ThrowTypeError(ctx, "Cannot set prototype of undefined or null");
         return -1;
     }
-    if ((!throw_flag && !JS_IsObject(obj)) || (!JS_IsObject(proto_val) && !JS_IsNull(proto_val))) {
+    if ((!throw_flag && !js_is_object(obj)) || (!js_is_object(proto_val) && proto_val != ValueNull)) {
         JS_ThrowTypeError(ctx, "Prototype value can only be an object or null");
         return -1;
     }
-    if (!JS_IsObject(obj))
+    if (!js_is_object(obj))
         return true;
     JSObject *p = js_cell_object(obj);
     if (JSObject_setPrototype(ctx, p, proto_val))
@@ -476,23 +487,23 @@ static int JS_SetPrototypeInternal(JSContext *ctx, JSValueConst obj, JSValueCons
     return -1;
 }
 
-JSValue JS_GetPrototype(JSContext *ctx, JSValueConst obj) { return js_dup(JS_IsObject(obj) ? JSObject_getPrototype(ctx, js_cell_object(obj)) : JS_GetPrototypePrimitive(ctx, obj)); }
+JSValue JS_GetPrototype(JSContext *ctx, JSValueConst obj) { return js_dup(js_is_object(obj) ? JSObject_getPrototype(ctx, js_cell_object(obj)) : JS_GetPrototypePrimitive(ctx, obj)); }
 
 int JS_IsExtensible(JSContext *ctx, JSValueConst obj)
 {
-    if (!JS_IsObject(obj))
+    if (!js_is_object(obj))
         return false;
     bool answer = JSObject_isExtensible(ctx, js_cell_object(obj));
     return JS_HasException(ctx) ? -1 : answer;
 }
 
 /// Who can be called, and with `new`: getCallData() and getConstructData() of the frames.
-bool JS_IsFunction(JSContext *ctx, JSValueConst val) { return (void)ctx, JS_IsObject(val) && getCallData(val).type != CallData_None; }
-bool JS_IsConstructor(JSContext *ctx, JSValueConst val) { return (void)ctx, JS_IsObject(val) && js_has_flag(js_cell_object(val), JSObjectFlag_constructor); }
+bool JS_IsFunction(JSContext *ctx, JSValueConst val) { return (void)ctx, js_is_object(val) && getCallData(val).type != CallData_None; }
+bool JS_IsConstructor(JSContext *ctx, JSValueConst val) { return (void)ctx, js_is_object(val) && js_has_flag(js_cell_object(val), JSObjectFlag_constructor); }
 bool JS_SetConstructorBit(JSContext *ctx, JSValueConst func_obj, bool val)
 {
     (void)ctx;
-    if (!JS_IsObject(func_obj))
+    if (!js_is_object(func_obj))
         return false;
     js_set_flag(js_cell_object(func_obj), JSObjectFlag_constructor, val);
     return true;
@@ -500,7 +511,7 @@ bool JS_SetConstructorBit(JSContext *ctx, JSValueConst func_obj, bool val)
 static bool JS_IsCFunction(JSContext *ctx, JSValueConst val, JSCFunction *func, int magic)
 {
     (void)ctx;
-    if (!JS_IsObject(val) || js_cell_object(val)->cell.type != JSFunctionType)
+    if (!js_is_object(val) || js_cell_object(val)->cell.type != JSFunctionType)
         return false;
     const JSCell *executable = JSFunction_executable((JSFunction *)(void *)js_cell_object(val));
     if (executable->type != NativeExecutableType)
@@ -520,13 +531,13 @@ static int JS_OrdinaryIsInstanceOf(JSContext *ctx, JSValueConst val, JSValueCons
         }
         return JS_IsInstanceOf(ctx, val, JSValue_fromCell(((JSBoundFunction *)(void *)JSValue_asCell(obj))->targetFunction));
     }
-    if (!JS_IsObject(val))
+    if (!js_is_object(val))
         return false;
     JSValue prototype = JS_GetProperty(ctx, obj, JS_ATOM_prototype);
-    if (JS_IsException(prototype))
+    if (js_is_exception(prototype))
         return -1;
     int answer = false;
-    if (!JS_IsObject(prototype)) {
+    if (!js_is_object(prototype)) {
         JS_ThrowTypeError(ctx, "operand 'prototype' property is not an object");
         answer = -1;
     }
@@ -535,7 +546,7 @@ static int JS_OrdinaryIsInstanceOf(JSContext *ctx, JSValueConst val, JSValueCons
         at = JSObject_getPrototype(ctx, js_cell_object(at));
         if (at == ValueException || (asked_a_trap && js_poll_interrupts(ctx)))
             answer = -1;
-        else if (!JS_IsObject(at))
+        else if (!js_is_object(at))
             break;
         else
             answer = at == prototype;
@@ -545,14 +556,14 @@ static int JS_OrdinaryIsInstanceOf(JSContext *ctx, JSValueConst val, JSValueCons
 }
 int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj)
 {
-    if (!JS_IsObject(obj)) {
+    if (!js_is_object(obj)) {
         JS_ThrowTypeError(ctx, "Right hand side of instanceof is not an object");
         return -1;
     }
     JSValue method = JS_GetProperty(ctx, obj, JS_ATOM_Symbol_hasInstance);
-    if (JS_IsException(method))
+    if (js_is_exception(method))
         return -1;
-    bool is_ordinary = JS_IsNull(method) || JS_IsUndefined(method) || JS_IsCFunction(ctx, method, js_function_hasInstance, 0);
+    bool is_ordinary = JSValue_isUndefinedOrNull(method) || (JS_IsCFunction(ctx, method, js_function_hasInstance, 0) && JSCell_structure(JSValue_asCell(method))->realm == ctx);
     if (!is_ordinary) {
         if (!JS_IsFunction(ctx, method)) {
             JS_FreeValue(ctx, method);
@@ -570,10 +581,10 @@ int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj)
 }
 
 /// An error that no `catch` sees: a mark in the ErrorInstance (asked of the library).
-bool JS_IsUncatchableError(JSValueConst val) { return JS_IsObject(val) && js_cell_object(val)->cell.type == ErrorInstanceType && js_has_flag(js_cell_object(val), JSObjectFlag_uncatchableError); }
+bool JS_IsUncatchableError(JSValueConst val) { return js_is_object(val) && js_cell_object(val)->cell.type == ErrorInstanceType && js_has_flag(js_cell_object(val), JSObjectFlag_uncatchableError); }
 static void js_set_uncatchable_error(JSValueConst val, bool flag)
 {
-    if (JS_IsObject(val) && js_cell_object(val)->cell.type == ErrorInstanceType)
+    if (js_is_object(val) && js_cell_object(val)->cell.type == ErrorInstanceType)
         js_set_flag(js_cell_object(val), JSObjectFlag_uncatchableError, flag);
 }
 void JS_ResetUncatchableError(JSContext *ctx)
@@ -588,13 +599,13 @@ static JSValue js_object_seal(JSContext *ctx, JSValueConst this_val, int argc, J
     (void)this_val, (void)argc;
     JSValueConst obj = argv[0];
     const char *verb = freeze_flag ? "freeze" : "seal";
-    if (!JS_IsObject(obj))
+    if (!js_is_object(obj))
         return js_dup(obj);
     JSObject *p = js_cell_object(obj);
     uint8_t type = p->cell.type;
     if (js_is_module_ns(p))
         return JS_ThrowTypeError(ctx, "Cannot change module namespace object's binding to non-%s attribute", freeze_flag ? "writable" : "configurable");
-    if (type == FinalObjectType || type == ObjectType) {
+    if ((type == FinalObjectType || type == ObjectType) && !JSObject_propertyMethods(p)) {
         (freeze_flag ? JSObject_freeze : JSObject_seal)(ctx, p);
         return JS_HasException(ctx) ? JS_EXCEPTION : js_dup(obj);
     }
@@ -611,11 +622,16 @@ static JSValue js_object_seal(JSContext *ctx, JSValueConst this_val, int argc, J
         return JS_EXCEPTION;
     JSValue answer = js_dup(obj);
     for (uint32_t i = 0; i < count; i++) {
+        if (freeze_flag < 2 && js_poll_round(ctx, i)) {
+            JS_FreeValue(ctx, answer);
+            answer = JS_EXCEPTION;
+            break;
+        }
         int flags = 0, asked = JS_PROP_THROW | JS_PROP_HAS_CONFIGURABLE;
         int found = freeze_flag ? JS_GetOwnPropertyInternal2(ctx, NULL, p, names[i].atom, &flags) : 0;
         if (found > 0 && flags & JS_PROP_WRITABLE)
             asked |= JS_PROP_HAS_WRITABLE;
-        if ((freeze_flag < 2 && js_poll_round(ctx, i)) || found < 0 || JS_DefineProperty(ctx, obj, names[i].atom, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, asked) < 0) {
+        if (found < 0 || JS_DefineProperty(ctx, obj, names[i].atom, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, asked) < 0) {
             JS_FreeValue(ctx, answer);
             answer = JS_EXCEPTION;
             break;
@@ -628,29 +644,30 @@ static JSValue js_object_seal(JSContext *ctx, JSValueConst this_val, int argc, J
 /// The address behind an object of a class that was made at run time. A class of the library that JavaScriptCore has as a cell of its own kind has no such address: its functions read the cell (4.K).
 static void **js_opaque_of(JSObject *p)
 {
-    if (!HostClass_of(JSObject_classInfoAlsoInSweep(&p->cell))) {
-        fprintf(stderr, "the opaque of a %s: ", JSCell_classInfo(&p->cell)->className);
+    const ClassInfo *info = JSObject_classInfoAlsoInSweep(&p->cell);
+    if (!HostClass_of(info)) {
+        fprintf(stderr, "the opaque of a %s: ", info->className);
         core_door("a class of the library that is a cell of its own kind");
     }
     return &((JSHostObject *)(void *)p)->opaque;
 }
 int JS_SetOpaque(JSValueConst obj, void *opaque)
 {
-    if (!JS_IsObject(obj) || JSCell_classID(JSValue_asCell(obj)) < JS_CLASS_INIT_COUNT)
+    if (!js_is_object(obj) || JSCell_classID(JSValue_asCell(obj)) < JS_CLASS_INIT_COUNT)
         return -1;
     *js_opaque_of(js_cell_object(obj)) = opaque;
     return 0;
 }
 static void JS_SetOpaqueInternal(JSValueConst obj, void *opaque) { *js_opaque_of(js_cell_object(obj)) = opaque; }
-void *JS_GetOpaque(JSValueConst obj, JSClassID class_id) { return JS_IsObject(obj) && JSObject_classInfoAlsoInSweep(JSValue_asCell(obj))->classID == class_id ? *js_opaque_of(js_cell_object(obj)) : NULL; }
+void *JS_GetOpaque(JSValueConst obj, JSClassID class_id) { return js_is_object(obj) && JSObject_classInfoAlsoInSweep(JSValue_asCell(obj))->classID == class_id ? *js_opaque_of(js_cell_object(obj)) : NULL; }
 void *JS_GetOpaque2(JSContext *ctx, JSValueConst obj, JSClassID class_id)
 {
     void *p = JS_GetOpaque(obj, class_id);
     if (p)
         return p;
-    if (!JS_IsObject(obj) && (class_id == JS_CLASS_WEAKMAP || class_id == JS_CLASS_WEAKSET || class_id == JS_CLASS_WEAK_REF || class_id == JS_CLASS_FINALIZATION_REGISTRY))
+    if (!js_is_object(obj) && (class_id == JS_CLASS_WEAKMAP || class_id == JS_CLASS_WEAKSET || class_id == JS_CLASS_WEAK_REF || class_id == JS_CLASS_FINALIZATION_REGISTRY))
         JS_ThrowTypeErrorAtom(ctx, "Called %s function on non-object", js_class_name(ctx->rt, class_id));
-    else if (!JS_IsObject(obj) && (class_id == JS_CLASS_MAP || class_id == JS_CLASS_SET))
+    else if (!js_is_object(obj) && (class_id == JS_CLASS_MAP || class_id == JS_CLASS_SET))
         js_throw_not_an_object(ctx, obj, JS_ATOM_NULL);
     else
         JS_ThrowTypeErrorInvalidClass(ctx, class_id);
@@ -658,16 +675,20 @@ void *JS_GetOpaque2(JSContext *ctx, JSValueConst obj, JSClassID class_id)
 }
 void *JS_GetAnyOpaque(JSValueConst obj, JSClassID *class_id)
 {
-    *class_id = JS_IsObject(obj) ? JSObject_classInfoAlsoInSweep(JSValue_asCell(obj))->classID : 0;
-    return JS_IsObject(obj) ? *js_opaque_of(js_cell_object(obj)) : NULL;
+    if (!js_is_object(obj)) {
+        *class_id = 0;
+        return NULL;
+    }
+    const ClassInfo *info = JSObject_classInfoAlsoInSweep(JSValue_asCell(obj));
+    *class_id = info->classID;
+    return HostClass_of(info) ? ((JSHostObject *)(void *)js_cell_object(obj))->opaque : NULL;
 }
 
 int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj, JSValue prop, JSValue val, int flags)
 {
-    if (JS_IsUndefined(this_obj) || JS_IsNull(this_obj)) {
+    if (js_key_of_nothing(ctx, this_obj, prop)) {
         JS_FreeValue(ctx, prop);
         JS_FreeValue(ctx, val);
-        js_throw_not_an_object(ctx, this_obj, JS_ATOM_NULL);
         return -1;
     }
     JSAtom name = JS_ValueToAtom(ctx, prop);
@@ -684,7 +705,7 @@ static uint32_t js_string_obj_get_length(JSContext *ctx, JSValueConst obj)
 {
     (void)ctx;
     JSValue text = ((JSInternalFieldObject *)(void *)js_cell_object(obj))->internalFields[JSWrapperObject_WrappedValue];
-    return JS_IsString(text) ? string_rope_get_len(text) : 0;
+    return js_is_string(text) ? string_rope_get_len(text) : 0;
 }
 static bool js_is_es_module_atom(JSRuntime *rt, JSAtom atom)
 {
@@ -729,7 +750,7 @@ static JSValue js_inquire(JSContext *ctx, JSObject *o, JSAtom name, bool is_own)
 static JSValue js_display_name(JSContext *ctx, JSObject *f)
 {
     JSValue shown = js_inquire(ctx, f, VM_heldStaticName(ctx->rt, "displayName"), true);
-    if (JS_IsString(shown))
+    if (js_is_string(shown))
         return shown;
     const JSCell *executable = JSFunction_executable((JSFunction *)(void *)f);
     JSAtom name = executable->type == NativeExecutableType ? ((const NativeExecutable *)(const void *)executable)->name : ((const FunctionExecutable *)(const void *)executable)->unlinkedExecutable->ecmaName;
@@ -737,7 +758,11 @@ static JSValue js_display_name(JSContext *ctx, JSObject *f)
 }
 static bool js_says_more_than_object(JSContext *ctx, JSValueConst text)
 {
-    return JS_IsString(text) && string_rope_get_len(text) && !JSCell_sameText(JSValue_asCell(text), (const JSCell *)(const void *)JSAtom_toJSString(ctx, JS_ATOM_Object));
+    JSString *object_name;
+    if (!js_is_string(text) || !string_rope_get_len(text))
+        return false;
+    object_name = JSAtom_toJSString(ctx, JS_ATOM_Object);
+    return !object_name || !JSCell_sameText(JSValue_asCell(text), &object_name->cell);
 }
 const char *JSObject_calculatedClassName(JSObject *o)
 {
@@ -751,11 +776,11 @@ const char *JSObject_calculatedClassName(JSObject *o)
     if (!ctx)
         return s->classInfo->className;
     JSValue constructor = js_inquire(ctx, o, JS_ATOM_constructor, false), text = ValueUndefined;
-    if (JS_IsObject(constructor) && JSValue_asCell(constructor)->type == JSFunctionType)
+    if (js_is_object(constructor) && JSValue_asCell(constructor)->type == JSFunctionType)
         text = js_display_name(ctx, js_cell_object(constructor));
     if (!js_says_more_than_object(ctx, text))
         text = js_inquire(ctx, o, JS_ATOM_Symbol_toStringTag, false);
-    if (!JS_IsString(text) || !string_rope_get_len(text))
+    if (!js_is_string(text) || !string_rope_get_len(text))
         return s->classInfo->className;
     size_t length;
     const char *letters = JS_ToCStringLen(ctx, &length, text);
@@ -769,7 +794,10 @@ const char *JSObject_calculatedClassName(JSObject *o)
 static bool js_get_fast_array_element(JSContext *ctx, JSObject *p, uint32_t idx, JSValue *pval)
 {
     uint8_t shape = JSObject_indexingShape(p);
-    if (!JSObject_isJSArray(p) || (shape != Int32Shape && shape != DoubleShape && shape != ContiguousShape) || idx >= JSArray_length(p))
+    if (!JSObject_isJSArray(p) || !p->butterfly || (shape != Int32Shape && shape != DoubleShape && shape != ContiguousShape))
+        return false;
+    const IndexingHeader *header = Butterfly_indexingHeader(p->butterfly);
+    if (idx >= header->publicLength || idx >= header->vectorLength)
         return false;
     JSValue value = Butterfly_valueOfSlot(shape, ((const JSValue *)(const void *)p->butterfly)[idx]);
     if (value == ValueEmpty)
