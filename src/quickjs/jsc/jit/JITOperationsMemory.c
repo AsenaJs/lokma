@@ -16,7 +16,7 @@ PLAIN_OPERATION(void, MemoryFill8, void *dst, int32_t target, size_t count)
         memset(dst, target, count);
 }
 
-static inline __attribute__((always_inline)) void fillElements(void *dst, const void *element, size_t size, size_t count)
+static inline __attribute__((always_inline)) void JITOperationsMemory_fillElements(void *dst, const void *element, size_t size, size_t count)
 {
     for (char *to = dst; count--; to += size)
         memcpy(to, element, size);
@@ -24,11 +24,11 @@ static inline __attribute__((always_inline)) void fillElements(void *dst, const 
 PLAIN_OPERATION(void, MemoryFill16, void *dst, uint32_t pattern, size_t count)
 {
     uint16_t element = (uint16_t)pattern;
-    fillElements(dst, &element, sizeof element, count);
+    JITOperationsMemory_fillElements(dst, &element, sizeof element, count);
 }
-PLAIN_OPERATION(void, MemoryFill32, void *dst, uint32_t pattern, size_t count) { fillElements(dst, &pattern, sizeof pattern, count); }
-PLAIN_OPERATION(void, MemoryFill64, void *dst, uint64_t pattern, size_t count) { fillElements(dst, &pattern, sizeof pattern, count); }
-PLAIN_OPERATION(void, MemoryFill128, void *dst, uint64_t lane0, uint64_t lane1, size_t count) { fillElements(dst, (uint64_t[2]){ lane0, lane1 }, 2 * sizeof lane0, count); }
+PLAIN_OPERATION(void, MemoryFill32, void *dst, uint32_t pattern, size_t count) { JITOperationsMemory_fillElements(dst, &pattern, sizeof pattern, count); }
+PLAIN_OPERATION(void, MemoryFill64, void *dst, uint64_t pattern, size_t count) { JITOperationsMemory_fillElements(dst, &pattern, sizeof pattern, count); }
+PLAIN_OPERATION(void, MemoryFill128, void *dst, uint64_t lane0, uint64_t lane1, size_t count) { JITOperationsMemory_fillElements(dst, (uint64_t[2]){ lane0, lane1 }, 2 * sizeof lane0, count); }
 PLAIN_OPERATION(void, GCSafeMemoryMove, void *dst, const void *src, size_t bytes)
 {
     if (!bytes)
