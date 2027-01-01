@@ -382,14 +382,17 @@ JSValue js_exception_take(VM *vm)
     VM_clearException(vm);
     return value;
 }
-JSValue VM_takeExceptionForHost(VM *vm)
+JSValue VM_takeExceptionForHost(JSGlobalObject *ctx)
 {
+    VM *vm = JSGlobalObject_vm(ctx);
     bool termination = VM_hasPendingTerminationException(vm);
     JSValue value = js_exception_take(vm);
     if (!termination)
         return value;
     TerminationReason reason = clearTerminationRequest(vm);
     setTerminationValue(vm, ValueUndefined);
+    if (value == ValueUndefined)
+        value = VM_makeTerminationValue(ctx);
     if (!VM_isEntered(vm)) {
         if (VM_watchdog(vm))
             Watchdog_hostHasStopped(VM_watchdog(vm));
