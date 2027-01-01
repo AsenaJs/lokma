@@ -174,9 +174,12 @@ static bool BytecodeGenerator_isLexical(uint32_t mark) { return mark <= JS_MARK_
 static bool GeneratorScopes_isClosureMade(const BytecodeGenerator *g, uint32_t from, uint32_t to)
 {
     const uint8_t *code = g->fd->byte_code.buf;
-    for (; from < to; from += opcode_info[code[from]].size)
-        if (code[from] == OP_fclosure)
+    for (; from < to;) {
+        int op = code[from];
+        if (op == OP_fclosure || op == OP_define_class || op == OP_define_class_computed || op == OP_eval || op == OP_apply_eval)
             return true;
+        from += (op == OP_is_undefined ? &short_opcode_info(op) : &opcode_info[op])->size;
+    }
     return false;
 }
 
