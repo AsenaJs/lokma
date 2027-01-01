@@ -103,6 +103,7 @@ def registry(changed):
 
     add("heap_poison", "heap/* borders/heap")
     add("parallel_marking", "heap/* borders/heap runtime/HelperThreadPool")
+    add("class_table", "runtime/ClassID runtime/ClassTable runtime/JSCell runtime/classes runtime/InternalFunction heap/MarkedSpace borders/value borders/layout borders/heap")
     add("value_recovery", "bytecode/ValueRecovery jit/CallFrameShuffler")
 
     shell = {
