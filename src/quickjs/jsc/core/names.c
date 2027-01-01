@@ -208,16 +208,8 @@ static void js_rope_hash_update(WyHash *w, const JSString *s, bool wide, uint8_t
         js_rope_hash_update(w, f2, wide, limit);
 }
 
-static uint32_t js_string_hash(JSRuntime *rt, JSString *p)
+static uint32_t js_rope_hash_stream(JSRuntime *rt, const JSString *p)
 {
-    if (!JSString_isRope(p)) {
-        StringImpl *impl = JSString_valueInternal(p);
-        uint32_t h = __atomic_load_n(&impl->hashAndFlags, __ATOMIC_RELAXED) >> StringImpl_flagCount;
-        if (h)
-            return h;
-        js_count_steps(rt, js_steps_of_letters(impl->length));
-        return StringImpl_hash(impl);
-    }
     uint32_t length = JSString_length(p);
     js_count_steps(rt, js_steps_of_letters(length));
     if (JSString_isSubstring(p))
@@ -229,6 +221,20 @@ static uint32_t js_string_hash(JSRuntime *rt, JSString *p)
     js_rope_hash_update(&w, p, wide, limit);
     uint32_t h = wyhash_fini(&w) & StringImpl_hashMask;
     return h ? h : 1;
+}
+
+static uint32_t js_string_hash(JSRuntime *rt, JSString *p)
+{
+    StringImpl *impl = JSString_isRope(p) ? JSString_tryResolve(rt, p) : JSString_valueInternal(p);
+    if (unlikely(!impl))
+        return js_rope_hash_stream(rt, p);
+    uint32_t h = __atomic_load_n(&impl->hashAndFlags, __ATOMIC_RELAXED) >> StringImpl_flagCount;
+    if (h)
+        return h;
+    js_count_steps(rt, js_steps_of_letters(impl->length));
+    h = StringImpl_hash(impl);
+    ensureStillAlive(p);
+    return h;
 }
 static uint32_t hash_string_rope(JSRuntime *rt, JSValueConst val, uint32_t h)
 {

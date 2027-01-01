@@ -300,9 +300,18 @@ static void checkHeapTexts(void)
     assert(JSString_isNonSubstringRope(rope));
 
     testCountedSteps = 0;
-    uint32_t ropeHash = js_string_hash(&vm, rope);
+    uint32_t streamRopeHash = js_rope_hash_stream(&vm, rope);
     assert(JSString_isNonSubstringRope(rope));
     assert(testCountedSteps == 11);
+
+    testCountedSteps = 0;
+    uint32_t ropeHash = js_string_hash(&vm, rope);
+    assert(ropeHash == streamRopeHash && !JSString_isRope(rope));
+    assert(testCountedSteps == 11);
+    testCountedSteps = 0;
+    assert(js_string_hash(&vm, rope) == ropeHash);
+    assert(testCountedSteps == 0);
+
     JSString *flatHelloWorld = make8(&vm, "hello-world");
     testCountedSteps = 0;
     assert(js_string_hash(&vm, flatHelloWorld) == ropeHash);
@@ -314,20 +323,58 @@ static void checkHeapTexts(void)
     const uint16_t wideLatin[] = { 'w', 'o', 'r', 'l', 'd' };
     JSString *wideLatinRope = jsString2(&ctx, left, make16(&vm, wideLatin, 5));
     assert(wideLatinRope && JSString_isNonSubstringRope(wideLatinRope) && !JSString_is8Bit(wideLatinRope));
-    assert(js_string_hash(&vm, wideLatinRope) == ropeHash);
+    assert(js_rope_hash_stream(&vm, wideLatinRope) == ropeHash);
     assert(JSString_isNonSubstringRope(wideLatinRope));
+    assert(js_string_hash(&vm, wideLatinRope) == ropeHash);
+    assert(!JSString_isRope(wideLatinRope));
+    testCountedSteps = 0;
+    assert(js_string_hash(&vm, wideLatinRope) == ropeHash);
+    assert(testCountedSteps == 0);
 
     const uint16_t wideTail[] = { 0x03b1, 0x03b2 };
     const uint16_t mixedExpected[] = { 'h', 'e', 'l', 'l', 'o', '-', 0x03b1, 0x03b2 };
+    uint32_t mixedHash = StringView_hash((StringView){ mixedExpected, 8, false });
     JSString *mixedRope = jsString2(&ctx, left, make16(&vm, wideTail, 2));
     assert(mixedRope && JSString_isNonSubstringRope(mixedRope));
-    assert(js_string_hash(&vm, mixedRope) == StringView_hash((StringView){ mixedExpected, 8, false }));
+    assert(js_rope_hash_stream(&vm, mixedRope) == mixedHash);
     assert(JSString_isNonSubstringRope(mixedRope));
+    assert(js_string_hash(&vm, mixedRope) == mixedHash);
+    assert(!JSString_isRope(mixedRope));
+    testCountedSteps = 0;
+    assert(js_string_hash(&vm, mixedRope) == mixedHash);
+    assert(testCountedSteps == 0);
 
     JSString *sub = jsSubstring(&ctx, flatHelloWorld, 6, 5);
     assert(sub && JSString_isSubstring(sub));
-    assert(js_string_hash(&vm, sub) == StringView_hash(view("world")));
+    assert(js_rope_hash_stream(&vm, sub) == StringView_hash(view("world")));
     assert(JSString_isSubstring(sub));
+    testCountedSteps = 0;
+    assert(js_string_hash(&vm, sub) == StringView_hash(view("world")));
+    assert(testCountedSteps == 5 && !JSString_isRope(sub));
+    testCountedSteps = 0;
+    assert(js_string_hash(&vm, sub) == StringView_hash(view("world")));
+    assert(testCountedSteps == 0);
+
+    StringBuffer emptySb;
+    assert(!string_buffer_init(&ctx, &emptySb, 0));
+    assert(!emptySb.letters && !emptySb.size);
+    assert(!string_buffer_write8(&emptySb, (const uint8_t *)"", 0));
+    assert(!string_buffer_write16(&emptySb, wideTail, 0));
+    assert(!emptySb.letters);
+    JSValue emptySbOut = string_buffer_end(&emptySb);
+    assert(!JS_IsException(emptySbOut) && JS_VALUE_GET_STRING(emptySbOut) == vm.texts.smallStrings.emptyString);
+    JS_FreeValue(&ctx, emptySbOut);
+
+    StringBuffer growSb;
+    assert(!string_buffer_init(&ctx, &growSb, 0));
+    assert(!growSb.letters);
+    assert(!string_buffer_puts8(&growSb, "ab"));
+    assert(!string_buffer_putc16(&growSb, 0x03b1));
+    JSValue growSbOut = string_buffer_end(&growSb);
+    const uint16_t growExpected[] = { 'a', 'b', 0x03b1 };
+    assert(!JS_IsException(growSbOut));
+    assert(StringView_equal(js_view_of_text(JS_VALUE_GET_STRING(growSbOut)), (StringView){ growExpected, 3, false }));
+    JS_FreeValue(&ctx, growSbOut);
 
     StringBuffer sb;
     assert(!string_buffer_init(&ctx, &sb, 16));
@@ -339,6 +386,29 @@ static void checkHeapTexts(void)
     assert(!JS_IsException(sbOut));
     assert(StringView_equal(js_view_of_text(JS_VALUE_GET_STRING(sbOut)), view("hello-world")));
     JS_FreeValue(&ctx, sbOut);
+
+    char baseChars[360];
+    memset(baseChars, 'q', sizeof baseChars);
+    baseChars[0] = 'P';
+    baseChars[359] = 'S';
+    StringImpl *sliceBase = StringImpl_create8((const Latin1Character *)baseChars, sizeof baseChars);
+    assert(sliceBase);
+    StringImpl *sliceImplA = StringImpl_createSubstringSharingImpl(sliceBase, 8, 320);
+    StringImpl *sliceImplB = StringImpl_createSubstringSharingImpl(sliceBase, 8, 320);
+    StringImpl_deref(&vm, sliceBase);
+    assert(sliceImplA && sliceImplB);
+    JSString *sliceCellA = JSString_create(&vm, sliceImplA);
+    JSString *sliceCellB = JSString_create(&vm, sliceImplB);
+    assert(sliceCellA && sliceCellB);
+    size_t extraBefore = vm.heap->bytesAllocatedThisCycle;
+    StringImpl *sliceAtomA = JSString_tryResolveToAtom(&vm, sliceCellA);
+    assert(sliceAtomA && sliceAtomA != sliceImplA && StringImpl_isAtom(sliceAtomA));
+    assert(StringImpl_cost(sliceAtomA) == 0);
+    assert(vm.heap->bytesAllocatedThisCycle >= extraBefore + 320);
+    size_t extraAfterA = vm.heap->bytesAllocatedThisCycle;
+    StringImpl *sliceAtomB = JSString_tryResolveToAtom(&vm, sliceCellB);
+    assert(sliceAtomB == sliceAtomA);
+    assert(vm.heap->bytesAllocatedThisCycle == extraAfterA);
 
     AtomStringTable *t = VM_atomStringTable(&vm);
     StringImpl *fooAtom = AtomStringImpl_add(t, view("foobar"));
@@ -430,27 +500,29 @@ static void checkHeapTexts(void)
     assert(StringView_equal(js_view_of_text(JS_VALUE_GET_STRING(concat3)), view("<abcd>")));
     JS_FreeValue(&ctx, concat3);
 
+    JSString *joinRope = jsString2(&ctx, left, right);
+    assert(joinRope && JSString_isNonSubstringRope(joinRope));
     assert(!vm.heap->protectedValues.size);
     JSStringJoiner singleJoiner;
     JSStringJoiner_begin(&singleJoiner, &vm, view(","));
-    assert(JSStringJoiner_append(&ctx, &singleJoiner, JSValue_fromCell(rope)));
-    assert(JSString_isNonSubstringRope(rope));
+    assert(JSStringJoiner_append(&ctx, &singleJoiner, JSValue_fromCell(joinRope)));
+    assert(JSString_isNonSubstringRope(joinRope));
     assert(vm.heap->protectedValues.size == 1);
     JSString *singleOut = JSStringJoiner_join(&ctx, &singleJoiner);
-    assert(singleOut == rope);
-    assert(JSString_isNonSubstringRope(rope));
+    assert(singleOut == joinRope);
+    assert(JSString_isNonSubstringRope(joinRope));
     JSStringJoiner_end(&singleJoiner);
     assert(!vm.heap->protectedValues.size);
 
     JSStringJoiner mixedJoiner;
     JSStringJoiner_begin(&mixedJoiner, &vm, view("|"));
-    assert(JSStringJoiner_append(&ctx, &mixedJoiner, JSValue_fromCell(rope)));
-    assert(JSStringJoiner_append(&ctx, &mixedJoiner, JSValue_fromCell(rope)));
+    assert(JSStringJoiner_append(&ctx, &mixedJoiner, JSValue_fromCell(joinRope)));
+    assert(JSStringJoiner_append(&ctx, &mixedJoiner, JSValue_fromCell(joinRope)));
     assert(vm.heap->protectedValues.size == 1);
     JSStringJoiner_appendDouble(&mixedJoiner, 1.5);
-    assert(JSString_isNonSubstringRope(rope));
+    assert(JSString_isNonSubstringRope(joinRope));
     JSString *mixedOut = JSStringJoiner_join(&ctx, &mixedJoiner);
-    assert(mixedOut && JSString_isNonSubstringRope(rope));
+    assert(mixedOut && JSString_isNonSubstringRope(joinRope));
     assert(StringView_equal(StringImpl_view(JSString_value(&ctx, mixedOut)), view("hello-world|hello-world|1.5")));
     JSStringJoiner_end(&mixedJoiner);
     assert(!vm.heap->protectedValues.size);
@@ -460,27 +532,59 @@ static void checkHeapTexts(void)
     assert(wideRope && JSString_isNonSubstringRope(wideRope));
     JSStringJoiner wideJoiner;
     JSStringJoiner_begin(&wideJoiner, &vm, view(":"));
-    assert(JSStringJoiner_append(&ctx, &wideJoiner, JSValue_fromCell(rope)));
+    assert(JSStringJoiner_append(&ctx, &wideJoiner, JSValue_fromCell(joinRope)));
     assert(JSStringJoiner_append(&ctx, &wideJoiner, JSValue_fromCell(wideRope)));
     assert(vm.heap->protectedValues.size == 2);
     JSString *wideOut = JSStringJoiner_join(&ctx, &wideJoiner);
     assert(wideOut && !JSString_is8Bit(wideOut));
-    assert(JSString_isNonSubstringRope(rope) && JSString_isNonSubstringRope(wideRope));
+    assert(JSString_isNonSubstringRope(joinRope) && JSString_isNonSubstringRope(wideRope));
     const uint16_t wideJoinExpected[] = { 'h', 'e', 'l', 'l', 'o', '-', 'w', 'o', 'r', 'l', 'd', ':', 0x03b1, 0x03b2 };
     assert(StringView_equal(StringImpl_view(JSString_value(&ctx, wideOut)), (StringView){ wideJoinExpected, 14, false }));
     JSStringJoiner_end(&wideJoiner);
     assert(!vm.heap->protectedValues.size);
 
+    JSStringJoiner emptySepJoiner;
+    JSStringJoiner_begin(&emptySepJoiner, &vm, view(""));
+    for (int i = 0; i < 5; ++i)
+        JSStringJoiner_appendEmptyString(&emptySepJoiner);
+    assert(emptySepJoiner.size == 1 && emptySepJoiner.stringsCount == 5 && emptySepJoiner.strings[0].additional == 4);
+    assert(JSStringJoiner_join(&ctx, &emptySepJoiner) == vm.texts.smallStrings.emptyString);
+    JSStringJoiner_end(&emptySepJoiner);
+
+    JSStringJoiner commaEmptyJoiner;
+    JSStringJoiner_begin(&commaEmptyJoiner, &vm, view(","));
+    assert(JSStringJoiner_append(&ctx, &commaEmptyJoiner, JSValue_fromCell(vm.texts.smallStrings.emptyString)));
+    assert(JSStringJoiner_append(&ctx, &commaEmptyJoiner, ValueNull));
+    assert(JSStringJoiner_append(&ctx, &commaEmptyJoiner, ValueUndefined));
+    assert(commaEmptyJoiner.size == 1 && commaEmptyJoiner.stringsCount == 3 && commaEmptyJoiner.strings[0].additional == 2);
+    JSString *commaEmptyOut = JSStringJoiner_join(&ctx, &commaEmptyJoiner);
+    assert(commaEmptyOut && StringView_equal(StringImpl_view(JSString_value(&ctx, commaEmptyOut)), view(",,")));
+    JSStringJoiner_end(&commaEmptyJoiner);
+
     JSStringJoiner manyRopes;
     JSStringJoiner_begin(&manyRopes, &vm, view(","));
+    JSString *ropeItems[20];
+    char expectedMany[256];
+    size_t expectedLen = 0;
     for (int i = 0; i < 20; ++i) {
-        JSString *item = jsString2(&ctx, make8(&vm, "a"), make8(&vm, "b"));
-        assert(item && JSString_isNonSubstringRope(item));
-        assert(JSStringJoiner_append(&ctx, &manyRopes, JSValue_fromCell(item)));
+        char head[8], tail[8];
+        snprintf(head, sizeof head, "L%02d", i);
+        snprintf(tail, sizeof tail, "R%02d", i);
+        ropeItems[i] = jsString2(&ctx, make8(&vm, head), make8(&vm, tail));
+        assert(ropeItems[i] && JSString_isNonSubstringRope(ropeItems[i]));
+        assert(JSStringJoiner_append(&ctx, &manyRopes, JSValue_fromCell(ropeItems[i])));
+        if (i)
+            expectedMany[expectedLen++] = ',';
+        int written = snprintf(expectedMany + expectedLen, sizeof expectedMany - expectedLen, "L%02dR%02d", i, i);
+        assert(written == 6);
+        expectedLen += (size_t)written;
     }
+    expectedMany[expectedLen] = 0;
     assert(manyRopes.size == 20 && vm.heap->protectedValues.size == 20);
     JSString *manyOut = JSStringJoiner_join(&ctx, &manyRopes);
-    assert(manyOut && JSString_length(manyOut) == 20 * 2 + 19);
+    assert(manyOut && StringView_equal(StringImpl_view(JSString_value(&ctx, manyOut)), (StringView){ expectedMany, (uint32_t)expectedLen, true }));
+    for (int i = 0; i < 20; ++i)
+        assert(JSString_isNonSubstringRope(ropeItems[i]));
     JSStringJoiner_end(&manyRopes);
     assert(!vm.heap->protectedValues.size);
 
@@ -506,9 +610,11 @@ int main(void)
     JSString_destroy(&vm, &cell.cell);
     JSStringJoiner joiner;
     JSStringJoiner_begin(&joiner, &vm, view(","));
-    for (int i = 0; i < 40; ++i)
+    for (int i = 0; i < 70000; ++i)
         JSStringJoiner_appendEmptyString(&joiner);
-    assert(joiner.size == 40 && joiner.stringsCount == 40 && !joiner.hasOverflowed);
+    assert(joiner.size == 2 && joiner.stringsCount == 70000 && !joiner.hasOverflowed);
+    assert(joiner.strings == joiner.inlineStrings);
+    assert(joiner.strings[0].additional == UINT16_MAX && joiner.strings[1].additional == 70000 - (UINT16_MAX + 1) - 1);
     JSStringJoiner_end(&joiner);
     checkHeapTexts();
     return 0;

@@ -435,7 +435,11 @@ static bool swapToAtomString(VM *vm, JSString *s, StringImpl *atom)
         t->retainedCapacity = capacity;
     }
     t->retained[t->retainedCount++] = JSString_valueInternal(s);
+    size_t cost = StringImpl_cost(atom);
     setValue(s, atom);
+    if (cost)
+        Heap_reportExtraMemoryAllocated(vm, &s->cell, cost);
+    ensureStillAlive(s);
     return true;
 }
 

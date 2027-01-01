@@ -66,7 +66,12 @@ static void append8Bit(JSStringJoiner *j, StringImpl *string)
 }
 void JSStringJoiner_appendEmptyString(JSStringJoiner *j)
 {
-    add(j, (JSStringJoiner_Entry){ .view.is8Bit = true });
+    if (!j->hasOverflowed && j->size && !j->strings[j->size - 1].view.length && j->strings[j->size - 1].additional < UINT16_MAX) {
+        j->strings[j->size - 1].additional++;
+        j->stringsCount++;
+    } else {
+        add(j, (JSStringJoiner_Entry){ .view.is8Bit = true });
+    }
     j->lastString = NULL;
 }
 void JSStringJoiner_appendInt32(JSStringJoiner *j, int32_t value) { append8Bit(j, NumericStrings_addInt(j->vm, &VM_texts(j->vm)->numericStrings, value)); }

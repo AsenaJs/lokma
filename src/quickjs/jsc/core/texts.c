@@ -71,6 +71,8 @@ static int string_buffer_set_error(StringBuffer *s)
 static int string_buffer_init2(JSContext *ctx, StringBuffer *s, int size, int is_wide)
 {
     *s = (StringBuffer){ .ctx = ctx, .size = size, .is_wide_char = is_wide };
+    if (!size)
+        return 0;
     if (unlikely(size >= JS_LONG_TEXT) && js_poll_long_text(ctx, size))
         return string_buffer_set_error(s);
     s->letters = StringLetters_reallocate(NULL, size, !is_wide);
@@ -155,13 +157,15 @@ static int string_getc(JSString *p, int *pidx)
 
 static int string_buffer_write8(StringBuffer *s, const uint8_t *p, int len)
 {
+    if (len <= 0)
+        return s->error_status;
     if ((int64_t)s->len + len > s->size && string_buffer_realloc(s, (int64_t)s->len + len, 0))
         return -1;
     if (s->is_wide_char) {
         uint16_t *to = (uint16_t *)s->letters + s->len;
         for (int i = 0; i < len; i++)
             to[i] = p[i];
-    } else if (len) {
+    } else {
         memcpy((uint8_t *)s->letters + s->len, p, len);
     }
     s->len += len;
@@ -170,6 +174,8 @@ static int string_buffer_write8(StringBuffer *s, const uint8_t *p, int len)
 
 static int string_buffer_write16(StringBuffer *s, const uint16_t *p, int len)
 {
+    if (len <= 0)
+        return s->error_status;
     int c = 0;
     if (!s->is_wide_char)
         for (int i = 0; i < len; i++)
@@ -177,8 +183,7 @@ static int string_buffer_write16(StringBuffer *s, const uint16_t *p, int len)
     if (((int64_t)s->len + len > s->size || (!s->is_wide_char && c >= 0x100)) && string_buffer_realloc(s, (int64_t)s->len + len, c))
         return -1;
     if (s->is_wide_char) {
-        if (len)
-            memcpy((uint16_t *)s->letters + s->len, p, (size_t)len * 2);
+        memcpy((uint16_t *)s->letters + s->len, p, (size_t)len * 2);
     } else {
         uint8_t *to = (uint8_t *)s->letters + s->len;
         for (int i = 0; i < len; i++)
@@ -260,6 +265,10 @@ static JSValue string_buffer_end(StringBuffer *s)
     StringImpl *impl;
     if (s->error_status)
         return JS_EXCEPTION;
+    if (!s->len) {
+        string_buffer_free(s);
+        return js_empty_string(ctx->rt);
+    }
     if (((size_t)s->len << s->is_wide_char) <= StringBuffer_mostBytesCopied) {
         impl = s->is_wide_char ? StringImpl_create16(s->letters, s->len) : StringImpl_create8(s->letters, s->len);
         string_buffer_free(s);
