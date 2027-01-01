@@ -546,7 +546,7 @@ static int process_env_put(JSContext *ctx, JSValueConst object, ProcessEnv *env,
     if (!exists && is_ordinary) {
         if (asks_above && JS_VALUE_GET_OBJ(object)->shape->proto)
             return process_env_pass_on(ctx, env, object, name, value, flags);
-        if (!JS_VALUE_GET_OBJ(object)->extensible)
+        if (!js_is_extensible(JS_VALUE_GET_OBJ(object)))
             return JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
     }
     bool is_verbose_fetch = index == PROCESS_ENV_VERBOSE_FETCH;
@@ -569,7 +569,7 @@ static int process_env_assign_symbol(JSContext *ctx, JSValueConst object, Proces
         return JS_SetPropertyInternal2(ctx, env->values, name, js_dup(value), env->values, flags);
     if (JS_VALUE_GET_OBJ(object)->shape->proto)
         return process_env_pass_on(ctx, env, object, name, value, flags);
-    if (!JS_VALUE_GET_OBJ(object)->extensible)
+    if (!js_is_extensible(JS_VALUE_GET_OBJ(object)))
         return JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
     return JS_DefinePropertyValue(ctx, env->values, name, js_dup(value), JS_PROP_C_W_E);
 }
@@ -662,7 +662,7 @@ static int process_env_define_beside_store(JSContext *ctx, JSValueConst object, 
     int exists = JS_GetOwnProperty(ctx, NULL, env->values, name);
     if (exists < 0)
         return -1;
-    if (!exists && !JS_VALUE_GET_OBJ(object)->extensible)
+    if (!exists && !js_is_extensible(JS_VALUE_GET_OBJ(object)))
         return JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
     return JS_DefineProperty(ctx, env->values, name, value, JS_UNDEFINED, JS_UNDEFINED, flags);
 }

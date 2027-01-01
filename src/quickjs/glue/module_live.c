@@ -290,7 +290,7 @@ JSValue lk_module_live_holder(JSContext *ctx, JSValueConst object, JSAtom name)
             JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(holder), name);
             if (!shape || (shape->flags & JS_PROP_TMASK) != JS_PROP_VARREF || !js_is_live_binding(property->u.var_ref))
                 break;
-            namespace = JS_VALUE_GET_OBJ(property->u.var_ref->value)->u.c_function_data_record->data[0];
+            namespace = WriteBarrier_get(&JS_VALUE_GET_OBJ(property->u.var_ref->value)->u.c_function_data_record->data[0]);
         } else if (!lk_module_live_is(holder)) {
             break;
         }
