@@ -1,40 +1,89 @@
 #!/bin/sh
-set -u
+set -eu
 export LC_ALL=C
-processor=$1
+processor=${1:-}
+case "$processor" in
+  x64) arch=x86_64; family=x86 ;;
+  arm64) arch=aarch64; family=aarch64 ;;
+  *) echo "usage: files.sh x64|arm64" >&2; exit 2 ;;
+esac
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../.." && pwd)
 out=${OUT:-$TMPDIR/jsc-both}/objects-$processor
 mkdir -p "$out"
-cd "$top" || exit 1
-target=
-if [ "$processor" = arm64 ] && [ "$(uname -m)" != aarch64 ]; then
-  headers=$(zig env | sed -n 's/.*lib_dir[^"]*"\([^"]*\)".*/\1/p')/libc/include
-  [ -d "$headers/aarch64-linux-gnu" ] || { echo "the headers of arm64 are not here" >&2; exit 1; }
-  target="--target=aarch64-unknown-linux-gnu -nostdlibinc -isystem $headers/aarch64-linux-gnu -isystem $headers/generic-glibc -isystem $headers/aarch64-linux-any -isystem $headers/any-linux-any"
+out=$(cd "$out" && pwd)
+cd "$top"
+headers=
+host=$(uname -m)
+case "$host" in arm64) host=aarch64 ;; amd64) host=x86_64 ;; esac
+if [ "$arch" != "$host" ]; then
+  env_zig=$(zig env)
+  lib=$(printf '%s\n' "$env_zig" | sed -n 's/.*lib_dir[^"]*"\([^"]*\)".*/\1/p')
+  [ -n "$lib" ] || { echo "error: cannot locate Zig headers" >&2; exit 1; }
+  headers=$lib/libc/include
+  for dir in "$family-linux-gnu" generic-glibc "$family-linux-any" any-linux-any; do
+    [ -d "$headers/$dir" ] || { echo "error: missing $processor headers: $headers/$dir" >&2; exit 1; }
+  done
 fi
-"$LOKMA/tools/limited" run bun tools/jsc-files.ts "$processor" tests > "$out/tests.tsv" || exit 1
-"$LOKMA/tools/limited" run bun tools/jsc-files.ts "$processor" program > "$out/program.tsv" || exit 1
-for each in tests program; do sort -o "$out/$each.tsv" "$out/$each.tsv"; done
+for each in tests program; do
+  "$LOKMA/tools/limited" run bun tools/jsc-files.ts "$processor" "$each" > "$out/$each.tsv"
+  sort -o "$out/$each.tsv" "$out/$each.tsv"
+  awk -F '\t' 'NF != 3 || $1 !~ /^jsc\/[^[:space:]]+\.c$/ || !$2 || !$3 || seen[$1]++ { exit 1 } END { if (!NR) exit 1 }' "$out/$each.tsv" ||
+    { echo "error: empty or invalid $each manifest" >&2; exit 1; }
+done
+comm -13 "$out/tests.tsv" "$out/program.tsv" > "$out/missing"
+[ ! -s "$out/missing" ] || { echo "error: program entries absent from tests" >&2; cat "$out/missing" >&2; exit 1; }
+comm -23 "$out/tests.tsv" "$out/program.tsv" > "$out/only-rows.tsv"
+cut -f1 "$out/only-rows.tsv" > "$out/only.tsv"
 rm -f "$out"/*.o "$out/failed"
-export out target processor
-cut -f1,3 "$out/tests.tsv" | tr '\t' ' ' | xargs -r -P 4 -L 1 sh -c '
+export out headers arch family
+cut -f1,3 "$out/tests.tsv" > "$out/commands"
+xargs -r -P 4 -L 1 sh -ec '
   path=$1
   shift
   object=$out/$(echo "$path" | tr / _).o
-  nice "$LOKMA/tools/limited" free clang $target -std=gnu23 -D_GNU_SOURCE -DLOKMA_CORE=1 -funsigned-char -mno-implicit-float -Ijsc/borders -I. -Iengine -Ijsc/runtime -Ijsc/heap -Ijsc/bytecode -Ijsc/interpreter -Ijsc/llint "$@" -c "$path" -o "$object" || echo "$path" >> "$out/failed"' one
-objects() { cut -f1 "$1" | while read -r path; do object=$out/$(echo "$path" | tr / _).o; [ ! -f "$object" ] || echo "$object"; done; }
+  if [ -n "$headers" ]; then
+    set -- "--target=$arch-unknown-linux-gnu" -nostdlibinc -D__GLIBC_MINOR__=36 \
+      -isystem "$headers/$family-linux-gnu" -isystem "$headers/generic-glibc" \
+      -isystem "$headers/$family-linux-any" -isystem "$headers/any-linux-any" "$@"
+  fi
+  nice "$LOKMA/tools/limited" free clang -std=gnu23 -D_GNU_SOURCE -DLOKMA_CORE=1 -funsigned-char -mno-implicit-float -Ijsc/borders -I. -Iengine -Ijsc/runtime -Ijsc/heap -Ijsc/bytecode -Ijsc/interpreter -Ijsc/llint "$@" -c "$path" -o "$object" || echo "$path" >> "$out/failed"' one < "$out/commands"
 if [ -s "$out/failed" ]; then
-  sed 's/^/error: does not compile: /' "$out/failed"
+  sed 's/^/error: does not compile: /' "$out/failed" >&2
+  exit 1
 fi
-echo "$processor: $(wc -l < "$out/tests.tsv") files, $(wc -l < "$out/program.tsv") of them for a program, $(objects "$out/program.tsv" | xargs llvm-size -t | awk 'END { print $1 + $2 }') bytes"
-objects "$out/program.tsv" | xargs llvm-nm --defined-only -g 2> /dev/null | awk 'NF == 3 && $2 ~ /[TDRBC]/ { print $3 }' | sort > "$out/here"
-uniq -d < "$out/here" > "$out/twice"
-objects "$out/program.tsv" | xargs llvm-nm -u 2> /dev/null | awk '$1 == "U" { print $2 }' | sort -u > "$out/asked"
-comm -23 "$out/tests.tsv" "$out/program.tsv" | cut -f1 > "$out/only.tsv"
-objects "$out/only.tsv" | xargs -r llvm-nm --defined-only -g 2> /dev/null | awk 'NF == 3 && $2 == "T" { print $3 }' | sort -u > "$out/dumps"
-comm -12 "$out/asked" "$out/dumps" > "$out/missed"
-[ ! -s "$out/twice" ] || { echo "error: with two bodies:"; cat "$out/twice"; }
-[ ! -s "$out/missed" ] || { echo "error: a program asks for a function that only builds for tests have:"; cat "$out/missed"; }
-echo "asked for and written by nobody yet: $(sort -u "$out/here" | comm -23 "$out/asked" - | grep -cE '^[A-Z][A-Za-z0-9]*_|^js_|^operation')"
-[ ! -s "$out/failed" ] && [ ! -s "$out/twice" ] && [ ! -s "$out/missed" ]
+cd "$out"
+for each in program only; do
+  awk '{ gsub("/", "_", $1); print $1 ".o" }' "$each.tsv" > "$each.objects"
+  xargs -r llvm-nm -g --format=sysv < "$each.objects" > "$each.nm" ||
+    { echo "error: llvm-nm failed for $each" >&2; exit 1; }
+  awk -F '|' '
+    FILENAME == ARGV[1] { expected[$0]++; next }
+    /^Symbols from .*:$/ { sub(/^Symbols from /, ""); sub(/:$/, ""); file = $0; found[file]++; next }
+    /^Name +Value +Class / { headers[file]++; next }
+    /^[[:space:]]*$/ { next }
+    NF != 7 || !headers[file] || $1 !~ /[^ ]/ || $3 !~ /^ *[[:alpha:]?] *$/ { exit 1 }
+    { sub(/ +$/, "", $1); gsub(/ /, "", $3); print $3, $1 }
+    END {
+      for (f in expected) if (expected[f] != 1 || found[f] != 1 || headers[f] != 1) exit 1
+      for (f in found) if (!(f in expected)) exit 1
+    }' "$each.objects" "$each.nm" > "$each.symbols" ||
+    { echo "error: incomplete llvm-nm inspection of $each" >&2; exit 1; }
+done
+xargs llvm-size -t < program.objects > size
+bytes=$(awk '$NF == "(TOTALS)" { sum += $1 + $2; totals++ } END { if (!totals) exit 1; print sum }' size)
+echo "$processor: $(wc -l < tests.tsv) files, $(wc -l < program.tsv) of them for a program, $bytes bytes"
+awk '$1 ~ /^[TDRBC]$/ { print $2 }' program.symbols > here
+sort -o here here
+uniq -d < here > twice
+awk '$1 == "U" { print $2 }' program.symbols > asked
+sort -u -o asked asked
+awk '$1 == "T" { print $2 }' only.symbols > dumps
+sort -u -o dumps dumps
+comm -12 asked dumps > missed
+[ ! -s twice ] || { echo "error: with two bodies:"; cat twice; }
+[ ! -s missed ] || { echo "error: a program asks for a function that only builds for tests have:"; cat missed; }
+sort -u here > defined
+comm -23 asked defined > unresolved
+awk '/^[A-Z][A-Za-z0-9]*_|^js_|^operation/ { count++ } END { print "asked for and written by nobody yet: " count + 0 }' unresolved
+[ ! -s twice ] && [ ! -s missed ]
