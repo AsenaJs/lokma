@@ -97,14 +97,21 @@ static bool B3CheckSpecial_isValid(AirSpecial *base, AirInst *i)
     bool earlySubResult = (s->opcode == Air_BranchSub32 || s->opcode == Air_BranchSub64) && hidden.numArgs == 4;
     if (earlySubResult && (AirArg_equals(&args[3], &args[1]) || AirArg_equals(&args[3], &args[2])))
         return false;
-    if (separateAddResult || earlySubResult || B3CheckSpecial_hasUnrecoverableResult((AirOpcode)s->opcode)) {
+    bool unrecoverable = separateAddResult || earlySubResult || B3CheckSpecial_hasUnrecoverableResult((AirOpcode)s->opcode);
+    bool narrowResult = s->opcode == Air_BranchAdd32 || s->opcode == Air_BranchSub32 || s->opcode == Air_BranchNeg32;
+    if (unrecoverable || (narrowResult && AirArg_isReg(&args[hidden.numArgs - 1]))) {
         uint32_t resultIndex = airOpcodeRules[s->opcode] == AirRule_BranchAtomicStrongCAS ? 1 : hidden.numArgs - 1;
         const AirArg *scratch = s->opcode == Air_BranchMul64 && hidden.numArgs == 5 ? &args[3] : NULL;
         if (scratch && (AirArg_equals(scratch, &args[1]) || AirArg_equals(scratch, &args[2]) || AirArg_equals(scratch, &args[resultIndex])))
             return false;
         for (uint32_t n = ignored.numIgnoredAirArgs; n < i->numArgs; ++n) {
             const AirArg *input = &AirInst_args(i)[n];
-            if (AirArg_equals(&args[resultIndex], input) || (scratch && AirArg_equals(scratch, input)))
+            if (scratch && AirArg_equals(scratch, input))
+                return false;
+            if (!AirArg_equals(&args[resultIndex], input))
+                continue;
+            uint32_t child = n - ignored.numIgnoredAirArgs + ignored.numIgnoredB3Args;
+            if (unrecoverable || B3Type_width(B3Value_children(i->origin)[child]->type) > Width32)
                 return false;
         }
     }

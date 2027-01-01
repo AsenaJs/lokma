@@ -82,6 +82,38 @@ static void testCheck(AirCode *code, AirOpcode opcode)
     assert(!memcmp(jit->buffer.data, expected->buffer.data, jit->buffer.size));
 }
 
+static void testExitWidth(AirCode *code, AirOpcode opcode, uint32_t count, B3Type type)
+{
+    B3Procedure *p = code->proc;
+    bool add = opcode == Air_BranchAdd32 || opcode == Air_BranchAdd64;
+    B3Value *x = B3Procedure_addIntConstant(p, NULL, type, type == B3_Int32 ? INT32_MAX : INT64_C(0x123456787fffffff));
+    B3Value *y = add && count == 3 ? x : B3Procedure_addIntConstant(p, NULL, type, count == 2 ? 0 : 11);
+    B3Value *operands[] = { count == 2 ? y : x, count == 2 ? x : y };
+    B3Value *check = B3Procedure_add(p, B3Kind_make(add ? B3_CheckAdd : B3_CheckSub), type, NULL, 2, operands);
+    B3StackmapValue *stackmap = (B3StackmapValue *)check;
+    B3Value *wide = B3Procedure_addIntConstant(p, NULL, B3_Int64, INT64_C(0x123456787fffffff));
+    B3StackmapValue_append(p, stackmap, y, B3ValueRep_reg(regT2));
+    B3StackmapValue_append(p, stackmap, wide, B3ValueRep_reg(regT0));
+    AirSpecial *s = AirCode_checkSpecial(code, opcode, false, count, RoleMode_SameAsRep);
+    AirArg args[7] = { AirArg_special(s), AirArg_resCond(Overflow), reg(regT0), reg(regT0), reg(regT0) };
+    if (count == 4 || opcode == Air_BranchSub32 || opcode == Air_BranchSub64)
+        args[2] = reg(regT1);
+    args[count + 1] = reg(regT2);
+    args[count + 2] = reg(regT0);
+    AirInst inst = AirInst_make(code, Air_Patch, check, count + 3, args);
+    AirArgRole last = AirArg_Scratch;
+    s->type->forEachArg(s, &inst, saveLastRole, &last);
+    assert(last == (type == B3_Int32 ? AirArg_LateUse : AirArg_Use));
+    assert(s->type->isValid(s, &inst) == (type == B3_Int64));
+    B3StackmapValue_setConstraint(p, stackmap, 3, B3ValueRep_reg(regT3));
+    AirInst_args(&inst)[count + 2] = reg(regT3);
+    assert(s->type->isValid(s, &inst));
+    B3Value_children(check)[3] = x;
+    B3StackmapValue_setConstraint(p, stackmap, 3, B3ValueRep_reg(regT0));
+    AirInst_args(&inst)[count + 2] = reg(regT0);
+    assert(s->type->isValid(s, &inst));
+}
+
 static void testFourOperandAdd(AirCode *code, AirOpcode opcode)
 {
     B3Procedure *p = code->proc;
@@ -267,6 +299,14 @@ int main(void)
     testAddressRecovery(code, Air_BranchAdd64, false, regT1);
     testAddressRecovery(code, Air_BranchAdd64, true, regT0);
     testAddressRecovery(code, Air_BranchSub32, false, regT0);
+    testExitWidth(code, Air_BranchAdd32, 3, B3_Int32);
+    testExitWidth(code, Air_BranchAdd32, 4, B3_Int32);
+    testExitWidth(code, Air_BranchSub32, 3, B3_Int32);
+    testExitWidth(code, Air_BranchNeg32, 2, B3_Int32);
+    testExitWidth(code, Air_BranchAdd64, 3, B3_Int64);
+    testExitWidth(code, Air_BranchAdd64, 4, B3_Int64);
+    testExitWidth(code, Air_BranchSub64, 3, B3_Int64);
+    testExitWidth(code, Air_BranchNeg64, 2, B3_Int64);
     testFourOperandAdd(code, Air_BranchAdd32);
     testFourOperandAdd(code, Air_BranchAdd64);
     testSelfSubtract(code, Air_BranchSub32);
