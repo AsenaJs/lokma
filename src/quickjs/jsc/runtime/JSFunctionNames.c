@@ -65,11 +65,12 @@ void JSFunction_setFunctionName(JSGlobalObject *ctx, JSFunction *f, JSValue name
         StringImpl *description = JSAtom_string(vm, symbol);
         bool isPrivate = description && JSAtom_isPrivateName(vm, symbol);
         JS_FreeAtomRT(vm, symbol);
-        if (isPrivate)
-            text = JSString_create(vm, description);
+        if (!description)
+            text = jsEmptyString(vm);
         else {
-            JSString *before = description ? textOf(ctx, "[") : textOf(ctx, ""), *after = description ? textOf(ctx, "]") : NULL;
-            text = !description || !before || !after ? before : jsString3(ctx, before, JSString_create(vm, description), after);
+            text = JSString_create(vm, description);
+            if (!isPrivate && text)
+                text = jsString3(ctx, jsSingleCharacterString(vm, '['), text, jsSingleCharacterString(vm, ']'));
         }
     }
     text = withAccessorPrefix(ctx, f, text);

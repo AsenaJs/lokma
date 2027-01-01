@@ -41,7 +41,11 @@ static PropertyRefusal functionDefineOwnProperty(JSGlobalObject *ctx, JSObject *
 }
 static bool functionDeleteProperty(JSGlobalObject *ctx, JSObject *o, JSAtom name, DeletePropertySlot *slot)
 {
-    return JSFunction_deleteProperty(ctx, (JSFunction *)o, name) >= 0 && JSObject_deletePropertyOrdinary(ctx, o, name, slot);
+    JSFunction *f = (JSFunction *)o;
+    if (!JSFunction_reifyLazyProperty(ctx, f, name) || !JSObject_deletePropertyOrdinary(ctx, o, name, slot))
+        return false;
+    JSFunction_didDeleteProperty(f, name);
+    return true;
 }
 static bool functionGetOwnPropertyNames(JSGlobalObject *ctx, JSObject *o, const OwnPropertyNames *names)
 {
@@ -111,6 +115,11 @@ static void addMapped(void *opaque, uint32_t index)
     }
     list->data[list->size++] = index;
 }
+static void emitMapped(void *opaque, uint32_t index)
+{
+    const OwnPropertyNames *names = opaque;
+    names->index(names->opaque, index, 0);
+}
 static void addOwn(void *opaque, uint32_t index, uint32_t attributes) { (void)attributes, addMapped(opaque, index); }
 static int rising(const void *a, const void *b) { return *(const uint32_t *)a < *(const uint32_t *)b ? -1 : *(const uint32_t *)a > *(const uint32_t *)b; }
 static bool argumentsGetOwnPropertyNames(JSGlobalObject *ctx, JSObject *o, const OwnPropertyNames *names)
@@ -118,10 +127,14 @@ static bool argumentsGetOwnPropertyNames(JSGlobalObject *ctx, JSObject *o, const
     if (!Arguments_materializeSpecialsForNames(ctx, o))
         return false;
     Indexes list = { 0 };
-    Arguments_forEachMappedIndex(o, addMapped, &list);
     JSObject_forEachOwnIndex(o, addOwn, &list);
-    if (list.size)
+    if (!list.size) {
+        OwnPropertyNames callbacks = *names;
+        Arguments_forEachMappedIndex(o, emitMapped, &callbacks);
+    } else {
+        Arguments_forEachMappedIndex(o, addMapped, &list);
         qsort(list.data, list.size, sizeof *list.data, rising);
+    }
     for (uint32_t i = 0; i < list.size; i++) {
         PropertySlot slot;
         PropertySlot_init(&slot);

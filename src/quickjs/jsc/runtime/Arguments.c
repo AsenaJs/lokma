@@ -55,20 +55,20 @@ static DirectArguments *newDirect(VM *vm, Structure *structure, uint32_t length,
     a->length = length;
     a->minCapacity = capacity;
     a->callee = callee;
-    return JSCell_finishCreation(vm, a);
+    return a;
 }
 DirectArguments *DirectArguments_create(VM *vm, Structure *structure, uint32_t length, uint32_t capacity)
 {
     DirectArguments *a = newDirect(vm, structure, length, capacity, NULL);
     for (uint32_t i = 0; i < capacity; i++)
         a->storage[i] = ValueUndefined;
-    return a;
+    return JSCell_finishCreation(vm, a);
 }
 DirectArguments *DirectArguments_createByCopying(VM *vm, Structure *structure, const JSValue *values, uint32_t length, uint32_t capacity, JSFunction *callee)
 {
     DirectArguments *a = newDirect(vm, structure, length, capacity, callee);
     gcSafeMemcpy(a->storage, values, capacity * sizeof *values);
-    return a;
+    return JSCell_finishCreation(vm, a);
 }
 ScopedArguments *ScopedArguments_createByCopying(VM *vm, Structure *structure, const JSValue *values, uint32_t totalLength, JSFunction *callee, ScopedArgumentsTable *table, JSLexicalEnvironment *scope)
 {
@@ -174,6 +174,9 @@ static bool overrideThingsIfNecessary(JSGlobalObject *ctx, VM *vm, JSObject *o)
 {
     if (overrodeThings(o))
         return true;
+    bool *flags = isDirect(o) ? newFlags(ctx, vm, direct(o)->length) : NULL;
+    if (isDirect(o) && !flags)
+        return false;
     JSObject_putDirect(vm, o, ScopeAtom_length, JSValue_fromInt32((int32_t)internalLength(o)), DontEnum, NULL);
     JSObject_putDirect(vm, o, ScopeAtom_callee, JSValue_fromCell(calleeOf(o)), DontEnum, NULL);
     JSObject_putDirect(vm, o, ScopeAtom_Symbol_iterator, JSValue_fromCell(realmOf(o)->arrayProtoValuesFunction), DontEnum, NULL);
@@ -181,42 +184,46 @@ static bool overrideThingsIfNecessary(JSGlobalObject *ctx, VM *vm, JSObject *o)
         scoped(o)->overrodeThings = true;
         return true;
     }
-    bool *flags = newFlags(ctx, vm, direct(o)->length);
-    if (!flags)
-        return false;
     direct(o)->mappedArguments = flags;
     Heap_writeBarrierOwner(vm, &o->cell);
     return true;
 }
-static bool unmapArgument(JSGlobalObject *ctx, VM *vm, JSObject *o, uint32_t i)
+static bool prepareUnmap(JSGlobalObject *ctx, VM *vm, JSObject *o, uint32_t i)
 {
-    if (isDirect(o)) {
-        if (!overrideThingsIfNecessary(ctx, vm, o))
-            return false;
-        ((bool *)direct(o)->mappedArguments)[i] = true;
-        return true;
-    }
+    if (isDirect(o))
+        return overrideThingsIfNecessary(ctx, vm, o);
     ScopedArguments *a = scoped(o);
-    a->hasUnmappedArgument = true;
-    if (i >= a->table->length) {
-        a->storage[i - a->table->length] = ValueEmpty;
+    if (i >= a->table->length || !a->table->locked)
         return true;
-    }
-    ScopedArgumentsTable *table = ScopedArgumentsTable_trySet(vm, a->table, i, invalidScopeOffset);
+    ScopedArgumentsTable *table = ScopedArgumentsTable_trySetLength(vm, a->table, a->table->length);
     if (!table) {
         throwOutOfMemoryError(ctx);
         return false;
     }
     a->table = table;
     Heap_writeBarrierOwner(vm, &o->cell);
-    table->watchpointSets[i] = NULL;
     return true;
+}
+static void unmapArgument(JSObject *o, uint32_t i)
+{
+    if (isDirect(o)) {
+        ((bool *)direct(o)->mappedArguments)[i] = true;
+        return;
+    }
+    ScopedArguments *a = scoped(o);
+    a->hasUnmappedArgument = true;
+    if (i >= a->table->length) {
+        a->storage[i - a->table->length] = ValueEmpty;
+        return;
+    }
+    a->table->arguments[i] = invalidScopeOffset;
+    a->table->watchpointSets[i] = NULL;
 }
 static void **descriptorOf(JSObject *o) { return isDirect(o) ? &direct(o)->modifiedArgumentsDescriptor : &scoped(o)->modifiedArgumentsDescriptor; }
 /// JavaScriptCore has a byte for the named ones only in ScopedArguments, and forgets the attributes of the others; today's engine does not.
 static uint32_t descriptorLength(const JSObject *o) { return internalLength(o); }
 static bool isModifiedArgumentDescriptor(JSObject *o, uint32_t i) { return *descriptorOf(o) && i < descriptorLength(o) && ((const bool *)*descriptorOf(o))[i]; }
-static bool setModifiedArgumentDescriptor(JSGlobalObject *ctx, VM *vm, JSObject *o, uint32_t i)
+static bool reserveArgumentDescriptor(JSGlobalObject *ctx, VM *vm, JSObject *o, uint32_t i)
 {
     if (i >= descriptorLength(o))
         return true;
@@ -227,8 +234,12 @@ static bool setModifiedArgumentDescriptor(JSGlobalObject *ctx, VM *vm, JSObject 
         *descriptorOf(o) = flags;
         Heap_writeBarrierOwner(vm, &o->cell);
     }
-    ((bool *)*descriptorOf(o))[i] = true;
     return true;
+}
+static void setModifiedArgumentDescriptor(JSObject *o, uint32_t i)
+{
+    if (i < descriptorLength(o))
+        ((bool *)*descriptorOf(o))[i] = true;
 }
 
 /// ClonedArguments: `callee` and the iterator.
@@ -304,11 +315,15 @@ int Arguments_deletePropertyByIndex(JSGlobalObject *ctx, JSObject *o, uint32_t i
     if (isCloned(o))
         return JSObject_deletePropertyByIndexOrdinary(ctx, o, index);
     VM *vm = VM_ofCell(o);
-    if ((isModifiedArgumentDescriptor(o, index) || !isMappedArgument(o, index)) && !JSObject_deletePropertyByIndexOrdinary(ctx, o, index))
-        return 0;
-    if (isMappedArgument(o, index) && !unmapArgument(ctx, vm, o, index))
+    bool mapped = isMappedArgument(o, index);
+    if (!reserveArgumentDescriptor(ctx, vm, o, index) || (mapped && !prepareUnmap(ctx, vm, o, index)))
         return -1;
-    return setModifiedArgumentDescriptor(ctx, vm, o, index) ? 1 : -1;
+    if ((isModifiedArgumentDescriptor(o, index) || !mapped) && !JSObject_deletePropertyByIndexOrdinary(ctx, o, index))
+        return 0;
+    if (mapped)
+        unmapArgument(o, index);
+    setModifiedArgumentDescriptor(o, index);
+    return 1;
 }
 PropertyRefusal Arguments_defineOwnIndexedProperty(JSGlobalObject *ctx, JSObject *o, uint32_t index, const PropertyDescriptor *descriptor)
 {
@@ -316,24 +331,30 @@ PropertyRefusal Arguments_defineOwnIndexedProperty(JSGlobalObject *ctx, JSObject
         return JSObject_defineOwnIndexedPropertyOrdinary(ctx, o, index, descriptor);
     VM *vm = VM_ofCell(o);
     bool isMapped = isMappedArgument(o, index), becomesReadOnly = descriptor->present & Descriptor_hasWritable && descriptor->attributes & ReadOnly;
+    bool isAccessor = descriptor->present & (Descriptor_hasGet | Descriptor_hasSet);
+    bool needsUnmap = isMapped && (isAccessor || becomesReadOnly);
+    if (!reserveArgumentDescriptor(ctx, vm, o, index) || (needsUnmap && !prepareUnmap(ctx, vm, o, index)))
+        return PropertyRefusal_Threw;
     PropertyDescriptor d = *descriptor;
-    if (isMapped && !isModifiedArgumentDescriptor(o, index))
-        JSObject_putDirectIndex(ctx, o, index, getIndexQuickly(o, index), 0);
-    else if (isMapped && becomesReadOnly && !(d.present & Descriptor_hasValue)) {
+    if (isMapped && !isModifiedArgumentDescriptor(o, index)) {
+        PropertyRefusal materialized = JSObject_putDirectIndex(ctx, o, index, getIndexQuickly(o, index), 0);
+        if (materialized != PropertyRefusal_None)
+            return materialized;
+    } else if (isMapped && becomesReadOnly && !(d.present & Descriptor_hasValue)) {
         d.value = getIndexQuickly(o, index);
         d.present |= Descriptor_hasValue;
     }
     PropertyRefusal refusal = JSObject_defineOwnIndexedPropertyOrdinary(ctx, o, index, &d);
     if (refusal != PropertyRefusal_None)
         return refusal;
-    if (!setModifiedArgumentDescriptor(ctx, vm, o, index))
-        return PropertyRefusal_Threw;
+    setModifiedArgumentDescriptor(o, index);
     if (!isMapped)
         return PropertyRefusal_None;
-    bool isAccessor = descriptor->present & (Descriptor_hasGet | Descriptor_hasSet);
     if (!isAccessor && descriptor->present & Descriptor_hasValue)
         setIndexQuickly(vm, o, index, descriptor->value);
-    return (isAccessor || becomesReadOnly) && !unmapArgument(ctx, vm, o, index) ? PropertyRefusal_Threw : PropertyRefusal_None;
+    if (needsUnmap)
+        unmapArgument(o, index);
+    return PropertyRefusal_None;
 }
 bool Arguments_forEachMappedIndex(JSObject *o, void (*functor)(void *opaque, uint32_t index), void *opaque_)
 {

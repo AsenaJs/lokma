@@ -5,7 +5,7 @@
 #include "JSString.h"
 
 typedef struct AllocationProfileClearingWatchpoint { Watchpoint base; FunctionRareData *rareData; } AllocationProfileClearingWatchpoint;
-enum { maxSuperDepth = 32, lazyNames = 3 };
+enum { lazyNames = 3 };
 static const JSAtom lazyName[lazyNames] = { ScopeAtom_length, ScopeAtom_name, ScopeAtom_prototype };
 
 FunctionRareData *JSFunction_rareData(const JSFunction *f)
@@ -186,22 +186,6 @@ static void initializeAllocationProfileWatchpointSet(FunctionRareData *r)
         InlineWatchpointSet_startWatching(&r->allocationProfileWatchpointSet);
 }
 
-/// The half of FunctionRareData::initializeObjectAllocationProfile that knows classes. The other half is in Profiles.c (the profiles).
-static void initializeObjectAllocationProfile(VM *vm, JSGlobalObject *ctx, FunctionRareData *r, JSObject *prototype, uint32_t inlineCapacity, JSFunction *constructor)
-{
-    initializeAllocationProfileWatchpointSet(r);
-    uint32_t fields = 0;
-    JSObject *current = constructor ? &constructor->object : NULL;
-    for (uint32_t depth = 0; current && depth < maxSuperDepth && current->cell.type == JSFunctionType; depth++) {
-        FunctionExecutable *executable = jsExecutable((JSFunction *)current);
-        if (!executable || !FunctionExecutable_isClassConstructorFunction(executable))
-            break;
-        fields += FunctionExecutable_numberOfClassElementDefinitions(executable);
-        JSValue next = Structure_storedPrototype(JSCell_structure(&current->cell), current);
-        current = next == ValueNull ? NULL : (JSObject *)JSValue_asCell(next);
-    }
-    FunctionRareData_initializeObjectAllocationProfile(vm, ctx, r, prototype, fields > inlineCapacity ? fields : inlineCapacity, constructor);
-}
 Structure *FunctionRareData_internalFunctionAllocationStructure(VM *vm, JSGlobalObject *baseRealm, FunctionRareData *r, JSObject *prototype, Structure *base)
 {
     initializeAllocationProfileWatchpointSet(r);
@@ -283,13 +267,10 @@ int JSFunction_defineOwnProperty(JSGlobalObject *ctx, JSFunction *f, JSAtom name
     noteChange(VM_ofCell(f), f, name, 0);
     return 0;
 }
-int JSFunction_deleteProperty(JSGlobalObject *ctx, JSFunction *f, JSAtom name)
+void JSFunction_didDeleteProperty(JSFunction *f, JSAtom name)
 {
-    if (!JSFunction_reifyLazyProperty(ctx, f, name))
-        return -1;
-    if (name != ScopeAtom_prototype)
+    if (name == ScopeAtom_length || name == ScopeAtom_name)
         noteChange(VM_ofCell(f), f, name, name == ScopeAtom_length ? FunctionRareData_hasDeletedLength : FunctionRareData_hasDeletedName);
-    return 0;
 }
 typedef struct OwnNames { OwnNameFunctor *functor; void *opaque; bool isInFront[lazyNames]; } OwnNames;
 static bool standsInFront(const OwnNames *n, JSAtom name)
@@ -317,7 +298,7 @@ bool JSFunction_forEachOwnName(JSGlobalObject *ctx, JSFunction *f, OwnNameFuncto
     FunctionRareData *r = JSFunction_rareData(f);
     uint8_t bits = r ? r->reifiedBits : 0;
     bool isLazy = hasLazyNames(f);
-    OwnNames names = { functor, opaque_, { isLazy && !(bits & FunctionRareData_hasDeletedLength), isLazy && !(bits & FunctionRareData_hasDeletedName), isLazy } };
+    OwnNames names = { functor, opaque_, { isLazy && !(bits & FunctionRareData_hasDeletedLength), isLazy && !(bits & FunctionRareData_hasDeletedName), JSFunction_hasLazyPrototype(f) } };
     Structure *s = JSCell_structure(&f->object.cell);
     for (int i = 0; i < lazyNames; i++) {
         uint32_t attributes;
@@ -368,7 +349,8 @@ FunctionRareData *JSFunction_ensureRareDataAndObjectAllocationProfile(JSGlobalOb
     JSGlobalObject *realm = JSCell_structure(&f->object.cell)->realm;
     JSValue value = JSObject_getDirect(vm, &f->object, ScopeAtom_prototype, NULL);
     bool isObject = JSValue_isCell(value) && value != ValueEmpty && JSValue_asCell(value)->type >= FirstObjectType;
-    initializeObjectAllocationProfile(vm, realm, r, isObject ? (JSObject *)JSValue_asCell(value) : JSGlobalObject_objectPrototype(realm), inlineCapacity, f);
+    initializeAllocationProfileWatchpointSet(r);
+    FunctionRareData_initializeObjectAllocationProfile(vm, realm, r, isObject ? (JSObject *)JSValue_asCell(value) : JSGlobalObject_objectPrototype(realm), inlineCapacity, f);
     return r;
 }
 

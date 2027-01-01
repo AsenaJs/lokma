@@ -168,7 +168,7 @@ static JSScope *newScope(VM *vm, Structure *structure, size_t size, JSScope *nex
     Cell_initialize(&s->object.cell, structure);
     s->object.butterfly = NULL;
     s->next = next;
-    return JSCell_finishCreation(vm, s);
+    return s;
 }
 static void notifyCreation(VM *vm, SymbolTable *t, JSScope *scope)
 {
@@ -192,6 +192,7 @@ JSLexicalEnvironment *JSLexicalEnvironment_create(VM *vm, Structure *structure, 
 {
     JSLexicalEnvironment *e = newEnvironment(vm, structure, currentScope, table, 0);
     fill(e, initialValue);
+    JSCell_finishCreation(vm, e);
     notifyCreation(vm, table, &e->scope);
     ensureStillAlive(e);
     return e;
@@ -200,6 +201,7 @@ JSLexicalEnvironment *JSLexicalEnvironment_copyForNextIteration(VM *vm, const JS
 {
     JSLexicalEnvironment *e = newEnvironment(vm, JSCell_structure(&old->scope.object.cell), old->scope.next, old->symbolTable, 0);
     gcSafeMemcpy(e->variables, old->variables, scopeSize(old->symbolTable) * sizeof(JSValue));
+    JSCell_finishCreation(vm, e);
     notifyCreation(vm, old->symbolTable, &e->scope);
     ensureStillAlive(e);
     return e;
@@ -210,6 +212,7 @@ JSModuleEnvironment *JSModuleEnvironment_create(VM *vm, JSGlobalObject *ctx, JSS
     JSModuleEnvironment *e = (JSModuleEnvironment *)newEnvironment(vm, JSGlobalObject_scopeStructures(ctx)->moduleEnvironment, currentScope, table, 1);
     fill(&e->environment, initialValue);
     *JSModuleEnvironment_moduleRecordSlot(e) = moduleRecord;
+    JSCell_finishCreation(vm, e);
     notifyCreation(vm, table, &e->environment.scope);
     ensureStillAlive(e);
     return e;
@@ -218,11 +221,12 @@ JSWithScope *JSWithScope_create(VM *vm, JSGlobalObject *ctx, JSScope *next, JSOb
 {
     JSWithScope *s = (JSWithScope *)newScope(vm, JSGlobalObject_scopeStructures(ctx)->withScope, sizeof *s, next);
     s->object = object;
-    return s;
+    return JSCell_finishCreation(vm, s);
 }
 JSScope *StrictEvalActivation_create(VM *vm, JSGlobalObject *ctx, JSScope *currentScope)
 {
-    return newScope(vm, JSGlobalObject_scopeStructures(ctx)->strictEvalActivation, sizeof(JSScope), currentScope);
+    JSScope *scope = newScope(vm, JSGlobalObject_scopeStructures(ctx)->strictEvalActivation, sizeof(JSScope), currentScope);
+    return JSCell_finishCreation(vm, scope);
 }
 
 JSValue *JSLexicalEnvironment_variableAt(JSLexicalEnvironment *e, uint32_t scopeOffset)
