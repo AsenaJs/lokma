@@ -82,6 +82,62 @@ static void testCheck(AirCode *code, AirOpcode opcode)
     assert(!memcmp(jit->buffer.data, expected->buffer.data, jit->buffer.size));
 }
 
+static void testFourOperandAdd(AirCode *code, AirOpcode opcode)
+{
+    B3Procedure *p = code->proc;
+    B3Type type = opcode == Air_BranchAdd64 ? B3_Int64 : B3_Int32;
+    B3Value *x = B3Procedure_addIntConstant(p, NULL, type, 7);
+    B3Value *y = B3Procedure_addIntConstant(p, NULL, type, 9);
+    B3Value *check = B3Procedure_add(p, B3Kind_make(B3_CheckAdd), type, NULL, 2, (B3Value *[]){ x, y });
+    B3Value *other = B3Procedure_addIntConstant(p, NULL, type, 11);
+    B3StackmapValue_append(p, (B3StackmapValue *)check, other, B3ValueRep_make(B3ValueRep_WarmAny));
+    AirInst branch = AirInst_of(code, opcode, check, AirArg_resCond(Overflow), reg(regT0), reg(regT1), reg(regT2));
+    AirSpecial *s = AirCode_checkSpecialForBranch(code, &branch);
+    AirInst inst = AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_resCond(Overflow), reg(regT0), reg(regT1), reg(regT2), reg(regT3));
+    assert(s->type->isValid(s, &inst));
+    AirArgRole last = AirArg_Scratch;
+    s->type->forEachArg(s, &inst, saveLastRole, &last);
+    assert(last == AirArg_LateColdUse);
+    AirInst_args(&inst)[5] = reg(regT2);
+    assert(!s->type->isValid(s, &inst));
+    B3Value_children(check)[2] = y;
+    AirInst_args(&inst)[4] = reg(regT1);
+    AirInst_args(&inst)[5] = reg(regT1);
+    assert(s->type->isValid(s, &inst));
+    s->type->forEachArg(s, &inst, saveLastRole, &last);
+    assert(last == AirArg_Use);
+}
+
+static void testSelfSubtract(AirCode *code, AirOpcode opcode)
+{
+    B3Procedure *p = code->proc;
+    B3Type type = opcode == Air_BranchSub64 ? B3_Int64 : B3_Int32;
+    B3Value *x = B3Procedure_addIntConstant(p, NULL, type, 7);
+    B3Value *check = B3Procedure_add(p, B3Kind_make(B3_CheckSub), type, NULL, 2, (B3Value *[]){ x, x });
+    B3StackmapValue *stackmap = (B3StackmapValue *)check;
+    B3StackmapValue_append(p, stackmap, x, B3ValueRep_reg(regT0));
+    unsigned exits = 0;
+    B3StackmapValue_setGenerator(stackmap, exitGenerator, &exits);
+    AirInst branch = AirInst_of(code, opcode, check, AirArg_resCond(Zero), reg(regT0), reg(regT0));
+    AirSpecial *s = AirCode_checkSpecialForBranch(code, &branch);
+    AirInst inst = AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_resCond(Zero), reg(regT0), reg(regT0), reg(regT0));
+    assert(s->type->isValid(s, &inst));
+    MacroAssembler *jit = MacroAssembler_new(code->arena);
+    AirGenerationContext context = { .code = code };
+    s->type->generate(s, &inst, jit, &context);
+    assert(context.latePaths.size == 1);
+    AirLatePath path = context.latePaths.data[0];
+    path.run(jit, &context, path.data);
+    MacroAssembler *expected = MacroAssembler_new(code->arena);
+    push_r(expected, regT0);
+    Jump fail = type == B3_Int64 ? branchSub64_crr(expected, Zero, regT0, regT0) : branchSub32_crr(expected, Zero, regT0, regT0);
+    add64_ir(expected, TrustedImm(8), stackPointerRegister);
+    Jump_link(expected, fail);
+    pop_r(expected, regT0);
+    assert(exits == 1 && jit->buffer.size == expected->buffer.size);
+    assert(!memcmp(jit->buffer.data, expected->buffer.data, jit->buffer.size));
+}
+
 static void testAddressRecovery(AirCode *code, AirOpcode opcode, bool fourArgs, GPRReg base)
 {
     B3Procedure *p = code->proc;
@@ -211,6 +267,10 @@ int main(void)
     testAddressRecovery(code, Air_BranchAdd64, false, regT1);
     testAddressRecovery(code, Air_BranchAdd64, true, regT0);
     testAddressRecovery(code, Air_BranchSub32, false, regT0);
+    testFourOperandAdd(code, Air_BranchAdd32);
+    testFourOperandAdd(code, Air_BranchAdd64);
+    testSelfSubtract(code, Air_BranchSub32);
+    testSelfSubtract(code, Air_BranchSub64);
     testCAS(code);
     testMultiply(code);
     testCall(code);

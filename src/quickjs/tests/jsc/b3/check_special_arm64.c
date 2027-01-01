@@ -16,6 +16,13 @@ int main(void)
     AirInst inst = AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_resCond(Overflow),
         reg(regT0), reg(regT1), reg(regT2), reg(regT3), reg(regT4));
     assert(s->type->isValid(s, &inst));
+    for (unsigned i = 2; i <= 5; ++i) {
+        if (i == 4)
+            continue;
+        AirInst_args(&inst)[4] = AirInst_args(&inst)[i];
+        assert(!s->type->isValid(s, &inst));
+    }
+    AirInst_args(&inst)[4] = reg(regT2);
     AirInst_args(&inst)[6] = reg(regT2);
     assert(!s->type->isValid(s, &inst));
     AirInst_args(&inst)[6] = reg(regT3);

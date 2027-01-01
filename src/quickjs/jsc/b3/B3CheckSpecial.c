@@ -89,10 +89,14 @@ static bool B3CheckSpecial_isValid(AirSpecial *base, AirInst *i)
     AirInst hidden = B3CheckSpecial_hiddenBranch(s, i);
     if (!AirInst_isValidForm(&hidden))
         return false;
-    if (B3CheckSpecial_hasUnrecoverableResult((AirOpcode)s->opcode)) {
+    const AirArg *args = AirInst_args(&hidden);
+    bool separateAddResult = (s->opcode == Air_BranchAdd32 || s->opcode == Air_BranchAdd64) && hidden.numArgs == 4
+        && !AirArg_equals(&args[3], &args[1]) && !AirArg_equals(&args[3], &args[2]);
+    if (separateAddResult || B3CheckSpecial_hasUnrecoverableResult((AirOpcode)s->opcode)) {
         uint32_t resultIndex = airOpcodeRules[s->opcode] == AirRule_BranchAtomicStrongCAS ? 1 : hidden.numArgs - 1;
-        const AirArg *args = AirInst_args(&hidden);
         const AirArg *scratch = s->opcode == Air_BranchMul64 && hidden.numArgs == 5 ? &args[3] : NULL;
+        if (scratch && (AirArg_equals(scratch, &args[1]) || AirArg_equals(scratch, &args[2]) || AirArg_equals(scratch, &args[resultIndex])))
+            return false;
         for (uint32_t n = ignored.numIgnoredAirArgs; n < i->numArgs; ++n) {
             const AirArg *input = &AirInst_args(i)[n];
             if (AirArg_equals(&args[resultIndex], input) || (scratch && AirArg_equals(scratch, input)))
@@ -197,6 +201,9 @@ static AirTmp B3CheckSpecial_destinationToSave(AirInst *branch)
     const AirArg *dst = &args[branch->numArgs - 1];
     if (!AirArg_isReg(dst))
         return 0;
+    if ((branch->opcode == Air_BranchSub32 || branch->opcode == Air_BranchSub64) && branch->numArgs == 3
+        && args[0].condition != Overflow && AirArg_equals(&args[1], dst))
+        return dst->base;
     bool inPlace = branch->numArgs == 3 || AirArg_equals(&args[1], dst) || AirArg_equals(&args[2], dst);
     for (uint32_t n = 1; n + 1 < branch->numArgs; ++n) {
         if (args[n].kind == AirArg_Addr && args[n].base != AirTmp_fromReg(stackPointerRegister)
@@ -269,6 +276,8 @@ AirSpecial *AirCode_checkSpecial(AirCode *c, AirOpcode branchOpcode, bool branch
     B3_check((unsigned)branchOpcode < AirOpcode_count && (airOpcodeAttributes[branchOpcode] & AirAttribute_branch), "a check has to hide a branch");
     if (B3CheckSpecial_hasUnrecoverableResult(branchOpcode))
         role = RoleMode_ForceLateUse;
+    else if ((branchOpcode == Air_BranchAdd32 || branchOpcode == Air_BranchAdd64) && numArgs == 4 && role == RoleMode_SameAsRep)
+        role = RoleMode_ForceLateUseUnlessRecoverable;
     uint64_t key = (uint64_t)branchOpcode | (uint64_t)branchEffects << 16 | (uint64_t)role << 24 | (uint64_t)numArgs << 32;
     uint64_t *known = HashMap_find(&c->checkSpecials, key);
     if (known)
