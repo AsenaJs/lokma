@@ -100,7 +100,12 @@ static JSValue js_string_constructor(JSContext *ctx, JSValueConst new_target,
     } else {
         if (JS_IsUndefined(new_target) && JS_IsSymbol(argv[0])) {
             JSAtomStruct *p = JS_VALUE_GET_PTR(argv[0]);
+#ifdef LOKMA_CORE
+            JSValue text = js_copy_symbol_text(ctx, p);
+            val = JS_IsException(text) ? text : JS_ConcatString3(ctx, "Symbol(", text, ")");
+#else
             val = js_wrap_text(ctx, "Symbol(", p, ")");
+#endif
         } else {
             val = JS_ToString(ctx, argv[0]);
         }

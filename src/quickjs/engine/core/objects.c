@@ -535,7 +535,14 @@ static void js_method_set_home_object(JSContext *ctx, JSValue func_obj,
 static JSValue js_get_function_name(JSContext *ctx, JSAtom name)
 {
     if (JS_AtomSymbolHasDescription(ctx, name))
+#ifdef LOKMA_CORE
+    {
+        JSValue text = JS_AtomToString(ctx, name);
+        return JS_IsException(text) ? text : JS_ConcatString3(ctx, "[", text, "]");
+    }
+#else
         return js_wrap_text(ctx, "[", js_atom_string(ctx->rt, name), "]");
+#endif
     return JS_AtomToString(ctx, name);
 }
 
