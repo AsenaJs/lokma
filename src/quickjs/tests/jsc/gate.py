@@ -116,6 +116,7 @@ def registry(changed):
     add("heap_poison", "heap/* borders/heap")
     add("parallel_marking", "heap/* borders/heap runtime/HelperThreadPool")
     add("runtime/megamorphic", "runtime/MegamorphicCache borders/inline_cache")
+    add("runtime/property_name_enumerator", "runtime/JSPropertyNameEnumerator runtime/Structure runtime/PropertyTable runtime/JSObjectProperties borders/layout")
     add("runtime/JSCJSValue", "runtime/JSCJSValue runtime/JSCell runtime/ClassTable runtime/classes runtime/Structure borders/value borders/doors")
     add("class_table", "runtime/ClassID runtime/ClassTable runtime/JSCell runtime/classes runtime/InternalFunction heap/MarkedSpace borders/value borders/layout borders/heap")
     add("llint/protocol", "llint/LLIntStubs llint/LowLevelInterpreter llint/LLIntWidths borders/frame borders/thunks borders/call_link "
