@@ -2,12 +2,18 @@
 /// dfg/DFGCommonData.cpp (two-clause BSD). A halt goes over every invalidation point of the code that runs; the handler of its fault throws the code away, which turns the halts into jumps to the exits,
 /// and the thread goes on in Baseline, which asks. Interpreter and Baseline are never touched.
 #include "VMTraps.h"
+#include <pthread.h>
+
+static bool usesSignals;
+static pthread_once_t signalsOnce = PTHREAD_ONCE_INIT;
+bool VMTraps_usesSignals(void) { return usesSignals && !Options.usePollingTraps; }
+
+#ifdef LOKMA_DFG
 #include "Watchdog.h"
 #include "CodeLife.h"
 #include "DFGPlan.h"
 #include "ExecutableAllocator.h"
 #include "../wtf/Signals.h"
-#include <pthread.h>
 
 void MacroAssembler_replaceWithVMHalt(void *label);
 Thread *VM_ownerThread(VM *vm);
@@ -23,10 +29,6 @@ _Atomic uint32_t VMTraps_haltsWritten, VMTraps_haltsMet;
 static Lock pcCodeBlockMapLock;
 /// JavaScriptCore has a map from each place to its CodeBlock. Few codes have halts at a time, so here is the list of these codes, and a fault looks through their places.
 static CodeBlockList codesWithHalts;
-
-static bool usesSignals;
-static pthread_once_t signalsOnce = PTHREAD_ONCE_INIT;
-bool VMTraps_usesSignals(void) { return usesSignals && !Options.usePollingTraps; }
 
 void DFGCommonData_installVMTrapBreakpoints(DFGCommonData *d, CodeBlock *owner)
 {
@@ -116,19 +118,6 @@ static bool handleAccessFault(const PlatformRegisters *registers)
     EVIDENCE(VMTraps_haltsMet);
     return true;
 }
-static void initializeSignals(void)
-{
-    if (Thread_initializeSuspension() && activateAccessFaultHandler(handleAccessFault))
-        usesSignals = true;
-    else
-        Options.usePollingTraps = true;
-}
-void VMTraps_initializeSignals(void)
-{
-    if (!Options.usePollingTraps && Options.useJIT)
-        pthread_once(&signalsOnce, initializeSignals);
-}
-
 static bool isSaneFrame(const CallFrame *frame, const CallFrame *calleeFrame, const void *entryFrame, StackBounds bounds)
 {
     return (const void *)frame < entryFrame && calleeFrame < frame && !((uintptr_t)frame % sizeof(void *)) && StackBounds_contains(bounds, frame);
@@ -196,4 +185,24 @@ void VMTraps_notifySender(VM *vm)
         return;
     traps->isSenderScheduled = true;
     VMTraps_dispatchAfter(0, sendSignal, vm);
+}
+#endif
+
+static void initializeSignals(void)
+{
+#ifdef LOKMA_DFG
+    if (Thread_initializeSuspension() && activateAccessFaultHandler(handleAccessFault)) {
+        usesSignals = true;
+        return;
+    }
+#endif
+    Options.usePollingTraps = true;
+}
+void VMTraps_initializeSignals(void)
+{
+#ifdef LOKMA_DFG
+    if (Options.usePollingTraps || !Options.useJIT)
+        return;
+#endif
+    pthread_once(&signalsOnce, initializeSignals);
 }
