@@ -137,9 +137,13 @@ bool DFGInPlaceAbstractState_hasClearedAbstractState(State *s, DFGNodeFlowProjec
         }
         return true;
     }
-    if (!DFGAbstractValue_isClear(State_place(s, node)))
+    const Value *v = State_tryPlace(s, node);
+    if (v && !DFGAbstractValue_isClear(v))
         return false;
-    return n->op != DFG_Phi || DFGNodeFlowProjection_isShadow(node) || DFGAbstractValue_isClear(State_place(s, DFGNodeFlowProjection_shadowOf(n)));
+    if (n->op != DFG_Phi || DFGNodeFlowProjection_isShadow(node))
+        return true;
+    const Value *shadow = State_tryPlace(s, DFGNodeFlowProjection_shadowOf(n));
+    return !shadow || DFGAbstractValue_isClear(shadow);
 }
 
 static DFGNode **argumentsOfRoot(DFGGraph *g, const DFGBasicBlock *root)

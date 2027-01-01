@@ -39,15 +39,20 @@ typedef DFGAbstractValue Value;
 /// DFG_CRASH: says why and stops the process.
 _Noreturn void DFG_crash(DFGGraph *g, const DFGNode *node, const char *why);
 
-static inline Value *State_place(State *s, DFGNodeFlowProjection p)
+static inline Value *State_tryPlace(State *s, DFGNodeFlowProjection p)
 {
     if (s->kind == DFG_AtTail) {
         uint64_t *found = HashMap_find(&s->valuesAtTail[s->block->index], p.word);
-        if (!found)
-            DFG_crash(s->graph, DFGNodeFlowProjection_node(p), "no value at the tail for this node");
-        return (Value *)(uintptr_t)*found;
+        return found ? (Value *)(uintptr_t)*found : NULL;
     }
     return &s->nodes[DFGNodeFlowProjection_node(p)->index * 2 + DFGNodeFlowProjection_isShadow(p)];
+}
+static inline Value *State_place(State *s, DFGNodeFlowProjection p)
+{
+    Value *v = State_tryPlace(s, p);
+    if (!v)
+        DFG_crash(s->graph, DFGNodeFlowProjection_node(p), "no value at the tail for this node");
+    return v;
 }
 static inline Value *State_tuplePlace(State *s, DFGNode *node, uint32_t index)
 {

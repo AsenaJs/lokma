@@ -517,7 +517,7 @@ static void makeGraph(Run *run)
 
 static double toNumber(const Real *r) { return r->value == ValueTrue ? 1 : r->value == ValueFalse || r->value == ValueNull ? 0 : r->value == ValueUndefined ? NAN : JSValue_isInt32(r->value) ? JSValue_asInt32(r->value) : JSValue_asDouble(r->value); }
 static int32_t toWhole(double d) { return isfinite(d) ? (int32_t)(uint32_t)(int64_t)fmod(trunc(d), 4294967296.0) : 0; }
-static bool truth(const Real *r) { return r->what == Primitive ? toNumber(r) != 0 && !isnan(toNumber(r)) : r->what == Text ? textLength(r->value) != 0 : r->what == Object || dice(2); }
+static bool truth(const Real *r) { return r->what == Primitive ? toNumber(r) != 0 && !isnan(toNumber(r)) : r->what == Text ? textLength(r->value) != 0 : r->what == Object || r->whole != 0; }
 static _Thread_local uint32_t effects, invalidations;
 static void scriptRuns(Run *run)
 {
@@ -585,20 +585,6 @@ static double textNumber(Run *run, JSValue value)
     return end == copy + length ? result : NAN;
 }
 
-static Real genericResult(Run *run, uint16_t op, const Real *a, const Real *b)
-{
-    if (a->what == Primitive && b->what == Primitive) {
-        const double x = toNumber(a), y = toNumber(b);
-        return op == DFG_ValueAdd ? number(x + y) : op == DFG_ValueSub ? number(x - y) : number(bitOperation(op, toWhole(x), toWhole(y)));
-    }
-    scriptRuns(run);
-    if (op == DFG_ValueAdd && dice(2))
-        return randomText();
-    if (op != DFG_ValueBitURShift && (a->what == Object || a->what == Big) && (b->what == Object || b->what == Big) && dice(2))
-        return (Real){ .form = Boxed, .what = Big };
-    return number(op == DFG_ValueAdd || op == DFG_ValueSub ? (dice(2) ? 0.5 : (double)dice(9)) : (double)(int32_t)(dice(2) ? dice(9) : -5));
-}
-
 /// `CheckFails`: an edge does not let the value through, or the node does nothing but ask. `Exits`: the node itself can not give a result, or throws.
 typedef enum Outcome { GoesOn, CheckFails, Exits, Unmodeled } Outcome;
 static DFGUseKind use1(const DFGNode *n) { return DFGEdge_useKind(n->children.child[0]); }
@@ -614,7 +600,7 @@ static bool numeric(Run *run, const Real *r, double *to, bool *big)
             *big = isBig;
         else if (isBig)
             return false;
-        *to = r->what == Text ? textNumber(run, r->value) : dice(2) ? 0.5 : (double)dice(9) - 3;
+        *to = r->what == Text ? textNumber(run, r->value) : r->what == Big ? (double)r->whole : !isBig && dice(2) ? 0.5 : (double)dice(9) - 3;
         return true;
     }
     if (big)
@@ -682,7 +668,7 @@ static double arithOne(const DFGNode *n, double x)
     }
     }
 }
-typedef enum Answer { No, Yes, Throws } Answer;
+typedef enum Answer { No, Yes, Throws, UnknownComparison } Answer;
 static bool strictlyEqual(const Real *a, const Real *b, bool sameValue)
 {
     if (a->form != Boxed || (a->what == Primitive && JSValue_isNumber(a->value))) {
@@ -693,7 +679,7 @@ static bool strictlyEqual(const Real *a, const Real *b, bool sameValue)
     }
     if (a->what != b->what)
         return false;
-    return a->what == Object ? a->object == b->object : a->what == Text ? !compareTexts(a->value, b->value) : a->what == Big ? a == b || dice(2) : a->value == b->value;
+    return a->what == Object ? a->object == b->object : a->what == Text ? !compareTexts(a->value, b->value) : a->what == Big ? a->whole == b->whole : a->value == b->value;
 }
 static bool isOther(const Real *r) { return r->form == Boxed && r->what == Primitive && (r->value == ValueNull || r->value == ValueUndefined); }
 static Answer compares(Run *run, uint16_t op, const Real *a, const Real *b)
@@ -711,13 +697,11 @@ static Answer compares(Run *run, uint16_t op, const Real *a, const Real *b)
         scriptRuns(run);
         return !dice(9) ? Throws : (Answer)dice(2);
     }
-    if (a->form == Boxed && (a->what == Big || b->what == Big)) {
-        if (a == b)
-            return op == DFG_CompareLessEq || op == DFG_CompareGreaterEq;
-        return (Answer)dice(2);
-    }
+    if ((a->what == Big && b->what == Text) || (b->what == Big && a->what == Text))
+        return UnknownComparison;
     double x, y;
-    numeric(run, a, &x, NULL), numeric(run, b, &y, NULL);
+    bool big;
+    numeric(run, a, &x, &big), numeric(run, b, &y, &big);
     return op == DFG_CompareLess ? x < y : op == DFG_CompareLessEq ? x <= y : op == DFG_CompareGreater ? x > y : op == DFG_CompareGreaterEq ? x >= y : x == y;
 }
 static Real madeText(Run *run, const char *data, uint32_t length, bool atom)
@@ -729,6 +713,118 @@ static Real madeText(Run *run, const char *data, uint32_t length, bool atom)
     string->cell.flags = atom ? TypeInfoPerCellBit : 0;
     string->fiber = (uintptr_t)impl;
     return (Real){ .form = Boxed, .what = Text, .value = cellValue(&string->cell) };
+}
+
+static Outcome bigResult(Real *to, int64_t value)
+{
+    if (value < INT32_MIN || value > INT32_MAX)
+        return Unmodeled;
+    *to = (Real){ .what = Big, .whole = value };
+    return GoesOn;
+}
+
+static Outcome bigBinary(Real *to, DFGNodeType op, int64_t a, int64_t b)
+{
+    switch (op) {
+    case DFG_ValueAdd: return bigResult(to, a + b);
+    case DFG_ValueSub: return bigResult(to, a - b);
+    case DFG_ValueMul: return bigResult(to, a * b);
+    case DFG_ValueDiv: return b ? bigResult(to, a / b) : Exits;
+    case DFG_ValueMod: return b ? bigResult(to, a % b) : Exits;
+    case DFG_ValuePow: {
+        if (b < 0)
+            return Exits;
+        if (b > 31)
+            return Unmodeled;
+        int64_t result = 1;
+        while (b--) {
+            result *= a;
+            if (result < INT32_MIN || result > INT32_MAX)
+                return Unmodeled;
+        }
+        return bigResult(to, result);
+    }
+    case DFG_ValueBitAnd: return bigResult(to, a & b);
+    case DFG_ValueBitOr: return bigResult(to, a | b);
+    case DFG_ValueBitXor: return bigResult(to, a ^ b);
+    case DFG_ValueBitURShift: return Exits;
+    case DFG_ValueBitLShift: case DFG_ValueBitRShift: {
+        int64_t shift = op == DFG_ValueBitLShift ? b : -b;
+        if (shift <= -31)
+            return bigResult(to, a < 0 ? -1 : 0);
+        if (shift > 31)
+            return a ? Unmodeled : bigResult(to, 0);
+        return bigResult(to, shift < 0 ? a >> -shift : a * (INT64_C(1) << shift));
+    }
+    default: return Unmodeled;
+    }
+}
+
+static Real asPrimitive(Run *run, Real r)
+{
+    if (r.what != Object)
+        return r;
+    scriptRuns(run);
+    int32_t value = (int32_t)dice(9) - 3;
+    return !dice(3) ? (Real){ .what = Big, .whole = value } : dice(2) ? number(value) : randomText();
+}
+
+static bool asText(Run *run, Real *r)
+{
+    if (r->what == Text)
+        return true;
+    char *data = Arena_allocate(&run->arena, 32);
+    if (r->what == Big)
+        snprintf(data, 32, "%lld", (long long)r->whole);
+    else if (!JSValue_isNumber(r->value))
+        strcpy(data, r->value == ValueTrue ? "true" : r->value == ValueFalse ? "false" : r->value == ValueNull ? "null" : "undefined");
+    else {
+        double x = toNumber(r);
+        if (isnan(x))
+            strcpy(data, "NaN");
+        else if (isinf(x))
+            strcpy(data, x < 0 ? "-Infinity" : "Infinity");
+        else if (fabs(x) <= 9007199254740991.0 && x == trunc(x))
+            snprintf(data, 32, "%.0f", x + 0.0);
+        else if (fabs(x) < 1e12 && x * 4 == trunc(x * 4))
+            snprintf(data, 32, x * 2 == trunc(x * 2) ? "%.1f" : "%.2f", x);
+        else
+            return false;
+    }
+    *r = madeText(run, data, (uint32_t)strlen(data), false);
+    return true;
+}
+
+static Real concatenate(Run *run, Real a, Real b, bool atom)
+{
+    uint32_t left = textLength(a.value), right = textLength(b.value);
+    if (!atom && (!left || !right))
+        return left ? a : b;
+    CHECK(left <= UINT32_MAX - right);
+    char *data = Arena_allocate(&run->arena, (size_t)left + right + 1);
+    memcpy(data, textLetters(a.value), left);
+    memcpy(data + left, textLetters(b.value), right);
+    Real result = madeText(run, data, left + right, atom);
+    result.rope = !atom;
+    return result;
+}
+
+static Outcome genericResult(Run *run, DFGNodeType op, Real a, Real b, Real *to)
+{
+    a = asPrimitive(run, a);
+    b = asPrimitive(run, b);
+    if (op == DFG_ValueAdd && (a.what == Text || b.what == Text)) {
+        if (!asText(run, &a) || !asText(run, &b))
+            return Unmodeled;
+        *to = concatenate(run, a, b, false);
+        return GoesOn;
+    }
+    if (a.what == Big || b.what == Big)
+        return a.what == b.what ? bigBinary(to, op, a.whole, b.whole) : Exits;
+    double x = a.what == Text ? textNumber(run, a.value) : toNumber(&a);
+    double y = b.what == Text ? textNumber(run, b.value) : toNumber(&b);
+    *to = op == DFG_ValueAdd ? number(x + y) : op == DFG_ValueSub ? number(x - y) : number(bitOperation(op, toWhole(x), toWhole(y)));
+    return GoesOn;
 }
 
 static Outcome stepOfRow(Run *run, DFGNode *n, const Real *a, const Real *b, Real *to)
@@ -748,20 +844,9 @@ static Outcome stepOfRow(Run *run, DFGNode *n, const Real *a, const Real *b, Rea
         *to = number(zeros);
         return GoesOn;
     }
-    case DFG_MakeRope: case DFG_MakeAtomString: {
-        uint32_t left = textLength(a->value), right = textLength(b->value);
-        if (n->op == DFG_MakeRope && (!left || !right)) {
-            *to = left ? *a : *b;
-            return GoesOn;
-        }
-        CHECK(left <= UINT32_MAX - right);
-        char *data = Arena_allocate(&run->arena, (size_t)left + right + 1);
-        memcpy(data, textLetters(a->value), left);
-        memcpy(data + left, textLetters(b->value), right);
-        *to = madeText(run, data, left + right, n->op == DFG_MakeAtomString);
-        to->rope = n->op == DFG_MakeRope;
+    case DFG_MakeRope: case DFG_MakeAtomString:
+        *to = concatenate(run, *a, *b, n->op == DFG_MakeAtomString);
         return GoesOn;
-    }
     case DFG_StringTrim: {
         const char *data = textLetters(a->value);
         uint32_t start = 0, end = textLength(a->value);
@@ -783,10 +868,8 @@ static Outcome stepOfRow(Run *run, DFGNode *n, const Real *a, const Real *b, Rea
         const bool arithSub = n->op == DFG_ArithSub;
         if (!numeric(run, a, &x, arithSub ? NULL : &bigA) || !numeric(run, b, &y, arithSub ? NULL : &bigB) || bigA != bigB)
             return Exits;
-        if (bigA) {
-            *to = (Real){ .form = Boxed, .what = Big };
-            return GoesOn;
-        }
+        if (bigA)
+            return bigBinary(to, n->op, (int64_t)x, (int64_t)y);
         const double d = arith(n->op, x, y);
         if (n->op == DFG_ArithMin || n->op == DFG_ArithMax || (use != Int32Use && use != Int52RepUse))
             return give(n, to, d) ? GoesOn : Exits;
@@ -800,10 +883,8 @@ static Outcome stepOfRow(Run *run, DFGNode *n, const Real *a, const Real *b, Rea
         const bool mayBeBig = n->op == DFG_ValueNegate || n->op == DFG_Inc || n->op == DFG_Dec;
         if (!numeric(run, a, &x, mayBeBig ? &big : NULL))
             return Exits;
-        if (big) {
-            *to = (Real){ .form = Boxed, .what = Big };
-            return GoesOn;
-        }
+        if (big)
+            return bigResult(to, n->op == DFG_ValueNegate ? -(int64_t)x : (int64_t)x + (n->op == DFG_Inc ? 1 : -1));
         const double d = arithOne(n, x);
         if (n->op == DFG_ArithNegate && use1(n) != DoubleRepUse)
             return giveWhole(n, to, d, -(int64_t)x) ? GoesOn : Exits;
@@ -863,6 +944,8 @@ static Outcome stepOfRow(Run *run, DFGNode *n, const Real *a, const Real *b, Rea
     case DFG_CompareBelowEq: answer = (uint32_t)(int32_t)plain(a) <= (uint32_t)(int32_t)plain(b); break;
     case DFG_CompareLess: case DFG_CompareLessEq: case DFG_CompareGreater: case DFG_CompareGreaterEq: case DFG_CompareEq: {
         const Answer result = compares(run, n->op, a, b);
+        if (result == UnknownComparison)
+            return Unmodeled;
         if (result == Throws)
             return Exits;
         answer = result == Yes;
@@ -948,7 +1031,7 @@ static Outcome step(Run *run, DFGNode *n)
     }
     case DFG_GetLocal: *to = run->now[variable]; break;
     case DFG_SetLocal: run->now[variable] = *a; break;
-    case DFG_ValueAdd: case DFG_ValueSub: case DFG_ValueBitAnd: case DFG_ValueBitOr: case DFG_ValueBitXor: case DFG_ValueBitLShift: case DFG_ValueBitRShift: case DFG_ValueBitURShift: *to = genericResult(run, n->op, a, b); break;
+    case DFG_ValueAdd: case DFG_ValueSub: case DFG_ValueBitAnd: case DFG_ValueBitOr: case DFG_ValueBitXor: case DFG_ValueBitLShift: case DFG_ValueBitRShift: case DFG_ValueBitURShift: return genericResult(run, n->op, *a, *b, to);
     case DFG_ArithBitAnd: case DFG_ArithBitOr: case DFG_ArithBitXor: case DFG_ArithBitLShift: case DFG_ArithBitRShift: case DFG_ArithBitURShift: *to = number(bitOperation(n->op, (int32_t)toNumber(a), (int32_t)toNumber(b))); break;
     case DFG_ArithAdd:
         if (a->form == Fraction)
@@ -970,7 +1053,9 @@ static Outcome step(Run *run, DFGNode *n)
         double x;
         if (!numeric(run, a, &x, &big))
             return Exits;
-        *to = big ? (Real){ .form = Boxed, .what = Big } : number(~toWhole(x));
+        if (big)
+            return bigResult(to, ~(int64_t)x);
+        *to = number(~toWhole(x));
         break;
     }
     case DFG_UInt32ToNumber:
@@ -1353,11 +1438,15 @@ static void ssaPhi(void *u, void *w)
     DFGInPlaceAbstractState_end(&state);
     DFGAtTailAbstractState_init(&state, g);
     DFGAtTailAbstractState_initializeTo(&state, entry);
+    CHECK(!DFGInPlaceAbstractState_hasClearedAbstractState(&state, result));
+    CHECK(DFGInPlaceAbstractState_hasClearedAbstractState(&state, DFGNodeFlowProjection_of(input)));
     CHECK(DFGInPlaceAbstractState_forNode(&state, shadow)->value == expected);
     CHECK(DFGInPlaceAbstractState_forTupleNode(&state, tuple, 0)->type == SpecString);
     CHECK(!DFGInPlaceAbstractState_hasClearedAbstractState(&state, DFGNodeFlowProjection_of(tuple)));
     CHECK(DFGInPlaceAbstractState_forTupleNode(&state, tuple, 1)->type == SpecInt32Only);
     DFGAtTailAbstractState_initializeTo(&state, join);
+    CHECK(DFGInPlaceAbstractState_hasClearedAbstractState(&state, shadow));
+    CHECK(!DFGInPlaceAbstractState_hasClearedAbstractState(&state, result));
     CHECK(DFGInPlaceAbstractState_forNode(&state, DFGNodeFlowProjection_of(extracted))->type == SpecInt32Only);
     CHECK(DFGInPlaceAbstractState_forNode(&state, result)->value == expected);
     Arena_end(&run.arena);
@@ -1438,8 +1527,122 @@ static void typedArrayResults(void *u, void *w)
     Arena_end(&run.arena);
 }
 
+static Outcome binaryProbe(Run *run, DFGNodeType op, Real left, Real right, Real *result)
+{
+    DFGBasicBlock *b = run->g.blocks.data[0];
+    DFGNode *a = constant(run, b, ValueUndefined), *c = constant(run, b, ValueUndefined);
+    DFGNode *node = add(run, b, op, 0, a, UntypedUse, c, UntypedUse);
+    run->nodes = Arena_allocate(&run->arena, run->g.nodes.size * sizeof *run->nodes);
+    run->nodes[a->index] = left;
+    run->nodes[c->index] = right;
+    Outcome outcome = step(run, node);
+    if (outcome == GoesOn)
+        *result = run->nodes[node->index];
+    return outcome;
+}
+
+static void primitiveBinary(void *u, void *w)
+{
+    (void)u, (void)w;
+    Run run;
+    seed = 13;
+    startGraph(&run, 1);
+    uint32_t before = effects;
+    Real result;
+    CHECK(binaryProbe(&run, DFG_ValueAdd, text(9), text(12), &result) == GoesOn);
+    CHECK(effects == before);
+    CHECK(result.what == Text && textLength(result.value) == 3 && !memcmp(textLetters(result.value), "aba", 3));
+    CHECK(binaryProbe(&run, DFG_ValueAdd, text(9), number(1), &result) == GoesOn);
+    CHECK(result.what == Text && textLength(result.value) == 3 && !memcmp(textLetters(result.value), "ab1", 3));
+    CHECK(binaryProbe(&run, DFG_ValueSub, text(9), number(1), &result) == GoesOn && isnan(plain(&result)));
+    CHECK(binaryProbe(&run, DFG_ValueBitAnd, text(TEXTS + '3'), number(1), &result) == GoesOn && plain(&result) == 1);
+    CHECK(effects == before);
+    binaryProbe(&run, DFG_ValueAdd, (Real){ .what = Object }, number(1), &result);
+    CHECK(effects == before + 1);
+    Arena_end(&run.arena);
+}
+
+static void bigExits(void *u, void *w)
+{
+    (void)u, (void)w;
+    Run run;
+    seed = 17;
+    startGraph(&run, 1);
+    Real big = { .what = Big, .whole = 3 }, result;
+    CHECK(binaryProbe(&run, DFG_ValueSub, big, number(1), &result) == Exits);
+    CHECK(binaryProbe(&run, DFG_ValueAdd, number(1), big, &result) == Exits);
+    CHECK(binaryProbe(&run, DFG_ValueBitURShift, big, big, &result) == Exits);
+    CHECK(binaryProbe(&run, DFG_ValueSub, big, big, &result) == GoesOn && result.what == Big && !truth(&result));
+    CHECK(binaryProbe(&run, DFG_ValueBitLShift, big, big, &result) == GoesOn && result.what == Big && result.whole == 24);
+    CHECK(bigBinary(&result, DFG_ValueDiv, 1, 0) == Exits);
+    CHECK(bigBinary(&result, DFG_ValueMod, 1, 0) == Exits);
+    CHECK(bigBinary(&result, DFG_ValuePow, 2, -1) == Exits);
+    CHECK(bigBinary(&result, DFG_ValueAdd, INT32_MAX, 1) == Unmodeled);
+    CHECK(binaryProbe(&run, DFG_ValueAdd, big, text(12), &result) == GoesOn);
+    CHECK(result.what == Text && textLength(result.value) == 2 && !memcmp(textLetters(result.value), "3a", 2));
+    Arena_end(&run.arena);
+}
+
+static void bigTruth(void *u, void *w)
+{
+    (void)u, (void)w;
+    seed = 19;
+    Real zero = { .what = Big }, one = { .what = Big, .whole = 1 }, copy = one;
+    for (uint32_t i = 0; i < 16; i++) {
+        CHECK(!truth(&zero) && truth(&one) && truth(&copy));
+        CHECK(strictlyEqual(&one, &copy, false) && !strictlyEqual(&one, &zero, false));
+    }
+}
+
+static void scopeLiveness(void *u, void *w)
+{
+    (void)w;
+    Run run;
+    seed = 23;
+    startGraph(&run, 2);
+    DFGGraph *g = &run.g;
+    g->form = DFG_SSA;
+    DFGBasicBlock *entry = g->blocks.data[0], *use = g->blocks.data[1];
+    entry->ssa = Arena_allocate(&run.arena, sizeof *entry->ssa);
+    use->ssa = Arena_allocate(&run.arena, sizeof *use->ssa);
+    DFGNode *callee = add(&run, entry, DFG_GetCallee, 0, NULL, 0, NULL, 0);
+    DFGNode *scope = add(&run, entry, DFG_GetScope, 0, callee, CellUse, NULL, 0);
+    DFGNode *birth = add(&run, entry, DFG_NewFunction, 0, scope, KnownCellUse, NULL, 0);
+    add(&run, entry, DFG_Jump, (uintptr_t)use, NULL, 0, NULL, 0);
+    connect(&run, entry, use);
+    DFGNode *read = add(&run, use, DFG_GetScope, 0, birth, CellUse, NULL, 0);
+    DFGNodeAbstractValuePair live[2] = { { .node = DFGNodeFlowProjection_of(birth) }, { .node = DFGNodeFlowProjection_of(scope) } };
+    DFGAbstractValue_setType(&live[0].value, g, SpecFunction);
+    DFGAbstractValue_setType(&live[1].value, g, SpecFinalObject);
+    use->ssa->valuesAtHead = use->ssa->valuesAtTail = live;
+    use->cfaDidFinish = true;
+    for (uint32_t count = 1; count <= 2; count++) {
+        use->ssa->valuesAtHeadCount = use->ssa->valuesAtTailCount = count;
+        DFGInPlaceAbstractState state;
+        if (u) {
+            DFGAtTailAbstractState_init(&state, g);
+            DFGAtTailAbstractState_initializeTo(&state, use);
+        } else {
+            DFGInPlaceAbstractState_init(&state, g);
+            DFGInPlaceAbstractState_beginBasicBlock(&state, entry);
+            DFGAbstractValue_setType(DFGInPlaceAbstractState_forNode(&state, live[1].node), g, SpecFinalObject);
+            DFGInPlaceAbstractState_reset(&state);
+            DFGInPlaceAbstractState_beginBasicBlock(&state, use);
+        }
+        CHECK(DFGAbstractInterpreter_executeEffects(&state, UINT32_MAX, read));
+        CHECK(DFGInPlaceAbstractState_forNode(&state, DFGNodeFlowProjection_of(read))->type == (count == 1 ? SpecObjectOther : SpecFinalObject));
+        DFGInPlaceAbstractState_end(&state);
+    }
+    Arena_end(&run.arena);
+}
+
 static void addAll(void)
 {
+    Test_add("primitive binary", primitiveBinary, NULL, NULL);
+    Test_add("BigInt exits", bigExits, NULL, NULL);
+    Test_add("BigInt truth", bigTruth, NULL, NULL);
+    Test_add("SSA scope", scopeLiveness, NULL, NULL);
+    Test_add("tail scope", scopeLiveness, &origin, NULL);
     Test_add("typed array result unions", typedArrayResults, NULL, NULL);
     Test_add("concrete string results", stringResults, NULL, NULL);
     Test_add("SSA phi at block boundaries", ssaPhi, NULL, NULL);

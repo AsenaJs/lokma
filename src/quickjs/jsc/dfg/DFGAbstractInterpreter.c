@@ -2104,16 +2104,39 @@ static void executeGetAccessor(State *s, DFGNode *node)
     setNodeType(s, node, SpecObject);
 }
 static bool isFunctionBirth(const DFGNode *node) { return node->op == DFG_NewFunction || node->op == DFG_NewGeneratorFunction || node->op == DFG_NewAsyncGeneratorFunction || node->op == DFG_NewAsyncFunction; }
+static Value *availableScope(State *s, DFGNode *scope, DFGNode *read)
+{
+    DFGNodeFlowProjection projection = DFGNodeFlowProjection_of(scope);
+    if (s->kind == DFG_AtTail)
+        return State_tryPlace(s, projection);
+    if (s->graph->form != DFG_SSA)
+        return forNode(s, scope);
+    const DFGBasicBlock *b = s->block;
+    for (uint32_t i = 0; i < b->ssa->valuesAtHeadCount; i++) {
+        if (b->ssa->valuesAtHead[i].node.word == projection.word)
+            return forNode(s, scope);
+    }
+    Vector_for(&b->nodes, i) {
+        if (b->nodes.data[i] == read)
+            break;
+        if (b->nodes.data[i] == scope)
+            return forNode(s, scope);
+    }
+    return NULL;
+}
 static void executeGetScope(State *s, DFGNode *node)
 {
     const JSFunction *function = functionOf(forEdge(s, child1(node))->value);
     DFGNode *child = DFGEdge_node(child1(node));
     if (function && function->scopeChain)
         setConstant(s, node, objectValue(function->scopeChain));
-    else if (isFunctionBirth(child))
-        copyToNode(s, node, forEdge(s, child1(child)));
-    else
-        setNodeType(s, node, SpecObjectOther);
+    else {
+        Value *scope = isFunctionBirth(child) ? availableScope(s, DFGEdge_node(child1(child)), node) : NULL;
+        if (scope)
+            copyToNode(s, node, scope);
+        else
+            setNodeType(s, node, SpecObjectOther);
+    }
 }
 static void executeGetExecutable(State *s, DFGNode *node)
 {
