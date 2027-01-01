@@ -18,7 +18,7 @@ fi
     "$b3/B3BasicBlock.c" "$b3/B3Procedure.c" "$b3/B3UseCounts.c" "$b3/B3Value.c" "$b3/B3ConstValue.c" \
     "$b3/B3Effects.c" "$b3/B3InsertionSet.c" "$b3/B3ValueKey.c" "$b3/B3Validate.c" "$b3/B3Dump.c" \
     "$b3/B3PhaseScope.c" "$b3/B3EliminateDeadCode.c" "$wtf/Arena.c" "$wtf/Vector.c" "$wtf/HashMap.c" "$wtf/BitVector.c" \
-    "$wtf/graph/KeyMap.c" "$wtf/graph/Dominators.c" "$wtf/graph/GraphOrdering.c" -lm -o "$out/test"
+    "$wtf"/graph/*.c -lm -o "$out/test"
 if [ "$unit" = reduce_rest ]; then
     for mode in hand random others; do
         "$LOKMA/tools/limited" run "$out/test" "$mode"

@@ -3,7 +3,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 borders=${BORDERS:-$root/jsc/borders}
-out=$LOKMA/.cache/tmp/b3-phases${TAG:-}
+out=${OUT:-$LOKMA/.cache/tmp}/b3-phases${TAG:-}
 mkdir -p "$out"
 test=$1
 shift

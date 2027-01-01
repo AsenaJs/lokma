@@ -1,6 +1,8 @@
+from fnmatch import fnmatchcase
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -17,19 +19,28 @@ def require(path):
 
 def registry(changed):
     suites = {}
-    covered = set()
+    covered = {"gate.py", "marks_plants.py", "marks.ts", "operator_values.js", "edges.js"}
 
     def add(name, triggers, runner=None, *args):
         runner = runner or name + ".sh"
         if name in suites:
             raise ValueError(f"duplicate suite {name}")
-        files = {runner, name + ".c"} if name != "yarr/run" else {runner, "yarr/tables.c", "yarr/stress.c", "yarr/matchstress.c"}
+        files = {runner, name + ".c"}
+        if name == "yarr/run":
+            files = {runner, "yarr/tables.c", "yarr/stress.c", "yarr/matchstress.c"}
+        if name == "operator_values":
+            files.update(("operator_values.js", "operator_values.sums"))
+        if name.startswith("bytecode_"):
+            files.add(name + ".flags")
         if runner == "shell/run.sh" and name not in ("testing", "shell/testing_vm"):
             sources = HERE / (name + ".sources")
             require(sources)
             files.add(sources.name)
-            for line in sources.read_text().splitlines():
-                if not line.startswith(("jsc/", TEST)) or ".." in Path(line).parts:
+            lines = sources.read_text().splitlines()
+            if len(lines) != len(set(lines)):
+                raise ValueError(f"duplicate source in {sources.name}")
+            for line in lines:
+                if not re.fullmatch(r"(?:jsc|tests/jsc)/[A-Za-z0-9_./-]+[.]c", line) or ".." in Path(line).parts:
                     raise ValueError(f"invalid source in {sources.name}: {line!r}")
                 require(TOP / line)
                 triggers += " " + line
@@ -39,7 +50,11 @@ def registry(changed):
         patterns = triggers.split() + [TEST + name + ".*", TEST + runner]
         suites[name] = (patterns, ["bash", HERE / runner, *args])
 
-    add("options_defaults", "runtime/OptionsDefaults borders/options* tests/jsc/options_override.c")
+    require(HERE / "test_gate.py")
+    suites["gate"] = (["tests/jsc/gate.py", "tests/jsc/test_gate.py"],
+                      [sys.executable, "-I", HERE / "test_gate.py"])
+    covered.add("test_gate.py")
+    add("options_defaults", "tests/jsc/GATE.md tests/jsc/gate.py tests/jsc/test_gate.py runtime/OptionsDefaults borders/options* tests/jsc/options_override.c")
     add("baseline_alternative", "bytecode/CodeBlockBaselineAlternative borders/code_block borders/baseline")
     add("register_set", "jit/RegisterSet borders/assembler")
     add("select_scratch_gpr", "jit/SelectScratchGPR borders/assembler")
@@ -48,9 +63,18 @@ def registry(changed):
     add("wtf", "wtf/Arena wtf/BitVector wtf/HashMap wtf/Lock wtf/Threading wtf/Signals borders/wtf")
     add("wtf_graph", "wtf/graph/* borders/wtf_graph tests/jsc/wtf_graph*")
     add("marks_check", "heap/* borders/heap tests/jsc/edges.js")
-    add("yarr/run", "yarr/* borders/yarr tests/jsc/yarr/*", "yarr/run.sh")
+    add("yarr/run", "yarr/* borders/yarr tests/jsc/yarr/*")
+
+    add("heap_poison", "heap/* borders/heap")
+    if (TOP / "jsc/heap/ConcurrentMarking.c").exists() or "jsc/heap/ConcurrentMarking.c" in changed:
+        add("parallel_marking", "heap/* borders/heap runtime/HelperThreadPool")
+    add("value_recovery", "bytecode/ValueRecovery jit/CallFrameShuffler")
 
     shell = {
+        "testdfgcse": "dfg/DFGSafeToExecute borders/dfg_graph borders/dfg_phases borders/dfg_abstract",
+        "testabstractvalue": "borders/dfg_abstract* tests/jsc/abstract_world.h",
+        "testarraymode": "borders/dfg_array_mode tests/jsc/abstract_world.h",
+        "testspeculation": "borders/speculation borders/dfg_use",
         "testing": "",
         "shell/testing_vm": "tests/jsc/shell/vm.c tests/jsc/shell/today.h",
         "testaircore": "borders/air b3/air/AirInternal tests/jsc/AirReader.* tests/jsc/air/*",
@@ -60,10 +84,6 @@ def registry(changed):
         "bytecode_rewrite": "borders/bytecode borders/code_block borders/opcodes",
         "bytecode_validation": "borders/bytecode borders/code_block borders/opcodes",
     }
-    if any((TOP / f"jsc/dfg/DFG{part}.c").exists() for part in ("AbstractValue", "ArrayMode", "UseKind", "StructureAbstractValue")):
-        shell.update(testabstractvalue="borders/dfg_abstract* tests/jsc/abstract_world.h",
-                     testarraymode="borders/dfg_array_mode tests/jsc/abstract_world.h",
-                     testspeculation="borders/speculation borders/dfg_use")
     for name, triggers in shell.items():
         add(name, triggers + " borders/testing tests/jsc/shell/shell.c tests/jsc/shell/standins.c tests/jsc/shell/private.h",
             "shell/run.sh", HERE / (name + ".c"))
@@ -71,8 +91,12 @@ def registry(changed):
     for source in ("jit/RegisterSet.c", "b3/air/AirCode.c", "wtf/graph/Dominators.c"):
         require(TOP / "jsc" / source)
     add("b3/stackmap_params", "b3/B3Stackmap* b3/air/AirCode jit/RegisterSet borders/assembler borders/b3")
-    if any((TOP / f"jsc/b3/B3{part}.c").exists() for part in ("PatchpointSpecial", "StackmapSpecial", "StackmapValue", "ValueRep")):
-        add("b3/stackmap_operands", "b3/B3Stackmap* b3/B3Patchpoint* b3/B3ValueRep borders/b3 borders/air")
+    add("b3/stackmap_operands", "b3/B3Stackmap* b3/B3Patchpoint* b3/B3ValueRep borders/b3 borders/air")
+    require(HERE / "b3/round_trip.txt")
+    phases = "b3/B3PureCSE b3/B3EliminateCommonSubexpressions b3/B3HoistLoopInvariantValues tests/jsc/b3/B3PhaseTable.h"
+    add("b3/hand_phases", phases, "b3/phases.sh", "hand_phases")
+    add("b3/random_phases", phases, "b3/phases.sh", "random_phases")
+    add("b3/replay", phases + " tests/jsc/b3/round_trip.txt", "b3/phases.sh", "replay", HERE / "b3/round_trip.txt")
     add("b3/associative", "b3/B3OptimizeAssociativeExpressionTrees")
     add("b3/control_flow", "b3/B3FixSSA b3/B3EnsureLoopPreHeaders b3/B3FoldPathConstants b3/B3DuplicateTails")
     add("b3/critical_edges", "b3/B3BreakCriticalEdges")
@@ -101,27 +125,41 @@ def registry(changed):
     if both.exists() or units.exists():
         require(both)
         require(units)
-        covered.update(("both.sh", "files.sh", "places.sh", "test_comments.py", "test_files.py"))
-        for script in re.findall(r"tests/jsc/([\w/.-]+\.sh)\b", units.read_text()):
-            covered.update((script, script[:-3] + ".c"))
-    for name in ("bindings_test", "code_doors", "library_fields", "map_fields", "operator_values", "promise_fields"):
-        if name + ".sh" not in covered:
-            add(name, "")
-    covered.update(("yarr/tables.c", "yarr/stress.c", "yarr/matchstress.c"))
+        covered.update(("both.sh", "files.sh", "places.sh", "comments.py", "test_comments.py", "test_files.py"))
+        header, *rows = units.read_text().splitlines()
+        if header != "unit\tseconds\tcommand" or not rows:
+            raise ValueError("invalid units.tsv")
+        seen = set()
+        for row in rows:
+            unit, seconds, command = row.split("\t")
+            if not unit or unit in seen or not seconds.isdecimal():
+                raise ValueError(f"invalid or duplicate unit {unit!r}")
+            seen.add(unit)
+            scripts = [word.removeprefix("$top/") for word in shlex.split(command) if word.endswith(".sh")]
+            if not scripts:
+                raise ValueError(f"missing script for {unit}")
+            for script in scripts:
+                if script.startswith(TEST):
+                    covered.add(script.removeprefix(TEST))
+    for name in ("bindings_test", "code_doors", "host_doors", "library_fields", "map_fields", "operator_values", "promise_fields"):
+        if name + ".sh" in covered:
+            require(HERE / (name + ".sh"))
+            require(HERE / (name + ".c"))
+            covered.add(name + ".c")
+        else:
+            add(name, "tests/jsc/operator_values.*" if name == "operator_values" else "")
     for file in HERE.rglob("*"):
         relative = file.relative_to(HERE).as_posix()
         if relative in covered:
             continue
-        if file.suffix in (".sh", ".sources") or file.match("test*.py") or (
+        if file.suffix in (".sh", ".sources", ".flags", ".py", ".js", ".ts") or (
             file.suffix == ".c" and re.search(r"\bmain\s*\(", file.read_text())
         ):
             raise ValueError(f"unregistered test {relative}")
     return suites
 
 
-def main(paths):
-    from fnmatch import fnmatchcase
-
+def select(paths):
     if Path.cwd() != ROOT or not paths:
         raise ValueError("run from repository root with changed paths")
     changed = set()
@@ -142,16 +180,23 @@ def main(paths):
             print(f"coverage gap: {path!r}, running options_defaults")
             matches.add("options_defaults")
         selected.update(matches)
+    return {name: suites[name][1] for name in sorted(selected)}
+
+
+def main(paths):
+    selected = select(paths)
+    if not os.environ.get("OUT"):
+        raise ValueError("set a unique OUT directory")
     out = Path(os.environ["OUT"]).resolve()
     out.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, OUT=str(out), TMPDIR=str(out))
-    for key in ("MODES", "BORDERS", "WTF", "WTF_SOURCES", "GRAPH_SOURCES", "AIR_SOURCES", "JIT_SOURCES", "ENGINE", "TAG", "SANITIZE"):
+    for key in ("MODES", "BORDERS", "WTF", "WTF_SOURCES", "GRAPH_SOURCES", "AIR_SOURCES", "JIT_SOURCES", "ENGINE", "TAG", "SANITIZE", "ONLY_BUILD", "EXTRA", "LINK", "SHARE", "PHASE", "QUICK"):
         env.pop(key, None)
     failed = 0
-    for name in sorted(selected):
+    for name, command in selected.items():
         log = out / (name.replace("/", "-") + ".log")
         with log.open("wb") as stream:
-            result = subprocess.run(suites[name][1], env=env, stdout=stream, stderr=subprocess.STDOUT)
+            result = subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT)
         if result.returncode:
             failed += 1
             print(f"FAIL  {name}")

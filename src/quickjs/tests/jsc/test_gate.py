@@ -1,0 +1,80 @@
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+GATE = HERE / "gate.py"
+SELECT = runpy.run_path(GATE)["select"]
+
+
+class GateTests(unittest.TestCase):
+    def test_selection(self):
+        paths = ["src/quickjs/jsc/jit/RegisterSet.c", "src/quickjs/tests/jsc/register_set.c"]
+        self.assertEqual(set(SELECT(paths)), {"register_set", "b3/stackmap_params"})
+        self.assertIn("testdfggraph", SELECT(["src/quickjs/jsc/dfg/DFGGraph.c"]))
+        self.assertEqual(set(SELECT(["src/quickjs/tests/jsc/gate.py"])), {"options_defaults", "gate"})
+        for invalid in ([], ["/invalid"], ["other"], ["src/quickjs/jsc/../outside"]):
+            with self.assertRaises(ValueError):
+                SELECT(invalid)
+
+    def test_fixture(self):
+        with tempfile.TemporaryDirectory(dir=os.environ["OUT"]) as folder:
+            root = Path(folder)
+            top = root / "src/quickjs"
+            tests = top / "tests/jsc"
+            shutil.copytree(HERE, tests)
+            shutil.copytree(HERE.parents[1] / "jsc", top / "jsc")
+
+            def run():
+                out = tempfile.mkdtemp(dir=root)
+                return subprocess.run(
+                    [sys.executable, "-I", tests / "gate.py", "src/quickjs/jsc/unmapped.c"],
+                    cwd=root, env=dict(os.environ, OUT=out), text=True, capture_output=True,
+                )
+
+            passed = run()
+            self.assertEqual(passed.returncode, 0, passed.stderr + passed.stdout)
+            self.assertIn("coverage gap", passed.stdout)
+            self.assertTrue(passed.stdout.endswith("ok  options_defaults\n1 ok, 0 failed\n"))
+            (tests / "options_defaults.c").write_text("int main(void) { return 31; }\n")
+            failed = run()
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("FAIL  options_defaults", failed.stdout)
+            self.assertTrue(failed.stdout.endswith("0 ok, 1 failed\n"))
+
+            for file, contents in (("new.sh", "exit 0"), ("new.c", "int main(void) { return 0; }"),
+                                   ("new.sources", "jsc/dfg/DFGGraph.c")):
+                candidate = tests / file
+                candidate.write_text(contents)
+                result = run()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("unregistered test", result.stderr)
+                candidate.unlink()
+            (tests / "both.sh").write_text("exit 0")
+            units = tests / "units.tsv"
+            header = "unit\tseconds\tcommand\n"
+            row = 'bindings\t60\tsh "$top/tests/jsc/bindings_test.sh" . "$OUT/bindings"\n'
+            units.write_text(header + row)
+            registry = runpy.run_path(tests / "gate.py")["registry"]
+            self.assertNotIn("bindings_test", registry(set()))
+            units.write_text(header + row + row)
+            with self.assertRaisesRegex(ValueError, "duplicate unit"):
+                registry(set())
+            units.write_text(header + row)
+            (tests / "testdfggraph.sources").write_text("jsc/missing.c\n")
+            result = run()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("jsc/missing.c", result.stderr)
+            (tests / "register_set.sh").unlink()
+            result = run()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("register_set.sh", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
