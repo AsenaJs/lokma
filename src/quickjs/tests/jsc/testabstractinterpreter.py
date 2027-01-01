@@ -21,10 +21,12 @@ def run(*args):
     subprocess.run(args, cwd=top, check=True)
 
 
-with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as folder:
-    out = Path(folder)
+def run_mode(mode, kind, out):
     build = Path(os.environ.get("ABSTRACT_BUILD", out / "engine")).resolve()
-    run(sys.executable, "tools/jsc/build.py", build, "--kind=full", "--jobs=2")
+    if mode != "asan":
+        build = build.with_name(f"{build.name}-{mode}")
+    print(f"testabstractinterpreter ({mode})", flush=True)
+    run(sys.executable, "tools/jsc/build.py", build, f"--kind={kind}", "--jobs=2")
     unavailable = set((build / "missing.txt").read_text().split())
     unexpected = unavailable - {"CodeImage_unlinkedCodeBlockFor", "JSTemplateObjectDescriptor_createTemplateObject",
                                 "JSTemplateObjectDescriptor_endOffset"}
@@ -34,7 +36,7 @@ with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as folder:
     objects = [obj for obj in info["objects"] if not Path(obj).name.startswith("Fuzz-")]
     if len(objects) + 1 != len(info["objects"]):
         sys.exit("expected exactly one Fuzz object supplied by the unit shell")
-    compiler = [limited, "free", "clang", *info["flags"], "-O1"]
+    compiler = [limited, "free", "clang", *info["flags"], "-O2" if mode == "plain" else "-O1"]
     unit = out / "testabstractinterpreter.o"
     binary = out / "testabstractinterpreter"
     run(*compiler, *(f"-D{name}=__wrap_{name}" for name in fixtures),
@@ -42,7 +44,16 @@ with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as folder:
     run(*compiler, "-fuse-ld=lld", "-Wl,--gc-sections", "-Wl,--wrap=JIT_finalizeOnMainThread",
         "-Wl,--wrap=llint_loop_osr", *(f"-Wl,--wrap={name}" for name in fixtures),
         unit, "tests/jsc/shell/shell.c", *objects, build / "standins.o", "-lm", "-lpthread", "-o", binary)
-    os.environ["LIMIT_SYMBOLS"] = "1"
-    os.environ["ASAN_OPTIONS"] = "detect_stack_use_after_return=0:allocator_may_return_null=1:" + os.getenv("ASAN_OPTIONS", "")
-    os.environ["UBSAN_OPTIONS"] = "print_stacktrace=1:" + os.getenv("UBSAN_OPTIONS", "")
     run(limited, "run", binary, *sys.argv[1:])
+
+
+kinds = {"asan": "full", "tsan": "tsan", "plain": "fast"}
+modes = (os.getenv("MODES") or "asan").split()
+if not modes or any(mode not in kinds for mode in modes):
+    sys.exit("testabstractinterpreter supports MODES: asan tsan plain")
+os.environ["LIMIT_SYMBOLS"] = "1"
+os.environ["ASAN_OPTIONS"] = "detect_stack_use_after_return=0:allocator_may_return_null=1:" + os.getenv("ASAN_OPTIONS", "")
+os.environ["UBSAN_OPTIONS"] = "print_stacktrace=1:" + os.getenv("UBSAN_OPTIONS", "")
+for mode in modes:
+    with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as folder:
+        run_mode(mode, kinds[mode], Path(folder))
