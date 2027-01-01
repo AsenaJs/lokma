@@ -2,7 +2,7 @@
 #include "../borders/doors.h"
 
 #ifdef LOKMA_CORE
-extern const ClassInfo JSModuleRecord_info;
+#include "JSCell.h"
 
 int JSValue_cellTag(const JSCell *cell)
 {
@@ -29,7 +29,7 @@ int JSValue_cellTag(const JSCell *cell)
 bool js_is_string(JSValue value)
 {
 #ifdef LOKMA_CORE
-    return JSValue_isCell(value) && JSValue_asCell(value)->type == StringType;
+    return JSValue_isCell(value) && JSCell_isString(JSValue_asCell(value));
 #else
     return JS_IsString(value);
 #endif
@@ -38,7 +38,7 @@ bool js_is_string(JSValue value)
 bool js_is_symbol(JSValue value)
 {
 #ifdef LOKMA_CORE
-    return JSValue_isCell(value) && JSValue_asCell(value)->type == SymbolType;
+    return JSValue_isCell(value) && JSCell_isSymbol(JSValue_asCell(value));
 #else
     return JS_IsSymbol(value);
 #endif
@@ -47,7 +47,7 @@ bool js_is_symbol(JSValue value)
 bool js_is_big_int(JSValue value)
 {
 #ifdef LOKMA_CORE
-    return JSValue_isShortBigInt(value) || (JSValue_isCell(value) && JSValue_asCell(value)->type == HeapBigIntType);
+    return JSValue_isShortBigInt(value) || (JSValue_isCell(value) && JSCell_isHeapBigInt(JSValue_asCell(value)));
 #else
     return JS_IsBigInt(value);
 #endif

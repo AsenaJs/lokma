@@ -4,17 +4,17 @@
 #include <math.h>
 
 #ifdef LOKMA_CORE
-const ClassInfo JSModuleRecord_info = { .className = "ModuleRecord" };
-static unsigned classLookups;
-static const ClassInfo ordinary = { .className = "Object" };
+#include "JSCell.h"
+#include <stdlib.h>
 
-const ClassInfo *JSCell_classInfo(const JSCell *cell)
-{
-    ++classLookups;
-    assert(cell->type == ObjectType);
-    assert(cell->structureID == 1 || cell->structureID == 2);
-    return cell->structureID == 1 ? &JSModuleRecord_info : &ordinary;
-}
+uintptr_t structureIDBase;
+
+void JSModuleRecord_visitChildren(JSCell *cell, SlotVisitor *visitor) { abort(); }
+void AbstractModuleRecord_visitChildren(JSCell *cell, SlotVisitor *visitor) { abort(); }
+void JSObject_visitChildren(JSCell *cell, SlotVisitor *visitor) { abort(); }
+void JSModuleRecord_destroy(VM *vm, JSCell *cell) { abort(); }
+void AbstractModuleRecord_destroy(VM *vm, JSCell *cell) { abort(); }
+size_t JSCell_estimatedSize(JSCell *cell) { abort(); }
 #endif
 
 static void check(JSValue value, int tag)
@@ -38,26 +38,37 @@ static void checkCells(void)
     _Alignas(16) JSCell cells[2];
     const struct {
         JSType type;
-        StructureID id;
+        const ClassInfo *info;
         int tag;
     } cases[] = {
         { StringType, 0, JS_TAG_STRING },
         { SymbolType, 0, JS_TAG_SYMBOL },
         { HeapBigIntType, 0, JS_TAG_BIG_INT },
-        { ObjectType, 1, JS_TAG_MODULE },
-        { ObjectType, 2, JS_TAG_OBJECT },
+        { JSModuleRecord_typeInfo.type, &JSModuleRecord_info, JS_TAG_MODULE },
+        { JSObject_typeInfo.type, &JSObject_info, JS_TAG_OBJECT },
         { UnlinkedFunctionExecutableType, 0, JS_TAG_FUNCTION_BYTECODE },
         { FunctionExecutableType, 0, JS_TAG_FUNCTION_BYTECODE },
     };
     for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
         for (unsigned j = 0; j < 2; ++j) {
-            cells[j] = (JSCell){ .type = cases[i].type, .structureID = cases[i].id };
+            Structure structure = {
+                .classInfo = cases[i].info,
+                .typeInfoBlob = TypeInfoBlob_make(0, cases[i].type, 0),
+            };
+            structureIDBase = (uintptr_t)&structure - StructureID_encode(&structure);
+            JSCell_initialize(&cells[j], &structure);
+            assert(JSCell_classInfo(&cells[j]) == cases[i].info);
             JSValue value = JSValue_fromCell(&cells[j]);
             assert(JS_VALUE_GET_PTR(value) == &cells[j]);
             check(value, cases[i].tag);
+            if (cases[i].info) {
+                cells[j].structureID = StructureID_nuke(cells[j].structureID);
+                check(value, cases[i].tag);
+            }
         }
     }
-    assert(classLookups == 8);
+    assert(JSModuleRecord_info.parentClass == &AbstractModuleRecord_info);
+    assert(AbstractModuleRecord_info.parentClass == &JSObject_info);
     for (unsigned type = CellType; type < ObjectType; ++type) {
         if (type == StringType || type == SymbolType || type == HeapBigIntType ||
             type == FunctionExecutableType || type == UnlinkedFunctionExecutableType)
