@@ -3,6 +3,27 @@
 
 static AirArg reg(Reg r) { return AirArg_tmp(AirTmp_fromReg(r)); }
 
+static void testSubtract(AirCode *code, AirOpcode opcode)
+{
+    B3Procedure *p = code->proc;
+    B3Type type = opcode == Air_BranchSub64 ? B3_Int64 : B3_Int32;
+    B3Value *x = B3Procedure_addIntConstant(p, NULL, type, 7);
+    B3Value *y = B3Procedure_addIntConstant(p, NULL, type, 3);
+    B3Value *check = B3Procedure_add(p, B3Kind_make(B3_CheckSub), type, NULL, 2, (B3Value *[]){ x, y });
+    B3Value *other = B3Procedure_addIntConstant(p, NULL, type, 11);
+    B3StackmapValue_append(p, (B3StackmapValue *)check, other, B3ValueRep_reg(regT2));
+    AirSpecial *s = AirCode_checkSpecial(code, opcode, false, 4, RoleMode_SameAsRep);
+    AirInst inst = AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_resCond(Overflow),
+        reg(regT0), reg(regT1), reg(regT2), reg(regT2));
+    assert(!s->type->isValid(s, &inst));
+    AirInst_args(&inst)[4] = reg(regT3);
+    assert(s->type->isValid(s, &inst));
+    AirInst_args(&inst)[4] = reg(regT0);
+    assert(!s->type->isValid(s, &inst));
+    AirInst_args(&inst)[4] = reg(regT1);
+    assert(!s->type->isValid(s, &inst));
+}
+
 int main(void)
 {
     Arena arena;
@@ -29,6 +50,8 @@ int main(void)
     assert(!s->type->isValid(s, &inst));
     AirInst_args(&inst)[6] = reg(regT1);
     assert(s->type->isValid(s, &inst));
+    testSubtract(code, Air_BranchSub32);
+    testSubtract(code, Air_BranchSub64);
     Arena_end(&arena);
     return 0;
 }

@@ -5,6 +5,7 @@
 #include "AssemblyHelpers.h"
 #if defined(__x86_64__) || defined(_M_X64)
 #include "X86Assembler.h"
+enum { B3CheckSpecial_saveSize = 8 };
 /// assembler.h has these for arm64 only.
 static void B3CheckSpecial_pushToSave_r(MacroAssembler *jit, GPRReg reg) { push_r(jit, reg); }
 static void B3CheckSpecial_popToRestore_r(MacroAssembler *jit, GPRReg reg) { pop_r(jit, reg); }
@@ -14,6 +15,7 @@ static void B3CheckSpecial_setCarry_r(MacroAssembler *jit, GPRReg dest)
     X86Assembler_movzbl_rr(jit, dest, dest);
 }
 #else
+enum { B3CheckSpecial_saveSize = 16 };
 #define B3CheckSpecial_pushToSave_r pushToSave_r
 #define B3CheckSpecial_popToRestore_r popToRestore_r
 #define B3CheckSpecial_setCarry_r setCarry_r
@@ -92,7 +94,10 @@ static bool B3CheckSpecial_isValid(AirSpecial *base, AirInst *i)
     const AirArg *args = AirInst_args(&hidden);
     bool separateAddResult = (s->opcode == Air_BranchAdd32 || s->opcode == Air_BranchAdd64) && hidden.numArgs == 4
         && !AirArg_equals(&args[3], &args[1]) && !AirArg_equals(&args[3], &args[2]);
-    if (separateAddResult || B3CheckSpecial_hasUnrecoverableResult((AirOpcode)s->opcode)) {
+    bool earlySubResult = (s->opcode == Air_BranchSub32 || s->opcode == Air_BranchSub64) && hidden.numArgs == 4;
+    if (earlySubResult && (AirArg_equals(&args[3], &args[1]) || AirArg_equals(&args[3], &args[2])))
+        return false;
+    if (separateAddResult || earlySubResult || B3CheckSpecial_hasUnrecoverableResult((AirOpcode)s->opcode)) {
         uint32_t resultIndex = airOpcodeRules[s->opcode] == AirRule_BranchAtomicStrongCAS ? 1 : hidden.numArgs - 1;
         const AirArg *scratch = s->opcode == Air_BranchMul64 && hidden.numArgs == 5 ? &args[3] : NULL;
         if (scratch && (AirArg_equals(scratch, &args[1]) || AirArg_equals(scratch, &args[2]) || AirArg_equals(scratch, &args[resultIndex])))
@@ -238,7 +243,7 @@ static Jump B3CheckSpecial_generate(AirSpecial *base, AirInst *i, MacroAssembler
         B3CheckSpecial_pushToSave_r(jit, AirTmp_reg(path->savedDestination));
     path->fail = AirInst_generate(&hidden, jit, context);
     if (path->savedDestination)
-        add64_ir(jit, TrustedImm(sizeof(uint64_t)), stackPointerRegister);
+        add64_ir(jit, TrustedImm(B3CheckSpecial_saveSize), stackPointerRegister);
     B3_check(Jump_isSet(path->fail), "a check whose branch gives no jump");
     B3StackmapArgs ignored = B3CheckSpecial_ignoredArgs(s, i);
     path->special = s;
