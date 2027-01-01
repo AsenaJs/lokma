@@ -185,12 +185,13 @@ static void visitChildren(SlotVisitor *v, const JSCell *cell)
     v->currentCell = NULL;
 }
 /// A marker that finds others at work already, or cells that wait in the shared stack, goes on alone.
-static void SlotVisitor_donateKnownParallel(ParallelMarkers *m, MarkStack *from, MarkStack *to)
+static void SlotVisitor_donateKnownParallel(ParallelMarkers *m, MarkStack *from, MarkStack *to, _Atomic bool *hasWork)
 {
-    if (from->size < 2 || !Lock_tryLock(&m->markingMutex))
+    if (from->size < 2 || atomic_load_explicit(hasWork, memory_order_relaxed) || !Lock_tryLock(&m->markingMutex))
         return;
     if (!to->size) {
         MarkStack_donateSomeCellsTo(from, to);
+        atomic_store_explicit(hasWork, true, memory_order_relaxed);
         Condition_notifyAll(&m->markingConditionVariable);
     }
     Lock_unlock(&m->markingMutex);
@@ -200,8 +201,8 @@ static void SlotVisitor_donate(SlotVisitor *v)
     ParallelMarkers *m = &v->heap->markers;
     if (v->verifier || !m->visitorCount)
         return;
-    SlotVisitor_donateKnownParallel(m, &v->collectorStack, &m->sharedCollectorMarkStack);
-    SlotVisitor_donateKnownParallel(m, &v->mutatorStack, &m->sharedMutatorMarkStack);
+    SlotVisitor_donateKnownParallel(m, &v->collectorStack, &m->sharedCollectorMarkStack, &m->hasSharedCollectorWork);
+    SlotVisitor_donateKnownParallel(m, &v->mutatorStack, &m->sharedMutatorMarkStack, &m->hasSharedMutatorWork);
 }
 void SlotVisitor_drain(SlotVisitor *v)
 {
@@ -247,7 +248,11 @@ static void SlotVisitor_drainFromShared(ParallelMarkers *m, SlotVisitor *v, bool
             m->bonusVisitorTaskUsers++;
         } else if (SlotVisitor_isEmpty(v)) {
             MarkStack_stealSomeCellsFrom(&v->collectorStack, &m->sharedCollectorMarkStack, m->numberOfWaitingParallelMarkers);
+            if (!m->sharedCollectorMarkStack.size)
+                atomic_store_explicit(&m->hasSharedCollectorWork, false, memory_order_relaxed);
             MarkStack_stealSomeCellsFrom(&v->mutatorStack, &m->sharedMutatorMarkStack, m->numberOfWaitingParallelMarkers);
+            if (!m->sharedMutatorMarkStack.size)
+                atomic_store_explicit(&m->hasSharedMutatorWork, false, memory_order_relaxed);
         }
         m->numberOfWaitingParallelMarkers--;
         m->numberOfActiveParallelMarkers++;

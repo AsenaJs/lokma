@@ -140,6 +140,7 @@ typedef struct ParallelMarkers {
     Lock markingMutex;
     Condition markingConditionVariable, bonusVisitorTaskConditionVariable;
     MarkStack sharedCollectorMarkStack, sharedMutatorMarkStack;
+    _Atomic bool hasSharedCollectorWork, hasSharedMutatorWork;
     uint32_t numberOfActiveParallelMarkers, numberOfWaitingParallelMarkers;
     bool parallelMarkersShouldExit, isRegistered;
     MarkingTask *bonusVisitorTask;
