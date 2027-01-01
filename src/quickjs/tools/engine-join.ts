@@ -6,8 +6,8 @@
 ///     engine-join.ts check               is every piece named, included once and in order, and does cutting the joined file give the same pieces?
 ///
 /// Whoever reads the engine as text calls `engineText()`, and `pieceOf()` for the place of a line in it.
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 
 export interface Piece {
@@ -128,20 +128,20 @@ function namesPiece(named: Set<string>, file: string) {
   const path = join(engineFolder, piece);
   let target = join(engineFolder, file);
   if (existsSync(path)) return sameFile(path, target);
+  const parent = dirname(path);
+  if (!existsSync(parent)) return foldsCase(engineFolder);
+  if (existsSync(target)) return false;
   const seen = new Set<string>();
   while (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) {
     if (seen.has(target)) throw new Error("cyclic include alias: " + file);
     seen.add(target);
-    target = resolve(dirname(target), readlinkSync(target));
+    const link = readlinkSync(target);
+    const raw = isAbsolute(link) ? link : dirname(target) + sep + link;
+    if (!existsSync(dirname(raw))) return false;
+    target = join(realpathSync.native(dirname(raw)), basename(raw));
   }
-  if (target === path) return true;
-  const resolved = relative(engineFolder, target).replaceAll("\\", "/");
-  if (resolved.toLowerCase() !== folded) return false;
-  const [folder, name] = piece.split("/"), [otherFolder, otherName] = resolved.split("/");
-  const parent = dirname(path);
-  if (!existsSync(parent)) return foldsCase(engineFolder);
-  if (folder !== otherFolder && !sameFile(parent, dirname(target))) return false;
-  return name === otherName || foldsCase(parent);
+  const name = basename(path), other = basename(target);
+  return name.toLowerCase() === other.toLowerCase() && sameFile(parent, dirname(target)) && (name === other || foldsCase(parent));
 }
 
 function sameFile(path: string, target: string) {

@@ -137,6 +137,23 @@ try {
     assert.equal(existsSync(join(engine, "core/new.c")), false);
     assert.equal(get("quickjs.c"), driver);
     rmSync(join(engine, "core/New.C"));
+    symlinkSync("core", join(engine, "alias"));
+    symlinkSync("../alias/new.c", join(engine, "core/New.C"));
+    assert.match(run("patch", change).stderr.toString(), /included twice/);
+    assert.equal(existsSync(join(engine, "core/new.c")), false);
+    rmSync(join(engine, "core/New.C"));
+    rmSync(join(engine, "alias"));
+    mkdirSync(join(root, "other/sub"), { recursive: true });
+    writeFileSync(join(root, "other/new.c"), "int other;\n");
+    symlinkSync(join(root, "other/sub"), join(engine, "core/sub"));
+    symlinkSync("sub/../new.c", join(engine, "core/New.C"));
+    succeeds("patch", change);
+    rmSync(join(engine, "core/New.C"));
+    rmSync(join(engine, "core/sub"));
+    put("core/a.c", original);
+    rmSync(join(engine, "core/new.c"));
+    put("cut.tsv", manifest.replace("\t3\n", "\t4\n"));
+    put("quickjs.c", driver);
   }
   const example = spaced.match(/[/]\*.*?\*[/]/)![0].replace("JIT", '\n#include "core/new.c"\n') + "\n";
   const literal = 'const char *s = "\u2028#endif\u2029#include <core/new.c>";\n';
