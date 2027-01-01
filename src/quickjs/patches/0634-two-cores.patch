@@ -20,7 +20,7 @@
  /* JS parser */
 
  enum {
-@@ -28727,7 +28731,7 @@
+@@ -28848,7 +28852,7 @@
          return;
      }
      dbuf_putstr(out, JS_AtomGetStr(ctx, buf, sizeof(buf),
@@ -29,7 +29,7 @@
  }
 
  /// A stop that comes meanwhile stays pending, and js_throw_type_error_text() leaves it at that.
-@@ -41000,7 +41004,9 @@
+@@ -41231,7 +41235,9 @@
      goto done;
  }
 
@@ -39,7 +39,7 @@
  #ifndef QJS_DISABLE_PARSER
 
  /* Parse 'with { key: "value", ... }' clause for import attributes.
-@@ -48084,12 +48090,12 @@
+@@ -48411,12 +48417,12 @@
      bc_put_u8(s, b->is_strict_mode);
      bc_put_atom(s, b->func_name);
 
@@ -55,7 +55,7 @@
      if (s->allow_debug) {
          bc_put_atom(s, b->filename);
          bc_put_leb128(s, b->line_num);
-@@ -60965,7 +60971,7 @@
+@@ -61292,7 +61298,7 @@
  /// writes it before the first match and not at each one. What an `exec` of the script has written stays.
  static void js_regexp_rewind(JSContext *ctx, JSValueConst rx)
  {
@@ -64,7 +64,7 @@
          !js_regexp_has_own_matches(ctx, rx))
          return;
      JSValue error = JS_GetException(ctx);
-@@ -61301,7 +61307,7 @@
+@@ -61628,7 +61634,7 @@
  static bool js_regexp_has_own_matches(JSContext *ctx, JSValueConst rx)
  {
      JSObject *p = JS_VALUE_GET_OBJ(rx);
@@ -73,7 +73,7 @@
      JSProperty *pr;
      JSShapeProperty *prs;
 
-@@ -61364,7 +61370,7 @@
+@@ -61691,7 +61697,7 @@
  static bool js_regexp_has_plain_match(JSObject *p)
  {
      JSProperty *pr;
@@ -82,7 +82,7 @@
      return prs && (prs->flags & JS_PROP_TMASK) != JS_PROP_GETSET;
  }
 
-@@ -61385,7 +61391,7 @@
+@@ -61712,7 +61718,7 @@
  {
      if (js_class_of(p) != JS_CLASS_REGEXP || p->shape != ctx->regexp_shape)
          return false;
@@ -91,7 +91,7 @@
      if (unlikely(proto->shape != ctx->regexp_proto_shape) && !js_regexp_find_places(ctx, proto))
          return false;
      const JSProperty *at = proto->prop;
-@@ -61409,7 +61415,7 @@
+@@ -61736,7 +61742,7 @@
      if (!js_regexp_matches_plainly(ctx, p))
          return false;
      int place = ctx->regexp_places[REGEXP_REPLACE];
@@ -100,7 +100,7 @@
  }
 
  /// Whether there is a `$` in a replacement. Most are a few letters long.
-@@ -61444,9 +61450,9 @@
+@@ -61771,9 +61777,9 @@
              copied = end;
          }
          int64_t from = end > start ? end : string_advance_index(string, end, by_code_points);
@@ -112,7 +112,7 @@
              string_buffer_free(b);
              return JS_EXCEPTION;
          }
-@@ -61455,11 +61461,11 @@
+@@ -61782,11 +61788,11 @@
      if (rc < 0) {
          string_buffer_free(b);
          if (rc == LRE_RET_TIMEOUT)
@@ -126,7 +126,7 @@
      string_buffer_concat(b, string, copied, js_text_length(string));
      return string_buffer_end(b);
  }
-@@ -61475,9 +61481,9 @@
+@@ -61802,9 +61808,9 @@
      const uint8_t *code = str8(js_fields(p, regexp).bytecode);
      JSString *string = JS_VALUE_GET_STRING(text), *with = JS_VALUE_GET_STRING(by);
      if ((lre_get_flags(code) & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) != LRE_FLAG_GLOBAL || lre_get_alloc_count(code) > countof(capture)
@@ -138,7 +138,7 @@
      int rc = js_lre_exec(ctx, capture, code, str8(string), 0, js_text_length(string), js_text_is_wide(string));
      if (rc == 1)
          return js_regexp_replace_found(ctx, text, p, with, capture);
-@@ -61497,9 +61503,9 @@
+@@ -61824,9 +61830,9 @@
      uint8_t *capture[16];
      JSProperty *exec;
      if (js_class_of(p) != JS_CLASS_REGEXP || p->shape != ctx->regexp_shape || JS_VALUE_GET_TAG(text) != JS_TAG_STRING
@@ -150,7 +150,7 @@
      if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || !js_is_own_method(ctx, exec->u.value, js_regexp_exec))
          return REGEXP_ASK;
      const uint8_t *code = str8(js_fields(p, regexp).bytecode);
-@@ -61510,16 +61516,16 @@
+@@ -61837,16 +61843,16 @@
      int shift = js_text_is_wide(string), from = 0, rc;
      bool moves = !from_start && (lre_get_flags(code) & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY));
      if (moves)
@@ -170,7 +170,7 @@
      if (rc != 1)
          return REGEXP_NOWHERE;
      int start = (capture[0] - characters) >> shift;
-@@ -61820,14 +61826,14 @@
+@@ -62147,14 +62153,14 @@
      const uint8_t *code = str8(js_fields(p, regexp).bytecode);
      int flags = lre_get_flags(code);
      if (!(flags & LRE_FLAG_GLOBAL) || lre_get_alloc_count(code) > countof(capture) || !js_regexp_matches_plainly(ctx, p)
@@ -187,7 +187,7 @@
      JSValue list = JS_NewArray(ctx);
      if (JS_IsException(list))
          return list;
-@@ -61838,17 +61844,17 @@
+@@ -62165,17 +62171,17 @@
          found = true;
          int start = (capture[0] - characters) >> shift, end = (capture[1] - characters) >> shift;
          js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, js_fields(p, regexp).bytecode), start);
@@ -208,7 +208,7 @@
      if (found)
          return list;
      JS_FreeValue(ctx, list);
-@@ -61865,7 +61871,7 @@
+@@ -62192,7 +62198,7 @@
      JSProperty *pr;
      if (!js_regexp_matches_plainly(ctx, p) || !js_regexp_has_plain_match(p))
          return false;
@@ -269,43 +269,43 @@
 -shared/calls.c	shared	26534
 -calls/coroutines.c	core	26585
 -parser/parser.c	shared	27660
--parser/modules.c	shared	38066
--parser/functions.c	shared	41004
--parser/code.c	shared	42239
--image/eval.c	shared	47185
--image/image.c	shared	47568
--library/lists.c	shared	50393
--library/object.c	shared	50861
--library/function.c	shared	52379
--library/error.c	shared	52867
--library/array.c	shared	53177
--library/iterator.c	shared	55369
--library/number.c	shared	56964
--library/string.c	shared	57327
--library/math.c	shared	59288
--library/regexp.c	shared	59960
--library/json.c	shared	62280
--library/reflect.c	shared	63343
--library/proxy.c	shared	63522
--library/symbol.c	shared	64617
--core/weak_keys.c	core	64748
--library/map.c	shared	64923
--library/generator.c	shared	66549
--library/promise.c	shared	67241
--library/async.c	shared	68894
--library/uri.c	shared	69251
--library/date.c	shared	69542
--library/bigint_object.c	shared	70793
--library/base_objects.c	shared	71054
--library/typed_array.c	shared	71452
--library/atomics.c	shared	74822
--library/performance.c	shared	75376
--library/weak.c	shared	75526
--core/weak_dead.c	core	75946
--library/callsite.c	shared	76256
--library/domexception.c	shared	76452
--library/base64.c	shared	76684
--library/end.c	shared	77732
+-parser/modules.c	shared	38297
+-parser/functions.c	shared	41235
+-parser/code.c	shared	42471
+-image/eval.c	shared	47512
+-image/image.c	shared	47895
+-library/lists.c	shared	50720
+-library/object.c	shared	51188
+-library/function.c	shared	52706
+-library/error.c	shared	53194
+-library/array.c	shared	53504
+-library/iterator.c	shared	55696
+-library/number.c	shared	57291
+-library/string.c	shared	57654
+-library/math.c	shared	59615
+-library/regexp.c	shared	60287
+-library/json.c	shared	62607
+-library/reflect.c	shared	63670
+-library/proxy.c	shared	63849
+-library/symbol.c	shared	64944
+-core/weak_keys.c	core	65075
+-library/map.c	shared	65250
+-library/generator.c	shared	66876
+-library/promise.c	shared	67568
+-library/async.c	shared	69221
+-library/uri.c	shared	69578
+-library/date.c	shared	69869
+-library/bigint_object.c	shared	71120
+-library/base_objects.c	shared	71381
+-library/typed_array.c	shared	71779
+-library/atomics.c	shared	75149
+-library/performance.c	shared	75703
+-library/weak.c	shared	75853
+-core/weak_dead.c	core	76273
+-library/callsite.c	shared	76583
+-library/domexception.c	shared	76779
+-library/base64.c	shared	77011
+-library/end.c	shared	78059
 +operators/numbers.c	shared	18797
 +operators/operators.c	shared	19626
 +arguments/arguments.c	core	21196
@@ -316,40 +316,40 @@
 +shared/calls.c	shared	26536
 +calls/coroutines.c	core	26587
 +parser/parser.c	shared	27664
-+parser/modules.c	shared	38070
-+parser/functions.c	shared	41010
-+parser/code.c	shared	42245
-+image/eval.c	shared	47191
-+image/image.c	shared	47574
-+library/lists.c	shared	50399
-+library/object.c	shared	50867
-+library/function.c	shared	52385
-+library/error.c	shared	52873
-+library/array.c	shared	53183
-+library/iterator.c	shared	55375
-+library/number.c	shared	56970
-+library/string.c	shared	57333
-+library/math.c	shared	59294
-+library/regexp.c	shared	59966
-+library/json.c	shared	62286
-+library/reflect.c	shared	63349
-+library/proxy.c	shared	63528
-+library/symbol.c	shared	64623
-+core/weak_keys.c	core	64754
-+library/map.c	shared	64929
-+library/generator.c	shared	66555
-+library/promise.c	shared	67247
-+library/async.c	shared	68900
-+library/uri.c	shared	69257
-+library/date.c	shared	69548
-+library/bigint_object.c	shared	70799
-+library/base_objects.c	shared	71060
-+library/typed_array.c	shared	71458
-+library/atomics.c	shared	74828
-+library/performance.c	shared	75382
-+library/weak.c	shared	75532
-+core/weak_dead.c	core	75952
-+library/callsite.c	shared	76262
-+library/domexception.c	shared	76458
-+library/base64.c	shared	76690
-+library/end.c	shared	77738
++parser/modules.c	shared	38301
++parser/functions.c	shared	41241
++parser/code.c	shared	42477
++image/eval.c	shared	47518
++image/image.c	shared	47901
++library/lists.c	shared	50726
++library/object.c	shared	51194
++library/function.c	shared	52712
++library/error.c	shared	53200
++library/array.c	shared	53510
++library/iterator.c	shared	55702
++library/number.c	shared	57297
++library/string.c	shared	57660
++library/math.c	shared	59621
++library/regexp.c	shared	60293
++library/json.c	shared	62613
++library/reflect.c	shared	63676
++library/proxy.c	shared	63855
++library/symbol.c	shared	64950
++core/weak_keys.c	core	65081
++library/map.c	shared	65256
++library/generator.c	shared	66882
++library/promise.c	shared	67574
++library/async.c	shared	69227
++library/uri.c	shared	69584
++library/date.c	shared	69875
++library/bigint_object.c	shared	71126
++library/base_objects.c	shared	71387
++library/typed_array.c	shared	71785
++library/atomics.c	shared	75155
++library/performance.c	shared	75709
++library/weak.c	shared	75859
++core/weak_dead.c	core	76279
++library/callsite.c	shared	76589
++library/domexception.c	shared	76785
++library/base64.c	shared	77017
++library/end.c	shared	78065
