@@ -368,7 +368,7 @@ V8_WELL_KNOWN(14GetUnscopables, Symbol_unscopables)
 /// The primitive that a `Date` or a boxed value holds.
 static JSValue v8_boxed(V8Local this)
 {
-    return JS_VALUE_GET_OBJ(v8_get(this))->u.object_data;
+    return WriteBarrier_get(&js_fields(JS_VALUE_GET_OBJ(v8_get(this)), object_data));
 }
 
 static double v8_boxed_number(V8Local this)

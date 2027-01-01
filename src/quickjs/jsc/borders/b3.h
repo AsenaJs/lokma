@@ -94,6 +94,17 @@ typedef struct B3ValueRep {
 } B3ValueRep;
 static inline B3ValueRep B3ValueRep_make(B3ValueRepKind k) { return (B3ValueRep){ .kind = (uint8_t)k, .reg = InvalidReg }; }
 static inline B3ValueRep B3ValueRep_reg(Reg r) { return (B3ValueRep){ .kind = B3ValueRep_Register, .reg = r }; }
+static inline B3ValueRep B3ValueRep_lateReg(Reg r) { return (B3ValueRep){ .kind = B3ValueRep_LateRegister, .reg = r }; }
+static inline B3ValueRep B3ValueRep_stack(int32_t offsetFromFP) { return (B3ValueRep){ .kind = B3ValueRep_Stack, .reg = InvalidReg, .offset = offsetFromFP }; }
+static inline B3ValueRep B3ValueRep_stackArgument(int32_t offsetFromSP) { return (B3ValueRep){ .kind = B3ValueRep_StackArgument, .reg = InvalidReg, .offset = offsetFromSP }; }
+static inline B3ValueRep B3ValueRep_constant(int64_t value) { return (B3ValueRep){ .kind = B3ValueRep_Constant, .reg = InvalidReg, .value = value }; }
+static inline bool B3ValueRep_isAny(B3ValueRep r) { return r.kind == B3ValueRep_WarmAny || r.kind == B3ValueRep_ColdAny || r.kind == B3ValueRep_LateColdAny; }
+/// The registers that hold it; for a place on the stack those that its address needs.
+RegisterSet B3ValueRep_usedRegisters(B3ValueRep r, bool usesSIMD), B3ValueRep_usedRegistersOfList(const B3ValueRep *reps, uint32_t count, bool usesSIMD);
+/// Loads the value into `reg`, also from the other bank. Works on what a generator is given: registers, places from the frame pointer, constants. A constant for a floating point register takes scratchRegister.
+void B3ValueRep_emitRestore(B3ValueRep r, MacroAssembler *jit, Reg reg);
+/// For a value that is a JSValue.
+struct ValueRecovery B3ValueRep_recoveryForJSValue(B3ValueRep r);
 
 /// B3::Value. `children` lies in the value up to three, for calls, stackmaps and patchpoints it is a list.
 struct B3Value {
@@ -156,8 +167,14 @@ typedef struct B3PatchpointValue {
 void B3StackmapValue_append(B3Procedure *p, B3StackmapValue *v, B3Value *child, B3ValueRep rep);
 void B3StackmapValue_setGenerator(B3StackmapValue *v, B3StackmapGenerator *generator, void *data);
 void B3StackmapValue_clobber(B3StackmapValue *v, RegisterSet set);
+/// Early: no operand of the stackmap gets these registers. Late: no result, and nothing that lives behind it.
+void B3StackmapValue_clobberEarly(B3StackmapValue *v, RegisterSet set), B3StackmapValue_clobberLate(B3StackmapValue *v, RegisterSet set);
+/// Does nothing for ColdAny, also when another wish stands there already: so does JavaScriptCore.
+void B3StackmapValue_setConstraint(B3Procedure *p, B3StackmapValue *v, uint32_t index, B3ValueRep rep), B3StackmapValue_setConstrainedChild(B3Procedure *p, B3StackmapValue *v, uint32_t index, B3Value *child, B3ValueRep rep);
+/// CheckSub and CheckMul too.
+void B3CheckValue_convertToAdd(B3CheckValue *v);
 
-/// What a generator is told. For a patchpoint with a result the first reps are the result.
+/// What a generator is told. For a patchpoint with a result the first reps are the result. A copy of the struct is good for late paths too: `reps` and the scratch registers live as long as the code.
 struct B3StackmapGenerationParams {
     B3StackmapValue *value;
     const B3ValueRep *reps;
@@ -166,6 +183,8 @@ struct B3StackmapGenerationParams {
     AirGenerationContext *context;
     B3Procedure *proc;
 };
+/// Only if the procedure has said needsUsedRegisters.
+RegisterSet B3StackmapGenerationParams_usedRegisters(const B3StackmapGenerationParams *params);
 /// Used registers, and those of the callee that the prologue has not saved, without the scratch registers.
 RegisterSet B3StackmapGenerationParams_unavailableRegisters(const B3StackmapGenerationParams *params);
 /// Code behind everything else. Called in the order of adding.
@@ -188,6 +207,7 @@ struct B3BasicBlock {
 };
 struct B3Variable { uint32_t index; B3Type type; };
 
+typedef struct B3OriginRange { Label label; B3Origin origin; } B3OriginRange;
 struct B3Procedure {
     Arena *arena;
     Vector(B3BasicBlock *) blocks;
@@ -212,11 +232,15 @@ struct B3Procedure {
     uint32_t numEntrypoints;
     uint8_t optLevel;
     bool needsUsedRegisters, hasQuirks, needsPCToOriginMap, usesSIMD, isWasm;
+    /// B3::PCToOriginMap: what the code from each label on was made for. Filled by Air_generateCode() if the code has preserveB3Origins.
+    Vector(B3OriginRange) pcToOriginMap;
     /// How much memory of its own the finished code needs: tables of switches, constants of a double. Handed to the JITCode.
     Vector(void *) dataSections;
 };
 
 B3Procedure *B3Procedure_new(Arena *arena);
+/// Procedure::setOptLevel: that of Air too, which exists since AirCode_new().
+void B3Procedure_setOptLevel(B3Procedure *p, uint8_t level);
 B3BasicBlock *B3Procedure_addBlock(B3Procedure *p, double frequency);
 B3Variable *B3Procedure_addVariable(B3Procedure *p, B3Type type);
 B3Type B3Procedure_addTuple(B3Procedure *p, const B3Type *types, uint32_t count);

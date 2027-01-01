@@ -139,7 +139,7 @@ static inline uint32_t ArithProfile_argObservedType(const ArithProfile *p) { ret
 /// new butterfly at any time. updateProfile() and the hints without that word belong to the thread of the runtime.
 typedef struct ArrayAllocationProfile { uint64_t storage; } ArrayAllocationProfile;
 enum { ArrayAllocationProfile_vectorLengthShift = 48, ArrayAllocationProfile_indexingTypeShift = 56 };
-static inline JSObject *ArrayAllocationProfile_lastArray(const ArrayAllocationProfile *p) { return (JSObject *)(uintptr_t)(p->storage & ((UINT64_C(1) << 48) - 1)); }
+static inline JSObject *ArrayAllocationProfile_lastArray(const ArrayAllocationProfile *p) { return (JSObject *)(uintptr_t)(__atomic_load_n(&p->storage, __ATOMIC_RELAXED) & ((UINT64_C(1) << 48) - 1)); }
 static inline uint8_t ArrayAllocationProfile_selectIndexingTypeConcurrently(const ArrayAllocationProfile *p) { return (uint8_t)(__atomic_load_n(&p->storage, __ATOMIC_RELAXED) >> 56); }
 static inline uint32_t ArrayAllocationProfile_vectorLengthHintConcurrently(const ArrayAllocationProfile *p) { return (uint8_t)(__atomic_load_n(&p->storage, __ATOMIC_RELAXED) >> 48); }
 uint8_t ArrayAllocationProfile_selectIndexingType(ArrayAllocationProfile *p);
@@ -254,6 +254,8 @@ typedef struct MetadataTableLinkingData { struct UnlinkedMetadataTable *unlinked
 typedef struct UnlinkedMetadataTable {
     _Atomic uint32_t refCount;
     bool hasMetadata, isFinalized, isLinked, is32Bit;
+    /// link() was here: rawBuffer has the value profiles and the records, until then the offsets alone. JavaScriptCore makes this table at the first call, our parser for each function that it reads.
+    bool hasRecords;
     /// TriState, at the beginning Indeterminate. True: this text got to DFG before, half the first threshold. False: it did not, four times. Indeterminate: the threshold as it is.
     uint8_t didOptimize;
     uint32_t numValueProfiles;

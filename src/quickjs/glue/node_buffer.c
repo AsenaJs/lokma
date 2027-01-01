@@ -490,7 +490,7 @@ static JSValue node_buffer_view(JSContext *ctx, JSValue buffer, uint64_t offset,
         JS_FreeValue(ctx, buffer);
         return JS_EXCEPTION;
     }
-    JSArrayBuffer *storage = JS_VALUE_GET_OBJ(buffer)->u.array_buffer;
+    JSArrayBuffer *storage = js_fields(JS_VALUE_GET_OBJ(buffer), array_buffer);
     if (storage->detached) {
         JS_FreeValue(ctx, buffer);
         return JS_ThrowTypeError(ctx, "Buffer is already detached");
@@ -580,7 +580,7 @@ LkValue JSBuffer__bufferFromPointerInPlace(JSContext *ctx, char *bytes, size_t l
 
 LkValue JSBuffer__bufferOfArrayBuffer(JSContext *ctx, LkValue array_buffer, size_t byte_offset, size_t length)
 {
-    JSArrayBuffer *storage = JS_VALUE_GET_OBJ(lk_decode(array_buffer))->u.array_buffer;
+    JSArrayBuffer *storage = js_fields(JS_VALUE_GET_OBJ(lk_decode(array_buffer)), array_buffer);
     bool track = length == SIZE_MAX;
     uint64_t count = length;
     if (track)
@@ -594,14 +594,14 @@ LkValue JSBuffer__createWithArrayBuffer(JSContext *ctx, struct BufferNative *bac
     LkValue buffer = JSC__ArrayBuffer__toJS(backing_store, ctx);
     if (buffer == LK_EMPTY)
         return LK_EMPTY;
-    size_t length = JS_VALUE_GET_OBJ(lk_decode(buffer))->u.array_buffer->byte_length;
+    size_t length = js_fields(JS_VALUE_GET_OBJ(lk_decode(buffer)), array_buffer)->byte_length;
     return lk_own(ctx, node_buffer_view(ctx, lk_dup(buffer), 0, length, false));
 }
 
 LkValue JSBuffer__bufferOfView(JSContext *ctx, LkValue view, size_t byte_offset, size_t length)
 {
     JSObject *source = JS_VALUE_GET_OBJ(lk_decode(view));
-    JSValue buffer = js_dup(JS_MKPTR(JS_TAG_OBJECT, source->u.typed_array->buffer));
+    JSValue buffer = js_dup(JS_MKPTR(JS_TAG_OBJECT, js_fields(source, typed_array)->buffer));
     return lk_own(ctx, node_buffer_view(ctx, buffer, byte_offset, length, false));
 }
 
@@ -639,7 +639,7 @@ static JSValue node_buffer_from_array(JSContext *ctx, JSValueConst array)
 LkValue JSBuffer__bufferOfArrayLike(JSContext *ctx, LkValue value)
 {
     JSValue source = lk_decode(value);
-    if (JS_IsObject(source) && JS_VALUE_GET_OBJ(source)->class_id == JS_CLASS_ARRAY)
+    if (JS_IsObject(source) && js_class_of(JS_VALUE_GET_OBJ(source)) == JS_CLASS_ARRAY)
         return lk_own(ctx, node_buffer_from_array(ctx, source));
     NodeBufferRealm *realm = node_buffer_ready(ctx);
     if (!realm)
@@ -653,10 +653,10 @@ bool JSBuffer__isBuffer(JSContext *ctx, LkValue value)
     if (!lk_is_heap(value) || (value & LK_KIND_MASK) != LK_KIND_OBJECT)
         return false;
     JSObject *object = JS_VALUE_GET_OBJ(lk_decode(value));
-    if (object->class_id != JS_CLASS_UINT8_ARRAY)
+    if (js_class_of(object) != JS_CLASS_UINT8_ARRAY)
         return false;
     JSObject *prototype = object->shape->proto;
-    return prototype && prototype->class_id == node_buffer_runtime(ctx->rt)->prototype_class;
+    return prototype && js_class_of(prototype) == node_buffer_runtime(ctx->rt)->prototype_class;
 }
 
 bool JSBuffer__isArray(JSContext *ctx, LkValue value)

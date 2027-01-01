@@ -143,7 +143,7 @@ bool JSC__JSObject__assignOwnValue(LkValue object, JSContext *ctx, const Encoded
     if (atom == JS_ATOM_NULL)
         return false;
     int result;
-    if (JS_VALUE_GET_OBJ(target)->class_id == JS_CLASS_OBJECT)
+    if (js_class_of(JS_VALUE_GET_OBJ(target)) == JS_CLASS_OBJECT)
         result = node_fs_put_direct(ctx, target, atom, lk_decode(value));
     else
         result = JS_DefinePropertyValue(ctx, target, atom, lk_dup(value), JS_PROP_C_W_E | JS_PROP_THROW);
@@ -171,7 +171,7 @@ LkValue Bun__Dirent__getKind(LkValue object, JSContext *ctx)
     JSAtom atom = node_fs_dirent_kind_atom(ctx);
     if (atom == JS_ATOM_NULL)
         return LK_EMPTY;
-    for (JSObject *p = JS_VALUE_GET_OBJ(lk_decode(object)); p && p->class_id != JS_CLASS_PROXY; p = p->shape->proto) {
+    for (JSObject *p = JS_VALUE_GET_OBJ(lk_decode(object)); p && js_class_of(p) != JS_CLASS_PROXY; p = p->shape->proto) {
         JSProperty *property;
         if (find_own_property(&property, p, atom))
             return lk_own(ctx, JS_DupValue(ctx, property->u.value));

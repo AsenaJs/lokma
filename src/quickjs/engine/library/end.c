@@ -31,7 +31,7 @@ bool JS_DetectModule(const char *input, size_t input_len)
     val = __JS_EvalInternal(ctx, JS_UNDEFINED, input, input_len, "<unnamed>", 1,
                             JS_EVAL_TYPE_MODULE|JS_EVAL_FLAG_COMPILE_ONLY, -1);
     if (JS_IsException(val)) {
-        const char *msg = JS_ToCString(ctx, rt->current_exception);
+        const char *msg = JS_ToCString(ctx, js_exception_get(rt));
         // gruesome hack to recognize exceptions from import statements;
         // necessary because we don't pass in a module loader
         is_module = !!strstr(msg, "ReferenceError: could not load module");
@@ -75,11 +75,11 @@ uintptr_t js_std_cmd(int cmd, ...) {
         pv = va_arg(ap, JSValue *);
         rv = -1;
         if (JS_IsString(*pv))
-            rv = JS_VALUE_GET_STRING(*pv)->kind;
+            rv = js_text_storage(JS_VALUE_GET_STRING(*pv));
         break;
     case 4: // GetShapeHashCount
         rt = va_arg(ap, JSRuntime *);
-        rv = rt->shape_hash_count;
+        rv = js_count_shared_structures(rt);
         break;
     case 5: // GetInterruptHandler
         rt = va_arg(ap, JSRuntime *);
