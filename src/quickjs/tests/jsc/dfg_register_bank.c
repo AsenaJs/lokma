@@ -1,3 +1,4 @@
+#undef NDEBUG
 #include "dfg_codegen.h"
 #include <assert.h>
 #include <signal.h>
@@ -88,7 +89,13 @@ static void invalidInput(void)
             switch (i) {
             case 0: DFGRegisterBank_init(&bank, (Reg[]){ regT0, regT0 }, 2); break;
             case 1: DFGRegisterBank_init(&bank, (Reg[]){ 64 }, 1); break;
-            case 2: DFGRegisterBank_init(&bank, (Reg[33]){ 0 }, 33); break;
+            case 2: {
+                Reg regs[33];
+                for (Reg r = 0; r < 33; r++)
+                    regs[r] = r;
+                DFGRegisterBank_init(&bank, regs, 33);
+                break;
+            }
             case 3: DFGRegisterBank_unlock(&bank, regT0); break;
             case 4: DFGRegisterBank_lock(&bank, InvalidReg); break;
             case 5:
