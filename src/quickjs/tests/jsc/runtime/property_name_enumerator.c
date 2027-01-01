@@ -82,6 +82,7 @@ typedef struct TestState {
     uint32_t nextAtom;
     TestBlock structBlocks[TestPool_blocks];
     uint32_t structBlockCount;
+    uint8_t *structRegionRaw;
     uint8_t *structRegion;
     TestBlock cellBlocks[TestPool_blocks];
     uint32_t cellBlockCount;
@@ -906,9 +907,15 @@ static void initTestState(TestState *state, JSGlobalObject **outCtx)
     ts = state;
     VM *vm = &state->vm;
     size_t regionBytes = (TestPool_blocks + 2) * blockSize;
-    state->structRegion = aligned_alloc(blockSize, regionBytes);
-    assert(state->structRegion);
-    memset(state->structRegion, 0, regionBytes);
+    state->structRegionRaw = aligned_alloc(blockSize, 2 * regionBytes);
+    assert(state->structRegionRaw);
+    memset(state->structRegionRaw, 0, 2 * regionBytes);
+    uintptr_t rawAddr = (uintptr_t)state->structRegionRaw;
+    uintptr_t firstWindow = rawAddr & ~(uintptr_t)UINT32_MAX;
+    if (((rawAddr + regionBytes - 1) & ~(uintptr_t)UINT32_MAX) == firstWindow)
+        state->structRegion = state->structRegionRaw;
+    else
+        state->structRegion = state->structRegionRaw + regionBytes;
     startOfStructureHeap = (uintptr_t)state->structRegion;
     sizeOfStructureHeap = regionBytes;
     structureIDBase = startOfStructureHeap & ~(uintptr_t)UINT32_MAX;
@@ -971,7 +978,7 @@ static void destroyTestState(TestState *state)
         if (state->cellBlocks[i].owned)
             free(state->cellBlocks[i].base);
     }
-    free(state->structRegion);
+    free(state->structRegionRaw);
     free(state->records);
 }
 
@@ -1363,6 +1370,11 @@ static void testGCVisitingAndTryCreateEdgeCases(VM *vm, JSGlobalObject *ctx)
     ts->failNextAuxAlloc = true;
     assert(propertyNameEnumerator(ctx, o) == NULL);
     assert(vm->fields.exception != NULL && ts->throwOutOfMemoryCount == 1);
+    vm->fields.exception = NULL;
+
+    ts->failNextStringFromAtom = true;
+    assert(propertyNameEnumerator(ctx, o) == NULL);
+    assert(vm->fields.exception != NULL && ts->throwOutOfMemoryCount == 2);
     vm->fields.exception = NULL;
 
     JSPropertyNameEnumerator *e = propertyNameEnumerator(ctx, o);

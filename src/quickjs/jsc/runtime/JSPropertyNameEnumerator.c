@@ -27,7 +27,8 @@ void JSPropertyNameEnumerator_visitChildren(JSCell *cell, SlotVisitor *v)
     SlotVisitor_appendCell(v, JSCell_structure(cell));
     if (e->cachedPropertyNamesVector) {
         SlotVisitor_markAuxiliary(v, e->cachedPropertyNamesVector);
-        for (uint32_t i = 0; i < e->endGenericPropertyIndex; i++)
+        uint32_t count = __atomic_load_n(&e->endGenericPropertyIndex, __ATOMIC_ACQUIRE);
+        for (uint32_t i = 0; i < count; i++)
             SlotVisitor_appendCell(v, e->cachedPropertyNamesVector[i]);
     }
     if (e->cachedStructureIDForNames)
@@ -35,7 +36,7 @@ void JSPropertyNameEnumerator_visitChildren(JSCell *cell, SlotVisitor *v)
     if (e->cachedStructureIDForNamesAndOffsets && e->cachedStructureIDForNamesAndOffsets != e->cachedStructureIDForNames)
         SlotVisitor_appendCell(v, StructureID_decode(e->cachedStructureIDForNamesAndOffsets));
 }
-JSPropertyNameEnumerator *JSPropertyNameEnumerator_tryCreate(VM *vm, Structure *structure, uint32_t indexedLength, uint32_t numberStructureProperties, JSString *const *names, uint32_t count)
+static JSPropertyNameEnumerator *createEnumerator(VM *vm, Structure *structure, uint32_t indexedLength, uint32_t numberStructureProperties, JSString *const *names, uint32_t count)
 {
     if (count > UINT32_MAX / sizeof(JSString *))
         return NULL;
@@ -47,7 +48,10 @@ JSPropertyNameEnumerator *JSPropertyNameEnumerator_tryCreate(VM *vm, Structure *
         vector = Heap_allocate(vm, count * sizeof *vector, (CellAttributes){ DoesNotNeedDestruction, HeapCell_Auxiliary }, AllocationFailureMode_ReturnNull);
         if (!vector)
             return NULL;
-        memcpy(vector, names, count * sizeof *vector);
+        if (names)
+            memcpy(vector, names, count * sizeof *vector);
+        else
+            memset(vector, 0, count * sizeof *vector);
     }
     JSPropertyNameEnumerator *e = Cell_allocate(vm, sizeof *e);
     StructureID id = structure ? StructureID_encode(structure) : 0;
@@ -56,7 +60,7 @@ JSPropertyNameEnumerator *JSPropertyNameEnumerator_tryCreate(VM *vm, Structure *
     e->cachedStructureIDForNamesAndOffsets = structure && Structure_canAccessPropertiesQuicklyForEnumeration(structure) && !Structure_hasNonReifiedStaticProperties(structure) ? id : 0;
     e->indexedLength = indexedLength;
     e->endStructurePropertyIndex = numberStructureProperties;
-    e->endGenericPropertyIndex = count;
+    e->endGenericPropertyIndex = names ? count : 0;
     e->cachedInlineCapacity = structure ? structure->inlineCapacity : 0;
     e->flags = (indexedLength ? JSPropertyNameEnumerator_IndexedMode : 0) | (numberStructureProperties ? JSPropertyNameEnumerator_OwnStructureMode : 0)
         | (count > numberStructureProperties ? JSPropertyNameEnumerator_GenericMode : 0);
@@ -64,6 +68,10 @@ JSPropertyNameEnumerator *JSPropertyNameEnumerator_tryCreate(VM *vm, Structure *
     ensureStillAlive(structure);
     ensureStillAlive(vector);
     return JSCell_finishCreation(vm, e);
+}
+JSPropertyNameEnumerator *JSPropertyNameEnumerator_tryCreate(VM *vm, Structure *structure, uint32_t indexedLength, uint32_t numberStructureProperties, JSString *const *names, uint32_t count)
+{
+    return createEnumerator(vm, structure, indexedLength, numberStructureProperties, names, count);
 }
 JSPropertyNameEnumerator *VM_emptyPropertyNameEnumerator(VM *vm)
 {
@@ -348,36 +356,25 @@ static JSPropertyNameEnumerator *createFrom(PropertyNames *n, Structure *s, uint
 {
     if (!n->size) {
         JSPropertyNameEnumerator *e = !indexedLength ? VM_emptyPropertyNameEnumerator(n->vm)
-            : JSPropertyNameEnumerator_tryCreate(n->vm, s, indexedLength, 0, NULL, 0);
+            : createEnumerator(n->vm, s, indexedLength, 0, NULL, 0);
         if (!e)
             throwOutOfMemoryError(n->ctx);
         return e;
     }
-    if (n->size > (UINT32_MAX - sizeof(JSCellButterfly)) / sizeof(JSValue)) {
+    JSPropertyNameEnumerator *e = createEnumerator(n->vm, s, indexedLength, numberStructureProperties, NULL, n->size);
+    if (!e) {
         throwOutOfMemoryError(n->ctx);
         return NULL;
     }
-    JSCellButterfly *texts = Heap_allocate(n->vm, sizeof *texts + n->size * sizeof(JSValue), (CellAttributes){ DoesNotNeedDestruction, HeapCell_JSCellWithIndexingHeader }, AllocationFailureMode_ReturnNull);
-    if (!texts) {
-        throwOutOfMemoryError(n->ctx);
-        return NULL;
-    }
-    texts->header.publicLength = texts->header.vectorLength = n->size;
-    for (uint32_t i = 0; i < n->size; i++)
-        texts->values[i] = ValueUndefined;
-    Cell_initialize(&texts->cell, VM_arrays(n->vm)->cellButterflyStructures[(ContiguousShape - Int32Shape) / 2]);
-    JSCell_finishCreation(n->vm, texts);
     for (uint32_t i = 0; i < n->size; i++) {
         JSValue text = JSString_fromAtom(n->ctx, n->names[i]);
         if (text == ValueException)
             return NULL;
-        texts->values[i] = text;
-        Heap_writeBarrierOwner(n->vm, &texts->cell);
+        e->cachedPropertyNamesVector[i] = (JSString *)JSValue_asCell(text);
+        __atomic_store_n(&e->endGenericPropertyIndex, i + 1, __ATOMIC_RELEASE);
+        Heap_writeBarrierOwner(n->vm, &e->cell);
     }
-    JSPropertyNameEnumerator *e = JSPropertyNameEnumerator_tryCreate(n->vm, s, indexedLength, numberStructureProperties, (JSString *const *)(const void *)texts->values, n->size);
-    ensureStillAlive(texts);
-    if (!e)
-        throwOutOfMemoryError(n->ctx);
+    ensureStillAlive(e);
     return e;
 }
 JSPropertyNameEnumerator *propertyNameEnumerator(JSGlobalObject *ctx, JSObject *base)
