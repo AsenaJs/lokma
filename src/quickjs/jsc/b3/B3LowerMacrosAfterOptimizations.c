@@ -226,11 +226,18 @@ static void emitMemoryFillCall(MacroLowering *m, B3BasicBlock *block, B3Value *b
         return;
     }
     if (v->kind.opcode == B3_MemoryFill128) {
-        const B3ConstValue *constant = (const B3ConstValue *)pattern;
-        if (pattern->kind.opcode != B3_Const128)
-            B3_unreachable("lowerMacrosAfterOptimizations: VectorExtractLane of a pattern, of WebAssembly, is not written");
-        B3Value *lane0 = appendInt(m, block, B3_Int64, (int64_t)constant->v128[0]), *lane1 = appendInt(m, block, B3_Int64, (int64_t)constant->v128[1]);
-        appendCall(m, block, (const void *)operationMemoryFill128, 4, (B3Value *const[]){ destination, lane0, lane1, count });
+        B3Value *lanes[2];
+        for (unsigned i = 0; i < 2; i++) {
+            if (pattern->kind.opcode == B3_Const128)
+                lanes[i] = appendInt(m, block, B3_Int64, (int64_t)((const B3ConstValue *)pattern)->v128[i]);
+            else {
+                B3SIMDValue *extract = (B3SIMDValue *)B3Procedure_add(m->proc, B3Kind_make(B3_VectorExtractLane), B3_Int64, m->origin, 1, &pattern);
+                extract->lane = 4;
+                extract->immediate = i;
+                lanes[i] = B3BasicBlock_appendValue(m->proc, block, &extract->base);
+            }
+        }
+        appendCall(m, block, (const void *)operationMemoryFill128, 4, (B3Value *const[]){ destination, lanes[0], lanes[1], count });
         return;
     }
     Width width = fillWidth(v);

@@ -184,6 +184,94 @@ static void purify(void)
     Arena_end(&arena);
 }
 
+static void atomicSubtract(void)
+{
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    B3BasicBlock *b = B3Procedure_addBlock(p, 1);
+    B3Value *x = argument(p, b, argumentGPR0);
+    B3Value *dst = B3BasicBlock_appendIntConstant(p, b, NULL, B3_Int64, B3InterpreterBase);
+    B3Value *v = B3Procedure_add(p, B3Kind_make(B3_AtomicXchgSub), B3_Int64, NULL, 2, (B3Value *[]){ x, dst });
+    B3BasicBlock_append(p, b, v);
+    finish(p, b, v);
+    validate(p);
+    uint8_t original[128] = { 5 }, lowered[128] = { 5 };
+    B3Run before = evaluate(p, 17, 0, original);
+    bool changed = B3_lowerMacros(p);
+    B3_check(!B3_isX86 || (changed && v->kind.opcode == B3_AtomicXchgAdd), "atomic change");
+    validate(p);
+    B3Run after = evaluate(p, 17, 0, lowered);
+    B3_check(B3Run_isSame(&before, &after) && !memcmp(original, lowered, sizeof original), "atomic result");
+    Arena_end(&arena);
+}
+
+static void dynamicFill(void)
+{
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    p->usesSIMD = true;
+    B3BasicBlock *b = B3Procedure_addBlock(p, 1);
+    B3Value *dst = argument(p, b, argumentGPR0), *count = argument(p, b, argumentGPR1);
+    B3Value *pattern = B3Procedure_add(p, B3Kind_make(B3_ArgumentReg), B3_V128, NULL, 0, NULL);
+    ((B3ArgumentRegValue *)pattern)->reg = firstFPRIndex;
+    B3BasicBlock_append(p, b, pattern);
+    B3Value *v = B3Procedure_add(p, B3Kind_make(B3_MemoryFill128), B3_Void, NULL, 3, (B3Value *[]){ dst, pattern, count });
+    B3BasicBlock_append(p, b, v);
+    finish(p, b, NULL);
+    validate(p);
+    B3_check(B3_lowerMacrosAfterOptimizations(p), "unchanged vector fill");
+    validate(p);
+    unsigned calls = 0;
+    Vector_for(&p->values, i) {
+        B3Value *call = p->values.data[i];
+        if (!call || call->kind.opcode != B3_CCall)
+            continue;
+        calls++;
+        B3_check(call->list.size == 5 && call->list.data[1] == dst && call->list.data[4] == count, "fill arguments");
+        for (unsigned k = 0; k < 2; k++) {
+            B3SIMDValue *lane = (B3SIMDValue *)call->list.data[2 + k];
+            B3_check(lane->base.kind.opcode == B3_VectorExtractLane && lane->base.child[0] == pattern && lane->lane == 4 && lane->immediate == k, "fill lane");
+        }
+    }
+    B3_check(calls == 1, "missing vector fill call");
+    Arena_end(&arena);
+}
+
+static void vectorRules(void)
+{
+    static const struct { B3Opcode opcode, result; uint8_t lane, count; } rules[] = {
+        { B3_VectorPopcnt, B3_VectorAdd, 1, 1 }, { B3_VectorNot, B3_VectorXor, 0, 1 },
+        { B3_VectorNeg, B3_VectorSub, 3, 1 }, { B3_VectorNeg, B3_VectorXor, 5, 1 }, { B3_VectorNeg, B3_VectorXor, 6, 1 },
+        { B3_VectorNotEqual, B3_VectorXor, 2, 2 }, { B3_VectorAbove, B3_VectorGreaterThan, 1, 2 },
+        { B3_VectorBelow, B3_VectorGreaterThan, 4, 2 }, { B3_VectorGreaterThanOrEqual, B3_VectorOr, 3, 2 },
+        { B3_VectorLessThanOrEqual, B3_VectorOr, 6, 2 }
+    };
+    for (unsigned i = 0; i < sizeof rules / sizeof *rules; i++) {
+        Arena arena;
+        Arena_begin(&arena);
+        B3Procedure *p = B3Procedure_new(&arena);
+        p->usesSIMD = true;
+        B3BasicBlock *b = B3Procedure_addBlock(p, 1);
+        B3Value *inputs[2];
+        for (unsigned k = 0; k < rules[i].count; k++) {
+            inputs[k] = B3Procedure_add(p, B3Kind_make(B3_ArgumentReg), B3_V128, NULL, 0, NULL);
+            ((B3ArgumentRegValue *)inputs[k])->reg = firstFPRIndex + k;
+            B3BasicBlock_append(p, b, inputs[k]);
+        }
+        B3Value *v = B3Procedure_add(p, B3Kind_make(rules[i].opcode), B3_V128, NULL, rules[i].count, inputs);
+        ((B3SIMDValue *)v)->lane = rules[i].lane;
+        B3BasicBlock_append(p, b, v);
+        finish(p, b, v);
+        validate(p);
+        B3_check(B3_lowerMacros(p), "unchanged vector");
+        validate(p);
+        B3_check(v->kind.opcode == B3_Identity && v->child[0]->kind.opcode == rules[i].result, "vector expansion");
+        Arena_end(&arena);
+    }
+}
+
 int main(void)
 {
     const int64_t dense[] = { -4, -3, -2, 0, 1, 4, 5, 6 };
@@ -193,6 +281,12 @@ int main(void)
     switches(B3_Int32, dense, 8, true);
     switches(B3_Int64, dense, 8, true);
     switches(B3_Int64, sparse, 10, false);
+    const int64_t outside[] = { INT64_MIN, INT64_C(-2147483649), INT64_C(2147483648), INT64_C(4294967296), INT64_MAX };
+    switches(B3_Int32, outside, 5, false);
+    atomicSubtract();
+    dynamicFill();
+    if (B3_isX86)
+        vectorRules();
     purify();
     division(B3_Div);
     division(B3_Mod);

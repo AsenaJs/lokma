@@ -1,5 +1,5 @@
 /// JavaScriptCore: b3/B3LowerMacros.cpp, runtime/MathCommon.h (powerOfTwoDivisorForDoubleMod) (BSD, two clauses). Opcodes that no processor has become several that it has, written anew in
-/// C. Without the opcodes of WebAssembly GC. The vectors that x64 lacks belong to WebAssembly and stop here with their name.
+/// C. Without the opcodes of WebAssembly GC.
 #include <math.h>
 #include "B3Lowering.h"
 
@@ -284,7 +284,7 @@ static void recursivelyBuildSwitch(MacroLowering *m, const SwitchCases *s, uint3
     if (size >= minCasesForTable) {
         int64_t range;
         bool overflows = __builtin_sub_overflow(cases[end - 1].value, cases[start].value, &range) || __builtin_add_overflow(range, 1, &range);
-        if (!overflows && (uint64_t)range / size < densityLimit) {
+        if (!overflows && range < UINT32_MAX && (uint64_t)range / size < densityLimit) {
             buildTable(m, cases + start, size, s->fallThrough, (uint64_t)range, before);
             return;
         }
@@ -330,10 +330,14 @@ static void lowerSwitch(MacroLowering *m)
     B3_check(B3SwitchValue_hasFallThrough(v, m->block), "a Switch without a fall through");
     Arena scratch;
     Arena_begin(&scratch);
-    uint32_t size = v->values.size;
-    SwitchCase *cases = Arena_allocate(&scratch, (size + 1) * sizeof *cases);
-    for (uint32_t i = 0; i < size; i++)
-        cases[i] = (SwitchCase){ v->values.data[i], m->block->successors.data[i] };
+    uint32_t size = 0;
+    SwitchCase *cases = Arena_allocate(&scratch, ((size_t)v->values.size + 1) * sizeof *cases);
+    Vector_for(&v->values, i) {
+        int64_t key = v->values.data[i];
+        if (m->value->child[0]->type == B3_Int32 && (key < INT32_MIN || key > INT32_MAX))
+            continue;
+        cases[size++] = (SwitchCase){ key, m->block->successors.data[i] };
+    }
     qsort(cases, size, sizeof *cases, byCaseValue);
     Vector_removeLast(&m->block->values);
     recursivelyBuildSwitch(m, &(SwitchCases){ cases, size, Vector_last(&m->block->successors) }, 0, false, size, m->block);
@@ -379,6 +383,7 @@ static void lowerAtomicCAS(MacroLowering *m)
 
 static void addTheOpposite(MacroLowering *m)
 {
+    m->changed = true;
     m->value->kind.opcode = B3_AtomicXchgAdd;
     m->value->child[0] = insert1(m, B3_Neg, m->value->child[0]);
 }
@@ -413,10 +418,77 @@ static void lowerNarrowLoad(MacroLowering *m)
     replaceWith(m, insert2(m, B3_BitAnd, load, mask));
 }
 
-static bool isVectorThatX64Lacks(B3Opcode o)
+enum { Whole, I8x16, I16x8, I32x4, I64x2, F32x4, F64x2 };
+
+static B3Value *vectorBits(MacroLowering *m, uint64_t bits)
 {
-    return o == B3_VectorPopcnt || o == B3_VectorNot || o == B3_VectorNeg || o == B3_VectorNotEqual || o == B3_VectorAbove || o == B3_VectorBelow || o == B3_VectorGreaterThanOrEqual
-        || o == B3_VectorLessThanOrEqual;
+    B3ConstValue *v = (B3ConstValue *)B3Procedure_add(m->proc, B3Kind_make(B3_Const128), B3_V128, m->origin, 0, NULL);
+    v->v128[0] = v->v128[1] = bits;
+    return insertValue(m, &v->base);
+}
+
+static B3Value *vectorOp(MacroLowering *m, B3Opcode opcode, uint8_t lane, B3Value *a, B3Value *b)
+{
+    B3SIMDValue *v = (B3SIMDValue *)B3Procedure_add(m->proc, B3Kind_make(opcode), B3_V128, m->origin, 2, (B3Value *[]){ a, b });
+    v->lane = lane;
+    if (opcode == B3_VectorShr)
+        v->signMode = 2;
+    return insertValue(m, &v->base);
+}
+
+static void lowerVectorOnX64(MacroLowering *m)
+{
+    B3Value *v = m->value;
+    B3Opcode opcode = v->kind.opcode;
+    uint8_t lane = ((B3SIMDValue *)v)->lane;
+    B3Value *a = v->child[0];
+    switch (opcode) {
+    case B3_VectorPopcnt: {
+        static const uint64_t masks[] = { UINT64_C(0x5555555555555555), UINT64_C(0x3333333333333333), UINT64_C(0x0f0f0f0f0f0f0f0f) };
+        for (unsigned i = 0; i < 3; i++) {
+            B3Value *mask = vectorBits(m, masks[i]);
+            B3Value *amount = B3InsertionSet_insertIntConstant(&m->insertionSet, m->index, m->origin, B3_Int32, 1 << i);
+            B3Value *shifted = vectorOp(m, B3_VectorShr, I16x8, a, amount);
+            B3Value *low = vectorOp(m, B3_VectorAnd, Whole, a, mask);
+            B3Value *high = vectorOp(m, B3_VectorAnd, Whole, shifted, mask);
+            a = vectorOp(m, B3_VectorAdd, I8x16, low, high);
+        }
+        break;
+    }
+    case B3_VectorNeg:
+        if (lane == F32x4 || lane == F64x2)
+            a = vectorOp(m, B3_VectorXor, Whole, a, vectorBits(m, lane == F32x4 ? UINT64_C(0x8000000080000000) : UINT64_C(0x8000000000000000)));
+        else
+            a = vectorOp(m, B3_VectorSub, lane, vectorBits(m, 0), a);
+        break;
+    case B3_VectorNotEqual:
+        a = vectorOp(m, B3_VectorEqual, lane, a, v->child[1]);
+        [[fallthrough]];
+    case B3_VectorNot:
+        a = vectorOp(m, B3_VectorXor, Whole, a, vectorBits(m, UINT64_MAX));
+        break;
+    case B3_VectorAbove:
+    case B3_VectorBelow: {
+        static const uint64_t bias[] = { 0, UINT64_C(0x8080808080808080), UINT64_C(0x8000800080008000), UINT64_C(0x8000000080000000), UINT64_C(0x8000000000000000) };
+        B3_check(lane >= I8x16 && lane <= I64x2, "unsigned comparison lane");
+        B3Value *sign = vectorBits(m, bias[lane]);
+        a = vectorOp(m, B3_VectorXor, Whole, a, sign);
+        B3Value *b = vectorOp(m, B3_VectorXor, Whole, v->child[1], sign);
+        a = opcode == B3_VectorAbove ? vectorOp(m, B3_VectorGreaterThan, lane, a, b) : vectorOp(m, B3_VectorGreaterThan, lane, b, a);
+        break;
+    }
+    case B3_VectorGreaterThanOrEqual:
+    case B3_VectorLessThanOrEqual: {
+        B3Value *b = v->child[1];
+        B3Value *equal = vectorOp(m, B3_VectorEqual, lane, a, b);
+        B3Value *greater = opcode == B3_VectorGreaterThanOrEqual ? vectorOp(m, B3_VectorGreaterThan, lane, a, b) : vectorOp(m, B3_VectorGreaterThan, lane, b, a);
+        a = vectorOp(m, B3_VectorOr, Whole, equal, greater);
+        break;
+    }
+    default:
+        return;
+    }
+    replaceWith(m, a);
 }
 
 static void lowerValue(MacroLowering *m)
@@ -454,8 +526,8 @@ static void lowerValue(MacroLowering *m)
         lowerNarrowLoad(m);
         return;
     B3_CASES_VECTOR:
-        if (B3_isX86 && isVectorThatX64Lacks(m->value->kind.opcode))
-            B3_unreachable("lowerMacros: a vector that x64 lacks, of WebAssembly, is not written");
+        if (B3_isX86)
+            lowerVectorOnX64(m);
         return;
     B3_CASES_CONSTANT:
     B3_CASES_STORE:
