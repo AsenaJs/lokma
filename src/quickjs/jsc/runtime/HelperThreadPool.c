@@ -216,11 +216,13 @@ static void setPriority(HelperThreadClass helperClass)
 #endif
 }
 static void wakeWorkers(void);
-static void work(Worker *worker)
+static void work(Worker *worker, uint32_t generation)
 {
     HelperThreadClient *client = worker->client;
     TaskResult result = client->runOneTask(client);
     Lock_lock(&pool.lock);
+    if (generation != forkGeneration)
+        return;
     ClassState *state = &pool.classes[client->helperClass];
     requirePoolInvariant(client->running && state->running && pool.running);
     client->running--;
@@ -260,7 +262,7 @@ static void runWorker(void *data)
         if (!pool.host.requestThread && priority != worker->lastClass)
             setPriority(priority = worker->lastClass);
         uint32_t generation = forkGeneration;
-        work(worker);
+        work(worker, generation);
         if (generation != forkGeneration) {
             Lock_unlock(&pool.lock);
             return;
