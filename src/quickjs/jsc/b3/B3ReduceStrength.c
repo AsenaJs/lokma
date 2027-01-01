@@ -384,10 +384,10 @@ static void simplifyCFG(B3ReduceStrength *r)
     CFG cfg = B3Procedure_cfg(p);
     NodeList postOrder = { 0 };
     CFG_blocksInPostOrder(&r->temporary, &cfg, &postOrder);
+    checkPredecessorValidity(p);
     Vector_for(&postOrder, b) {
         B3BasicBlock *block = p->blocks.data[postOrder.data[b]];
-        checkPredecessorValidity(p);
-        if (!block->successors.size)
+        if (!block->successors.size || B3Value_is(Vector_last(&block->values), B3_Patchpoint))
             continue;
 
         Vector_for(&block->successors, s) {
@@ -419,31 +419,36 @@ static void simplifyCFG(B3ReduceStrength *r)
                 r->changedCFG = true;
             }
         }
-
-        if (block->successors.size != 1)
-            continue;
-        B3BasicBlock *successor = block->successors.data[0].block;
-        if (successor == block || successor->predecessors.size != 1)
-            continue;
-        B3_RULE("two blocks in one");
-        B3_check(successor->predecessors.data[0] == block, "simplifyCFG: predecessor");
-        B3Value *jump = Vector_takeLast(&block->values);
-        B3Origin jumpOrigin = jump->origin;
-        B3_check(B3Value_effects(jump).terminal, "simplifyCFG: terminal");
-        B3Procedure_deleteValue(p, jump);
-        Vector_reserve(p->arena, &block->values, block->values.size + successor->values.size);
-        Vector_for(&successor->values, i)
-            Vector_append(p->arena, &block->values, successor->values.data[i]);
-        block->successors.size = 0;
-        Vector_for(&successor->successors, s)
-            B3BasicBlock_appendSuccessor(block, successor->successors.data[s]);
-        successor->values.size = 0;
-        B3BasicBlock_append(p, successor, B3Procedure_add(p, KIND(Oops), B3_Void, jumpOrigin, 0, NULL));
-        B3BasicBlock_clearSuccessors(successor);
-        Vector_for(&block->successors, s)
-            B3BasicBlock_replacePredecessor(block->successors.data[s].block, successor, block);
-        r->changedCFG = true;
     }
+    handleChangedCFGIfNecessary(r);
+    for (uint32_t i = postOrder.size; i--;) {
+        B3BasicBlock *block = p->blocks.data[postOrder.data[i]];
+        if (!block)
+            continue;
+        while (block->successors.size == 1 && B3Value_is(Vector_last(&block->values), B3_Jump)) {
+            B3BasicBlock *successor = block->successors.data[0].block;
+            if (successor == block || successor == r->root || successor->predecessors.size != 1)
+                break;
+            B3_RULE("two blocks in one");
+            B3_check(successor->predecessors.data[0] == block, "simplifyCFG: predecessor");
+            B3Value *jump = Vector_takeLast(&block->values);
+            B3Origin jumpOrigin = jump->origin;
+            B3_check(B3Value_effects(jump).terminal, "simplifyCFG: terminal");
+            B3Procedure_deleteValue(p, jump);
+            Vector_for(&successor->values, i)
+                Vector_append(p->arena, &block->values, successor->values.data[i]);
+            block->successors.size = 0;
+            Vector_for(&successor->successors, s)
+                B3BasicBlock_appendSuccessor(block, successor->successors.data[s]);
+            successor->values.size = 0;
+            B3BasicBlock_append(p, successor, B3Procedure_add(p, KIND(Oops), B3_Void, jumpOrigin, 0, NULL));
+            B3BasicBlock_clearSuccessors(successor);
+            Vector_for(&block->successors, s)
+                B3BasicBlock_replacePredecessor(block->successors.data[s].block, successor, block);
+            r->changedCFG = true;
+        }
+    }
+    checkPredecessorValidity(p);
 }
 
 static bool run(B3ReduceStrength *r)

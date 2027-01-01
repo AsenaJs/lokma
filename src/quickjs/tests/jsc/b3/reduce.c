@@ -594,7 +594,9 @@ static uint32_t divideBy(B3Opcode opcode, B3Type type, uint64_t d, uint64_t *tri
     B3Value *n = argument(m, B3_Int64, argumentGPR0);
     if (type == B3_Int32)
         n = PUT1(Trunc, n);
-    B3Value *result = put(m, isUnsigned || oneIn(2) ? B3Kind_make(opcode) : B3Kind_chill(opcode), 2, n, whole(m, type, d), NULL);
+    uint64_t top = type == B3_Int32 ? UINT32_MAX : UINT64_MAX;
+    bool chill = !isUnsigned && (oneIn(2) || !divisor || divisor == top);
+    B3Value *result = put(m, chill ? B3Kind_chill(opcode) : B3Kind_make(opcode), 2, n, whole(m, type, d), NULL);
     keep(m, B3Procedure_add(m->p, B3Kind_make(B3_Return), B3_Void, NULL, 1, &result));
     bothPasses(m->p);
     bool isDividing = false;
@@ -603,7 +605,7 @@ static uint32_t divideBy(B3Opcode opcode, B3Type type, uint64_t d, uint64_t *tri
     uint32_t wrong = type == B3_Int32 && isDividing != (opcode == B3_UMod);
     if (wrong)
         fprintf(stderr, "%s by %lld: still divides\n", B3Opcode_name(opcode), (long long)d);
-    uint64_t top = type == B3_Int32 ? UINT32_MAX : UINT64_MAX, half = top / 2, step = (int64_t)d < 0 && !isUnsigned ? 0 - d : divisor;
+    uint64_t half = top / 2, step = (int64_t)d < 0 && !isUnsigned ? 0 - d : divisor;
     B3Run run = { .maxSteps = 1000 };
     for (uint32_t i = 0; i < 120; i++) {
         uint64_t limit = i % 3 ? half : top, near = step ? (i % 12 < 6 ? limit / step - i % 6 / 2 : mixed(i, d) % (limit / step | 1)) * step : 0;
@@ -614,7 +616,7 @@ static uint32_t divideBy(B3Opcode opcode, B3Type type, uint64_t d, uint64_t *tri
         B3Interpreter_run(m->p, &run);
         ++*tried;
         uint64_t want = quotient(opcode, type, value, d);
-        if (run.error ? strstr(run.error, "division") != NULL : run.result == want)
+        if (!run.error && run.resultType == type && run.result == want)
             continue;
         if (!wrong++)
             fprintf(stderr, "%s of %llx by %lld: %llx, wanted %llx\n", B3Opcode_name(opcode), (unsigned long long)value, (long long)d, (unsigned long long)run.result, (unsigned long long)want);
@@ -711,7 +713,7 @@ static uint32_t countOf(const B3Procedure *p, B3Opcode opcode)
 /// Graphs by hand, where not only the answer but also what is left counts.
 static void blocks(void)
 {
-    for (int kind = 0; kind < 10; kind++) {
+    for (int kind = 0; kind < 12; kind++) {
         Arena arena;
         Arena_begin(&arena);
         Maker maker = { .p = B3Procedure_new(&arena) }, *m = &maker;
@@ -851,8 +853,23 @@ static void blocks(void)
             values = 2;
             break;
         }
+        case 10:
+            observeThis(m, x);
+            ((B3PatchpointValue *)Vector_last(&m->block->values))->effects.terminal = true;
+            B3BasicBlock_setSuccessor(m->block, to(b[1]));
+            m->block = b[1];
+            giveBack(m, y);
+            break;
+        case 11:
+            branch(m, PUT2(Equal, x, y), b[1], b[2]);
+            m->block = b[1];
+            observeThis(m, x);
+            jump(m, b[0]);
+            m->block = b[2];
+            giveBack(m, y);
+            break;
         }
-        if (kind == 1 || kind == 4)
+        if (kind == 1 || kind == 4 || kind == 10 || kind == 11)
             B3Procedure_deleteValue(p, merged);
         for (int i = 0; i < 5; i++) {
             if (b[i]->values.size)
@@ -864,12 +881,31 @@ static void blocks(void)
         char name[32];
         snprintf(name, sizeof name, "blocks %d", kind);
         judge(p, onePass, name, Inputs, true);
+        if (kind == 10)
+            WANT(countOf(p, B3_Patchpoint) == 1);
         WANT(!values || count(p) == values);
         WANT(countOf(p, B3_Phi) == phis);
         WANT(countOf(p, B3_Add) == adds);
         Arena_end(&arena);
     }
-    printf("blocks: 10 graphs; %u failed\n", failures);
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    Maker chain = { .p = p, .block = B3Procedure_addBlock(p, 1) };
+    B3Value *x = argument(&chain, B3_Int64, argumentGPR0);
+    for (unsigned i = 0; i < 512; i++) {
+        B3BasicBlock *next = B3Procedure_addBlock(p, 1);
+        observeThis(&chain, x);
+        ((B3PatchpointValue *)Vector_last(&chain.block->values))->effects.exitsSideways = false;
+        jump(&chain, next);
+        chain.block = next;
+    }
+    giveBack(&chain, x);
+    B3Procedure_resetReachability(p);
+    judge(p, onePass, "straight chain", Inputs, true);
+    WANT(!countOf(p, B3_Jump) && countOf(p, B3_Patchpoint) == 512);
+    Arena_end(&arena);
+    printf("blocks: 13 graphs; %u failed\n", failures);
 }
 
 /// Each function on ranges of a few numbers near the edges, against all pairs of numbers in them.
@@ -1035,10 +1071,30 @@ static void collect(const B3Procedure *p, Numbers *into)
         int64_t kind = B3Value_is(q, B3_Add) ? 1 : B3Value_is(q, B3_Sub) ? 2 : 0;
         for (int step = 0; step < 4 && !B3Value_is(q, B3_MulHigh) && !B3Value_is(q, B3_Mul) && B3Value_numChildren(q); step++)
             q = step == 0 && kind == 1 && !B3Value_is(q->child[0], B3_Trunc) ? q->child[1] : q->child[0];
-        if ((B3Value_is(q, B3_MulHigh) || B3Value_is(q, B3_Mul)) && B3Value_hasInt(q->child[1]))
-            into->list[into->size++] = B3Value_asInt(q->child[1]) * 256 + shift * 4 + kind;
+        if ((!B3Value_is(q, B3_MulHigh) && !B3Value_is(q, B3_Mul)) || !B3Value_hasInt(q->child[1]))
+            continue;
+        int64_t multiplier = B3Value_asInt(q->child[1]);
+        if (multiplier < INT32_MIN || multiplier > INT32_MAX || shift < 0 || shift >= 32)
+            continue;
+        into->list[into->size++] = multiplier * 256 + shift * 4 + kind;
     }
     qsort(into->list, into->size, sizeof *into->list, byValue);
+}
+
+static void checkCollector(void)
+{
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    Maker maker = { .p = p, .block = B3Procedure_addBlock(p, 1) }, *m = &maker;
+    B3Value *x = argument(m, B3_Int64, argumentGPR0);
+    B3Value *product = PUT2(Mul, x, whole(m, B3_Int64, INT64_MAX));
+    B3Value *low = PUT1(Trunc, product);
+    giveBack(m, PUT2(ZShr, low, whole(m, B3_Int32, 31)));
+    Numbers numbers;
+    collect(p, &numbers);
+    WANT(!numbers.size);
+    Arena_end(&arena);
 }
 
 /// What the stock `bun` made of the same procedure in the same phase.
@@ -1098,9 +1154,10 @@ int main(int argc, char **argv)
         division();
     else if (!strcmp(what, "shapes"))
         shapes(argc > 2 ? strtoull(argv[2], NULL, 0) : 0, argc > 3 ? strtoull(argv[3], NULL, 0) : 20000);
-    else if (!strcmp(what, "blocks"))
+    else if (!strcmp(what, "blocks")) {
+        checkCollector();
         blocks();
-    else if (!strcmp(what, "ranges"))
+    } else if (!strcmp(what, "ranges"))
         ranges();
     else if (!strcmp(what, "replay") && argc > 2) {
         const char *part = argc > 3 ? argv[3] : "0/1";
