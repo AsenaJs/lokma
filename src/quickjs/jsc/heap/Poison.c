@@ -242,7 +242,7 @@ static void orderByEdges(Heap *h, DoomedList *l, uint32_t *order)
         if (!isJSCellKind(d->kind) || !isBorn(d->cell))
             continue;
         AddressMap seen = { 0 };
-        SlotVisitor v = { .heap = h, .verifier = &seen, .scope = CollectionScope_Full, .markingVersion = h->visitor.markingVersion, .currentCell = d->cell };
+        SlotVisitor v = { .heap = h, .opaqueRoots = &(ConcurrentPtrHashSet){ 0 }, .verifier = &seen, .scope = CollectionScope_Full, .markingVersion = h->visitor.markingVersion, .currentCell = d->cell };
         JSCell_classInfo(d->cell)->methodTable.visitChildren(d->cell, &v);
         for (uint32_t k = 0; k < seen.capacity; k++) {
             struct AddressEntry *child = seen.table[k].key ? AddressMap_find(&numbers, seen.table[k].key) : NULL;
@@ -256,7 +256,7 @@ static void orderByEdges(Heap *h, DoomedList *l, uint32_t *order)
         }
         d->childCount = childCount - d->firstChild;
         AddressMap_clear(&seen);
-        AddressMap_clear(&v.opaqueRoots);
+        ConcurrentPtrHashSet_clear(v.opaqueRoots);
         MarkStack_clear(&v.collectorStack);
         MarkStack_clear(&v.mutatorStack);
     }
