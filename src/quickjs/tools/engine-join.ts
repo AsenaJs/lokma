@@ -254,19 +254,24 @@ function moveBorders(borders: number[], before: string, after: string) {
 
 function patchFiles(folder: string, validate: boolean) {
   const files: string[] = [];
-  for (const entry of readdirSync(folder, { withFileTypes: true })) {
-    if (entry.isFile() && /\.[ch]$/.test(entry.name)) {
-      if (entry.name !== "quickjs.c") files.push(entry.name);
-    } else if (entry.isDirectory() && /^[\w-]+$/.test(entry.name)) {
-      for (const child of readdirSync(join(folder, entry.name), { withFileTypes: true })) {
-        const name = join(entry.name, child.name);
-        if (child.isFile() && child.name.endsWith(".h")) files.push(name);
-        else if (validate) throw new Error("unsupported patch output: " + name);
+  function visit(parent: string) {
+    for (const entry of readdirSync(join(folder, parent), { withFileTypes: true })) {
+      const name = join(parent, entry.name);
+      if (!parent && (name === "quickjs.c" || name === "cut.tsv") && entry.isFile()) continue;
+      if (validate) {
+        const target = lstatSync(join(engineFolder, name), { throwIfNoEntry: false });
+        if (target && !(entry.isDirectory() ? target.isDirectory() : target.isFile())) throw new Error("invalid header path: " + name);
       }
-    } else if (validate && !(entry.isFile() && entry.name === "cut.tsv")) {
-      throw new Error("unsupported patch output: " + entry.name);
+      if (entry.isDirectory()) {
+        visit(name);
+      } else if (entry.isFile() && (name.endsWith(".h") || (!parent && name.endsWith(".c")))) {
+        files.push(name);
+      } else if (validate) {
+        throw new Error("unsupported patch output: " + name);
+      }
     }
   }
+  visit("");
   return files;
 }
 
@@ -285,13 +290,6 @@ function patch(files: string[]) {
       if (run.exitCode !== 0) throw new Error(`${file} does not apply, nothing is written:\n${run.stdout}${run.stderr}`);
     }
     const output = patchFiles(folder, true);
-    for (const name of output) {
-      if (dirname(name) === ".") continue;
-      const target = join(engineFolder, name);
-      const parent = lstatSync(dirname(target), { throwIfNoEntry: false });
-      const file = lstatSync(target, { throwIfNoEntry: false });
-      if ((parent && !parent.isDirectory()) || (file && !file.isFile())) throw new Error("invalid header path: " + name);
-    }
     const before = join(folder, "before.txt");
     writeFileSync(before, text);
     const { borders, earliest } = moveBorders(bordersOf(engineFolder, all), before, join(folder, "quickjs.c"));
@@ -323,6 +321,13 @@ function patch(files: string[]) {
       }
       if (at !== all.length) throw new Error("cut.tsv in the patch dropped a piece");
       layout = updated;
+    }
+    const named = new Set(layout.map(piece => piece.file));
+    for (const file of named) {
+      if (existsSync(join(folder, file))) throw new Error("patch output conflicts with " + file);
+    }
+    for (const name of output) {
+      if (name.endsWith(".h")) checkIncludes(named, dirname(join(engineFolder, name)), readFileSync(join(folder, name), "utf8"));
     }
     const starts = layout === all ? borders : [...layout.map(piece => piece.firstLine), borders.at(-1)!];
     writePieces(readFileSync(join(folder, "quickjs.c"), "utf8"), layout, starts, engineFolder);
@@ -356,8 +361,7 @@ function check(patched?: string) {
   for (const [i, piece] of all.entries())
     if (actual[i] !== piece.firstLine) throw new Error(`cut.tsv: wrong first line for ${piece.file}, expected ${actual[i]}`);
   checkIncludes(named, engineFolder, tailOf(engineFolder, all));
-  const headers = (dir: string) => new Set(readdirSync(dir, { recursive: true, encoding: "utf8" })
-    .filter(name => name.endsWith(".h") && lstatSync(join(dir, name)).isFile()));
+  const headers = (dir: string) => new Set(patchFiles(dir, false).filter(name => name.endsWith(".h")));
   const local = headers(engineFolder);
   for (const file of [...named, ...local]) {
     const path = join(engineFolder, file);

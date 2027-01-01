@@ -50,14 +50,35 @@ try {
   assert.match(run("check", replay).stderr.toString(), /included twice/);
   put("helper.h", "int helper;\n");
   writeFileSync(join(replay, "helper.h"), get("helper.h"));
-  for (const dir of [engine, replay]) mkdirSync(join(dir, "shared/detail"));
+  mkdirSync(join(replay, "shared/detail"));
   put("shared/api.h", '#include "detail/types.h"\n');
   writeFileSync(join(replay, "shared/api.h"), get("shared/api.h"));
-  put("shared/detail/types.h", "int type;\n");
+  writeFileSync(header, "--- /dev/null\n+++ b/shared/detail/types.h\n@@ -0,0 +1 @@\n+int type;\n");
+  succeeds("patch", header);
+  assert.equal(get("shared/detail/types.h"), "int type;\n");
   writeFileSync(join(replay, "shared/detail/types.h"), "int different;\n");
   assert.match(run("check", replay).stderr.toString(), /differs from the patched header/);
   writeFileSync(join(replay, "shared/detail/types.h"), get("shared/detail/types.h"));
   succeeds("check", replay);
+  writeFileSync(header, "--- a/shared/detail/types.h\n+++ b/shared/detail/types.h\n@@ -1 +1 @@\n-int type;\n+int changed;\n");
+  succeeds("patch", header);
+  assert.equal(get("shared/detail/types.h"), "int changed;\n");
+  writeFileSync(header, '--- a/quickjs.c\n+++ b/quickjs.c\n@@ -1 +1 @@\n-int a;\n+int changed;\n--- a/shared/detail/types.h\n+++ b/shared/detail/types.h\n@@ -1 +1 @@\n-int changed;\n+#include "../b.c"\n');
+  assert.match(run("patch", header).stderr.toString(), /included twice/);
+  assert.equal(get("shared/detail/types.h"), "int changed;\n");
+  assert.equal(get("core/a.c"), "int a;\nint aa;\n");
+  assert.equal(get("cut.tsv"), manifest);
+  writeFileSync(header, "--- a/shared/detail/types.h\n+++ /dev/null\n@@ -1 +0,0 @@\n-int changed;\n");
+  succeeds("patch", header);
+  assert.equal(existsSync(join(engine, "shared/detail/types.h")), false);
+  rmSync(join(replay, "shared/detail/types.h"));
+  if (process.platform !== "win32") {
+    symlinkSync(replay, join(engine, "shared/alias"));
+    writeFileSync(header, "--- /dev/null\n+++ b/shared/alias/detail/extra.h\n@@ -0,0 +1 @@\n+int extra;\n");
+    assert.match(run("patch", header).stderr.toString(), /invalid header path/);
+    assert.equal(existsSync(join(replay, "detail/extra.h")), false);
+    rmSync(join(engine, "shared/alias"));
+  }
   put("shared/api.h", "int first;\n");
   writeFileSync(join(replay, "shared/api.h"), get("shared/api.h"));
   writeFileSync(header, "--- a/shared/api.h\n+++ b/shared/api.h\n@@ -1 +1 @@\n-int first;\n+int second;\n");
