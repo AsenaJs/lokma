@@ -73,12 +73,12 @@ JSValue JSValue_get(JSGlobalObject *ctx, JSValue base, JSAtom uid, JSValue thisV
             return ValueException;
         }
     }
-    slot->thisValue = thisValue;
+    slot->thisValue = thisValue == ValueEmpty ? JSValue_fromCell(o) : thisValue;
     uint32_t index;
     bool found = ValueProperties_index(o, uid, &index) ? JSObject_getPropertySlotByIndex(ctx, o, index, slot) : JSObject_getPropertySlot(ctx, o, uid, slot);
     if (!found)
         return VM_fields(ValueProperties_vmOf(o))->exception ? ValueException : ValueUndefined;
-    return PropertySlot_getValue(ctx, slot, uid, thisValue);
+    return PropertySlot_getValue(ctx, slot, uid, slot->thisValue);
 }
 
 bool JSValue_put(JSGlobalObject *ctx, JSValue base, JSAtom uid, JSValue value, JSValue thisValue, PutPropertySlot *slot)

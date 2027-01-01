@@ -1,8 +1,11 @@
 #include <stdio.h>
 #include "JSObjectProperties.c"
 #include "PropertyTable.c"
+#include "Structure.c"
 #include "PropertySlot.c"
 #include <assert.h>
+
+uintptr_t structureIDBase;
 
 struct JSRuntime {
     const PropertyTable *source, *ordered;
@@ -58,10 +61,24 @@ int main(void)
     alignas(blockSize) struct { MarkedBlockHeader header; Structure structure; } block = {
         .header.vm = &vm, .structure.classInfo = &child,
     };
-    assert(NamedProperties_canAdd(&block.structure, PutMode_Put));
-    block.structure.bitField |= Structure_didPreventExtensions;
-    assert(!NamedProperties_canAdd(&block.structure, PutMode_Put));
-    assert(NamedProperties_canAdd(&block.structure, PutMode_Define));
+    Structure *sourceStructure = &block.structure;
+    sourceStructure->cell.type = StructureType;
+    Structure addition = {
+        .previousOrRareData = &sourceStructure->cell, .bitField = PropertyAddition << Structure_transitionKindShift,
+        .transitionPropertyName = 1, .transitionOffset = 7,
+    };
+    sourceStructure->transitionTable = (uintptr_t)&addition | usingSingleSlotFlag;
+    Structure *next;
+    PropertyOffset offset;
+    assert(NamedProperties_cachedAddition(sourceStructure, 1, 0, PutMode_Put, &next, &offset) == PropertyRefusal_None);
+    assert(next == &addition && offset == 7);
+    sourceStructure->bitField |= Structure_didPreventExtensions;
+    assert(NamedProperties_cachedAddition(sourceStructure, 1, 0, PutMode_Define, &next, &offset) == PropertyRefusal_None);
+    assert(next == &addition && offset == 7);
+    assert(NamedProperties_cachedAddition(sourceStructure, 1, 0, PutMode_Put, &next, &offset) == PropertyRefusal_NotExtensible);
+    assert(!next && offset == invalidOffset);
+    assert(NamedProperties_cachedAddition(sourceStructure, 2, 0, PutMode_Put, &next, &offset) == PropertyRefusal_None);
+    assert(!next && offset == invalidOffset);
     JSAtom names[] = { 1, 2 };
     uint16_t index[4] = { 0 };
     for (uint16_t i = 0; i < 2; i++) {
