@@ -128,6 +128,10 @@ static uint64_t binary(Machine *m, const B3Value *v, uint64_t a, uint64_t b)
     if (B3Type_isInt(v->type))
         result = wholeNumbers(o, v->type == B3_Int64, a, b, v->kind.isChill, &isBad);
     else {
+        if (o == B3_UDiv || o == B3_UMod || o == B3_MulHigh || o == B3_UMulHigh) {
+            stop(m, v, "integer operation on floating operands");
+            return 0;
+        }
         bool isDouble = v->type == B3_Double;
         double d = floating(o, isDouble, isDouble ? asDouble(a) : asFloat(a), isDouble ? asDouble(b) : asFloat(b), a, b, &isBits, &result);
         if (!isBits)
@@ -205,7 +209,7 @@ static uint64_t unary(const B3Value *v, uint64_t a)
 
 static void exitAt(Machine *m, const B3Value *v, uint32_t firstOperand)
 {
-    uint64_t h = (uintptr_t)((const B3StackmapValue *)v)->generatorData;
+    uint64_t h = mix((uintptr_t)((const B3StackmapValue *)v)->generatorData, v->list.size - firstOperand);
     for (uint32_t i = firstOperand; i < v->list.size; i++)
         h = mix(h, get(m, v, v->list.data[i]));
     if (m->run->exit) {
@@ -353,7 +357,8 @@ static uint64_t effectsOfCall(Machine *m, B3Effects effects, uint64_t h)
         return 0;
     if (B3Effects_mustExecute(&effects))
         event(m, "call", h);
-    if (effects.exitsSideways && effects.reads.end - effects.reads.begin >= m->run->size && h % 13 == 0) {
+    if (effects.exitsSideways && !effects.reads.begin && effects.reads.end >= m->run->size && h % 13 == 0) {
+        event(m, "exit", mix(h, hashMemory(m, B3_HEAP_TOP)));
         m->isOver = true;
         return 0;
     }
@@ -417,6 +422,8 @@ static uint64_t bulk(Machine *m, const B3Value *v)
             return 0;
         }
     }
+    if (!count)
+        return 0;
     if (to + count > m->run->immutableFrom) {
         stop(m, v, "a store to what never changes");
         return 0;
@@ -426,8 +433,6 @@ static uint64_t bulk(Machine *m, const B3Value *v)
         stop(m, v, "many bytes outside of their heap");
         return 0;
     }
-    if (!count)
-        return 0;
     if (isMove)
         memmove(m->run->memory + to, m->run->memory + from, count);
     else {
@@ -556,8 +561,12 @@ static const B3BasicBlock *follow(Machine *m, const B3BasicBlock *block, const B
                 return block->successors.data[successor].block;
             }
         }
-        if (((const B3PatchpointValue *)last)->effects.terminal)
-            return block->successors.size ? block->successors.data[mix(m->run->trace, 3) % block->successors.size].block : NULL;
+        if (((const B3PatchpointValue *)last)->effects.terminal) {
+            if (block->successors.size)
+                return block->successors.data[mix(m->run->trace, 3) % block->successors.size].block;
+            event(m, "end", hashMemory(m, B3_HEAP_TOP));
+            return NULL;
+        }
         break;
     case B3_Oops:
         stop(m, last, "Oops was reached");

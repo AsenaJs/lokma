@@ -216,6 +216,11 @@ static void bulkMemory(void)
     ((B3ConstValue *)count)->i64 = -1;
     B3Interpreter_run(p, &run);
     B3_check(!run.error && run.steps == 4 && memory[0] == 'x', "oversized move");
+    ((B3ConstValue *)count)->i64 = 0;
+    run.framePointer = B3InterpreterBase + 6;
+    run.heapsAreNames = false;
+    B3Interpreter_run(p, &run);
+    B3_check(!run.error && run.steps == 5 && memory[0] == 'x', "zero-length move");
     Arena_end(&arena);
 }
 
@@ -281,6 +286,86 @@ static void patchpointExit(void)
     Arena_end(&arena);
 }
 
+static void exitTrace(void)
+{
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    B3Procedure_addBlock(p, 1);
+    B3Value *one = append(p, B3_Const64, B3_Int64, 0, NULL);
+    ((B3ConstValue *)one)->i64 = 1;
+    B3Value *zero = append(p, B3_Const64, B3_Int64, 0, NULL);
+    B3Value *check = append(p, B3_Check, B3_Void, 1, &one);
+    append(p, B3_Return, B3_Void, 0, NULL);
+    B3_validate(p, NULL);
+    B3Run a = { .maxSteps = 4 }, b = a;
+    B3Interpreter_run(p, &a);
+    B3StackmapValue_append(p, (B3StackmapValue *)check, zero, B3ValueRep_make(B3ValueRep_ColdAny));
+    B3_validate(p, NULL);
+    B3Interpreter_run(p, &b);
+    B3_check(!a.error && !b.error && a.numEvents == 1 && b.numEvents == 1 && a.trace != b.trace, "zero exit operand");
+    Arena_end(&arena);
+}
+
+static void terminalMemory(void)
+{
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    B3Procedure_addBlock(p, 1);
+    B3PatchpointValue *patch = (B3PatchpointValue *)append(p, B3_Patchpoint, B3_Void, 0, NULL);
+    patch->effects = (B3Effects){ .terminal = true };
+    B3_validate(p, NULL);
+    uint8_t memory[8] = { 0 };
+    B3Run a = { .memory = memory, .size = sizeof memory, .maxSteps = 1 }, b = a;
+    B3Interpreter_run(p, &a);
+    memory[0] = 1;
+    B3Interpreter_run(p, &b);
+    B3_check(!a.error && !b.error && a.trace != b.trace && a.numEvents == 2 && b.numEvents == 2, "terminal memory");
+    p = B3Procedure_new(&arena);
+    B3Procedure_addBlock(p, 1);
+    B3Value *target = append(p, B3_Const64, B3_Int64, 0, NULL);
+    B3Value *call = append(p, B3_CCall, B3_Int64, 1, &target);
+    append(p, B3_Return, B3_Void, 1, &call);
+    B3Effects *effects = &((B3CCallValue *)call)->effects;
+    *effects = (B3Effects){ .exitsSideways = true, .reads = B3_HEAP_TOP };
+    B3_validate(p, NULL);
+    a.maxSteps = 3;
+    bool exited = false;
+    for (int i = 1; i <= 256; i++) {
+        ((B3ConstValue *)target)->i64 = i;
+        B3Interpreter_run(p, &a);
+        B3_check(!a.error && a.numEvents == 2, "call and exit or return");
+        if (a.resultType == B3_Void) {
+            B3_check(a.steps == 2, "side exit before return");
+            exited = true;
+        }
+    }
+    B3_check(exited, "missing sideways call exit");
+    effects->reads = (B3HeapRange){ 4, 12 };
+    for (int i = 1; i <= 256; i++) {
+        ((B3ConstValue *)target)->i64 = i;
+        B3Interpreter_run(p, &a);
+        B3_check(!a.error && a.resultType == B3_Int64, "partial read cannot exit");
+    }
+    Arena_end(&arena);
+}
+
+static void unsupportedFloat(void)
+{
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    B3Procedure_addBlock(p, 1);
+    B3Value *x = append(p, B3_ConstDouble, B3_Double, 0, NULL);
+    B3Value *value = append(p, B3_UDiv, B3_Double, 2, (B3Value *[]){ x, x });
+    append(p, B3_Return, B3_Void, 1, &value);
+    B3Run run = { .maxSteps = 3 };
+    B3Interpreter_run(p, &run);
+    B3_check(run.error && run.at == value, "unsupported floating operation");
+    Arena_end(&arena);
+}
+
 static void recorded(const char *path)
 {
     FILE *file = fopen(path, "rb");
@@ -335,6 +420,9 @@ int main(int argc, char **argv)
         "b3      Int64 b@7 = Const64(10)\n"
         "b3      Int64 b@8 = Add(b@3, $10(b@7))\n"
         "b3      Void b@9 = Return($10(b@7), Terminal)\n");
+    exitTrace();
+    terminalMemory();
+    unsupportedFloat();
     entries();
     bulkMemory();
     namedCall();
