@@ -1,0 +1,34 @@
+function f(a) { while (a) a--; } => enter1 loop0 test tested body looped
+function f(a) { do a--; while (a); } => enter1 loop1 body test tested looped
+function f(a) { for (;;) a(); } => enter1 enter2 loop2 body call0 copy2 looped leave2
+function f(a) { for (let i = 0; i < a; i++) a(i); } => enter1 enter2 copy2 loop2 test tested body call1 copy2 step looped leave2
+function f(a) { for (let i = 0; ; i++) {} } => enter1 enter2 copy2 loop2 step body copy2 looped leave2
+function f(a) { for (let i = 0; i < a; i++) { let b; if (a) continue; break; } } => enter1 enter2 copy2 loop2 test tested body enter3 enter4 jump4 jump3 copy2 leave4 jump3 leave3 copy2 step looped leave2
+function f(a) { for (const x of a) { a(x); } } => enter1 enter2 loop4 fresh2 target body enter3 call1 leave3 fresh2 step close looped leave2
+function f(a) { var x; for (x in a) continue; } => enter1 enter2 loop3 fresh2 target body fresh2 fresh2 step close looped leave2
+function f(a) { for (const [x] of a) {} } => enter1 enter2 loop4 fresh2 target pattern1 matched body fresh2 step close looped leave2
+async function f(a) { for await (const x of a) {} } => enter1 enter2 loop5 fresh2 target body fresh2 step close looped leave2
+function f(a) { o: for (const x of a) for (let y = 0;;) continue o; } => enter1 enter2 loop4 fresh2 target body enter3 copy3 loop2 body jump3 fresh2 copy3 looped leave3 fresh2 step close looped leave2
+function f(a) { switch (a) { case 1: case 2: a(); break; default: a(1); case 3: } } => enter1 enter2 switch case case clause call0 default call1 case clause switched leave2
+function f(a) { return `x${a}y${a()}`; } => enter1 template join join call0 join joined
+function f(a) { return `${a}`; } => enter1 template join joined
+function f(a) { return `x`; } => enter1
+function f(a) { try { a(); } catch { a(1); } } => enter1 try1 enter2 call0 leave2 catch enter3 enter4 enter5 call1 leave5 leave4 leave3 rethrow finally tried
+function f(a) { try { a(); } finally { a(1); } } => enter1 try2 enter2 call0 leave2 rethrow finally enter3 call1 leave3 tried
+function f(a) { try { } catch (e) { } finally { } } => enter1 try3 catch enter2 enter3 leave3 leave2 rethrow finally tried
+function f(a) { var {b, c: [d]} = a; } => enter1 pattern behind pattern1 matched initializer matched
+function f(a) { var b; [b = a()] = a; } => enter1 pattern1 behind call0 initializer matched
+function f({b} = {}) { } => enter1 pattern behind initializer matched leave1 enter2
+function f(a) { a(1, ...a, 2); } => enter1 call1...
+function f(a) { new a; new a(1); } => enter1 call0 call1
+function f(a) { a`x`; a`x${1}`; } => enter1 call1 call2
+function f(a) { a.b?.(a(), 2); } => enter1 call2 call0
+function f(a) { return; for (let i = 0;;) {} } => enter1 enter2 copy2 loop2 body copy2 looped leave2
+function f(a) { if (a) { let b; } } => enter1 enter2 enter3 leave3 leave2
+function f(a) { a(x => x); } => enter1 call1
+function f(g) { return; g(1); } => enter1
+function f(g) { return; new g; g(1, ...g); g`x`; } => enter1
+function f(g) { throw 1; g(2); } => enter1
+function f(g) { for (let i = 0; i < 1; i++) { return; g(1); } } => enter1 enter2 copy2 loop2 test tested body enter3 leave3 copy2 step looped leave2
+function f(g, a) { g(a() = 1); } => enter1 call0
+function f(g, a, b) { g(b ? (a() = 1) : 2); } => enter1 call1 call0

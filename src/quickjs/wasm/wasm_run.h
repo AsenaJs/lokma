@@ -99,7 +99,7 @@ static no_inline int wasm_trap(WasmInstance *in, WasmTrap what)
 /// units. The next step that counts asks the host, or wasm_pay() does it at once.
 static void wasm_charge(JSContext *ctx, uint64_t size, uint32_t per)
 {
-    ctx->interrupt_counter -= min_int64(size / per, 1 << 20);
+    js_count_down(ctx, min_int64(size / per, 1 << 20));
 }
 #define WASM_BYTES 4096
 #define WASM_ENTRIES 128
@@ -181,7 +181,7 @@ static int wasm_hold(JSContext *ctx, JSValueConst value, uint64_t *slot)
         wasm_sweep(rt, state);
     if (state->value_free) {
         i = state->value_free - 1;
-        state->value_free = JS_VALUE_GET_INT(state->values[i]);
+        state->value_free = JS_VALUE_GET_PAYLOAD(state->values[i]);
     } else {
         if (state->value_count == state->value_room) {
             uint32_t room = state->value_room ? state->value_room * 2 : 16;
@@ -250,7 +250,7 @@ static void wasm_let_go(JSRuntime *rt, WasmState *state)
         if (JS_VALUE_GET_TAG(values[i]) != JS_TAG_UNINITIALIZED)
             JS_FreeValueRT(rt, values[i]);
     for (uint32_t i = 0; i < kept_count; i++) {
-        ((WasmInstance *)kept[i]->u.opaque)->is_kept = false;
+        ((WasmInstance *)js_fields(kept[i], opaque))->is_kept = false;
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, kept[i]));
     }
     js_free_rt(rt, values);
@@ -500,7 +500,7 @@ static int wasm_call_func(WasmInstance *in, WasmFunc *func, uint64_t *slots)
         return status;
     }
     js_dup(wasm_self(other));
-    status = wasm_call_host(in, other, other->links[func->index].callee, wasm_type_of(other, def->type), slots);
+    status = wasm_call_host(in, other, WriteBarrier_get(&other->links[func->index].callee), wasm_type_of(other, def->type), slots);
     JS_FreeValueRT(in->ctx->rt, wasm_self(other));
     return status;
 }
@@ -509,7 +509,7 @@ static int wasm_call_link(WasmInstance *in, const WasmLink *link, uint32_t index
 {
     if (link->func)
         return wasm_call_func(in, link->func, slots);
-    return wasm_call_host(in, in, link->callee, wasm_type_of(in, in->defs[index].type), slots);
+    return wasm_call_host(in, in, WriteBarrier_get(&link->callee), wasm_type_of(in, in->defs[index].type), slots);
 }
 
 /// Whether two functions of different modules have the same type.
@@ -533,9 +533,10 @@ static WasmFunc *wasm_func_of(WasmInstance *in, uint32_t index)
     return &in->funcs[in->defs[index].ref];
 }
 
-static void wasm_hold_func(WasmFunc *func)
+/// `owner` is what leads to the function: its object, or that of a table.
+static void wasm_hold_func(const JSObject *owner, WasmFunc *func)
 {
-    js_dup(wasm_self(func->in));
+    js_edge_hold(func->in->ctx->rt, owner, wasm_self(func->in));
     func->in->uses++;
 }
 
@@ -549,7 +550,7 @@ static void wasm_drop_func(JSRuntime *rt, WasmFunc *func)
 {
     WasmInstance *in = func->in;
 
-    JS_FreeValueRT(rt, wasm_self(in));
+    js_edge_drop(rt, wasm_self(in));
     wasm_free_instance_block(rt, in);
 }
 
@@ -602,7 +603,7 @@ static int64_t wasm_grow_memory(JSContext *ctx, WasmMemory *memory, uint64_t pag
 {
     JSRuntime *rt = ctx->rt;
     uint64_t old = memory->size / WASM_PAGE, most = memory->has_maximum ? min_uint32(memory->maximum, WASM_MOST_PAGES) : WASM_MOST_PAGES;
-    JSArrayBuffer *shown = JS_IsObject(memory->buffer) ? JS_VALUE_GET_OBJ(memory->buffer)->u.array_buffer : NULL;
+    JSArrayBuffer *shown = JS_IsObject(WriteBarrier_get(&memory->buffer)) ? js_fields(JS_VALUE_GET_OBJ(WriteBarrier_get(&memory->buffer)), array_buffer) : NULL;
     bool follows = shown && !shown->detached && shown->pin_count == 0;
     WasmHeldBytes *held = NULL;
     size_t size;
@@ -623,8 +624,8 @@ static int64_t wasm_grow_memory(JSContext *ctx, WasmMemory *memory, uint64_t pag
     memory->size = size;
     memory->has_grown |= pages != 0;
     if (shown) {
-        JSValue buffer = memory->buffer;
-        memory->buffer = JS_UNDEFINED;
+        JSValue buffer = WriteBarrier_take(rt, &memory->buffer);
+        WriteBarrier_initialize(&memory->buffer, JS_UNDEFINED);
         if (follows && shown->data != wasm_nothing)
             shown->data = memory->data;
         if (held)
@@ -641,17 +642,17 @@ static int64_t wasm_grow_memory(JSContext *ctx, WasmMemory *memory, uint64_t pag
 
 static size_t wasm_entry_size(const WasmTable *table)
 {
-    return table->type == WASM_FUNCREF ? sizeof(WasmFunc *) : sizeof(JSValue);
+    return table->type == WASM_FUNCREF ? sizeof(WasmFunc *) : sizeof(*table->u.values);
 }
 
 /// A function comes into a table, where a script finds it again without its object.
-static void wasm_hold_entry(WasmFunc *func)
+static void wasm_hold_entry(const WasmTable *table, WasmFunc *func)
 {
-    wasm_hold_func(func);
+    wasm_hold_func(table->object, func);
     if (!func->stays) {
         func->stays = true;
         if (func->object)
-            js_dup(JS_MKPTR(JS_TAG_OBJECT, func->object));
+            js_edge_hold(func->in->ctx->rt, func->in->self, JS_MKPTR(JS_TAG_OBJECT, func->object));
     }
 }
 
@@ -660,18 +661,17 @@ static void wasm_put_func(JSRuntime *rt, WasmTable *table, uint32_t i, WasmFunc 
     WasmFunc *old = table->u.funcs[i];
 
     if (func)
-        wasm_hold_entry(func);
+        wasm_hold_entry(table, func);
     table->u.funcs[i] = func;
+    if (func)
+        Heap_writeBarrierOwner(rt, table->object);
     if (old)
         wasm_drop_func(rt, old);
 }
 
 static void wasm_put_value(JSRuntime *rt, WasmTable *table, uint32_t i, JSValueConst value)
 {
-    JSValue old = table->u.values[i];
-
-    table->u.values[i] = js_dup(value);
-    JS_FreeValueRT(rt, old);
+    WriteBarrier_set(rt, &table->u.values[i], table->object, value);
 }
 
 /// Gives a table more entries, all with one value (`func` or `value`, whatever its type wants). Gives the old number of them, or -1.
@@ -701,19 +701,20 @@ static int64_t wasm_grow_table(JSRuntime *rt, WasmTable *table, uint64_t more, W
         if (table->type == WASM_FUNCREF) {
             table->u.funcs[i] = func;
             if (func)
-                wasm_hold_entry(func);
+                wasm_hold_entry(table, func);
         } else {
-            table->u.values[i] = js_dup(value);
+            WriteBarrier_initialize(&table->u.values[i], value);
         }
     }
     table->count = count;
+    Heap_writeBarrierOwner(rt, table->object);
     return old;
 }
 
 static int wasm_pay(WasmInstance *in, uint64_t size, uint32_t per)
 {
     wasm_charge(in->ctx, size, per);
-    return unlikely(in->ctx->interrupt_counter <= 0) ? js_counter_is_out(in->ctx) : 0;
+    return unlikely(js_count_has_run_out(in->ctx)) ? js_counter_is_out(in->ctx) : 0;
 }
 
 /// Whether `count` things from `at` on lie within `size`.
@@ -740,8 +741,8 @@ static int wasm_write_elements(WasmInstance *in, WasmTable *table, uint64_t to, 
         WasmFunc *func = NULL;
         if (entries[i] != WASM_NONE) {
             if (entries[i] & WASM_ENTRY_IS_GLOBAL) {
-                value = ((const WasmGlobal *)(uintptr_t)in->globals[entries[i] & ~WASM_ENTRY_IS_GLOBAL])->u.value;
-                func = table->type == WASM_FUNCREF && !JS_IsNull(value) ? JS_VALUE_GET_OBJ(value)->u.opaque : NULL;
+                value = WriteBarrier_get(&((const WasmGlobal *)(uintptr_t)in->globals[entries[i] & ~WASM_ENTRY_IS_GLOBAL])->u.value);
+                func = table->type == WASM_FUNCREF && !JS_IsNull(value) ? js_fields(JS_VALUE_GET_OBJ(value), opaque) : NULL;
             } else {
                 func = wasm_func_of(in, entries[i]);
             }
@@ -808,7 +809,7 @@ WORK(table_get)
     if (s[0] >= table->count)
         return wasm_trap(in, WASM_OUT_OF_TABLE_BOUNDS);
     if (table->type == WASM_EXTERNREF)
-        return wasm_hold(in->ctx, table->u.values[s[0]], &s[0]);
+        return wasm_hold(in->ctx, WriteBarrier_get(&table->u.values[s[0]]), &s[0]);
     WasmFunc *func = table->u.funcs[s[0]];
     s[0] = (uintptr_t)func;
     return wasm_keep(in, func);
@@ -871,7 +872,7 @@ WORK(table_copy)
         if (to->type == WASM_FUNCREF)
             wasm_put_func(rt, to, s[0] + i, from->u.funcs[s[1] + i]);
         else
-            wasm_put_value(rt, to, s[0] + i, from->u.values[s[1] + i]);
+            wasm_put_value(rt, to, s[0] + i, WriteBarrier_get(&from->u.values[s[1] + i]));
     }
     return wasm_pay(in, s[2], WASM_ENTRIES);
 }
@@ -901,19 +902,17 @@ WORK(ref_get)
 {
     const WasmGlobal *global = (const WasmGlobal *)(uintptr_t)in->globals[x];
 
-    return wasm_from_js(in->ctx, in, global->type, global->u.value, &s[0]);
+    return wasm_from_js(in->ctx, in, global->type, WriteBarrier_get(&global->u.value), &s[0]);
 }
 
 WORK(ref_set)
 {
     WasmGlobal *global = (WasmGlobal *)(uintptr_t)in->globals[x];
-    JSValue value = wasm_to_js(in, global->type, s[0]), old;
+    JSValue value = wasm_to_js(in, global->type, s[0]);
 
     if (JS_IsException(value))
         return -1;
-    old = global->u.value;
-    global->u.value = value;
-    JS_FreeValue(in->ctx, old);
+    WriteBarrier_setOwned(in->ctx->rt, &global->u.value, global->object, value);
     return 0;
 }
 #undef WORK

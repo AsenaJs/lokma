@@ -299,7 +299,7 @@ static inline uint64_t DFGOperand_asBits(DFGOperand o) { return (uint64_t)o.kind
 static inline DFGOperand DFGOperand_fromBits(uint64_t bits) { return (DFGOperand){ (uint8_t)(bits >> 32), (int32_t)bits }; }
 static inline DFGOperand DFGNode_unlinkedOperand(const DFGNode *n) { return DFGOperand_fromBits(n->opInfo); }
 /// The empty value for PhantomDirectArguments and PhantomClonedArguments.
-DFGFrozenValue *DFGNode_constant(const DFGNode *node);
+const DFGFrozenValue *DFGNode_constant(const DFGNode *node);
 /// Where the array mode lies depends on the node.
 DFGArrayMode DFGNode_arrayMode(const DFGNode *node);
 bool DFGNode_setArrayMode(DFGNode *node, DFGArrayMode mode);
@@ -397,7 +397,7 @@ typedef struct DFGInsertionSet { DFGGraph *graph; Vector(struct { uint32_t index
 void DFGInsertionSet_insert(DFGInsertionSet *s, uint32_t index, DFGNode *node);
 DFGNode *DFGInsertionSet_insertNode(DFGInsertionSet *s, uint32_t index, SpeculatedType type, DFGNodeType op, DFGNodeOrigin origin, uint64_t opInfo, uint64_t opInfo2, DFGEdge a, DFGEdge b, DFGEdge c);
 DFGNode *DFGInsertionSet_insertConstant(DFGInsertionSet *s, uint32_t index, DFGNodeOrigin origin, JSValue value, DFGNodeType op);
-DFGNode *DFGInsertionSet_insertFrozenConstant(DFGInsertionSet *s, uint32_t index, DFGNodeOrigin origin, DFGFrozenValue *value, DFGNodeType op);
+DFGNode *DFGInsertionSet_insertFrozenConstant(DFGInsertionSet *s, uint32_t index, DFGNodeOrigin origin, const DFGFrozenValue *value, DFGNodeType op);
 /// The constant in the representation that the use wants. `Bottom`: NaN, 0 or undefined.
 DFGEdge DFGInsertionSet_insertConstantForUse(DFGInsertionSet *s, uint32_t index, DFGNodeOrigin origin, DFGFrozenValue *value, DFGUseKind use), DFGInsertionSet_insertBottomConstantForUse(DFGInsertionSet *s, uint32_t index, DFGNodeOrigin origin, DFGUseKind use);
 /// A Check of those children of `node`, or of this edge, that still have to ask; NULL and nothing inserted if there are none.

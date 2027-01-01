@@ -113,7 +113,7 @@ typedef enum DFGLocationKind {
 #undef DFG_ONE
 } DFGLocationKind;
 /// The value behind a def: a node, or a constant that is made only if somebody wants it.
-typedef struct DFGLazyNode { DFGNode *node; DFGFrozenValue *constant; DFGNodeType constantOp; } DFGLazyNode;
+typedef struct DFGLazyNode { DFGNode *node; const DFGFrozenValue *constant; DFGNodeType constantOp; } DFGLazyNode;
 /// A place in memory as one node names it, and what is known to lie there: the key of the search for equal work. The index is a node or a constant that no node stands for, and a constant of another form (`constantOp`) is another place.
 typedef struct DFGHeapLocation { uint8_t kind; DFGAbstractHeap heap; DFGNode *base; DFGLazyNode index; DFGNode *descriptor; void *extraState; } DFGHeapLocation;
 typedef struct DFGPureValue { uint16_t op; DFGAdjacencyList children; uint64_t info; DFGGraph *graph; } DFGPureValue;

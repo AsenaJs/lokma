@@ -88,14 +88,14 @@ bool Lokma__JSString__flatCharacters(LkValue value, EncodedSlice *characters)
     JSValue text = lk_decode(value);
     if (JS_VALUE_GET_TAG(text) == JS_TAG_STRING_ROPE) {
         JSStringRope *rope = JS_VALUE_GET_STRING_ROPE(text);
-        if (JS_VALUE_GET_TAG(rope->right) != JS_TAG_STRING || JS_VALUE_GET_STRING(rope->right)->len != 0)
+        if (JS_VALUE_GET_TAG(rope->right) != JS_TAG_STRING || js_text_length(JS_VALUE_GET_STRING(rope->right)) != 0)
             return false;
         text = rope->left;
     }
     if (JS_VALUE_GET_TAG(text) != JS_TAG_STRING)
         return false;
     JSString *string = JS_VALUE_GET_STRING(text);
-    characters->ptr = (const unsigned char *)((uintptr_t)strv(string) | (string->is_wide_char ? LK_SLICE_UTF16 : 0));
-    characters->len = string->len;
+    characters->ptr = (const unsigned char *)((uintptr_t)strv(string) | (js_text_is_wide(string) ? LK_SLICE_UTF16 : 0));
+    characters->len = js_text_length(string);
     return true;
 }
