@@ -115,7 +115,9 @@ static void fireTrapLocked(VM *vm, uint32_t trap)
 {
     atomic_fetch_or_explicit(&VM_fields(vm)->trapBits, trap, memory_order_release);
     updateThreadStopRequest(vm);
+#ifdef LOKMA_DFG
     VMTraps_notifySender(vm);
+#endif
 }
 
 void VMTraps_fireTrap(VM *vm, uint32_t trap)
@@ -226,7 +228,9 @@ void VMTraps_handleTraps(JSGlobalObject *ctx, CallFrame *frame)
     VM_fields(vm)->topCallFrame = frame;
     if (traps->trapsDeferred || VM_fields(vm)->exception)
         return;
+#ifdef LOKMA_DFG
     VMTraps_jettisonCodeWithBreakpoints(vm);
+#endif
     bool isServed = serveTraps(ctx, vm);
     Lock_lock(&traps->lock);
     if (!isServed)

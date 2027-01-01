@@ -264,20 +264,13 @@ static JSValue module_live_read_variable(JSContext *ctx, JSValueConst this_value
     return JS_IsUninitialized(value) ? JS_UNDEFINED : value;
 }
 
-JSVarRef *lk_module_live_variable(JSContext *ctx, JSValueConst namespace, JSAtom name, bool is_direct)
+JSValue lk_module_live_reader(JSContext *ctx, JSValueConst namespace, JSAtom name, bool is_direct)
 {
     JSValue data[] = { js_dup(namespace), JS_AtomToString(ctx, name) };
     JSValue read = JS_IsException(data[1]) ? JS_EXCEPTION : JS_NewCFunctionData(ctx, module_live_read_variable, 0, is_direct, 2, vc(data));
     JS_FreeValue(ctx, data[0]);
     JS_FreeValue(ctx, data[1]);
-    JSVarRef *variable = JS_IsException(read) ? NULL : js_create_module_var(ctx, false);
-    if (!variable) {
-        JS_FreeValue(ctx, read);
-        return NULL;
-    }
-    variable->value = read;
-    variable->pvalue = (JSValue *)&js_live_binding;
-    return variable;
+    return read;
 }
 
 JSValue lk_module_live_holder(JSContext *ctx, JSValueConst object, JSAtom name)
