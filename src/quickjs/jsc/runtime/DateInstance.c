@@ -4,19 +4,19 @@
 #include "MarkedSpace.h"
 #include <math.h>
 
-static const double maxECMAScriptTime = 8.64e15;
-enum { msPerDay = 86400000, daysTo1970 = 719468, daysPerEra = 146097 };
-static int64_t floorDivide(int64_t a, int64_t b) { return a / b - (a % b < 0); }
+static const double DateInstance_maxECMAScriptTime = 8.64e15;
+enum { DateInstance_msPerDay = 86400000, DateInstance_daysTo1970 = 719468, DateInstance_daysPerEra = 146097 };
+static int64_t DateInstance_floorDivide(int64_t a, int64_t b) { return a / b - (a % b < 0); }
 
 PlainGregorianDateTime PlainGregorianDateTime_fromMilliseconds(double ms, int32_t offsetSeconds)
 {
-    if (!isfinite(ms) || fabs(ms) > maxECMAScriptTime + msPerDay)
+    if (!isfinite(ms) || fabs(ms) > DateInstance_maxECMAScriptTime + DateInstance_msPerDay)
         return 0;
-    int64_t time = (int64_t)ms, days = floorDivide(time, msPerDay), seconds = (time - days * msPerDay) / 1000;
-    int64_t shifted = days + daysTo1970, era = floorDivide(shifted, daysPerEra), day = shifted - era * daysPerEra;
+    int64_t time = (int64_t)ms, days = DateInstance_floorDivide(time, DateInstance_msPerDay), seconds = (time - days * DateInstance_msPerDay) / 1000;
+    int64_t shifted = days + DateInstance_daysTo1970, era = DateInstance_floorDivide(shifted, DateInstance_daysPerEra), day = shifted - era * DateInstance_daysPerEra;
     int64_t yearOfEra = (day - day / 1460 + day / 36524 - day / 146096) / 365, dayOfYear = day - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100);
     int64_t fromMarch = (5 * dayOfYear + 2) / 153, monthDay = dayOfYear - (153 * fromMarch + 2) / 5 + 1, month = fromMarch < 10 ? fromMarch + 2 : fromMarch - 10;
-    int64_t year = yearOfEra + era * 400 + (month < 2), weekDay = days + 4 - floorDivide(days + 4, 7) * 7;
+    int64_t year = yearOfEra + era * 400 + (month < 2), weekDay = days + 4 - DateInstance_floorDivide(days + 4, 7) * 7;
     int32_t offset = offsetSeconds / 60;
     offset = offset > 1440 ? 1440 : offset < -1440 ? -1440 : offset;
     return (uint64_t)year << PlainGregorianDateTime_yearOffset | (uint64_t)month << PlainGregorianDateTime_monthOffset | (uint64_t)monthDay << PlainGregorianDateTime_monthDayOffset
@@ -59,7 +59,7 @@ PlainGregorianDateTime DateInstance_gregorianDateTime(VM *vm, DateInstance *d)
     return d->cachedGregorianDateTime;
 }
 
-static bool makeStale(void *vm, void *cell, uint8_t kind)
+static bool DateInstance_makeStale(void *vm, void *cell, uint8_t kind)
 {
     (void)vm;
     if (kind != HeapCell_Auxiliary && ((JSCell *)cell)->type == JSDateType)
@@ -70,6 +70,6 @@ void DateCache_timeZoneDidChange(VM *vm)
 {
     MarkedSpace *space = Heap_objectSpace(vm);
     MarkedSpace_willStartIterating(space);
-    MarkedSpace_forEachLiveCell(space, makeStale, vm);
+    MarkedSpace_forEachLiveCell(space, DateInstance_makeStale, vm);
     MarkedSpace_didFinishIterating(space);
 }
