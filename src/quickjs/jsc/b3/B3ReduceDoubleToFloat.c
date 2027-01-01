@@ -1,5 +1,6 @@
 /// JavaScriptCore: b3/B3ReduceDoubleToFloat.cpp (BSD, two clauses). Arithmetic on doubles whose result becomes a float is done on floats where that gives the same. Written anew in C.
 #include "B3Lowering.h"
+#include <math.h>
 
 typedef struct DoubleToFloatReduction {
     B3Procedure *proc;
@@ -33,6 +34,21 @@ static bool isExactlyAFloat(const B3Value *constant)
     return !memcmp(&value, &back, sizeof value);
 }
 
+static bool canBypassWidening(const B3Value *v)
+{
+    if (v->kind.opcode != B3_FloatToDouble)
+        return false;
+    const B3Value *input = v->child[0];
+    switch (input->kind.opcode) {
+    case B3_ConstFloat:
+        return !isnan(B3Value_asFloat(input));
+    case B3_IToF: case B3_DoubleToFloat: case B3_PurifyNaN:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static bool findCandidates(DoubleToFloatReduction *r)
 {
     bool found = false;
@@ -46,7 +62,7 @@ static bool findCandidates(DoubleToFloatReduction *r)
             B3Value_performSubstitution(v);
             if (v->kind.opcode == B3_DoubleToFloat) {
                 found = true;
-                if (v->child[0]->kind.opcode == B3_FloatToDouble)
+                if (canBypassWidening(v->child[0]))
                     replaceWithIdentity(r, v, v->child[0]->child[0]);
                 continue;
             }
@@ -165,6 +181,8 @@ static void simplifyValue(DoubleToFloatReduction *r, B3Value *v, uint32_t index)
             v->type = B3_Float;
         return;
     case B3_PurifyNaN: case B3_Abs: case B3_Ceil: case B3_Floor: case B3_FTrunc: case B3_Neg: case B3_Sqrt:
+        if ((v->kind.opcode == B3_Abs || v->kind.opcode == B3_Neg) && v->child[0]->kind.opcode == B3_FloatToDouble && !canBypassWidening(v->child[0]))
+            return;
         if (canBeTransformedToFloat(r, v->child[0])) {
             v->child[0] = transformToFloat(r, v->child[0], index);
             v->type = B3_Float;
@@ -181,6 +199,8 @@ static void simplifyValue(DoubleToFloatReduction *r, B3Value *v, uint32_t index)
         return;
     }
     case B3_FloatToDouble:
+        if (!canBypassWidening(v))
+            return;
         v->type = B3_Float;
         replaceWithIdentity(r, v, v->child[0]);
         add(r, &r->convertedValue, v);
@@ -268,7 +288,7 @@ static void cleanUp(DoubleToFloatReduction *r)
                 B3Value *child = v->child[0];
                 if (child->type != B3_Double)
                     continue;
-                if (child->kind.opcode == B3_FloatToDouble)
+                if (canBypassWidening(child))
                     v->child[0] = child->child[0];
                 else if (B3Value_hasDouble(child))
                     v->child[0] = insertFloatConstant(r, i, child);

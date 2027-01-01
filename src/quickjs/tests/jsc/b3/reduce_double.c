@@ -12,12 +12,12 @@ static void verify(B3Procedure *p, B3Value *value, bool narrow)
     B3Interpreter_run(p, &before);
     assert(!before.error && before.resultType == B3_Float);
     B3_reduceDoubleToFloat(p);
-    assert(value->type == (narrow ? B3_Float : B3_Double));
 #ifdef CHECK_DOMINANCE
     B3_validate(p, NULL);
 #endif
     B3Interpreter_run(p, &after);
     assert(B3Run_isSame(&before, &after));
+    assert(value->type == (narrow ? B3_Float : B3_Double));
 }
 
 static void check(B3Opcode opcode, double operand, double constant, bool narrow)
@@ -43,7 +43,29 @@ static void check(B3Opcode opcode, double operand, double constant, bool narrow)
     Arena_end(&arena);
 }
 
-static void phiCase(void)
+static B3Value *signalNaN(B3Procedure *p, B3BasicBlock *block)
+{
+    B3Value *bits = B3BasicBlock_appendIntConstant(p, block, NULL, B3_Int32, 0x7f800001);
+    B3Value *fp = B3BasicBlock_appendNew(p, block, B3Kind_make(B3_BitwiseCast), NULL, bits, NULL, NULL);
+    return B3BasicBlock_appendNew(p, block, B3Kind_make(B3_FloatToDouble), NULL, fp, NULL, NULL);
+}
+
+static void checkNaN(B3Opcode op)
+{
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    B3BasicBlock *block = B3Procedure_addBlock(p, 1);
+    B3Value *value = signalNaN(p, block);
+    if (op != B3_FloatToDouble)
+        value = B3BasicBlock_appendNew(p, block, B3Kind_make(op), NULL, value, NULL, NULL);
+    B3Value *result = B3BasicBlock_appendNew(p, block, B3Kind_make(B3_DoubleToFloat), NULL, value, NULL, NULL);
+    B3BasicBlock_appendNew(p, block, B3Kind_make(B3_Return), NULL, result, NULL, NULL);
+    verify(p, value, false);
+    Arena_end(&arena);
+}
+
+static void phiCase(bool signaling)
 {
     Arena arena;
     Arena_begin(&arena);
@@ -51,7 +73,7 @@ static void phiCase(void)
     B3BasicBlock *entry = B3Procedure_addBlock(p, 1);
     B3BasicBlock *exitBlock = B3Procedure_addBlock(p, 1);
     B3Value *phi = B3Procedure_add(p, B3Kind_make(B3_Phi), B3_Double, NULL, 0, NULL);
-    B3Value *constant = B3BasicBlock_appendValue(p, entry, B3Procedure_addDoubleConstant(p, NULL, -0.0));
+    B3Value *constant = signaling ? signalNaN(p, entry) : B3BasicBlock_appendValue(p, entry, B3Procedure_addDoubleConstant(p, NULL, -0.0));
     B3Value *upsilon = B3BasicBlock_appendValue(p, entry, B3Procedure_addUpsilon(p, NULL, constant, phi));
     B3BasicBlock_appendNew(p, entry, B3Kind_make(B3_Jump), NULL, NULL, NULL, NULL);
     B3BasicBlock_setSuccessor(entry, B3FrequentedBlock_normal(exitBlock));
@@ -77,6 +99,10 @@ int main(void)
     check(B3_IToD, INT32_MAX, 0, true);
     check(B3_IToD, INT32_MIN, 0, true);
     check(B3_IToD, 0, 0, false);
-    phiCase();
+    phiCase(false);
+    phiCase(true);
+    checkNaN(B3_FloatToDouble);
+    checkNaN(B3_Neg);
+    checkNaN(B3_Abs);
     return 0;
 }
