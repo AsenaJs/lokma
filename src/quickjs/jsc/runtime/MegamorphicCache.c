@@ -59,11 +59,7 @@ DEFINE_FIND(MegamorphicCache_findStore, MegamorphicStoreEntry, storeCachePrimary
 DEFINE_FIND(MegamorphicCache_findHas, MegamorphicHasEntry, hasCachePrimaryEntries, hasCacheSecondaryEntries, structureID, MegamorphicCache_hasCachePrimaryHash, MegamorphicCache_hasCacheSecondaryHash)
 #undef DEFINE_FIND
 
-static int16_t encoded(PropertyOffset offset)
-{
-    ASSERT(offset >= 0 && offset <= MegamorphicCache_maxOffset);
-    return (int16_t)MegamorphicCache_encodeOffset(offset);
-}
+static bool canEncode(PropertyOffset offset) { return offset >= 0 && offset <= MegamorphicCache_maxOffset; }
 static JSCell *holderOf(JSCell *holder, bool ownProperty) { return ownProperty ? JSCell_seenMultipleCalleeObjects : holder; }
 
 void MegamorphicCache_initAsMiss(VM *vm, MegamorphicCache *c, StructureID id, JSAtom uid)
@@ -74,44 +70,35 @@ void MegamorphicCache_initAsMiss(VM *vm, MegamorphicCache *c, StructureID id, JS
 }
 void MegamorphicCache_initAsHit(VM *vm, MegamorphicCache *c, StructureID id, JSAtom uid, JSCell *holder, PropertyOffset offset, bool ownProperty)
 {
+    if (!canEncode(offset))
+        return;
     if (holder->type == DerivedStringObjectType)
         ownProperty = false;
     MegamorphicLoadEntry *entry = makeRoomForLoad(vm, c, id, uid);
-    entry->encodedOffset = encoded(offset);
+    entry->encodedOffset = (int16_t)MegamorphicCache_encodeOffset(offset);
     entry->holder = holderOf(holder, ownProperty);
 }
 void MegamorphicCache_initAsGetterHit(VM *vm, MegamorphicCache *c, StructureID id, JSAtom uid, JSCell *holder, PropertyOffset offset, bool ownProperty)
 {
+    if (!canEncode(offset))
+        return;
     MegamorphicGetterEntry *entry = makeRoomForGetter(vm, c, id, uid);
-    entry->encodedOffset = encoded(offset);
+    entry->encodedOffset = (int16_t)MegamorphicCache_encodeOffset(offset);
     entry->holder = holderOf(holder, ownProperty);
 }
 void MegamorphicCache_initAsTransition(VM *vm, MegamorphicCache *c, StructureID oldID, StructureID newID, JSAtom uid, PropertyOffset offset, bool reallocating)
 {
+    if (!canEncode(offset))
+        return;
     MegamorphicStoreEntry *entry = makeRoomForStore(vm, c, oldID, uid);
     entry->newStructureID = newID;
-    entry->encodedOffset = encoded(offset);
+    entry->encodedOffset = (int16_t)MegamorphicCache_encodeOffset(offset);
     entry->reallocating = reallocating;
 }
 void MegamorphicCache_initAsReplace(VM *vm, MegamorphicCache *c, StructureID id, JSAtom uid, PropertyOffset offset) { MegamorphicCache_initAsTransition(vm, c, id, id, uid, offset, false); }
 void MegamorphicCache_initAsHasHit(VM *vm, MegamorphicCache *c, StructureID id, JSAtom uid) { makeRoomForHas(vm, c, id, uid)->result = true; }
 void MegamorphicCache_initAsHasMiss(VM *vm, MegamorphicCache *c, StructureID id, JSAtom uid) { makeRoomForHas(vm, c, id, uid)->result = false; }
 
-/// The names stay counted: this runs where no runtime is at hand. The next entry in the place, a full collection or the end gives them back.
-static void clearEntries(MegamorphicCache *c)
-{
-#define CLEAR(table) \
-    for (size_t i = 0; i < LENGTH(c->table); ++i) \
-        c->table[i].epoch = MegamorphicCache_invalidEpoch;
-    FOR_EACH_TABLE(CLEAR)
-#undef CLEAR
-    c->epoch = 1;
-}
-void MegamorphicCache_bumpEpoch(MegamorphicCache *c)
-{
-    if (++c->epoch == MegamorphicCache_invalidEpoch)
-        clearEntries(c);
-}
 static void forgetNames(VM *vm, MegamorphicCache *c)
 {
 #define FORGET(table) \
@@ -121,6 +108,10 @@ static void forgetNames(VM *vm, MegamorphicCache *c)
     }
     FOR_EACH_TABLE(FORGET)
 #undef FORGET
+}
+void MegamorphicCache_bumpEpoch(VM *vm, MegamorphicCache *c)
+{
+    MegamorphicCache_age(vm, c, CollectionScope_Eden);
 }
 void MegamorphicCache_age(VM *vm, MegamorphicCache *c, CollectionScope scope)
 {
@@ -164,5 +155,5 @@ void VM_invalidateStructureChainIntegrity(VM *vm)
 {
     MegamorphicCache *c = *VM_megamorphicCacheSlot(vm);
     if (c)
-        MegamorphicCache_bumpEpoch(c);
+        MegamorphicCache_bumpEpoch(vm, c);
 }

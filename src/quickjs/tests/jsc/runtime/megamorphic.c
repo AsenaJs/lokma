@@ -105,7 +105,20 @@ int main(int argc, char **argv)
     endPass(vm, CollectionScope_Full);
     VM_invalidateStructureChainIntegrity(vm);
     CHECK(!slot);
-    CHECK(VM_ensureMegamorphicCache(vm) == slot && slot && VM_ensureMegamorphicCache(vm) == slot && slot->epoch == 1);
+    MegamorphicCache *cache = VM_ensureMegamorphicCache(vm);
+    CHECK(cache && cache == slot && VM_ensureMegamorphicCache(vm) == cache && cache->epoch == 1);
+    for (int i = 0; i < 2; ++i) {
+        PropertyOffset offset = i ? MegamorphicCache_maxOffset + 1 : invalidOffset;
+        MegamorphicCache_initAsHit(vm, slot, ids[0], firstName, &holders[0].cell, offset, true);
+        MegamorphicCache_initAsGetterHit(vm, slot, ids[0], firstName, &holders[0].cell, offset, true);
+        MegamorphicCache_initAsTransition(vm, slot, ids[0], ids[1], firstName, offset, false);
+        MegamorphicCache_initAsReplace(vm, slot, ids[1], firstName, offset);
+        CHECK(!MegamorphicCache_findLoad(slot, ids[0], firstName));
+        CHECK(!MegamorphicCache_findGetter(slot, ids[0], firstName));
+        CHECK(!MegamorphicCache_findStore(slot, ids[0], firstName));
+        CHECK(!MegamorphicCache_findStore(slot, ids[1], firstName));
+        CHECK(counts[0] == 1);
+    }
     for (step = 0; step < steps; ++step) {
         const int k = (int)rnd(kinds), s = (int)rnd(structures), n = (int)rnd(names);
         const uint32_t what = rnd(1000);
@@ -147,14 +160,16 @@ int main(int argc, char **argv)
             const bool byAge = rnd(2);
             aged += byAge;
             while (epoch != 65535)
-                MegamorphicCache_bumpEpoch(slot), newEpoch();
+                MegamorphicCache_bumpEpoch(vm, slot), newEpoch();
             countNames();
             if (byAge)
                 endPass(vm, CollectionScope_Eden);
             else
-                MegamorphicCache_bumpEpoch(slot);
+                MegamorphicCache_bumpEpoch(vm, slot);
             newEpoch();
             CHECK(slot->epoch == 1);
+            for (int i = 0; i < names; ++i)
+                CHECK(counts[i] == isAlive[i]);
         }
         CHECK(slot->epoch == epoch);
         if (!isAlive[n] && !counts[n])
