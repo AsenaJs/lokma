@@ -97,8 +97,6 @@ const void *Executable_entrypointFor(const JSCell *executable, CodeSpecializatio
 
 bool FunctionExecutable_usesNonSimpleParameterList(const FunctionExecutable *e) { return e->unlinkedExecutable->usesNonSimpleParameterList; }
 bool FunctionExecutable_isClassConstructorFunction(const FunctionExecutable *e) { return e->unlinkedExecutable->constructorKind != ConstructorKind_None; }
-/// JavaScriptCore counts the fields of the class for the room of an object. Our parser writes them as a function of their own and keeps no count, so the room is too small there and grows.
-uint32_t FunctionExecutable_numberOfClassElementDefinitions(const FunctionExecutable *e) { (void)e; return 0; }
 
 CodeBlock *FunctionExecutable_codeBlockFor(const FunctionExecutable *e, CodeSpecializationKind kind) { return __atomic_load_n(kind == CodeForCall ? &e->codeBlockForCall : &e->codeBlockForConstruct, __ATOMIC_ACQUIRE); }
 
@@ -165,6 +163,8 @@ CodeBlock *FunctionExecutable_prepareForExecution(JSGlobalObject *ctx, FunctionE
     Heap_incrementDeferralDepth(vm);
     UnlinkedCodeBlock *u = unlinkedCodeBlockFor(e->realm, e, scope, kind);
     code = u ? CodeBlock_create(e->realm, e, u, scope, kind) : NULL;
+    if (VM_fields(vm)->exception)
+        code = NULL;
     if (code) {
         if (u->unlinkedBaselineCode)
             CodeBlock_setupWithUnlinkedBaselineCode(code, u->unlinkedBaselineCode);

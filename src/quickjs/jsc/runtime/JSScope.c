@@ -113,7 +113,8 @@ static bool abstractAccess(JSGlobalObject *ctx, JSScope *scope, JSAtom ident, bo
         JSModuleEnvironment *imported;
         uint32_t offset;
         int isImported = type == ModuleEnvironmentType ? JSModuleEnvironment_resolveImport(ctx, (JSModuleEnvironment *)scope, ident, &imported, &offset) : 0;
-        RELEASE_ASSERT(isImported >= 0);
+        if (isImported < 0)
+            return true;
         if (isImported && JSModuleEnvironment_isLive(imported)) {
             *op = dynamicOp;
             return true;

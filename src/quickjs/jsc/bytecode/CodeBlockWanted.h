@@ -58,7 +58,6 @@ void DirectEvalCodeCache_visitAggregate(struct DirectEvalCodeCache *cache, SlotV
 void ScriptExecutable_removeCode(VM *vm, FunctionExecutable *e, CodeSpecializationKind kind);
 /// Executable.c, for JSFunction.c and Arguments.c (JSFunction.h has them too).
 bool FunctionExecutable_usesNonSimpleParameterList(const FunctionExecutable *e), FunctionExecutable_isClassConstructorFunction(const FunctionExecutable *e);
-uint32_t FunctionExecutable_numberOfClassElementDefinitions(const FunctionExecutable *e);
 /// The profiles.
 void CodeBlock_destroyLazyValueProfiles(CodeBlock *code);
 /// The image: the text of a function that is still packed.

@@ -128,15 +128,17 @@ bool ProgramExecutable_initializeGlobalProperties(VM *vm, JSGlobalObject *ctx, F
 {
     const UnlinkedCodeBlock *u = program->unlinkedCodeBlock;
     ASSERT(program->codeType == GlobalCode);
+    if (VM_hasExceptionsAfterHandlingTraps(ctx))
+        return false;
     VMTraps_deferTermination(vm);
     bool isDone = mayDeclare(vm, ctx, u) && declare(vm, ctx, u);
     VMTraps_undoDeferTermination(vm, false);
-    return isDone && !VM_hasPendingTerminationException(vm);
+    return isDone;
 }
 
 CodeBlock *ProgramExecutable_prepare(VM *vm, JSGlobalObject *ctx, FunctionExecutable *program)
 {
-    if (!ProgramExecutable_initializeGlobalProperties(vm, ctx, program))
+    if (!ProgramExecutable_initializeGlobalProperties(vm, ctx, program) || VM_hasPendingTerminationException(vm))
         return NULL;
     JSScope *scope = JSGlobalObject_globalScope(ctx);
     CodeBlock *code = FunctionExecutable_prepareForExecution(ctx, program, NULL, scope, CodeForCall);
