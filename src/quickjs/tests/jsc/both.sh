@@ -1,5 +1,5 @@
 #!/bin/sh
-set -u
+set -eu
 usage='usage: tests/jsc/both.sh [comments|forms|headers|files|units]... [--only <part of a name>] [--share 1/2]
 
 Without words all five. JOBS=4 is how many run beside each other, the longest first. --share 1/2 and --share 2/2 are the two halves, for two machines. OUT= holds the output of each, <name>.log.
@@ -29,32 +29,24 @@ while [ $# -gt 0 ]; do
 done
 what=${what:-comments forms headers files units}
 OUT=${OUT:-$TMPDIR/jsc-both}
+mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd)
 export OUT
-rm -rf "$OUT/done"
-mkdir -p "$OUT/done"
 limited=$LOKMA/tools/limited
 export limited
-
-cat > "$OUT/one.sh" <<'END'
-name=$1
-seconds=$2
-command=$3
-begin=$(date +%s)
-if (cd "$top" && eval "$command") > "$OUT/$name.log" 2>&1; then said=ok; else said=FAIL; fi
-echo "$said $name $(($(date +%s) - begin)) s" > "$OUT/done/$name"
-[ "$said" = ok ] && printf 'ok    %s, %s s\n' "$name" "$(($(date +%s) - begin))" || printf 'FAIL  %s: %s\n' "$name" "$(grep -m1 -iE 'error|FAIL|stand-in|cannot|No such' "$OUT/$name.log" | cut -c1-200)"
-END
-
-list=$OUT/list
+work=$(mktemp -d "$OUT/runner.XXXXXXXX")
+export work
+trap 'rm -f "$work/list" "$work/header.sh"; rmdir "$work"' EXIT
+list=$work/list
 : > "$list"
 add() {
   case $1 in
-    *"$only"*) printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$list" ;;
+    *"$only"*) printf '%s\t%s\t%s\tcheck\n' "$1" "$2" "$3" >> "$list" ;;
   esac
 }
 
 engine="nice \"\$limited\" free clang -std=gnu17 -D_GNU_SOURCE -funsigned-char -w -fsyntax-only -I. engine/quickjs.c"
-arm="--target=aarch64-unknown-linux-gnu -ffreestanding"
+
 for part in $what; do
   case $part in
     comments) add comments 5 'python3 -I tests/jsc/comments.py' ;;
@@ -66,29 +58,88 @@ for part in $what; do
       add form-places 60 'sh tests/jsc/places.sh'
       ;;
     headers)
+      ziglib=$(zig env | sed -n 's/.*lib_dir[^"]*"\([^"]*\)".*/\1/p')/libc/include
+      [ -d "$ziglib/generic-glibc" ] || { echo "error: missing Zig libc headers" >&2; exit 1; }
+      export ziglib
+      cat > "$work/header.sh" <<'END'
+set -eu
+for arch in x86_64 aarch64; do
+  case $arch in x86_64) cpu=x86 ;; aarch64) cpu=aarch64 ;; esac
+  "$limited" free clang --target="$arch-unknown-linux-gnu" -nostdlibinc \
+    -isystem "$ziglib/$cpu-linux-gnu" -isystem "$ziglib/generic-glibc" \
+    -isystem "$ziglib/$cpu-linux-any" -isystem "$ziglib/any-linux-any" \
+    -std=c23 -I"$borders" -Wall -Wextra -Werror -fsyntax-only "$@"
+done
+END
       for header in "$borders"/*.h; do
         name=$(basename "$header" .h)
-        add "header-$name" 20 "for more in '' '$arm'; do printf '#include \"$name.h\"\\n' | \"\$limited\" free clang \$more -std=c23 -I\"\$borders\" -Wall -Wextra -Werror -fsyntax-only -x c - || exit 1; done"
+        add "header-$name" 20 "sh \"\$work/header.sh\" -include \"$name.h\" -x c /dev/null"
       done
       for check in layout_check check_block1; do
-        add "header-$check" 20 "for more in '' '$arm'; do \"\$limited\" free clang \$more -std=c23 -I\"\$borders\" -fsyntax-only \"\$borders/$check.c\" || exit 1; done"
+        add "header-$check" 20 "sh \"\$work/header.sh\" \"\$borders/$check.c\""
       done
       add header-probe_abstract_heaps 20 '"$limited" free clang -std=c23 -I"$borders" "$borders/probe_abstract_heaps.c" -o "$OUT/probe" && "$limited" run "$OUT/probe"'
-      add header-together 20 "for more in '' '$arm'; do for each in \"\$borders\"/*.h; do printf '#include \"%s\"\\n' \"\$(basename \"\$each\")\"; done | \"\$limited\" free clang \$more -std=c23 -I\"\$borders\" -Wall -Wextra -Werror -fsyntax-only -x c - || exit 1; done"
+      add header-together 20 'set --; for each in "$borders"/*.h; do set -- "$@" -include "$each"; done; sh "$work/header.sh" "$@" -x c /dev/null'
       ;;
     files)
       for processor in x64 arm64; do add "files-$processor" 300 "sh tests/jsc/files.sh $processor"; done
       ;;
     units)
-      while IFS='	' read -r name seconds command; do
-        [ "$name" = unit ] || [ -z "$name" ] || add "$name" "$seconds" "$command"
-      done < "$here/units.tsv"
+      awk -F '\t' -v only="$only" '
+        NR == 1 { if ($0 != "unit\tseconds\tcommand") exit 1; next }
+        NF != 3 || !$1 || !$3 { exit 1 }
+        index($1, only) { print $0 "\tunit" }
+        END { if (NR < 2) exit 1 }
+      ' "$here/units.tsv" >> "$list" || { echo "error: invalid unit manifest" >&2; exit 1; }
       ;;
   esac
 done
-sort -t '	' -k 2,2nr "$list" | awk -v at="${share%/*}" -v of="${share#*/}" 'NR % of == at % of' | tr '\t\n' '\0\0' | xargs -0 -r -n 3 -P "${JOBS:-4}" sh "$OUT/one.sh"
-echo
-failed=$(cat "$OUT/done"/* 2> /dev/null | grep -c '^FAIL') || true
-echo "$(cat "$OUT/done"/* 2> /dev/null | grep -c '^ok') ok, $failed failed"
-cat "$OUT/done"/* 2> /dev/null | sed -n 's/^FAIL \(.*\)/  \1/p' | while read -r name rest; do echo "  $name  $OUT/$name.log"; done
-[ "$failed" = 0 ]
+python3 -I - "$list" "$share" "${JOBS-4}" <<'END'
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import os, re, shlex, subprocess, sys, time
+
+listing, share, workers = sys.argv[1:]
+if not re.fullmatch(r"[1-9]\d*/[1-9]\d*", share) or not re.fullmatch(r"[1-9]\d*", workers):
+    sys.exit("error: expected positive JOBS and --share index/count")
+index, count = map(int, share.split("/"))
+if index > count:
+    sys.exit("error: share index exceeds count")
+top, out = Path(os.environ["top"]), Path(os.environ["OUT"]).resolve()
+jobs = {}
+for line in Path(listing).read_text().splitlines():
+    name, seconds, command, kind = line.split("\t")
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name) or name in jobs or not seconds.isdecimal() or not command:
+        sys.exit(f"error: invalid or duplicate job {name}")
+    jobs[name] = (int(seconds), command, kind)
+selected = sorted(jobs, key=lambda name: -jobs[name][0])[index-1::count]
+if not selected:
+    sys.exit("error: no jobs selected")
+missing = []
+for name in selected:
+    _, command, kind = jobs[name]
+    if kind == "unit":
+        scripts = [word for word in shlex.split(command) if word.endswith(".sh")]
+        if not scripts:
+            sys.exit(f"error: no script for {name}")
+        for script in scripts:
+            path = top / script.removeprefix("$top/")
+            if not path.is_file():
+                missing.append(f"error: missing prerequisite for {name}: {path.relative_to(top)}")
+if missing:
+    sys.exit("\n".join(missing))
+
+def run(name):
+    start = time.monotonic()
+    log = out / f"{name}.log"
+    with log.open("wb") as output:
+        result = subprocess.run(["sh", "-c", jobs[name][1]], cwd=top, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
+    print(f"FAIL  {name}: {log}" if result.returncode else f"ok    {name}, {time.monotonic()-start:.0f} s", flush=True)
+    return result.returncode
+
+with ThreadPoolExecutor(max_workers=int(workers)) as pool:
+    results = list(pool.map(run, selected))
+failed = sum(code != 0 for code in results)
+print(f"{len(results)-failed} ok, {failed} failed")
+sys.exit(bool(failed or len(results) != len(selected)))
+END
