@@ -435,7 +435,7 @@ int32_t ReadableStreamTag__unstarted(LkValue value, void **source)
 static bool streams_bun_is_async_generator_function(LkValue value)
 {
     JSObject *object = streams_bun_object(value);
-    return object && object->class_id == JS_CLASS_ASYNC_GENERATOR_FUNCTION;
+    return object && js_class_of(object) == JS_CLASS_ASYNC_GENERATOR_FUNCTION;
 }
 
 /// An async iterable or an async generator function is turned into a stream, which takes its place in `*possible`.
@@ -773,15 +773,15 @@ static bool streams_bun_bytes_of(LkValue value, const uint8_t **bytes, size_t *l
     *length = 0;
     if (!object)
         return false;
-    if (object->class_id == JS_CLASS_ARRAY_BUFFER || object->class_id == JS_CLASS_SHARED_ARRAY_BUFFER) {
-        JSArrayBuffer *buffer = object->u.array_buffer;
+    if (js_class_of(object) == JS_CLASS_ARRAY_BUFFER || js_class_of(object) == JS_CLASS_SHARED_ARRAY_BUFFER) {
+        JSArrayBuffer *buffer = js_fields(object, array_buffer);
         if (!buffer->detached) {
             *bytes = buffer->data;
             *length = buffer->byte_length;
         }
         return true;
     }
-    if (!is_typed_array(object->class_id) && object->class_id != JS_CLASS_DATAVIEW)
+    if (!is_typed_array(js_class_of(object)) && js_class_of(object) != JS_CLASS_DATAVIEW)
         return false;
     *bytes = JSC__JSArrayBufferView__bytes(value, length);
     return true;
@@ -792,9 +792,9 @@ static bool streams_bun_is_detached(LkValue value)
     JSObject *object = streams_bun_object(value);
     if (!object)
         return false;
-    if (is_typed_array(object->class_id) || object->class_id == JS_CLASS_DATAVIEW)
-        object = object->u.typed_array->buffer;
-    return (object->class_id == JS_CLASS_ARRAY_BUFFER || object->class_id == JS_CLASS_SHARED_ARRAY_BUFFER) && object->u.array_buffer->detached;
+    if (is_typed_array(js_class_of(object)) || js_class_of(object) == JS_CLASS_DATAVIEW)
+        object = js_fields(object, typed_array)->buffer;
+    return (js_class_of(object) == JS_CLASS_ARRAY_BUFFER || js_class_of(object) == JS_CLASS_SHARED_ARRAY_BUFFER) && js_fields(object, array_buffer)->detached;
 }
 
 /// -1 for a value without bytes.
@@ -919,13 +919,13 @@ static void streams_bun_write_chunk(const StreamsBunChunk *chunk, uint8_t *to)
 static bool streams_bun_elements(JSContext *ctx, LkValue chunks, JSValue **elements, uint32_t *count)
 {
     JSObject *array = streams_bun_object(chunks);
-    if (!array || array->class_id != JS_CLASS_ARRAY || !array->fast_array
-        || JS_VALUE_GET_TAG(array->prop[0].u.value) != JS_TAG_INT || (uint32_t)JS_VALUE_GET_INT(array->prop[0].u.value) != array->u.array.count) {
+    if (!array || js_class_of(array) != JS_CLASS_ARRAY || !js_has_fast_elements(array)
+        || JS_VALUE_GET_TAG(array->prop[0].u.value) != JS_TAG_INT || (uint32_t)JS_VALUE_GET_INT(array->prop[0].u.value) != js_elements_length(array)) {
         JS_ThrowTypeError(ctx, "Expected an array of chunks");
         return false;
     }
     *elements = array->u.array.u.values;
-    *count = array->u.array.count;
+    *count = js_elements_length(array);
     return true;
 }
 

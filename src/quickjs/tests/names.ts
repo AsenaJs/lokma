@@ -23,9 +23,14 @@ import { pieces } from "../tools/engine-join.ts";
 
 const quickjs = join(import.meta.dir, "..");
 const ofEngine = pieces().map(({ file }) => `engine/${file}`);
+const doors = readdirSync(join(quickjs, "engine"))
+  .filter(name => /^doors.*\.h$/.test(name))
+  .sort()
+  .map(name => `engine/${name}`);
 const files = [
   "engine/quickjs.c",
   ...ofEngine,
+  ...doors,
   "core.c",
   ...["jit", "jit2", "plans", "wasm", "glue"].filter(folder => existsSync(join(quickjs, folder))).flatMap(folder =>
     readdirSync(join(quickjs, folder))
