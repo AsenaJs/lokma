@@ -5034,7 +5034,7 @@ static __exception int js_parse_program(JSParseState *s)
     err = js_parse_whole_program(s);
 #ifdef LOKMA_CORE
     if (JS_IsUndefined(stop))
-        VM_throwTerminationException(ctx->rt);
+        stop = js_dup(JSValue_fromCell(VM_traps(ctx->rt)->terminationException));
     else if (js_is_stopped(ctx))
         VM_clearException(ctx->rt);
 #endif
