@@ -263,6 +263,7 @@ function patchFiles(folder: string, validate: boolean) {
         if (target && !(entry.isDirectory() ? target.isDirectory() : target.isFile())) throw new Error("invalid header path: " + name);
       }
       if (entry.isDirectory()) {
+        if (validate && name.endsWith(".c")) throw new Error("unsupported patch output: " + name);
         visit(name);
       } else if (entry.isFile() && (name.endsWith(".h") || (!parent && name.endsWith(".c")))) {
         files.push(name);

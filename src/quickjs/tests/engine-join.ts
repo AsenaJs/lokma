@@ -85,6 +85,9 @@ try {
   succeeds("patch", header);
   assert.equal(get("shared/api.h"), "int second;\n");
   assert.match(run("check", replay).stderr.toString(), /differs from the patched header/);
+  writeFileSync(header, "--- /dev/null\n+++ b/shared/detail.c/types.h\n@@ -0,0 +1 @@\n+int extra;\n");
+  assert.match(run("patch", header).stderr.toString(), /unsupported.*detail\.c/);
+  assert.equal(existsSync(join(engine, "shared/detail.c")), false);
   writeFileSync(header, "--- /dev/null\n+++ b/shared/extra.c\n@@ -0,0 +1 @@\n+int extra;\n");
   assert.match(run("patch", header).stderr.toString(), /unsupported.*shared[\\/]extra\.c/);
   assert.equal(get("shared/api.h"), "int second;\n");
