@@ -26,6 +26,9 @@ class GateTests(unittest.TestCase):
         expected = {"register_set", "b3/stackmap_params"}
         if (HERE / "b3/check_special.sh").exists():
             expected.add("b3/check_special")
+            drivers = ["src/quickjs/tests/jsc/b3/check_special.c", "src/quickjs/tests/jsc/b3/check_special_arm64.c"]
+            for paths_to_check in ([drivers[0]], [drivers[1]], drivers):
+                self.assertEqual(list(SELECT(paths_to_check)), ["b3/check_special"])
             for source in ("B3CheckSpecial", "air/AirCCallSpecial"):
                 self.assertIn("b3/check_special", SELECT([f"src/quickjs/jsc/b3/{source}.c"]))
         self.assertEqual(set(SELECT(paths)), expected)
@@ -77,6 +80,14 @@ class GateTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("unregistered test", result.stderr)
                 candidate.unlink()
+            if (tests / "b3/check_special.sh").exists():
+                driver = tests / "b3/check_special_arm64.c"
+                saved = driver.read_bytes()
+                driver.unlink()
+                result = run("src/quickjs/tests/jsc/b3/check_special_arm64.c")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("missing or empty input src/quickjs/tests/jsc/b3/check_special_arm64.c", result.stderr)
+                driver.write_bytes(saved)
             for name in ("marks.ts", "marks_plants.py"):
                 helper = tests / name
                 saved = helper.read_bytes()

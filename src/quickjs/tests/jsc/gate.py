@@ -63,6 +63,9 @@ def registry(changed):
         if name in suites:
             raise ValueError(f"duplicate suite {name}")
         files = {runner, name + ".c"}
+        if name == "b3/check_special":
+            files.add("b3/check_special_arm64.c")
+            triggers += " tests/jsc/b3/check_special_arm64.c"
         if name == "marks/marks":
             files = {runner}
         if name == "yarr/run":
@@ -107,6 +110,7 @@ def registry(changed):
     add("class_table", "runtime/ClassID runtime/ClassTable runtime/JSCell runtime/classes runtime/InternalFunction heap/MarkedSpace borders/value borders/layout borders/heap")
     add("vm_layout", "runtime/VM llint/LowLevelInterpreter borders/frame borders/heap")
     add("realm_layout", "runtime/JSGlobalObject runtime/JSSegmentedVariableObject runtime/VM")
+    add("random_state", "doors/random borders/doors borders/layout runtime/JSGlobalObject")
     add("value_recovery", "bytecode/ValueRecovery jit/CallFrameShuffler")
 
     shell = {

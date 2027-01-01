@@ -2409,7 +2409,7 @@ static void requires_in_a_circle(void)
     file("/app/b.cjs", CJS, "const a = require('./a.cjs'); exports.seen = [a.a, a.b]");
     require_from("/app/x.js");
     CHECK(holds("JSON.stringify(require('./a.cjs')) === '{\"a\":1,\"b\":[1,null]}'"));
-    const LkHostFunctionData *host = JS_GetOpaque(module_state(ctx)->values[MODULE_REQUIRE], lk_runtime(ctx)->host_function_class);
+    const LkHostFunctionData *host = JS_GetOpaque(WriteBarrier_get(&module_state(ctx)->values[MODULE_REQUIRE]), lk_runtime(ctx)->host_function_class);
     CHECK(host && host->is_anonymous_in_stacks);
 }
 
