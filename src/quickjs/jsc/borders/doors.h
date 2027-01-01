@@ -193,7 +193,9 @@ void js_code_drop_text(VM *vm, JSCode *code), js_code_mark_builtin(JSCode *code)
 /// For heap snapshots: listing and constants, and the tables beside them.
 size_t js_code_size(const JSCode *code), js_code_tables_size(const JSCode *code);
 int js_code_own_constant_count(const JSCode *code);
-/// The stack code of the parser, for `glue/uses.c` and its like, which read a whole program before it runs, and for dumps. A function has it until its first call.
+struct UnlinkedCodeBlock *js_compiled_listing(JSValue value);
+struct UnlinkedCodeBlock *js_code_listing(const JSCode *code, bool construct);
+bool js_listing_expression(struct UnlinkedCodeBlock *listing, uint32_t offset, ExpressionInfoEntry *entry);
 const uint8_t *js_listing_bytes(const JSCode *code), *js_listing_positions(const JSCode *code, int *length), *js_listing_ranges(const JSCode *code, int *length);
 int js_listing_length(const JSCode *code), js_listing_stack_size(const JSCode *code), js_listing_constant_count(const JSCode *code);
 JSValue js_listing_constant(const JSCode *code, uint32_t index);

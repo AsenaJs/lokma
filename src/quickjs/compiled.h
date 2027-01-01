@@ -3,7 +3,11 @@
 
 #include "lokma.h"
 
+#ifdef LOKMA_CORE
+struct FunctionExecutable;
+#else
 struct JSFunctionBytecode;
+#endif
 
 /// The files of a program as bytecode, for `bun build --compile` and `--bytecode`. `glue/compiled.c` makes and reads them.
 ///
@@ -37,7 +41,11 @@ JSValue lk_compiled_script(JSContext *ctx, const uint8_t *bytes, size_t length, 
 bool lk_compiled_fits(JSContext *ctx, const uint8_t *bytes, size_t length, const BunString *text, bool compares_text);
 
 /// Gives `bytecode`, and every function inside of it, the file name `to` in place of `from`.
+#ifdef LOKMA_CORE
+void lk_compiled_rename(JSContext *ctx, struct FunctionExecutable *bytecode, JSAtom from, JSAtom to);
+#else
 void lk_compiled_rename(JSContext *ctx, struct JSFunctionBytecode *bytecode, JSAtom from, JSAtom to);
+#endif
 
 /// Lets the engine use the stack of this thread up to what native code needs. Unit `vm`.
 void lk_measure_stack(JSRuntime *rt);
