@@ -220,9 +220,10 @@ static void wakeWorkers(void);
 static void work(Worker *worker, uint32_t generation)
 {
     HelperThreadClient *client = worker->client;
+    const uint32_t *previousGeneration = taskGeneration;
     taskGeneration = &generation;
     TaskResult result = client->runOneTask(client);
-    taskGeneration = NULL;
+    taskGeneration = previousGeneration;
     Lock_lock(&pool.lock);
     if (generation != forkGeneration)
         return;
