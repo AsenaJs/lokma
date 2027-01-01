@@ -784,10 +784,10 @@ static void profiler_object_edges(ProfilerGraph *graph, const JSObject *object)
         profiler_cell_edge(graph, PROFILER_EDGE_INTERNAL, "home_object", object->u.func.home_object);
     } else if (js_class_of(object) == JS_CLASS_BOUND_FUNCTION) {
         const JSBoundFunction *bound = js_fields(object, bound_function);
-        profiler_named_value_edge(graph, "bound_function", bound->func_obj);
-        profiler_named_value_edge(graph, "bound_this", bound->this_val);
+        profiler_named_value_edge(graph, "bound_function", WriteBarrier_get(&bound->func_obj));
+        profiler_named_value_edge(graph, "bound_this", WriteBarrier_get(&bound->this_val));
         for (int i = 0; i < bound->argc; i++)
-            profiler_named_value_edge(graph, "bound_argument", bound->argv[i]);
+            profiler_named_value_edge(graph, "bound_argument", WriteBarrier_get(&bound->argv[i]));
     } else if (js_class_of(object) == JS_CLASS_MAP || js_class_of(object) == JS_CLASS_SET) {
         const JSMapState *map = js_fields(object, map_state);
         struct list_head *el;

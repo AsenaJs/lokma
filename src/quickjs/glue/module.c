@@ -1581,9 +1581,9 @@ static bool module_sync_inherited(JSContext *ctx, JSValueConst object, JSAtom na
         return false;
     bool is_same = js_same_value(ctx, inherited, *current);
     const JSBoundFunction *bound = JS_GetClassID(*current) == JS_CLASS_BOUND_FUNCTION ? js_fields(JS_VALUE_GET_OBJ(*current), bound_function) : NULL;
-    bool follows = bound && js_same_value(ctx, bound->this_val, object);
+    bool follows = bound && js_same_value(ctx, WriteBarrier_get(&bound->this_val), object);
     if (follows)
-        is_same = is_same || js_same_value(ctx, inherited, bound->func_obj);
+        is_same = is_same || js_same_value(ctx, inherited, WriteBarrier_get(&bound->func_obj));
     JSValue value = JS_UNDEFINED;
     if (!is_same && follows)
         value = JS_IsFunction(ctx, inherited) ? module_bind_inherited(ctx, object, name, inherited) : js_dup(inherited);
@@ -2370,7 +2370,7 @@ static JSValueConst module_requirer_of(JSContext *ctx, JSValueConst function)
 {
     if (JS_GetClassID(function) != JS_CLASS_BOUND_FUNCTION)
         return JS_UNDEFINED;
-    JSValueConst bound = js_fields(JS_VALUE_GET_OBJ(function), bound_function)->this_val;
+    JSValueConst bound = WriteBarrier_get(&js_fields(JS_VALUE_GET_OBJ(function), bound_function)->this_val);
     return module_instance(ctx, bound) ? bound : JS_UNDEFINED;
 }
 

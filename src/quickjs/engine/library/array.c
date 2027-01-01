@@ -86,7 +86,7 @@ static JSValue js_array_constructor(JSContext *ctx, JSValueConst new_target,
                                            && JS_VALUE_GET_OBJ(new_target) == JS_VALUE_GET_OBJ(ctx->array_ctor)))) {
         obj = JS_NewArray(ctx);
         if (!JS_IsException(obj))
-            JS_VALUE_GET_OBJ(obj)->prop[0].u.value = js_dup(argv[0]);
+            js_array_note_length(JS_VALUE_GET_OBJ(obj), JS_VALUE_GET_INT(argv[0]));
         return obj;
     }
     obj = js_create_from_ctor(ctx, new_target, JS_CLASS_ARRAY);
@@ -279,21 +279,9 @@ static JSValue js_get_this(JSContext *ctx, JSValueConst this_val)
 }
 
 /// Whether the lists that the built-in functions make from `obj` are ordinary arrays, without a question to a script.
-static inline __attribute__((always_inline)) bool js_has_plain_species(JSContext *ctx, JSValueConst obj)
+static inline __attribute__((always_inline)) bool js_makes_plain_lists(JSContext *ctx, JSValueConst obj)
 {
-    if (unlikely(!ctx->std_array_iterator || JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT))
-        return false;
-    JSObject *p = JS_VALUE_GET_OBJ(obj);
-    if (unlikely(js_class_of(p) != JS_CLASS_ARRAY ||
-                 p->shape->proto != JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]) ||
-                 (p->shape != ctx->array_shape && find_own_property1(p, JS_ATOM_constructor))))
-        return false;
-    JSProperty *pr;
-    JSShapeProperty *prs = find_own_property(&pr, JS_VALUE_GET_OBJ(ctx->array_ctor), JS_ATOM_Symbol_species);
-    return likely(prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET &&
-                  pr->u.getset.getter && js_class_of(pr->u.getset.getter) == JS_CLASS_C_FUNCTION &&
-                  js_fields(pr->u.getset.getter, cfunc).cproto == JS_CFUNC_getter &&
-                  pr->u.getset.getter->u.cfunc.c_function.getter == js_get_this);
+    return likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT) && js_is_untouched(ctx, JS_VALUE_GET_OBJ(obj), Untouched_arraySpecies);
 }
 
 static JSValue JS_ArraySpeciesCreate(JSContext *ctx, JSValueConst obj,
@@ -303,7 +291,7 @@ static JSValue JS_ArraySpeciesCreate(JSContext *ctx, JSValueConst obj,
     int res;
     JSContext *realm;
 
-    if (likely(js_has_plain_species(ctx, obj))) {
+    if (likely(js_makes_plain_lists(ctx, obj))) {
         if (JS_VALUE_GET_TAG(len_val) == JS_TAG_INT && JS_VALUE_GET_INT(len_val) == 0)
             return JS_NewArray(ctx);
         return js_array_constructor(ctx, JS_UNDEFINED, 1, &len_val);
@@ -404,7 +392,8 @@ static JSValue js_array_at(JSContext *ctx, JSValueConst this_val,
 static JSValue js_array_with(JSContext *ctx, JSValueConst this_val,
                              int argc, JSValueConst *argv)
 {
-    JSValue arr, obj, ret, *arrp, *pval;
+    JSValue arr, obj, ret, *pval;
+    const JSValue *arrp;
     JSObject *p;
     int64_t i, len, idx;
     uint32_t count32;
@@ -433,7 +422,7 @@ static JSValue js_array_with(JSContext *ctx, JSValueConst this_val,
     p = JS_VALUE_GET_OBJ(arr);
     i = 0;
     pval = js_elements_birth(p);
-    if (js_get_fast_array(ctx, obj, &arrp, &count32) && count32 == len) {
+    if (js_elements_of(obj, &arrp, &count32) && count32 == len) {
         for (; i < idx; i++, pval++)
             *pval = js_dup(arrp[i]);
         *pval = js_dup(argv[1]);
@@ -647,8 +636,8 @@ static JSValue js_array_every(JSContext *ctx, JSValueConst this_val,
         JSObject *p = JS_VALUE_GET_OBJ(obj);
         JSObject *r = JS_VALUE_GET_OBJ(ret);
         if (js_class_of(p) == JS_CLASS_ARRAY && js_has_fast_elements(p) && js_elements_length(p) >= (uint32_t)len &&
-            js_class_of(r) == JS_CLASS_ARRAY && js_has_fast_elements(r) && r->u.array.u1.size < (uint32_t)len) {
-            if (expand_fast_array(ctx, r, (uint32_t)len))
+            js_class_of(r) == JS_CLASS_ARRAY && js_has_fast_elements(r)) {
+            if (!js_elements_reserve(ctx, r, (uint32_t)len))
                 goto exception;
         }
     }
@@ -664,7 +653,7 @@ static JSValue js_array_every(JSContext *ctx, JSValueConst this_val,
         } else if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
                           js_class_of(JS_VALUE_GET_OBJ(obj)) == JS_CLASS_ARRAY &&
                           js_has_fast_elements(JS_VALUE_GET_OBJ(obj)) &&
-                          (uint64_t)k < JS_VALUE_GET_OBJ(obj)->u.array.count)) {
+                          (uint64_t)k < js_elements_length(JS_VALUE_GET_OBJ(obj)))) {
             val = js_dup(js_elements_as_values(JS_VALUE_GET_OBJ(obj))[k]);
             present = true;
         } else {
@@ -701,13 +690,8 @@ static JSValue js_array_every(JSContext *ctx, JSValueConst this_val,
                 JSObject *r = JS_VALUE_GET_TAG(ret) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(ret) : NULL;
                 if (likely(r && js_class_of(r) == JS_CLASS_ARRAY && js_has_fast_elements(r) && js_is_extensible(r) &&
                            k == (int64_t)js_elements_length(r))) {
-                    if (likely(js_elements_length(r) < r->u.array.u1.size &&
-                               JS_VALUE_GET_TAG(r->prop[0].u.value) == JS_TAG_INT &&
-                               (uint32_t)JS_VALUE_GET_INT(r->prop[0].u.value) > js_elements_length(r))) {
-                        r->u.array.u.values[r->u.array.count++] = res;
-                    } else if (add_fast_array_element(ctx, r, res, JS_PROP_C_W_E | JS_PROP_THROW) < 0) {
+                    if (unlikely(!js_elements_fill_counted(r, res)) && add_fast_array_element(ctx, r, res, JS_PROP_C_W_E | JS_PROP_THROW) < 0)
                         goto exception;
-                    }
                 } else if (JS_DefinePropertyValueInt64(ctx, ret, k, res,
                                                        JS_PROP_C_W_E | JS_PROP_THROW) < 0) {
                     goto exception;
@@ -805,11 +789,10 @@ exception:
 static inline __attribute__((always_inline)) bool js_maps_plainly(JSContext *ctx, JSValueConst obj, int argc, JSValueConst *argv)
 {
     enum { MOST = 1048576 };
-    if (unlikely(!js_has_plain_species(ctx, obj)))
+    if (unlikely(!js_makes_plain_lists(ctx, obj)))
         return false;
     JSObject *p = JS_VALUE_GET_OBJ(obj);
-    return likely(js_has_fast_elements(p) && JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT &&
-                  (uint32_t)JS_VALUE_GET_INT(p->prop[0].u.value) == js_elements_length(p) && js_elements_length(p) <= MOST &&
+    return likely(js_has_fast_elements(p) && js_array_length_is(p, js_elements_length(p)) && js_elements_length(p) <= MOST &&
                   argc > 0 && JS_IsFunction(ctx, argv[0]));
 }
 
@@ -828,9 +811,9 @@ static JSValue js_array_map(JSContext *ctx, JSValueConst this_val, int argc, JSV
     if (unlikely(JS_IsException(ret)))
         return ret;
     r = JS_VALUE_GET_OBJ(ret);
-    if (len > 0 && unlikely(expand_fast_array(ctx, r, len)))
+    if (len > 0 && !js_elements_reserve(ctx, r, len))
         goto exception;
-    r->prop[0].u.value = js_int32(len);
+    js_array_note_length(r, len);
     for (uint32_t k = 0; k < len; k++) {
         JSValueConst args[3];
         JSValue val, res;
@@ -847,8 +830,7 @@ static JSValue js_array_map(JSContext *ctx, JSValueConst this_val, int argc, JSV
         JS_FreeValue(ctx, val);
         if (unlikely(JS_IsException(res)))
             goto exception;
-        r->u.array.u.values[k] = res;
-        r->u.array.count = k + 1;
+        js_elements_fill(r, k, res);
     }
     return ret;
 
@@ -927,7 +909,7 @@ static JSValue js_array_reduce(JSContext *ctx, JSValueConst this_val,
         } else if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
                           js_class_of(JS_VALUE_GET_OBJ(obj)) == JS_CLASS_ARRAY &&
                           js_has_fast_elements(JS_VALUE_GET_OBJ(obj)) &&
-                          (uint64_t)k1 < JS_VALUE_GET_OBJ(obj)->u.array.count)) {
+                          (uint64_t)k1 < js_elements_length(JS_VALUE_GET_OBJ(obj)))) {
             val = js_dup(js_elements_as_values(JS_VALUE_GET_OBJ(obj))[k1]);
             present = true;
         } else {
@@ -1004,7 +986,7 @@ static JSValue js_array_includes(JSContext *ctx, JSValueConst this_val,
 {
     JSValue obj, val;
     int64_t len, n;
-    JSValue *arrp;
+    const JSValue *arrp;
     uint32_t count;
     int res;
 
@@ -1019,7 +1001,7 @@ static JSValue js_array_includes(JSContext *ctx, JSValueConst this_val,
             if (JS_ToInt64Clamp(ctx, &n, argv[1], 0, len, len))
                 goto exception;
         }
-        if (js_get_fast_array(ctx, obj, &arrp, &count)) {
+        if (js_elements_of(obj, &arrp, &count)) {
             for (; n < count; n++) {
                 if (js_poll_round(ctx, n))
                     goto exception;
@@ -1057,7 +1039,7 @@ static JSValue js_array_indexOf(JSContext *ctx, JSValueConst this_val,
 {
     JSValue obj, val;
     int64_t len, n;
-    JSValue *arrp;
+    const JSValue *arrp;
     uint32_t count;
 
     obj = JS_ToObject(ctx, this_val);
@@ -1070,7 +1052,7 @@ static JSValue js_array_indexOf(JSContext *ctx, JSValueConst this_val,
             if (JS_ToInt64Clamp(ctx, &n, argv[1], 0, len, len))
                 goto exception;
         }
-        if (js_get_fast_array(ctx, obj, &arrp, &count)) {
+        if (js_elements_of(obj, &arrp, &count)) {
             for (; n < count; n++) {
                 if (js_poll_round(ctx, n))
                     goto exception;
@@ -1109,7 +1091,7 @@ static JSValue js_array_lastIndexOf(JSContext *ctx, JSValueConst this_val,
 {
     JSValue obj, val;
     int64_t len, n;
-    JSValue *arrp;
+    const JSValue *arrp;
     uint32_t count;
     int present;
 
@@ -1123,7 +1105,7 @@ static JSValue js_array_lastIndexOf(JSContext *ctx, JSValueConst this_val,
             if (JS_ToInt64Clamp(ctx, &n, argv[1], -1, len - 1, len))
                 goto exception;
         }
-        if (js_get_fast_array(ctx, obj, &arrp, &count) && count == len) {
+        if (js_elements_of(obj, &arrp, &count) && count == len) {
             for (; n >= 0; n--) {
                 if (js_poll_round(ctx, n))
                     goto exception;
@@ -1286,7 +1268,7 @@ static JSValue js_array_join_elements(JSContext *ctx, JSValueConst this_val,
         && (argc < 1 || JS_IsUndefined(argv[0]) || JS_VALUE_GET_TAG(argv[0]) == JS_TAG_STRING)) {
         JSObject *array = JS_VALUE_GET_OBJ(this_val);
         if (js_class_of(array) == JS_CLASS_ARRAY && js_has_fast_elements(array) && js_elements_length(array) == 1
-            && JS_VALUE_GET_TAG(array->prop[0].u.value) == JS_TAG_INT && JS_VALUE_GET_INT(array->prop[0].u.value) == 1
+            && js_array_length_is(array, 1)
             && JS_VALUE_GET_TAG(js_elements_as_values(array)[0]) == JS_TAG_STRING)
             return js_dup(js_elements_as_values(array)[0]);
     }
@@ -1370,7 +1352,7 @@ static JSValue js_array_pop(JSContext *ctx, JSValueConst this_val,
 {
     JSValue obj, res = JS_UNDEFINED;
     int64_t len, newLen;
-    JSValue *arrp;
+    const JSValue *arrp;
     uint32_t count32;
 
     obj = JS_ToObject(ctx, this_val);
@@ -1380,16 +1362,13 @@ static JSValue js_array_pop(JSContext *ctx, JSValueConst this_val,
     if (len > 0) {
         newLen = len - 1;
         /* Special case fast arrays */
-        if (js_get_fast_array(ctx, obj, &arrp, &count32) && count32 == len) {
+        if (js_elements_of(obj, &arrp, &count32) && count32 == len) {
             JSObject *p = JS_VALUE_GET_OBJ(obj);
             if (shift) {
-                res = arrp[0];
-                memmove(arrp, arrp + 1, (count32 - 1) * sizeof(*arrp));
-                js_count_quietly(ctx, js_steps_of_bytes(count32 * sizeof(*arrp)));
-                p->u.array.count--;
+                res = js_elements_take_first(p);
+                js_count_quietly(ctx, js_steps_of_bytes(count32 * sizeof(res)));
             } else {
-                res = arrp[count32 - 1];
-                p->u.array.count--;
+                res = js_elements_take_last(p);
             }
         } else {
             if (shift) {
@@ -1432,24 +1411,17 @@ static JSValue js_array_push(JSContext *ctx, JSValueConst this_val,
         if (likely(js_class_of(p) == JS_CLASS_ARRAY &&
                    js_has_fast_elements(p) &&
                    js_is_extensible(p) &&
-                   p->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]) &&
-                   ctx->std_array_prototype)) {
+                   js_proto_of(p) == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]) &&
+                   js_is_untouched(ctx, NULL, Untouched_arrayPrototype))) {
             uint32_t array_len, new_len;
-            if (likely(JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT &&
-                       (get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE))) {
-                array_len = JS_VALUE_GET_INT(p->prop[0].u.value);
+            if (likely(JS_VALUE_GET_TAG(js_array_length(p)) == JS_TAG_INT &&
+                       js_array_length_is_writable(p))) {
+                array_len = JS_VALUE_GET_INT(js_array_length(p));
                 new_len = array_len + argc;
                 if (likely(array_len == js_elements_length(p) &&
                            new_len >= array_len && new_len <= (uint32_t)INT32_MAX)) { /* no overflow and within fast-array bounds */
-                    if (unlikely(new_len > p->u.array.u1.size)) {
-                        if (expand_fast_array(ctx, p, new_len))
-                            return JS_EXCEPTION;
-                    }
-                    for(i = 0; i < argc; i++) {
-                        p->u.array.u.values[array_len + i] = js_dup(argv[i]);
-                    }
-                    p->u.array.count = new_len;
-                    p->prop[0].u.value = js_uint32(new_len);
+                    if (!js_elements_append_copies(ctx, p, argv, argc))
+                        return JS_EXCEPTION;
                     return js_int32(new_len);
                 }
             }
@@ -1490,7 +1462,7 @@ static JSValue js_array_reverse(JSContext *ctx, JSValueConst this_val,
                                 int argc, JSValueConst *argv)
 {
     JSValue obj, lval, hval;
-    JSValue *arrp;
+    const JSValue *arrp;
     int64_t len, l, h;
     int l_present, h_present;
     uint32_t count32;
@@ -1501,19 +1473,11 @@ static JSValue js_array_reverse(JSContext *ctx, JSValueConst this_val,
         goto exception;
 
     /* Special case fast arrays */
-    if (js_get_fast_array(ctx, obj, &arrp, &count32) && count32 == len) {
-        uint32_t ll, hh;
-
+    if (js_elements_of(obj, &arrp, &count32) && count32 == len) {
         if (js_poll_work(ctx, count32 / 8))
             goto exception;
 
-        if (count32 > 1) {
-            for (ll = 0, hh = count32 - 1; ll < hh; ll++, hh--) {
-                lval = arrp[ll];
-                arrp[ll] = arrp[hh];
-                arrp[hh] = lval;
-            }
-        }
+        js_elements_reverse(JS_VALUE_GET_OBJ(obj));
         return obj;
     }
 
@@ -1567,7 +1531,8 @@ static JSValue js_array_reverse(JSContext *ctx, JSValueConst this_val,
 static JSValue js_array_toReversed(JSContext *ctx, JSValueConst this_val,
                                    int argc, JSValueConst *argv)
 {
-    JSValue arr, obj, ret, *arrp, *pval;
+    JSValue arr, obj, ret, *pval;
+    const JSValue *arrp;
     JSObject *p;
     int64_t i, len;
     uint32_t count32;
@@ -1587,7 +1552,7 @@ static JSValue js_array_toReversed(JSContext *ctx, JSValueConst this_val,
 
         i = len - 1;
         pval = js_elements_birth(p);
-        if (js_get_fast_array(ctx, obj, &arrp, &count32) && count32 == len) {
+        if (js_elements_of(obj, &arrp, &count32) && count32 == len) {
             for (; i >= 0; i--, pval++)
                 *pval = js_dup(arrp[i]);
         } else {
@@ -1616,7 +1581,7 @@ static JSValue js_array_slice(JSContext *ctx, JSValueConst this_val,
     JSValue obj, arr, val, len_val;
     int64_t len, start, k, final, n, count, del_count, new_len;
     int kPresent;
-    JSValue *arrp;
+    const JSValue *arrp;
     uint32_t count32, i, item_count;
 
     arr = JS_UNDEFINED;
@@ -1666,7 +1631,7 @@ static JSValue js_array_slice(JSContext *ctx, JSValueConst this_val,
        JS_CreateDataPropertyUint32() won't modify obj in case arr is
        an exotic object */
     /* Special case fast arrays */
-    if (js_get_fast_array(ctx, obj, &arrp, &count32) &&
+    if (js_elements_of(obj, &arrp, &count32) &&
         js_is_fast_array(ctx, arr)) {
         /* XXX: should share code with fast array constructor */
         if (js_reserve_elements(ctx, arr, min_int64(final, count32) - k))
@@ -1727,7 +1692,8 @@ static JSValue js_array_slice(JSContext *ctx, JSValueConst this_val,
 static JSValue js_array_toSpliced(JSContext *ctx, JSValueConst this_val,
                                   int argc, JSValueConst *argv)
 {
-    JSValue arr, obj, ret, *arrp, *pval, *last;
+    JSValue arr, obj, ret, *pval, *last;
+    const JSValue *arrp;
     JSObject *p;
     int64_t i, j, len, newlen, start, add, del;
     uint32_t count32;
@@ -1772,7 +1738,7 @@ static JSValue js_array_toSpliced(JSContext *ctx, JSValueConst this_val,
     pval = &js_elements_birth(p)[0];
     last = &js_elements_birth(p)[newlen];
 
-    if (js_get_fast_array(ctx, obj, &arrp, &count32) && count32 == len) {
+    if (js_elements_of(obj, &arrp, &count32) && count32 == len) {
         for (i = 0; i < start; i++, pval++)
             *pval = js_dup(arrp[i]);
         for (j = 0; j < add; j++, pval++)
@@ -2054,7 +2020,7 @@ static int js_array_sort_texts(JSContext *ctx, JSValue *values, size_t count)
         slots[texts].val = values[texts];
         slots[texts].str = JS_VALUE_GET_STRING(text);
         slots[texts].pos = texts;
-        longest = max_uint32(longest, slots[texts].str->len);
+        longest = max_uint32(longest, js_text_length(slots[texts].str));
     }
     if (js_sort_counted(ctx, slots, count, sizeof(*slots), js_array_cmp_text, longest))
         goto done;
@@ -2072,7 +2038,8 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
                              int argc, JSValueConst *argv)
 {
     JSStableSort sort = { .less = js_array_less, .ctx = ctx, .method = argv[0], .gallops = true };
-    JSValue obj = JS_UNDEFINED, *array = NULL, *elements;
+    JSValue obj = JS_UNDEFINED, *array = NULL;
+    const JSValue *elements;
     size_t array_size = 0, pos = 0, n = 0;
     int64_t i, len, undefined_count = 0;
     uint32_t count;
@@ -2088,7 +2055,7 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
     if (len < 2)
         return obj;
 
-    if (js_get_fast_array(ctx, obj, &elements, &count) && count == len) {
+    if (js_elements_of(obj, &elements, &count) && count == len) {
         array = js_poll_work(ctx, len / 8) ? NULL : js_malloc(ctx, len * sizeof(*array));
         if (!array)
             goto exception;
@@ -2166,7 +2133,8 @@ fail:
 static JSValue js_array_toSorted(JSContext *ctx, JSValueConst this_val,
                                  int argc, JSValueConst *argv)
 {
-    JSValue arr, obj, ret, *arrp, *pval;
+    JSValue arr, obj, ret, *pval;
+    const JSValue *arrp;
     JSObject *p;
     int64_t i, len;
     uint32_t count32;
@@ -2189,7 +2157,7 @@ static JSValue js_array_toSorted(JSContext *ctx, JSValueConst this_val,
         p = JS_VALUE_GET_OBJ(arr);
         i = 0;
         pval = js_elements_birth(p);
-        if (js_get_fast_array(ctx, obj, &arrp, &count32) && count32 == len) {
+        if (js_elements_of(obj, &arrp, &count32) && count32 == len) {
             for (; i < len; i++, pval++)
                 *pval = js_dup(arrp[i]);
         } else {
@@ -2217,7 +2185,7 @@ exception:
 }
 
 typedef struct JSArrayIteratorData {
-    JSValue obj;
+    WriteBarrier obj;
     JSIteratorKindEnum kind;
     uint32_t idx;
 } JSArrayIteratorData;

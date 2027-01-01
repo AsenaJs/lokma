@@ -43,7 +43,7 @@ static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
         return js_dup(error);
 
     if (JS_IsObject(suppressed) && js_class_of(JS_VALUE_GET_OBJ(suppressed)) == JS_CLASS_THROWN)
-        suppressed = ((JSThrown *)js_fields(JS_VALUE_GET_OBJ(suppressed), opaque))->value;
+        suppressed = WriteBarrier_get(&((JSThrown *)js_fields(JS_VALUE_GET_OBJ(suppressed), opaque))->value);
 
     /* Construct via the intrinsic prototype rather than going through
        SuppressedError.prototype.constructor, which is user-writable. */

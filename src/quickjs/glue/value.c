@@ -597,7 +597,7 @@ LkValue Bun__JSValue__bind(LkValue function, JSContext *ctx, LkValue bind_this, 
     JSValue prototype = JS_GetPrototype(ctx, target);
     if (JS_IsException(prototype))
         return LK_EMPTY;
-    JSBoundFunction *record = js_malloc(ctx, sizeof(*record) + args_len * sizeof(JSValue));
+    JSBoundFunction *record = js_malloc(ctx, sizeof(*record) + args_len * sizeof(record->argv[0]));
     if (!record) {
         JS_FreeValue(ctx, prototype);
         return LK_EMPTY;
@@ -608,13 +608,14 @@ LkValue Bun__JSValue__bind(LkValue function, JSContext *ctx, LkValue bind_this, 
         js_free(ctx, record);
         return LK_EMPTY;
     }
-    record->func_obj = js_dup(target);
-    record->this_val = lk_dup(bind_this);
+    WriteBarrier_initialize(&record->func_obj, target);
+    WriteBarrier_initialize(&record->this_val, lk_decode(bind_this));
     record->argc = (int)args_len;
     for (size_t i = 0; i < args_len; i++)
-        record->argv[i] = lk_dup(args[i]);
+        WriteBarrier_initialize(&record->argv[i], lk_decode(args[i]));
     JSObject *p = JS_VALUE_GET_OBJ(bound);
-    p->u.bound_function = record;
+    js_fields(p, bound_function) = record;
+    Heap_writeBarrierOwner(ctx->rt, p);
     p->is_constructor = JS_IsConstructor(ctx, target);
     JSValue text = lk_from_bun(ctx, name);
     if (!JS_IsException(text))

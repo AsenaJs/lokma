@@ -750,11 +750,28 @@ JSValue JS_NewCFunction2(JSContext *ctx, JSCFunction *func,
 
 typedef struct JSCFunctionDataRecord {
     JSCFunctionData *func;
-    uint8_t length;
-    uint8_t data_len;
+    int data_len;
     uint16_t magic;
-    JSValue data[];
+    uint8_t length;
+    bool data_in_use;
+    WriteBarrier data[];
 } JSCFunctionDataRecord;
+
+enum { JS_LOCAL_CAPTURES = 8 };
+
+static inline size_t js_capture_stride(int count)
+{
+    return sizeof(WriteBarrier) + (count > JS_LOCAL_CAPTURES ? sizeof(JSValue) : 0);
+}
+
+/// A function of C stores into its own data. `data` is what it was called with; the function that runs is the owner.
+static inline void js_own_data_set(JSContext *ctx, JSValueConst *data, int index, JSValueConst value)
+{
+    JSValueConst owner = ctx->rt->current_stack_frame->cur_func;
+    JSCFunctionDataRecord *record = JS_GetOpaque(owner, JS_CLASS_C_FUNCTION_DATA);
+    WriteBarrier_set(ctx->rt, &record->data[index], JS_VALUE_GET_OBJ(owner), value);
+    data[index] = value;
+}
 
 static void js_c_function_data_finalizer(JSRuntime *rt, JSValueConst val)
 {
@@ -763,7 +780,7 @@ static void js_c_function_data_finalizer(JSRuntime *rt, JSValueConst val)
 
     if (s) {
         for(i = 0; i < s->data_len; i++) {
-            JS_FreeValueRT(rt, s->data[i]);
+            WriteBarrier_destroy(rt, &s->data[i]);
         }
         js_free_rt(rt, s);
     }
@@ -777,14 +794,14 @@ static void js_c_function_data_mark(JSRuntime *rt, JSValueConst val,
 
     if (s) {
         for(i = 0; i < s->data_len; i++) {
-            JS_MarkValue(rt, s->data[i], mark_func);
+            WriteBarrier_mark(rt, &s->data[i], mark_func);
         }
     }
 }
 
-static JSValue js_call_c_function_data(JSContext *ctx, JSValueConst func_obj,
+static JSValue js_call_c_function_data_magic(JSContext *ctx, JSValueConst func_obj,
                                        JSValueConst this_val,
-                                       int argc, JSValueConst *argv, int flags)
+                                       int argc, JSValueConst *argv, int flags, int extra_magic)
 {
     JSRuntime *rt = ctx->rt;
     JSStackFrame sf_s, *sf = &sf_s, *prev_sf;
@@ -810,6 +827,21 @@ static JSValue js_call_c_function_data(JSContext *ctx, JSValueConst func_obj,
         for(i = argc; i < arg_count; i++)
             arg_buf[i] = JS_UNDEFINED;
     }
+    JSValue local[JS_LOCAL_CAPTURES];
+    JSValue *data = local;
+    bool nested = s->data_in_use;
+    if (s->data_len > JS_LOCAL_CAPTURES) {
+        if (nested) {
+            data = js_malloc(ctx, (size_t)s->data_len * sizeof(*data));
+            if (!data)
+                return JS_EXCEPTION;
+        } else {
+            s->data_in_use = true;
+            data = (JSValue *)(void *)(s->data + s->data_len);
+        }
+    }
+    for (i = 0; i < s->data_len; i++)
+        data[i] = WriteBarrier_get(&s->data[i]);
     prev_sf = rt->current_stack_frame;
     sf->prev_frame = prev_sf;
     rt->current_stack_frame = sf;
@@ -818,9 +850,20 @@ static JSValue js_call_c_function_data(JSContext *ctx, JSValueConst func_obj,
     sf->is_constructor = (flags & JS_CALL_FLAG_CONSTRUCTOR) != 0;
     sf->cur_func = unsafe_unconst(func_obj);
     sf->arg_count = argc;
-    ret = s->func(ctx, this_val, argc, arg_buf, s->magic, vc(s->data));
+    ret = s->func(ctx, this_val, argc, arg_buf, s->magic | extra_magic, vc(data));
     rt->current_stack_frame = sf->prev_frame;
+    if (nested)
+        js_free(ctx, data);
+    else if (data != local)
+        s->data_in_use = false;
     return ret;
+}
+
+static JSValue js_call_c_function_data(JSContext *ctx, JSValueConst func_obj,
+                                       JSValueConst this_val,
+                                       int argc, JSValueConst *argv, int flags)
+{
+    return js_call_c_function_data_magic(ctx, func_obj, this_val, argc, argv, flags, 0);
 }
 
 JSValue JS_NewCFunctionData2(JSContext *ctx, JSCFunctionData *func,
@@ -833,11 +876,13 @@ JSValue JS_NewCFunctionData2(JSContext *ctx, JSCFunctionData *func,
     JSValue func_obj;
     int i;
 
+    if (data_len < 0 || (size_t)data_len > (SIZE_MAX - sizeof(*s)) / js_capture_stride(data_len))
+        return JS_ThrowOutOfMemory(ctx);
     func_obj = JS_NewObjectProtoClass(ctx, ctx->function_proto,
                                       JS_CLASS_C_FUNCTION_DATA);
     if (JS_IsException(func_obj))
         return func_obj;
-    s = js_malloc(ctx, sizeof(*s) + data_len * sizeof(JSValue));
+    s = js_malloc(ctx, sizeof(*s) + data_len * js_capture_stride(data_len));
     if (!s) {
         JS_FreeValue(ctx, func_obj);
         return JS_EXCEPTION;
@@ -845,10 +890,12 @@ JSValue JS_NewCFunctionData2(JSContext *ctx, JSCFunctionData *func,
     s->func = func;
     s->length = length;
     s->data_len = data_len;
+    s->data_in_use = false;
     s->magic = magic;
     for(i = 0; i < data_len; i++)
-        s->data[i] = js_dup(data[i]);
+        WriteBarrier_initialize(&s->data[i], data[i]);
     JS_SetOpaqueInternal(func_obj, s);
+    Heap_writeBarrierOwner(ctx->rt, JS_VALUE_GET_OBJ(func_obj));
     name_atom = JS_ATOM_empty_string;
     if (name && *name) {
         name_atom = JS_NewAtom(ctx, name);

@@ -260,10 +260,10 @@ static JSValue js_call_bound_function(JSContext *ctx, JSValueConst func_obj,
     if (js_check_stack_overflow(ctx->rt, sizeof(JSValue) * arg_count))
         return JS_ThrowStackOverflow(ctx);
     if (bf->argc == 0 && !(flags & JS_CALL_FLAG_CONSTRUCTOR))
-        return JS_Call(ctx, bf->func_obj, bf->this_val, argc, argv);
+        return JS_Call(ctx, WriteBarrier_get(&bf->func_obj), WriteBarrier_get(&bf->this_val), argc, argv);
     arg_buf = alloca(sizeof(JSValue) * arg_count);
     for(i = 0; i < bf->argc; i++) {
-        arg_buf[i] = bf->argv[i];
+        arg_buf[i] = WriteBarrier_get(&bf->argv[i]);
     }
     for(i = 0; i < argc; i++) {
         arg_buf[bf->argc + i] = argv[i];
@@ -271,11 +271,11 @@ static JSValue js_call_bound_function(JSContext *ctx, JSValueConst func_obj,
     if (flags & JS_CALL_FLAG_CONSTRUCTOR) {
         new_target = this_obj;
         if (js_same_value(ctx, func_obj, new_target))
-            new_target = bf->func_obj;
-        return JS_CallConstructor2(ctx, bf->func_obj, new_target,
+            new_target = WriteBarrier_get(&bf->func_obj);
+        return JS_CallConstructor2(ctx, WriteBarrier_get(&bf->func_obj), new_target,
                                    arg_count, arg_buf);
     } else {
-        return JS_Call(ctx, bf->func_obj, bf->this_val,
+        return JS_Call(ctx, WriteBarrier_get(&bf->func_obj), WriteBarrier_get(&bf->this_val),
                        arg_count, arg_buf);
     }
 }

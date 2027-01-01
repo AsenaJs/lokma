@@ -978,8 +978,7 @@ static JSValue js_proxy_revoke(JSContext *ctx, JSValueConst this_val,
         /* We do not free the handler and target in case they are
            referenced as constants in the C call stack */
         s->is_revoked = true;
-        JS_FreeValue(ctx, unsafe_unconst(func_data[0]));
-        func_data[0] = JS_NULL;
+        js_own_data_set(ctx, func_data, 0, JS_NULL);
     }
     return JS_UNDEFINED;
 }

@@ -1788,14 +1788,13 @@ static JSValue js_string_iterator_next(JSContext *ctx, JSValueConst this_val,
         *pdone = false;
         return JS_EXCEPTION;
     }
-    if (JS_IsUndefined(it->obj))
+    if (JS_IsUndefined(WriteBarrier_get(&it->obj)))
         goto done;
-    p = JS_VALUE_GET_STRING(it->obj);
+    p = JS_VALUE_GET_STRING(WriteBarrier_get(&it->obj));
     idx = it->idx;
     if (idx >= js_text_length(p)) {
         js_count_quietly(ctx, idx);
-        JS_FreeValue(ctx, it->obj);
-        it->obj = JS_UNDEFINED;
+        WriteBarrier_set(ctx->rt, &it->obj, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED);
     done:
         *pdone = true;
         return JS_UNDEFINED;

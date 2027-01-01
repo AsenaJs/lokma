@@ -31,16 +31,16 @@ static JSValue js_throw_from(JSContext *ctx, JSValue obj, JSValue async_context)
 }
 
 typedef struct JSThrown {
-    JSValue value;
-    JSValue async_context;
+    WriteBarrier value;
+    WriteBarrier async_context;
 } JSThrown;
 
 static void js_thrown_finalizer(JSRuntime *rt, JSValueConst val)
 {
     JSThrown *thrown = JS_VALUE_GET_OBJ(val)->u.opaque;
     if (thrown) {
-        JS_FreeValueRT(rt, thrown->value);
-        JS_FreeValueRT(rt, thrown->async_context);
+        WriteBarrier_destroy(rt, &thrown->value);
+        WriteBarrier_destroy(rt, &thrown->async_context);
         js_free_rt(rt, thrown);
     }
 }
@@ -49,8 +49,8 @@ static void js_thrown_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_fu
 {
     JSThrown *thrown = JS_VALUE_GET_OBJ(val)->u.opaque;
     if (thrown) {
-        JS_MarkValue(rt, thrown->value, mark_func);
-        JS_MarkValue(rt, thrown->async_context, mark_func);
+        WriteBarrier_mark(rt, &thrown->value, mark_func);
+        WriteBarrier_mark(rt, &thrown->async_context, mark_func);
     }
 }
 
@@ -65,13 +65,15 @@ static JSValue js_keep_thrown(JSContext *ctx, JSValue value)
     if (JS_IsException(pair))
         goto fail;
     thrown = js_malloc(ctx, sizeof(*thrown));
-    JS_VALUE_GET_OBJ(pair)->u.opaque = thrown;
     if (!thrown) {
         JS_FreeValue(ctx, pair);
         goto fail;
     }
-    thrown->value = value;
-    thrown->async_context = js_dup(rt->exception_async_context);
+    WriteBarrier_initialize(&thrown->value, JS_UNDEFINED);
+    WriteBarrier_initialize(&thrown->async_context, JS_UNDEFINED);
+    JS_VALUE_GET_OBJ(pair)->u.opaque = thrown;
+    WriteBarrier_setOwned(rt, &thrown->value, JS_VALUE_GET_OBJ(pair), value);
+    WriteBarrier_set(rt, &thrown->async_context, JS_VALUE_GET_OBJ(pair), rt->exception_async_context);
     return pair;
  fail:
     JS_FreeValue(ctx, JS_GetException(ctx));
@@ -86,8 +88,8 @@ static JSValue js_throw_kept(JSContext *ctx, JSValue kept)
     if (!JS_IsObject(kept) || JS_VALUE_GET_OBJ(kept)->class_id != JS_CLASS_THROWN)
         return JS_Throw(ctx, kept);
     thrown = JS_VALUE_GET_OBJ(kept)->u.opaque;
-    value = js_dup(thrown->value);
-    async_context = js_dup(thrown->async_context);
+    value = js_dup(WriteBarrier_get(&thrown->value));
+    async_context = js_dup(WriteBarrier_get(&thrown->async_context));
     JS_FreeValue(ctx, kept);
     return js_throw_from(ctx, value, async_context);
 }

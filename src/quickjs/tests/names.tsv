@@ -26,8 +26,8 @@ engine/quickjs.c	js_mark_names	2	own
 engine/quickjs.c	JS_ComputeMemoryUsage	3	table
 engine/quickjs.c	js_is_es_module_atom	1	reads
 engine/quickjs.c	JS_CopyDataProperties	1	reads
-engine/quickjs.c	find_atom	1	reads
-engine/quickjs.c	js_list_plain_object	1	reads, own
+engine/doors_objects_today.h	js_name_text	1	reads
+engine/doors_objects_today.h	js_name_letters	1	reads, own
 jit/t2_build.h	t2_new_ic	1	key
 jit/t2_build.h	t2_instruction	1	reads, own
 jit/t2_looks.h	t2_evaluate	2	reads, own, made

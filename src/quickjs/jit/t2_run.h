@@ -1641,8 +1641,9 @@ static no_inline int t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *s
         if (iterator->class_id == JS_CLASS_ARRAY_ITERATOR && next->class_id == JS_CLASS_C_FUNCTION
             && next->u.cfunc.c_function.iterator_next == js_array_iterator_next && next->u.cfunc.magic == 0) {
             JSArrayIteratorData *it = iterator->u.array_iterator_data;
-            if (T2_TAG(it->obj) == JS_TAG_OBJECT) {
-                JSObject *list = JS_VALUE_GET_OBJ(it->obj);
+            JSValueConst iterated = WriteBarrier_get(&it->obj);
+            if (T2_TAG(iterated) == JS_TAG_OBJECT) {
+                JSObject *list = JS_VALUE_GET_OBJ(iterated);
                 if (list->class_id == JS_CLASS_ARRAY && T2_TAG(list->prop[0].u.value) == JS_TAG_INT) {
                     uint32_t len = (uint32_t)T2_INT(list->prop[0].u.value);
                     if (it->kind == JS_ITERATOR_KIND_VALUE) {
@@ -1667,8 +1668,7 @@ static no_inline int t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *s
                             return 0;
                         }
                         if (it->idx >= len) {
-                            JS_FreeValue(ctx, it->obj);
-                            it->obj = JS_UNDEFINED;
+                            WriteBarrier_set(ctx->rt, &it->obj, iterator, JS_UNDEFINED);
                             JS_FreeValue(ctx, sp[offset]);
                             sp[offset] = JS_UNDEFINED;
                             sp[0] = JS_UNDEFINED;
