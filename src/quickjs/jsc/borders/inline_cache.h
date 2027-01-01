@@ -197,7 +197,7 @@ typedef struct MegamorphicCache {
     uint16_t epoch;
 } MegamorphicCache;
 MegamorphicCache *VM_ensureMegamorphicCache(VM *vm);
-void MegamorphicCache_bumpEpoch(MegamorphicCache *c);
+void MegamorphicCache_bumpEpoch(VM *vm, MegamorphicCache *c);
 
 /// What DFG's parser gets.
 enum { maxAccessVariantListSize = 8 };

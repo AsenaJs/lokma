@@ -963,16 +963,15 @@ static void makes_the_modules_once(void)
 static void a_module_that_failed_is_empty(void)
 {
     TestRunnerRealm *realm = test_runner_realm(ctx);
-    JSValue made = realm->module;
-    realm->module = JS_UNDEFINED;
+    JSValue made = WriteBarrier_take(ctx->rt, &realm->module);
+    WriteBarrier_initialize(&realm->module, JS_UNDEFINED);
     creating_fails = true;
     CHECK(Bun__Jest__testModuleObject(ctx) == LK_EMPTY);
     CHECK(threw("TypeError"));
     give("module", Bun__Jest__testModuleObject(ctx));
     creating_fails = false;
     CHECK(holds("Object.keys(module).length === 0"));
-    JS_FreeValue(ctx, realm->module);
-    realm->module = made;
+    WriteBarrier_setOwned(ctx->rt, &realm->module, lk_realm_default(ctx), made);
 }
 
 static void knows_the_objects_of_a_retired_realm(void)

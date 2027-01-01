@@ -2,7 +2,11 @@
 #if !defined(_WIN32)
 #include "local_time.h"
 #endif
+#ifdef LOKMA_CORE
+#include "jsc/engine.c"
+#else
 #include "engine/quickjs.c"
+#endif
 #include "lokma.h"
 
 /// A slot is a WriteBarrier. `slots` itself is one as soon as nobody in `glue/` reads it as a row of values any more.
@@ -10,6 +14,9 @@ static inline WriteBarrier *lk_slot(LkInstance *instance, uint32_t index)
 {
     return (WriteBarrier *)&instance->slots[index];
 }
+
+/// A field of a state or an instance is undefined from now on.
+static inline void lk_field_clear(JSRuntime *rt, WriteBarrier *field) { WriteBarrier_setOwned(rt, field, NULL, JS_UNDEFINED); }
 
 _Static_assert(JS_ARENA_ALIGN == 8, "three bits of a heap pointer are free");
 

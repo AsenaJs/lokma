@@ -89,10 +89,8 @@ static void end(void)
 {
     lk_plugins_clear(ctx);
     ModuleMockState *state = module_mock_state(ctx);
-    for (int i = 0; i < MODULE_MOCK_VALUES; i++) {
-        JS_FreeValue(ctx, state->values[i]);
-        state->values[i] = JS_UNDEFINED;
-    }
+    for (int i = 0; i < MODULE_MOCK_VALUES; i++)
+        lk_field_clear(ctx->rt, &state->values[i]);
     state->has_begun = false;
     module_state(ctx)->test_file = 0;
     js("for (const name of ['jest', 'vi', 'mockModule', 'returned', 'inner', 'user', 'thrown', 'expected', 'message', 'resolve', 'require']) delete globalThis[name]");
@@ -2102,6 +2100,15 @@ static void a_namespace_export_can_be_mocked(void)
     file("/app/takes_other.js", ESM, "import { other } from './linked.js'; export const read = () => other.y");
     CHECK(run("const takes = await import('./takes_other.js'); log.push(takes.read()); mockModule('./linked.js', () => ({ other: { y: 'mock' } })); log.push(takes.read())"));
     CHECK(holds("log.join() === 'y,mock'"));
+    end();
+    begin();
+    file("/app/impl.js", ESM, "export const x = 'impl'");
+    file("/app/barrel.js", ESM, "import * as api from './impl.js'; export { api }");
+    file("/app/read.js", ESM, "import { api } from './barrel.js'; export const read = () => api.x");
+    CHECK(run("const { read } = await import('./read.js'); log.push(read());"
+              "mockModule('./barrel.js', () => ({ api: { x: 'mock' } })); log.push(read());"
+              "vi.unmock('./barrel.js'); log.push(read())"));
+    CHECK(holds("log.join() === 'impl,mock,impl'"));
     end();
 }
 

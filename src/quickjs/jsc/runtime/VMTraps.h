@@ -43,8 +43,11 @@ typedef struct VMTraps {
 } VMTraps;
 VMTraps *VM_traps(VM *vm);
 /// VMTrapsSignals.c. The first with each runtime: takes SIGPWR (not on macOS), SIGSEGV and SIGBUS unless Options.usePollingTraps is set; a host that forbids signals sets that before its first runtime.
-void VMTraps_initializeSignals(void), VMTraps_notifySender(VM *vm), VMTraps_jettisonCodeWithBreakpoints(VM *vm);
+void VMTraps_initializeSignals(void);
 bool VMTraps_usesSignals(void);
+#ifdef LOKMA_DFG
+void VMTraps_notifySender(VM *vm), VMTraps_jettisonCodeWithBreakpoints(VM *vm);
+#endif
 
 /// Behind VMStructures_initialize(). `terminationValue` is what a host reads out of a termination.
 void VMTraps_initialize(VM *vm, JSValue terminationValue);
@@ -77,6 +80,7 @@ void VM_clearException(VM *vm);
 bool VM_tryClearException(VM *vm);
 /// The host has taken the stop: the runtime may be entered again.
 void VM_clearTerminationRequest(VM *vm);
+JSValue VM_takeExceptionForHost(JSGlobalObject *ctx);
 
 void throwStackOverflowError(JSGlobalObject *ctx), throwOutOfMemoryError(JSGlobalObject *ctx);
 
