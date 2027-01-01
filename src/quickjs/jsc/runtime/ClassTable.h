@@ -2,9 +2,6 @@
 /// The classes that quickjs-ng knows by number, on the new core: `rt->class_array` of today. A number leads to a ClassInfo, a ClassInfo to its number (classID).
 #ifndef LOKMA_CLASS_TABLE_H
 #define LOKMA_CLASS_TABLE_H
-#ifndef LOKMA_CORE
-#define LOKMA_CORE 1
-#endif
 #include "quickjs.h"
 #include "JSCell.h"
 #include "ClassID.h"

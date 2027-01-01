@@ -1,4 +1,4 @@
-/// The numbers of the classes of quickjs-ng (MIT licence), for files of the new core. They are those of `engine/core/head.c`, where today's core has them; tests/jsc/runtime/values.sh compares the two.
+/// The numbers of the classes of quickjs-ng (MIT licence), for files of the new core. They are those of `engine/core/head.c`, where today's core has them; tests/jsc/class_table.sh compares the two.
 #ifndef LOKMA_CLASS_ID_H
 #define LOKMA_CLASS_ID_H
 enum {
