@@ -14,3 +14,5 @@ limited nice clang -O2 "$here/tables.c" "$yarr"/Yarr{CharacterClass,Tables}.c "$
 limited run "$work/tables"
 limited nice clang -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all "$here/stress.c" "$yarr"/Yarr{Parser,Pattern,CharacterClass,Tables}.c "${wtf[@]}" "${flags[@]}" -o "$work/stress"
 ASAN_OPTIONS=detect_stack_use_after_return=0 LIMIT_MEMORY=4G limited run "$work/stress" 20000
+limited nice clang -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -DSLACK=400 "$here/matchstress.c" "$yarr"/Yarr{Parser,Pattern,CharacterClass,Tables,Interpreter,InterpreterLatin1,InterpreterUTF16}.c "${wtf[@]}" "${flags[@]}" -o "$work/matchstress"
+ASAN_OPTIONS=detect_stack_use_after_return=0 LIMIT_MEMORY=4G LIMIT_SECONDS=60 limited run "$work/matchstress"
