@@ -254,12 +254,20 @@ static void addRaw(PropertyNames *n, uint32_t value, bool isIndex, uint32_t attr
     if (isIndex) {
         if (value < n->indexedLength)
             return;
+        if (!n->rawSize && value < JSAtom_tagInt) {
+            PropertyNames_add(n, JSAtom_tagInt | value);
+            return;
+        }
     } else {
         if (JSAtom_isSymbol(n->vm, value) || JSAtom_isPrivateName(n->vm, value))
             return;
         uint32_t index;
         if (n->indexedLength && parseIndexAtom(n->vm, value, &index) && index < n->indexedLength)
             return;
+        if (!n->rawSize) {
+            PropertyNames_add(n, JS_DupAtomRT(n->vm, value));
+            return;
+        }
     }
     if (n->rawSize == n->rawCapacity)
         n->raw = grown(n->raw, &n->rawCapacity, sizeof *n->raw);

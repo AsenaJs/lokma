@@ -968,8 +968,10 @@ static void destroyTestState(TestState *state)
     }
     StaticTables_end(vm);
     for (uint32_t i = TestAtom_firstDynamic; i < state->nextAtom; i++) {
-        if (state->atoms[i].impl)
+        if (state->atoms[i].impl) {
+            assert(state->atoms[i].refs == 1);
             StringImpl_deref(vm, state->atoms[i].impl);
+        }
     }
     for (uint32_t i = 0; i < state->auxCount; i++)
         free(state->auxAllocs[i]);
@@ -1242,10 +1244,12 @@ static void testIndexedArraysHolesAndSpecialObjects(VM *vm, JSGlobalObject *ctx)
     JSObject *sparseObj = makeObject(vm, sparseStruct);
     sparseObj->butterfly = makeIndexedButterfly(vm, 0, 0, ArrayStorageShape, NULL);
     setIndexedSlot(vm, sparseObj, 100000, JSValue_fromInt32(5), 0);
+    setIndexedSlot(vm, sparseObj, 2147483648u, JSValue_fromInt32(6), 0);
+    JSObject_putDirect(vm, sparseObj, internAtom(vm, "afterBigIndex", false, false), JSValue_fromInt32(7), 0, NULL);
     JSPropertyNameEnumerator *es = propertyNameEnumerator(ctx, sparseObj);
     assert(es && es->indexedLength == 0);
     n = collectEnumNames(ctx, es, sparseObj, names, 16);
-    assert(n == 1 && strcmp(names[0], "100000") == 0);
+    assert(n == 3 && strcmp(names[0], "100000") == 0 && strcmp(names[1], "2147483648") == 0 && strcmp(names[2], "afterBigIndex") == 0);
 
     Structure *proxyStruct = Structure_create(vm, ctx, ValueNull, (TypeInfo){ ProxyObjectType, OverridesGetOwnPropertySlot | OverridesGetOwnPropertyNames | OverridesGetPrototype | ProhibitsPropertyCaching }, &testProxyInfo, 0, defaultInlineCapacity);
     JSObject *proxyProto = makeObject(vm, proxyStruct);
