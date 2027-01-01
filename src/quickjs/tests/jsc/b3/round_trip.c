@@ -61,6 +61,24 @@ static void onlyOurs(Text *into, const char *from, const char *to)
     free(line);
 }
 
+static int byIndex(const void *left, const void *right)
+{
+    uint32_t a = (*(B3BasicBlock *const *)left)->index;
+    uint32_t b = (*(B3BasicBlock *const *)right)->index;
+    return (a > b) - (a < b);
+}
+
+static void dumpSorted(B3Procedure *p, Text *text)
+{
+    Vector_for(&p->blocks, i) {
+        B3BasicBlock *block = p->blocks.data[i];
+        if (block && block->predecessors.size > 1)
+            qsort(block->predecessors.data, block->predecessors.size, sizeof *block->predecessors.data, byIndex);
+    }
+    text->size = 0;
+    B3Procedure_dumpWith(p, true, append, text);
+}
+
 static void cloneAll(B3Procedure *p)
 {
     uint32_t count = p->values.size;
@@ -201,8 +219,16 @@ int main(int argc, char **argv)
             B3Procedure_dump(p, append, &got);
             if (!strcmp(want.data, got.data))
                 orders++;
-            else if (getenv("ORDERS"))
-                firstDifference(after, want.data, got.data);
+            else if (second) {
+                if (getenv("ORDERS"))
+                    firstDifference(after, want.data, got.data);
+                dumpSorted(second, &want);
+                dumpSorted(p, &got);
+                if (strcmp(want.data, got.data)) {
+                    firstDifference(after, want.data, got.data);
+                    isWrong = true;
+                }
+            }
             failed += isWrong;
             free(want.data);
             free(got.data);

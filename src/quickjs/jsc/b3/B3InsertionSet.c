@@ -19,6 +19,15 @@ B3Value *B3InsertionSet_insertBottom(B3InsertionSet *s, uint32_t index, B3Origin
         return B3InsertionSet_insertValue(s, index, B3Procedure_addBottom(s->proc, origin, type));
     if (!s->bottomForType[type])
         s->bottomForType[type] = B3InsertionSet_insertValue(s, index, B3Procedure_addBottom(s->proc, origin, type));
+    else {
+        Vector_for(&s->insertions, i) {
+            if (s->insertions.data[i].value == s->bottomForType[type]) {
+                if (index < s->insertions.data[i].index)
+                    s->insertions.data[i].index = index;
+                break;
+            }
+        }
+    }
     return s->bottomForType[type];
 }
 

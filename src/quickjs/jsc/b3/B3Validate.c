@@ -65,6 +65,7 @@ static void validateConstraint(const Validater *val, const B3Value *v, B3Type ty
         VALIDATE(role == ConstraintRole_Use);
         [[fallthrough]];
     case B3ValueRep_Register:
+        VALIDATE(B3Reg_name(rep.reg));
         if (rep.reg < firstFPRIndex)
             VALIDATE(B3Type_isInt(type));
         else
@@ -119,13 +120,150 @@ static void validateFence(const Validater *val, const B3Value *v)
 
 static void validateAtomic(const Validater *val, const B3Value *v)
 {
+    VALIDATE(((const B3MemoryValue *)v)->accessWidth <= Width64);
     VALIDATE((((const B3MemoryValue *)v)->accessWidth == Width64 ? B3_Int64 : B3_Int32) == accessType(v));
 }
 
 static void validateStackAccess(const Validater *val, const B3Value *v)
 {
-    if (v->child[v->shape - 1]->kind.opcode == B3_SlotBase)
-        VALIDATE(((const B3MemoryValue *)v)->offset >= 0);
+    const B3Value *base = v->child[v->shape - 1];
+    if (base->kind.opcode != B3_SlotBase)
+        return;
+    const AirStackSlot *slot = ((const B3SlotBaseValue *)base)->slot;
+    VALIDATE(slot);
+    VALIDATE(((const B3MemoryValue *)v)->offset >= 0);
+    const B3MemoryValue *memory = (const B3MemoryValue *)v;
+    Width width;
+    switch (v->kind.opcode) {
+    case B3_Load8Z: case B3_Load8S: case B3_Store8:
+        width = Width8;
+        break;
+    case B3_Load16Z: case B3_Load16S: case B3_Store16:
+        width = Width16;
+        break;
+    B3_CASES_ATOMIC:
+        VALIDATE(memory->accessWidth <= Width64);
+        width = memory->accessWidth;
+        break;
+    default:
+        width = B3Type_width(accessType(v));
+        break;
+    }
+    VALIDATE((uint64_t)memory->offset + (1u << width) <= slot->byteSize);
+}
+
+static void validateVector(const Validater *val, const B3Value *v)
+{
+    static const B3Type scalar[] = { B3_Void, B3_Int32, B3_Int32, B3_Int32, B3_Int64, B3_Float, B3_Double };
+    static const uint8_t lanes[] = { 0, 16, 8, 4, 2, 4, 2 };
+    const B3SIMDValue *simd = (const B3SIMDValue *)v;
+    VALIDATE(simd->lane < sizeof lanes && simd->signMode <= 2);
+    enum { Whole, I8x16, I16x8, I32x4, I64x2, F32x4, F64x2 };
+    unsigned lane = simd->lane;
+    bool integral = lane >= I8x16 && lane <= I64x2;
+    bool floating = lane == F32x4 || lane == F64x2;
+    switch (v->kind.opcode) {
+    case B3_VectorPopcnt: case B3_VectorSwizzle: case B3_VectorRelaxedSwizzle:
+        VALIDATE(lane == I8x16);
+        break;
+    case B3_VectorMulSat:
+        VALIDATE(lane == I16x8);
+        break;
+    case B3_VectorReverse:
+        VALIDATE(simd->immediate == 2 || simd->immediate == 4 || simd->immediate == 8);
+        break;
+    case B3_VectorRelaxedMAdd: case B3_VectorRelaxedNMAdd: case B3_VectorRelaxedMin: case B3_VectorRelaxedMax:
+        VALIDATE(!simd->signMode);
+        [[fallthrough]];
+    case B3_VectorCeil: case B3_VectorFloor: case B3_VectorTrunc: case B3_VectorTruncSat:
+    case B3_VectorRelaxedTruncSat: case B3_VectorNearest: case B3_VectorSqrt:
+    case B3_VectorPmin: case B3_VectorPmax: case B3_VectorDiv:
+        VALIDATE(floating);
+        break;
+    case B3_VectorConvert: case B3_VectorConvertLow: case B3_VectorDotProduct:
+        VALIDATE(lane == I32x4);
+        break;
+    case B3_VectorMulHigh: case B3_VectorMulLow:
+        VALIDATE(lane != I8x16);
+        [[fallthrough]];
+    case B3_VectorExtendLow: case B3_VectorExtendHigh: case B3_VectorExtaddPairwise: case B3_VectorNarrow:
+        VALIDATE(integral && simd->signMode);
+        break;
+    case B3_VectorPromote: case B3_VectorDemote:
+        VALIDATE(lane == (v->kind.opcode == B3_VectorPromote ? F32x4 : F64x2));
+        break;
+    case B3_VectorAvgRound:
+        VALIDATE(lane == I8x16 || lane == I16x8);
+        break;
+    case B3_VectorShr:
+        VALIDATE(simd->signMode);
+        break;
+    case B3_VectorBitwiseSelect:
+        VALIDATE(lane == Whole && !simd->signMode);
+        break;
+    case B3_VectorRelaxedLaneSelect:
+        VALIDATE(integral && !simd->signMode);
+        break;
+    case B3_VectorRelaxedQ15Mulr: case B3_VectorRelaxedDotI8x16I7x16: case B3_VectorRelaxedDotI8x16I7x16Add:
+        VALIDATE(lane == (v->kind.opcode == B3_VectorRelaxedDotI8x16I7x16Add ? I32x4 : I16x8));
+        VALIDATE(simd->signMode == 1);
+        break;
+    }
+    uint32_t count = B3Value_numChildren(v);
+    B3Value *const *child = B3Value_children((B3Value *)v);
+    B3Type result = B3_V128, first = B3_V128, second = B3_V128;
+    uint32_t expected = 2;
+    switch (v->kind.opcode) {
+    case B3_VectorSplat:
+        VALIDATE(simd->lane);
+        first = scalar[simd->lane];
+        expected = 1;
+        break;
+    case B3_VectorExtractLane:
+        VALIDATE(simd->immediate < lanes[simd->lane]);
+        result = scalar[simd->lane];
+        expected = 1;
+        break;
+    case B3_VectorReplaceLane:
+        VALIDATE(simd->immediate < lanes[simd->lane]);
+        second = scalar[simd->lane];
+        break;
+    case B3_VectorMulByElement:
+        VALIDATE(floating);
+        VALIDATE(simd->immediate < lanes[simd->lane]);
+        break;
+    case B3_VectorDupElement:
+        VALIDATE(simd->immediate < lanes[simd->lane]);
+        [[fallthrough]];
+    case B3_VectorNot: case B3_VectorAbs: case B3_VectorNeg: case B3_VectorPopcnt:
+    case B3_VectorCeil: case B3_VectorFloor: case B3_VectorTrunc: case B3_VectorTruncSat:
+    case B3_VectorRelaxedTruncSat: case B3_VectorNearest: case B3_VectorSqrt:
+    case B3_VectorConvert: case B3_VectorConvertLow: case B3_VectorExtendLow: case B3_VectorExtendHigh:
+    case B3_VectorExtaddPairwise: case B3_VectorPromote: case B3_VectorDemote: case B3_VectorReverse:
+        expected = 1;
+        break;
+    case B3_VectorAnyTrue: case B3_VectorAllTrue: case B3_VectorBitmask:
+        VALIDATE(v->kind.opcode == B3_VectorAnyTrue ? lane == Whole : integral);
+        VALIDATE(B3Type_isInt(v->type));
+        result = v->type;
+        expected = 1;
+        break;
+    case B3_VectorShl: case B3_VectorShr:
+        second = B3_Int32;
+        break;
+    case B3_VectorSwizzle:
+        expected = count == 3 ? 3 : 2;
+        break;
+    case B3_VectorBitwiseSelect: case B3_VectorRelaxedMAdd: case B3_VectorRelaxedNMAdd:
+    case B3_VectorRelaxedLaneSelect: case B3_VectorRelaxedDotI8x16I7x16Add:
+        expected = 3;
+        break;
+    }
+    VALIDATE(count == expected);
+    VALIDATE(v->type == result);
+    VALIDATE(child[0]->type == first);
+    VALIDATE(count < 2 || child[1]->type == second);
+    VALIDATE(count < 3 || child[2]->type == B3_V128);
 }
 
 static int byCase(const void *a, const void *b)
@@ -152,7 +290,10 @@ static void validateValue(const Validater *val, const B3Value *v)
 {
     uint32_t numChildren = B3Value_numChildren(v), numSuccessors = val->owner[v->index]->successors.size;
     B3Value *const *child = B3Value_children((B3Value *)v);
-    bool hasExtraBits = v->kind.isChill || v->kind.traps;
+    VALIDATE(!v->kind.isCloningForbidden || v->kind.opcode == B3_Patchpoint);
+    VALIDATE(!v->kind.isChill || v->kind.opcode == B3_Div || v->kind.opcode == B3_Mod);
+    VALIDATE(!v->kind.traps || B3Opcode_isMemory(v->kind.opcode) || v->kind.opcode == B3_MemoryMove
+        || (v->kind.opcode >= B3_MemoryFill8 && v->kind.opcode <= B3_MemoryFill128));
     B3Type type = v->type;
     for (uint32_t i = 0; i < numChildren; i++)
         VALIDATE(child[i]->type != B3_Void);
@@ -160,19 +301,16 @@ static void validateValue(const Validater *val, const B3Value *v)
     switch ((B3Opcode)v->kind.opcode) {
     case B3_Nop:
     case B3_Fence:
-        VALIDATE(!hasExtraBits);
         VALIDATE(!numChildren);
         VALIDATE(type == B3_Void);
         break;
     case B3_Identity:
     case B3_Opaque:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE(type == child[0]->type);
         VALIDATE(type != B3_Void);
         break;
     B3_CASES_CONSTANT:
-        VALIDATE(!hasExtraBits);
         VALIDATE(!numChildren);
         VALIDATE(v->kind.opcode != B3_Const32 || type == B3_Int32);
         VALIDATE(v->kind.opcode != B3_Const64 || type == B3_Int64);
@@ -181,29 +319,26 @@ static void validateValue(const Validater *val, const B3Value *v)
         VALIDATE(v->kind.opcode != B3_Const128 || type == B3_V128);
         break;
     case B3_BottomTuple:
-        VALIDATE(!hasExtraBits);
         VALIDATE(!numChildren);
         VALIDATE(B3Type_isTuple(type));
+        VALIDATE((type & ~B3_Tuple) < val->p->tuples.size);
         break;
     case B3_Set:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE(child[0]->type == ((const B3VariableValue *)v)->variable->type);
         break;
     case B3_Get:
-        VALIDATE(!hasExtraBits);
         VALIDATE(!numChildren);
         VALIDATE(type == ((const B3VariableValue *)v)->variable->type);
         break;
     case B3_SlotBase:
     case B3_FramePointer:
-        VALIDATE(!hasExtraBits);
         VALIDATE(!numChildren);
         VALIDATE(type == B3_Int64);
         break;
     case B3_ArgumentReg:
-        VALIDATE(!hasExtraBits);
         VALIDATE(!numChildren);
+        VALIDATE(B3Reg_name(((const B3ArgumentRegValue *)v)->reg));
         VALIDATE(((const B3ArgumentRegValue *)v)->reg < firstFPRIndex ? type == B3_Int64 : type == B3_V128 || type == B3_Double);
         break;
     case B3_Add:
@@ -218,8 +353,6 @@ static void validateValue(const Validater *val, const B3Value *v)
     case B3_BitAnd:
     case B3_BitOr:
     case B3_BitXor:
-        VALIDATE(!v->kind.traps);
-        VALIDATE(!v->kind.isChill || v->kind.opcode == B3_Div || v->kind.opcode == B3_Mod);
         VALIDATE(!v->kind.isChill || B3Type_isInt(type));
         VALIDATE(numChildren == 2);
         VALIDATE(type == child[0]->type);
@@ -234,13 +367,11 @@ static void validateValue(const Validater *val, const B3Value *v)
         VALIDATE(B3Type_isFloat(type));
         break;
     case B3_Neg:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE(type == child[0]->type);
         VALIDATE(isNumeric(type));
         break;
     case B3_PurifyNaN:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE(type == child[0]->type);
         VALIDATE(B3Type_isFloat(type));
@@ -250,21 +381,18 @@ static void validateValue(const Validater *val, const B3Value *v)
     case B3_ZShr:
     case B3_RotR:
     case B3_RotL:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 2);
         VALIDATE(type == child[0]->type);
         VALIDATE(child[1]->type == B3_Int32);
         VALIDATE(B3Type_isInt(type));
         break;
     case B3_BitwiseCast:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE((type == B3_Int64 && child[0]->type == B3_Double) || (type == B3_Double && child[0]->type == B3_Int64) || (type == B3_Float && child[0]->type == B3_Int32)
             || (type == B3_Int32 && child[0]->type == B3_Float));
         break;
     case B3_SExt8:
     case B3_SExt16:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE(child[0]->type == B3_Int32);
         VALIDATE(type == B3_Int32);
@@ -273,19 +401,16 @@ static void validateValue(const Validater *val, const B3Value *v)
     case B3_SExt16To64:
     case B3_SExt32:
     case B3_ZExt32:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE(child[0]->type == B3_Int32);
         VALIDATE(type == B3_Int64);
         break;
     case B3_Clz:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE(B3Type_isInt(child[0]->type));
         VALIDATE(B3Type_isInt(type));
         break;
     case B3_Trunc:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE((type == B3_Int32 && child[0]->type == B3_Int64) || (type == B3_Float && child[0]->type == B3_Double));
         break;
@@ -294,31 +419,26 @@ static void validateValue(const Validater *val, const B3Value *v)
     case B3_Floor:
     case B3_FTrunc:
     case B3_Sqrt:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE(B3Type_isFloat(child[0]->type));
         VALIDATE(B3Type_isFloat(type));
         break;
     case B3_IToD:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE(B3Type_isInt(child[0]->type));
         VALIDATE(type == B3_Double);
         break;
     case B3_IToF:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE(B3Type_isInt(child[0]->type));
         VALIDATE(type == B3_Float);
         break;
     case B3_FloatToDouble:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE(child[0]->type == B3_Float);
         VALIDATE(type == B3_Double);
         break;
     case B3_DoubleToFloat:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE(child[0]->type == B3_Double);
         VALIDATE(type == B3_Float);
@@ -329,7 +449,6 @@ static void validateValue(const Validater *val, const B3Value *v)
     case B3_GreaterThan:
     case B3_LessEqual:
     case B3_GreaterEqual:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 2);
         VALIDATE(child[0]->type == child[1]->type);
         VALIDATE(type == B3_Int32);
@@ -338,28 +457,24 @@ static void validateValue(const Validater *val, const B3Value *v)
     case B3_Below:
     case B3_AboveEqual:
     case B3_BelowEqual:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 2);
         VALIDATE(child[0]->type == child[1]->type);
         VALIDATE(B3Type_isInt(child[0]->type));
         VALIDATE(type == B3_Int32);
         break;
     case B3_EqualOrUnordered:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 2);
         VALIDATE(child[0]->type == child[1]->type);
         VALIDATE(B3Type_isFloat(child[0]->type));
         VALIDATE(type == B3_Int32);
         break;
     case B3_Select:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 3);
         VALIDATE(B3Type_isInt(child[0]->type));
         VALIDATE(type == child[1]->type);
         VALIDATE(type == child[2]->type);
         break;
     B3_CASES_LOAD:
-        VALIDATE(!v->kind.isChill);
         VALIDATE(numChildren == 1);
         VALIDATE(child[0]->type == B3_Int64);
         VALIDATE(v->kind.opcode == B3_Load ? isNumeric(type) : type == B3_Int32);
@@ -367,7 +482,6 @@ static void validateValue(const Validater *val, const B3Value *v)
         validateStackAccess(val, v);
         break;
     B3_CASES_STORE:
-        VALIDATE(!v->kind.isChill);
         VALIDATE(numChildren == 2);
         VALIDATE(v->kind.opcode == B3_Store || child[0]->type == B3_Int32);
         VALIDATE(child[1]->type == B3_Int64);
@@ -377,7 +491,6 @@ static void validateValue(const Validater *val, const B3Value *v)
         break;
     B3_CASES_MEMORY_FILL:
     case B3_MemoryMove:
-        VALIDATE(!v->kind.isChill);
         VALIDATE(numChildren == 3);
         VALIDATE(child[0]->type == B3_Int64);
         VALIDATE(child[1]->type
@@ -387,7 +500,6 @@ static void validateValue(const Validater *val, const B3Value *v)
         VALIDATE(!((const B3BulkMemoryValue *)v)->isGCSafe || v->kind.opcode == B3_MemoryMove || v->kind.opcode == B3_MemoryFill64);
         break;
     case B3_AtomicWeakCAS:
-        VALIDATE(!v->kind.isChill);
         VALIDATE(numChildren == 3);
         VALIDATE(type == B3_Int32);
         VALIDATE(child[0]->type == child[1]->type);
@@ -397,7 +509,6 @@ static void validateValue(const Validater *val, const B3Value *v)
         validateStackAccess(val, v);
         break;
     case B3_AtomicStrongCAS:
-        VALIDATE(!v->kind.isChill);
         VALIDATE(numChildren == 3);
         VALIDATE(type == child[0]->type);
         VALIDATE(type == child[1]->type);
@@ -412,7 +523,6 @@ static void validateValue(const Validater *val, const B3Value *v)
     case B3_AtomicXchgSub:
     case B3_AtomicXchgXor:
     case B3_AtomicXchg:
-        VALIDATE(!v->kind.isChill);
         VALIDATE(numChildren == 2);
         VALIDATE(type == child[0]->type);
         VALIDATE(B3Type_isInt(type));
@@ -421,18 +531,22 @@ static void validateValue(const Validater *val, const B3Value *v)
         validateStackAccess(val, v);
         break;
     case B3_Depend:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE(type == child[0]->type);
         VALIDATE(B3Type_isInt(type));
         break;
     B3_CASES_VECTOR:
+        validateVector(val, v);
+        break;
     case B3_WasmAddress:
+        VALIDATE(numChildren == 1);
+        VALIDATE(type == B3_Int64 && child[0]->type == B3_Int64);
+        break;
     case B3_WasmBoundsCheck:
-        VALIDATE(!"part W writes the rules for vectors and WebAssembly");
+        VALIDATE(numChildren == 1);
+        VALIDATE(type == B3_Void && B3Type_isInt(child[0]->type));
         break;
     case B3_CCall:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren >= 1);
         VALIDATE(child[0]->type == B3_Int64);
         if (B3Type_isTuple(type)) {
@@ -443,26 +557,30 @@ static void validateValue(const Validater *val, const B3Value *v)
         }
         break;
     case B3_Patchpoint:
-        VALIDATE(!hasExtraBits);
         validatePatchpointResult(val, v);
         validateStackmap(val, v);
         break;
-    case B3_Extract:
+    case B3_Extract: {
         VALIDATE(numChildren == 1);
         VALIDATE(B3Type_isTuple(child[0]->type));
         VALIDATE(isNumeric(type));
+        uint32_t tuple = child[0]->type & ~B3_Tuple;
+        int32_t index = ((const B3ExtractValue *)v)->index;
+        VALIDATE(tuple < val->p->tuples.size);
+        VALIDATE(index >= 0 && (uint32_t)index < val->p->tuples.data[tuple].count);
+        VALIDATE(type == val->p->tuples.data[tuple].types[index]);
         break;
+    }
     B3_CASES_CHECK_MATH:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren >= 2);
         VALIDATE(B3Type_isInt(child[0]->type));
         VALIDATE(B3Type_isInt(child[1]->type));
+        VALIDATE(type == child[0]->type && type == child[1]->type);
         VALIDATE(B3StackmapValue_rep((const B3StackmapValue *)v, 0).kind == B3ValueRep_WarmAny);
         VALIDATE(B3StackmapValue_rep((const B3StackmapValue *)v, 1).kind == B3ValueRep_WarmAny);
         validateStackmap(val, v);
         break;
     case B3_Check:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren >= 1);
         VALIDATE(B3Type_isInt(child[0]->type));
         VALIDATE(B3StackmapValue_rep((const B3StackmapValue *)v, 0).kind == B3ValueRep_WarmAny);
@@ -470,7 +588,6 @@ static void validateValue(const Validater *val, const B3Value *v)
         break;
     case B3_Upsilon: {
         const B3Value *phi = ((const B3UpsilonValue *)v)->phi;
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE(phi);
         VALIDATE(isInProcedure(val, phi));
@@ -479,44 +596,37 @@ static void validateValue(const Validater *val, const B3Value *v)
         break;
     }
     case B3_Phi:
-        VALIDATE(!hasExtraBits);
         VALIDATE(!numChildren);
         VALIDATE(type != B3_Void);
         break;
     case B3_Jump:
-        VALIDATE(!hasExtraBits);
         VALIDATE(!numChildren);
         VALIDATE(type == B3_Void);
         VALIDATE(numSuccessors == 1);
         break;
     case B3_Oops:
-        VALIDATE(!hasExtraBits);
         VALIDATE(!numChildren);
         VALIDATE(type == B3_Void);
         VALIDATE(!numSuccessors);
         break;
     case B3_Return:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren <= 1);
         VALIDATE(type == B3_Void);
         VALIDATE(!numSuccessors);
         break;
     case B3_Branch:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE(B3Type_isInt(child[0]->type));
         VALIDATE(type == B3_Void);
         VALIDATE(numSuccessors == 2);
         break;
     case B3_Switch:
-        VALIDATE(!hasExtraBits);
         VALIDATE(numChildren == 1);
         VALIDATE(B3Type_isInt(child[0]->type));
         VALIDATE(type == B3_Void);
         validateSwitch(val, v);
         break;
     case B3_EntrySwitch:
-        VALIDATE(!hasExtraBits);
         VALIDATE(!numChildren);
         VALIDATE(type == B3_Void);
         VALIDATE(numSuccessors == val->p->numEntrypoints);

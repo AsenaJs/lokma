@@ -168,34 +168,3 @@ bool B3Effects_isAnything(const B3Effects *e)
     return e->terminal || e->exitsSideways || e->controlDependent || e->readsImmutable || e->writesLocalState || e->readsLocalState || e->readsPinned || e->writesPinned || e->fence
         || hasRange(e->writes) || hasRange(e->reads);
 }
-
-#ifdef LOKMA_JIT_TESTS
-void B3Effects_dump(const B3Effects *e, const B3Printer *out)
-{
-    const char *comma = "";
-#define FLAG(condition, name) \
-    if (condition) { \
-        B3Printer_format(out, "%s%s", comma, name); \
-        comma = "|"; \
-    }
-    FLAG(e->terminal, "Terminal")
-    FLAG(e->exitsSideways, "ExitsSideways")
-    FLAG(e->controlDependent, "ControlDependent")
-    FLAG(e->readsImmutable, "ReadsImmutable")
-    FLAG(e->writesLocalState, "WritesLocalState")
-    FLAG(e->readsLocalState, "ReadsLocalState")
-    FLAG(e->writesPinned, "WritesPinned")
-    FLAG(e->readsPinned, "ReadsPinned")
-    FLAG(e->fence, "Fence")
-#undef FLAG
-    if (hasRange(e->writes)) {
-        B3Printer_format(out, "%sWrites:", comma);
-        comma = "|";
-        B3Printer_putRange(out, e->writes);
-    }
-    if (hasRange(e->reads)) {
-        B3Printer_format(out, "%sReads:", comma);
-        B3Printer_putRange(out, e->reads);
-    }
-}
-#endif

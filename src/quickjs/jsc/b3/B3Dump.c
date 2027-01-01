@@ -516,7 +516,10 @@ static void putWhatTheTextLeavesOut(const B3Procedure *p, const B3Printer *out)
         const B3ValueKey *key = p->fastConstants.entries[i].key;
         if (!key)
             continue;
-        B3Printer_format(out, "%s%s(%llu)", comma, B3Opcode_name(key->kind.opcode), (unsigned long long)key->bits[0]);
+        B3Printer_format(out, "%s%s(%llu", comma, B3Opcode_name(key->kind.opcode), (unsigned long long)key->bits[0]);
+        if (key->kind.opcode == B3_Const128)
+            B3Printer_format(out, ", %llu", (unsigned long long)key->bits[1]);
+        B3Printer_put(out, ")");
         comma = ", ";
     }
     B3Printer_put(out, "\n" TIER_NAME "Pinned registers: ");
@@ -580,4 +583,33 @@ void B3Procedure_dumpWith(const B3Procedure *p, bool isComplete, void (*print)(v
 void B3Procedure_dump(const B3Procedure *p, void (*print)(void *, const char *), void *data)
 {
     B3Procedure_dumpWith(p, false, print, data);
+}
+
+void B3Effects_dump(const B3Effects *e, const B3Printer *out)
+{
+    const char *comma = "";
+#define FLAG(condition, name) \
+    if (condition) { \
+        B3Printer_format(out, "%s%s", comma, name); \
+        comma = "|"; \
+    }
+    FLAG(e->terminal, "Terminal")
+    FLAG(e->exitsSideways, "ExitsSideways")
+    FLAG(e->controlDependent, "ControlDependent")
+    FLAG(e->readsImmutable, "ReadsImmutable")
+    FLAG(e->writesLocalState, "WritesLocalState")
+    FLAG(e->readsLocalState, "ReadsLocalState")
+    FLAG(e->writesPinned, "WritesPinned")
+    FLAG(e->readsPinned, "ReadsPinned")
+    FLAG(e->fence, "Fence")
+#undef FLAG
+    if (e->writes.begin != e->writes.end) {
+        B3Printer_format(out, "%sWrites:", comma);
+        comma = "|";
+        B3Printer_putRange(out, e->writes);
+    }
+    if (e->reads.begin != e->reads.end) {
+        B3Printer_format(out, "%sReads:", comma);
+        B3Printer_putRange(out, e->reads);
+    }
 }

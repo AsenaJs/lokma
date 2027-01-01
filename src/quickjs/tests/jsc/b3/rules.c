@@ -1,4 +1,6 @@
 /// Each rule of B3_validate() is broken once on purpose, in a process of its own, and the validator has to name exactly that condition. The graph that is broken is valid itself.
+#include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/wait.h>
@@ -66,13 +68,15 @@ static void build(Fixture *x)
 
 typedef struct Text { char data[4096]; } Text;
 
-static bool run(Fixture *x, Text *said)
+static int run(Fixture *x, Text *said)
 {
     int ends[2];
     fflush(NULL);
     if (pipe(ends))
         abort();
     pid_t child = fork();
+    if (child < 0)
+        abort();
     if (!child) {
         close(ends[0]);
         dup2(ends[1], 2);
@@ -83,15 +87,27 @@ static bool run(Fixture *x, Text *said)
     size_t size = 0;
     char rest[4096];
     ssize_t got;
-    while ((got = read(ends[0], size < sizeof said->data - 1 ? said->data + size : rest, size < sizeof said->data - 1 ? sizeof said->data - 1 - size : sizeof rest)) > 0) {
+    for (;;) {
+        got = read(ends[0], size < sizeof said->data - 1 ? said->data + size : rest, size < sizeof said->data - 1 ? sizeof said->data - 1 - size : sizeof rest);
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got < 0)
+            abort();
+        if (!got)
+            break;
         if (size < sizeof said->data - 1)
             size += (size_t)got;
     }
     said->data[size] = 0;
     close(ends[0]);
     int status;
-    waitpid(child, &status, 0);
-    return WIFEXITED(status) && !WEXITSTATUS(status);
+    pid_t waited;
+    do
+        waited = waitpid(child, &status, 0);
+    while (waited < 0 && errno == EINTR);
+    if (waited != child)
+        abort();
+    return status;
 }
 
 static uint32_t tried, wrong;
@@ -100,10 +116,12 @@ static void expect(Fixture *x, const char *name, const char *condition)
 {
     static Text said;
     tried++;
-    bool isValid = run(x, &said);
+    int status = run(x, &said);
+    bool isValid = WIFEXITED(status) && !WEXITSTATUS(status);
+    bool rejected = WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
     char line[512];
     snprintf(line, sizeof line, "\n    %s (B3Validate.c:", condition ? condition : "");
-    if (condition ? isValid || !strstr(said.data, line) : !isValid) {
+    if (strstr(said.data, "Sanitizer") || strstr(said.data, "runtime error:") || (condition ? !rejected || !strstr(said.data, line) : !isValid)) {
         fprintf(stderr, "%s: wanted \"%s\", got \"%.*s\"\n", name, condition ? condition : "valid", (int)strcspn(said.data + (*said.data ? 26 : 0), "\n"), said.data + (*said.data ? 26 : 0));
         wrong++;
     }
@@ -127,7 +145,7 @@ static B3Value *ofLetter(Fixture *x, char letter)
 static const struct { B3Opcode opcode; B3Type type; const char *children; const char *condition; uint8_t chill, traps; } values[] = {
     { B3_Nop, B3_Int32, "", "type == B3_Void", 0, 0 },
     { B3_Nop, B3_Void, "i", "!numChildren", 0, 0 },
-    { B3_Nop, B3_Void, "", "!hasExtraBits", 1, 0 },
+    { B3_Nop, B3_Void, "", "!v->kind.isChill || v->kind.opcode == B3_Div || v->kind.opcode == B3_Mod", 1, 0 },
     { B3_Fence, B3_Void, "", NULL, 0, 0 },
     { B3_Identity, B3_Int32, "i", NULL, 0, 0 },
     { B3_Identity, B3_Int64, "i", "type == child[0]->type", 0, 0 },
@@ -141,7 +159,7 @@ static const struct { B3Opcode opcode; B3Type type; const char *children; const 
     { B3_FramePointer, B3_Int64, "", NULL, 0, 0 },
     { B3_FramePointer, B3_Int32, "", "type == B3_Int64", 0, 0 },
     { B3_Add, B3_Int32, "ii", NULL, 0, 0 },
-    { B3_Add, B3_Int32, "ii", "!v->kind.traps", 0, 1 },
+    { B3_Add, B3_Int32, "ii", "!v->kind.traps || B3Opcode_isMemory(v->kind.opcode) || v->kind.opcode == B3_MemoryMove || (v->kind.opcode >= B3_MemoryFill8 && v->kind.opcode <= B3_MemoryFill128)", 0, 1 },
     { B3_Add, B3_Int32, "ii", "!v->kind.isChill || v->kind.opcode == B3_Div || v->kind.opcode == B3_Mod", 1, 0 },
     { B3_Div, B3_Int32, "ii", NULL, 1, 0 },
     { B3_Div, B3_Double, "dd", "!v->kind.isChill || B3Type_isInt(type)", 1, 0 },
@@ -188,7 +206,7 @@ static const struct { B3Opcode opcode; B3Type type; const char *children; const 
     { B3_Load, B3_Void, "l", "v->kind.opcode == B3_Load ? isNumeric(type) : type == B3_Int32", 0, 0 },
     { B3_Load8Z, B3_Int64, "l", "v->kind.opcode == B3_Load ? isNumeric(type) : type == B3_Int32", 0, 0 },
     { B3_Load, B3_Int64, "i", "child[0]->type == B3_Int64", 0, 0 },
-    { B3_Load, B3_Int64, "l", "!v->kind.isChill", 1, 0 },
+    { B3_Load, B3_Int64, "l", "!v->kind.isChill || v->kind.opcode == B3_Div || v->kind.opcode == B3_Mod", 1, 0 },
     { B3_Store, B3_Void, "dl", NULL, 0, 0 },
     { B3_Store, B3_Int32, "dl", "type == B3_Void", 0, 0 },
     { B3_Store, B3_Void, "di", "child[1]->type == B3_Int64", 0, 0 },
@@ -210,6 +228,9 @@ static const struct { B3Opcode opcode; B3Type type; const char *children; const 
     { B3_CCall, B3_Double, "ldd", NULL, 0, 0 },
     { B3_CCall, B3_Double, "id", "child[0]->type == B3_Int64", 0, 0 },
     { B3_CCall, B3_Double, "", "numChildren >= 1", 0, 0 },
+    { B3_CheckAdd, B3_Int32, "il", "type == child[0]->type && type == child[1]->type", 0, 0 },
+    { B3_CheckSub, B3_Int64, "ii", "type == child[0]->type && type == child[1]->type", 0, 0 },
+    { B3_VectorNot, B3_V128, "i", "child[0]->type == first", 0, 0 },
     { B3_CheckAdd, B3_Int32, "ii", NULL, 0, 0 },
     { B3_CheckAdd, B3_Int32, "i", "numChildren >= 2", 0, 0 },
     { B3_CheckMul, B3_Double, "dd", "B3Type_isInt(child[0]->type)", 0, 0 },
@@ -217,7 +238,7 @@ static const struct { B3Opcode opcode; B3Type type; const char *children; const 
     { B3_Check, B3_Void, "d", "B3Type_isInt(child[0]->type)", 0, 0 },
     { B3_Extract, B3_Int64, "l", "B3Type_isTuple(child[0]->type)", 0, 0 },
     { B3_Phi, B3_Void, "", "type != B3_Void", 0, 0 },
-    { B3_WasmAddress, B3_Int64, "l", "!\"part W writes the rules for vectors and WebAssembly\"", 0, 0 },
+    { B3_WasmAddress, B3_Int64, "l", NULL, 0, 0 },
 };
 
 int main(void)
@@ -283,6 +304,21 @@ int main(void)
     BREAK("tuple of two", NULL, x.patch->type = B3Procedure_addTuple(x.p, (B3Type[]){ B3_Int64, B3_Double }, 2);
         Vector_append(&x.arena, &((B3PatchpointValue *)x.patch)->resultConstraints, B3ValueRep_make(B3ValueRep_SomeRegister)));
     BREAK("tuple with one result", "patch->resultConstraints.size == val->p->tuples.data[tuple].count", x.patch->type = B3Procedure_addTuple(x.p, (B3Type[]){ B3_Int64, B3_Double }, 2));
+    BREAK("tuple index", "index >= 0 && (uint32_t)index < val->p->tuples.data[tuple].count",
+        x.patch->type = B3Procedure_addTuple(x.p, (B3Type[]){ B3_Int64, B3_Double }, 2);
+        Vector_append(&x.arena, &((B3PatchpointValue *)x.patch)->resultConstraints, B3ValueRep_make(B3ValueRep_SomeRegister));
+        ((B3ExtractValue *)put(&x, x.end, B3_Extract, B3_Int64, 1, x.patch, 0, 0))->index = -1);
+    BREAK("tuple type", "type == val->p->tuples.data[tuple].types[index]",
+        x.patch->type = B3Procedure_addTuple(x.p, (B3Type[]){ B3_Int64, B3_Double }, 2);
+        Vector_append(&x.arena, &((B3PatchpointValue *)x.patch)->resultConstraints, B3ValueRep_make(B3ValueRep_SomeRegister));
+        put(&x, x.end, B3_Extract, B3_Double, 1, x.patch, 0, 0));
+    BREAK("invalid constraint", "B3Reg_name(rep.reg)", B3StackmapValue_append(x.p, (B3StackmapValue *)x.patch, x.d, B3ValueRep_reg(InvalidReg)));
+    BREAK("narrow end", NULL, x.stackSlot.byteSize = 8;
+        ((B3MemoryValue *)put(&x, x.end, B3_Load8Z, B3_Int32, 1, x.slot, 0, 0))->offset = 7);
+    BREAK("slot end", "(uint64_t)memory->offset + (1u << width) <= slot->byteSize", x.stackSlot.byteSize = 8;
+        ((B3MemoryValue *)put(&x, x.end, B3_Load, B3_Int64, 1, x.slot, 0, 0))->offset = 1);
+    BREAK("invalid register", "B3Reg_name(((const B3ArgumentRegValue *)v)->reg)", ((B3ArgumentRegValue *)x.l)->reg = InvalidReg);
+    BREAK("forbidden clone", "!v->kind.isCloningForbidden || v->kind.opcode == B3_Patchpoint", x.l->kind.isCloningForbidden = true);
     BREAK("slot in front", "((const B3MemoryValue *)v)->offset >= 0", ((B3MemoryValue *)put(&x, x.end, B3_Load, B3_Int64, 1, x.slot, 0, 0))->offset = -8);
     BREAK("fence of a double", "B3Type_isInt(accessType(v))", ((B3MemoryValue *)put(&x, x.end, B3_Load, B3_Double, 1, x.l, 0, 0))->fenceRange = B3_HEAP_TOP);
     BREAK("width of an atomic", "(((const B3MemoryValue *)v)->accessWidth == Width64 ? B3_Int64 : B3_Int32) == accessType(v)",

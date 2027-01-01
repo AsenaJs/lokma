@@ -118,7 +118,8 @@ static void graph(B3Procedure *p)
         CHECK(block->values.data[n] == v[order[n]] && v[n]->owner == block);
     B3Value *bottom = B3InsertionSet_insertBottom(&set, 1, NULL, B3_Double);
     CHECK(bottom == B3InsertionSet_insertBottom(&set, 1, NULL, B3_Double) && bottom != B3InsertionSet_insertBottom(&set, 1, NULL, B3_Int64));
-    CHECK(B3InsertionSet_execute(&set, block) == 2 && B3InsertionSet_insertBottom(&set, 0, NULL, B3_Double) != bottom);
+    CHECK(bottom == B3InsertionSet_insertBottom(&set, 0, NULL, B3_Double));
+    CHECK(B3InsertionSet_execute(&set, block) == 2 && block->values.data[0] == bottom && B3InsertionSet_insertBottom(&set, 0, NULL, B3_Double) != bottom);
 
     uint32_t number = v[2]->index;
     B3Procedure_deleteValue(p, v[2]);
@@ -282,6 +283,56 @@ static void text(B3Procedure *p)
     CHECK(!strcmp(complete.data, completeAgain.data));
 }
 
+static void multiEntry(B3Procedure *p)
+{
+    B3BasicBlock *entry = B3Procedure_addBlock(p, 1);
+    B3BasicBlock *left = B3Procedure_addBlock(p, 1);
+    B3BasicBlock *right = B3Procedure_addBlock(p, 1);
+    p->numEntrypoints = 2;
+    put(p, entry, B3Kind_make(B3_EntrySwitch), B3_Void, 0, 0, 0, 0);
+    B3BasicBlock_setSuccessors(entry, (B3FrequentedBlock){ left, FrequencyClass_Normal }, (B3FrequentedBlock){ right, FrequencyClass_Normal });
+    B3Value *vector = put(p, left, B3Kind_make(B3_Const128), B3_V128, 0, 0, 0, 0);
+    ((B3ConstValue *)vector)->v128[0] = 23;
+    ((B3ConstValue *)vector)->v128[1] = UINT64_MAX;
+    B3Procedure_addFastConstant(p, vector);
+    B3SIMDValue *lane = (B3SIMDValue *)put(p, left, B3Kind_make(B3_VectorExtractLane), B3_Int32, 1, vector, 0, 0);
+    lane->lane = 1;
+    lane->signMode = 2;
+    lane->immediate = 15;
+    put(p, left, B3Kind_make(B3_Return), B3_Void, 1, &lane->base, 0, 0);
+    B3Value *index = put(p, right, B3Kind_make(B3_Const64), B3_Int64, 0, 0, 0, 0);
+    B3WasmBoundsCheckValue *bounds = (B3WasmBoundsCheckValue *)put(p, right, B3Kind_make(B3_WasmBoundsCheck), B3_Void, 1, index, 0, 0);
+    bounds->isMaximum = true;
+    bounds->maximum = UINT64_MAX;
+    bounds->offset = 42;
+    B3WasmAddressValue *address = (B3WasmAddressValue *)put(p, right, B3Kind_make(B3_WasmAddress), B3_Int64, 1, index, 0, 0);
+    address->pinned = argumentGPR0;
+    put(p, right, B3Kind_make(B3_Return), B3_Void, 1, &address->base, 0, 0);
+    B3Procedure_resetReachability(p);
+    B3_validate(p, NULL);
+    Text dump = { 0 }, again = { 0 };
+    B3Procedure_dumpWith(p, true, append, &dump);
+    const char *at = dump.data, *error = NULL;
+    B3Procedure *read = B3Reader_read(p->arena, &at, &error);
+    CHECK(read && !*at && read->numEntrypoints == 2);
+    if (!read) {
+        fprintf(stderr, "wanted %s at %s\n", error, at);
+        return;
+    }
+    B3_validate(read, NULL);
+    B3ValueKey key = B3Value_key(vector);
+    CHECK(KeyMap_find(&read->fastConstants, B3ValueKey_hash(&key), &key));
+    B3Procedure_dumpWith(read, true, append, &again);
+    CHECK(!strcmp(dump.data, again.data));
+    char *fast = strstr(dump.data, "Fast constants: Const128(");
+    CHECK(fast);
+    if (fast) {
+        memcpy(fast + strlen("Fast constants: "), "Identity", 8);
+        at = dump.data;
+        CHECK(!B3Reader_read(p->arena, &at, &error) && !strcmp(error, "a constant opcode"));
+    }
+}
+
 int main(void)
 {
     Arena arena;
@@ -291,6 +342,7 @@ int main(void)
     graph(B3Procedure_new(&arena));
     reachability(B3Procedure_new(&arena));
     text(B3Procedure_new(&arena));
+    multiEntry(B3Procedure_new(&arena));
     Arena_end(&arena);
     printf("%u checks, %u wrong\n", tried, wrong);
     return wrong != 0;

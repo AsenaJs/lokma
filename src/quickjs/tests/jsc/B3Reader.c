@@ -47,6 +47,14 @@ static uint64_t number(Reader *r, Text *t)
     return result;
 }
 
+static uint8_t byte(Reader *r, Text *t)
+{
+    uint64_t n = number(r, t);
+    if (n > UINT8_MAX)
+        fail(r, "a byte");
+    return (uint8_t)n;
+}
+
 static int64_t signedNumber(Reader *r, Text *t)
 {
     bool isNegative = take(t, "-");
@@ -454,10 +462,34 @@ static void readOperands(Reader *r, Line *line)
             take(t, ", ");
         }
         separator(r, t);
-    } else if (sizeof(B3SIMDValue) == B3Value_sizeForOpcode(opcode) && opcode >= B3_VectorExtractLane && opcode <= B3_VectorMulByElement)
-        fail(r, "no vector: part W reads them");
-    else if (opcode == B3_WasmAddress || opcode == B3_WasmBoundsCheck)
-        fail(r, "no value of WebAssembly: part W reads them");
+    } else if (opcode >= B3_VectorExtractLane && opcode <= B3_VectorMulByElement) {
+        B3SIMDValue *simd = (B3SIMDValue *)v;
+        want(r, t, "lane = ");
+        simd->lane = byte(r, t);
+        want(r, t, ", signMode = ");
+        simd->signMode = byte(r, t);
+        want(r, t, ", imm = ");
+        simd->immediate = byte(r, t);
+        separator(r, t);
+    } else if (opcode == B3_WasmAddress) {
+        ((B3WasmAddressValue *)v)->pinned = reg(r, t);
+        separator(r, t);
+    } else if (opcode == B3_WasmBoundsCheck) {
+        B3WasmBoundsCheckValue *bounds = (B3WasmBoundsCheckValue *)v;
+        want(r, t, "offset = ");
+        uint64_t offset = number(r, t);
+        if (offset > UINT32_MAX)
+            fail(r, "a 32-bit offset");
+        bounds->offset = (uint32_t)offset;
+        bounds->isMaximum = take(t, ", maximum = ");
+        if (bounds->isMaximum)
+            bounds->maximum = number(r, t);
+        else {
+            want(r, t, ", pinnedSize = ");
+            bounds->pinnedSize = reg(r, t);
+        }
+        separator(r, t);
+    }
 
     B3Effects e;
     if (effects(r, t, &e))
@@ -580,9 +612,16 @@ static void readLines(Reader *r, const char **text)
             while (t->at < t->end) {
                 B3Kind k = kind(r, t);
                 want(r, t, "(");
-                B3Type of = k.opcode == B3_Const32 ? B3_Int32 : k.opcode == B3_Const64 ? B3_Int64 : k.opcode == B3_ConstFloat ? B3_Float : B3_Double;
+                if (k.opcode < B3_Const32 || k.opcode > B3_Const128 || k.isChill || k.traps || k.isCloningForbidden)
+                    fail(r, "a constant opcode");
+                B3Type of = k.opcode == B3_Const128 ? B3_V128 : k.opcode == B3_Const32 ? B3_Int32 : k.opcode == B3_Const64 ? B3_Int64 : k.opcode == B3_ConstFloat ? B3_Float : B3_Double;
                 B3ConstValue constant = { .base = { .kind = k, .type = of } };
-                constant.bits = number(r, t);
+                if (of == B3_V128) {
+                    constant.v128[0] = number(r, t);
+                    want(r, t, ", ");
+                    constant.v128[1] = number(r, t);
+                } else
+                    constant.bits = number(r, t);
                 B3Procedure_addFastConstant(r->p, &constant.base);
                 want(r, t, ")");
                 separator(r, t);
@@ -635,6 +674,18 @@ static void readLines(Reader *r, const char **text)
         if (t->at != t->end)
             fail(r, "the end of the edges");
     }
+
+    uint32_t entries = 0;
+    Vector_for(&r->p->blocks, i) {
+        B3BasicBlock *block = r->p->blocks.data[i];
+        if (!block || !block->values.size || Vector_last(&block->values)->kind.opcode != B3_EntrySwitch)
+            continue;
+        if (!block->successors.size || (entries && entries != block->successors.size))
+            fail(r, "consistent entry switches");
+        entries = block->successors.size;
+    }
+    if (entries)
+        r->p->numEntrypoints = entries;
 
     r->p->values.size = 0;
     r->p->freeValues.size = 0;
