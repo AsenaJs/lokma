@@ -2,11 +2,11 @@
 /// does not crash there and makes no broken value; it does not say that the value is the one that was wanted. What has effects anyway is never moved, so some answers do not look at them.
 #include "DFGEffects.h"
 
-static DFGAbstractValue *valueOf(DFGInPlaceAbstractState *s, DFGEdge e) { return DFGInPlaceAbstractState_forNode(s, DFG_flowProjection(DFGEdge_node(e))); }
-static bool isType(DFGInPlaceAbstractState *s, DFGEdge e, SpeculatedType type) { return !(valueOf(s, e)->type & ~type); }
+static DFGAbstractValue *DFGSafeToExecute_valueOf(DFGInPlaceAbstractState *s, DFGEdge e) { return DFGInPlaceAbstractState_forNode(s, DFG_flowProjection(DFGEdge_node(e))); }
+static bool DFGSafeToExecute_isType(DFGInPlaceAbstractState *s, DFGEdge e, SpeculatedType type) { return !(DFGSafeToExecute_valueOf(s, e)->type & ~type); }
 
 /// SafeToExecuteEdge: a use kind that nobody checks any more has to be known here too.
-static bool edgesAreSafe(DFGInPlaceAbstractState *s, DFGGraph *g, DFGNode *node, bool *maySeeEmptyChild)
+static bool DFGSafeToExecute_edgesAreSafe(DFGInPlaceAbstractState *s, DFGGraph *g, DFGNode *node, bool *maySeeEmptyChild)
 {
     bool result = true;
     DFG_DO_TO_CHILDREN(g, node, edge) {
@@ -15,20 +15,20 @@ static bool edgesAreSafe(DFGInPlaceAbstractState *s, DFGGraph *g, DFGNode *node,
             *maySeeEmptyChild |= !!(DFGInPlaceAbstractState_forTupleNode(s, child, (uint32_t)node->opInfo)->type & SpecEmpty);
             continue;
         }
-        *maySeeEmptyChild |= !!(valueOf(s, *edge)->type & SpecEmpty);
+        *maySeeEmptyChild |= !!(DFGSafeToExecute_valueOf(s, *edge)->type & SpecEmpty);
         DFGUseKind use = DFGEdge_useKind(*edge);
         SpeculatedType allowed = use == KnownInt32Use ? SpecInt32Only : use == KnownBooleanUse ? SpecBoolean : use == KnownCellUse || use == KnownStorageUse ? SpecCell
             : use == KnownStringUse ? SpecString : use == KnownPrimitiveUse ? SpecHeapTop & ~SpecObject : use == KnownOtherUse ? SpecOther : ~(SpeculatedType)0;
-        if (!isType(s, *edge, allowed))
+        if (!DFGSafeToExecute_isType(s, *edge, allowed))
             result = false;
     }
     return result;
 }
 
 /// The layouts that a value may have here. `one` has room for a set of a single one. False if it can be any.
-static bool finiteStructures(DFGInPlaceAbstractState *s, DFGEdge e, StructureSet *set, Structure **one)
+static bool DFGSafeToExecute_finiteStructures(DFGInPlaceAbstractState *s, DFGEdge e, StructureSet *set, Structure **one)
 {
-    const DFGStructureAbstractValue *value = &valueOf(s, e)->structure;
+    const DFGStructureAbstractValue *value = &DFGSafeToExecute_valueOf(s, e)->structure;
     if (!DFGStructureAbstractValue_isFinite(value))
         return false;
     *set = DFGStructureAbstractValue_set(value, one);
@@ -36,21 +36,21 @@ static bool finiteStructures(DFGInPlaceAbstractState *s, DFGEdge e, StructureSet
 }
 
 /// Structure::isValidOffset.
-static bool isValidOffset(const Structure *s, PropertyOffset offset)
+static bool DFGSafeToExecute_isValidOffset(const Structure *s, PropertyOffset offset)
 {
     return offset >= 0 && offset <= Structure_maxOffset(s) && (offset < s->inlineCapacity || offset >= firstOutOfLineOffset);
 }
 
 /// A property in the object itself needs a cell before its layouts mean anything.
-static bool storageIsSafe(DFGInPlaceAbstractState *s, const DFGNode *node)
+static bool DFGSafeToExecute_storageIsSafe(DFGInPlaceAbstractState *s, const DFGNode *node)
 {
     DFGEdge storage = node->children.child[0], base = node->children.child[1];
-    return DFGEdge_node(storage) != DFGEdge_node(base) || isType(s, base, SpecCell);
+    return DFGEdge_node(storage) != DFGEdge_node(base) || DFGSafeToExecute_isType(s, base, SpecCell);
 }
 
-static bool offsetIsSafe(DFGInPlaceAbstractState *s, DFGGraph *g, const DFGNode *node)
+static bool DFGSafeToExecute_offsetIsSafe(DFGInPlaceAbstractState *s, DFGGraph *g, const DFGNode *node)
 {
-    if (!storageIsSafe(s, node))
+    if (!DFGSafeToExecute_storageIsSafe(s, node))
         return false;
     DFGEdge base = node->children.child[1];
     PropertyOffset offset = DFGNode_storageAccessData(node)->offset;
@@ -61,23 +61,23 @@ static bool offsetIsSafe(DFGInPlaceAbstractState *s, DFGGraph *g, const DFGNode 
     }
     StructureSet set;
     Structure *one;
-    if (!finiteStructures(s, base, &set, &one))
+    if (!DFGSafeToExecute_finiteStructures(s, base, &set, &one))
         return false;
     for (uint32_t i = 0; i < set.size; i++) {
-        if (Structure_isUncacheableDictionary(set.list[i]) || !isValidOffset(set.list[i], offset))
+        if (Structure_isUncacheableDictionary(set.list[i]) || !DFGSafeToExecute_isValidOffset(set.list[i], offset))
             return false;
     }
     return true;
 }
 
-static bool getterSetterOffsetIsSafe(DFGInPlaceAbstractState *s, DFGGraph *g, const DFGNode *node)
+static bool DFGSafeToExecute_getterSetterOffsetIsSafe(DFGInPlaceAbstractState *s, DFGGraph *g, const DFGNode *node)
 {
-    if (!storageIsSafe(s, node))
+    if (!DFGSafeToExecute_storageIsSafe(s, node))
         return false;
     const DFGStorageAccessData *data = DFGNode_storageAccessData(node);
     StructureSet set;
     Structure *one;
-    if (!finiteStructures(s, node->children.child[1], &set, &one))
+    if (!DFGSafeToExecute_finiteStructures(s, node->children.child[1], &set, &one))
         return false;
     for (uint32_t i = 0; i < set.size; i++) {
         uint32_t attributes = 0;
@@ -89,7 +89,7 @@ static bool getterSetterOffsetIsSafe(DFGInPlaceAbstractState *s, DFGGraph *g, co
     return true;
 }
 
-static bool multiGetIsSafe(DFGInPlaceAbstractState *s, DFGGraph *g, const DFGNode *node)
+static bool DFGSafeToExecute_multiGetIsSafe(DFGInPlaceAbstractState *s, DFGGraph *g, const DFGNode *node)
 {
     const DFGMultiGetByOffsetData *data = DFGNode_multiGetByOffsetData(node);
     Vector_for(&data->cases, i) {
@@ -107,7 +107,7 @@ static bool multiGetIsSafe(DFGInPlaceAbstractState *s, DFGGraph *g, const DFGNod
 bool DFG_safeToExecute(DFGInPlaceAbstractState *s, DFGGraph *g, DFGNode *node, bool ignoreEmpty)
 {
     bool maySeeEmptyChild = false;
-    if (!edgesAreSafe(s, g, node, &maySeeEmptyChild))
+    if (!DFGSafeToExecute_edgesAreSafe(s, g, node, &maySeeEmptyChild))
         return false;
     if (!ignoreEmpty && maySeeEmptyChild && node->op != DFG_CheckNotEmpty && node->op != DFG_CheckStructureOrEmpty && node->op != DFG_CheckArrayOrEmpty)
         return false;
@@ -119,7 +119,7 @@ bool DFG_safeToExecute(DFGInPlaceAbstractState *s, DFGGraph *g, DFGNode *node, b
     switch ((DFGNodeType)node->op) {
     case DFG_StrCat:
         for (uint32_t i = 0; i < count; i++) {
-            if (children[i].word && valueOf(s, children[i])->type & SpecSymbol)
+            if (children[i].word && DFGSafeToExecute_valueOf(s, children[i])->type & SpecSymbol)
                 return false;
         }
         return true;
@@ -206,44 +206,44 @@ bool DFG_safeToExecute(DFGInPlaceAbstractState *s, DFGGraph *g, DFGNode *node, b
         return false;
 
     case DFG_GetButterfly:
-        return isType(s, child1, SpecObject);
+        return DFGSafeToExecute_isType(s, child1, SpecObject);
 
     case DFG_EnumeratorGetByVal: case DFG_GetByVal: case DFG_GetByValMegamorphic: case DFG_GetIndexedPropertyStorage: case DFG_GetArrayLength:
     case DFG_GetUndetachedTypeArrayLength: case DFG_GetTypedArrayLengthAsInt52: case DFG_GetVectorLength: case DFG_ArrayPop: case DFG_ArrayShift: case DFG_HasIndexedProperty:
     case DFG_StringAt: case DFG_StringCharAt: case DFG_StringCharCodeAt: case DFG_StringCodePointAt:
-        return DFGArrayMode_alreadyChecked(DFGNode_arrayMode(node), g, node, valueOf(s, child1));
+        return DFGArrayMode_alreadyChecked(DFGNode_arrayMode(node), g, node, DFGSafeToExecute_valueOf(s, child1));
 
     case DFG_ArrayPush: case DFG_ArrayUnshift:
-        return DFGArrayMode_alreadyChecked(DFGNode_arrayMode(node), g, node, valueOf(s, child2));
+        return DFGArrayMode_alreadyChecked(DFGNode_arrayMode(node), g, node, DFGSafeToExecute_valueOf(s, child2));
 
     case DFG_DataViewGetByteLength: case DFG_DataViewGetByteLengthAsInt52:
-        return isType(s, child1, SpecDataViewObject);
+        return DFGSafeToExecute_isType(s, child1, SpecDataViewObject);
 
     case DFG_CheckDetached:
-        return isType(s, child1, SpecTypedArrayView | SpecDataViewObject);
+        return DFGSafeToExecute_isType(s, child1, SpecTypedArrayView | SpecDataViewObject);
 
     case DFG_GetTypedArrayByteOffset: case DFG_GetTypedArrayByteOffsetAsInt52: case DFG_GetTypedArrayBuffer:
-        return isType(s, child1, SpecTypedArrayView);
+        return DFGSafeToExecute_isType(s, child1, SpecTypedArrayView);
 
     case DFG_TypedArraySet: {
         SpeculatedType expected = speculationFromTypedArrayType((uint8_t)node->opInfo);
-        return isType(s, child1, expected) && isType(s, child2, expected);
+        return DFGSafeToExecute_isType(s, child1, expected) && DFGSafeToExecute_isType(s, child2, expected);
     }
 
     case DFG_PutByValDirect: case DFG_PutByVal: case DFG_PutByValDirectResolved: case DFG_PutByValMegamorphic:
-        return DFGArrayMode_alreadyChecked(DFG_modeForPut(DFGNode_arrayMode(node)), g, node, valueOf(s, child1));
+        return DFGArrayMode_alreadyChecked(DFG_modeForPut(DFGNode_arrayMode(node)), g, node, DFGSafeToExecute_valueOf(s, child1));
 
     case DFG_AllocatePropertyStorage: case DFG_ReallocatePropertyStorage:
-        return DFGStructureAbstractValue_isSubsetOfSet(&valueOf(s, child1)->structure, &(StructureSet){ 1, 1, &DFGNode_transition(node)->previous });
+        return DFGStructureAbstractValue_isSubsetOfSet(&DFGSafeToExecute_valueOf(s, child1)->structure, &(StructureSet){ 1, 1, &DFGNode_transition(node)->previous });
 
     case DFG_GetGetterSetterByOffset:
-        return getterSetterOffsetIsSafe(s, g, node);
+        return DFGSafeToExecute_getterSetterOffsetIsSafe(s, g, node);
 
     case DFG_GetByOffset: case DFG_PutByOffset:
-        return offsetIsSafe(s, g, node);
+        return DFGSafeToExecute_offsetIsSafe(s, g, node);
 
     case DFG_MultiGetByOffset:
-        return multiGetIsSafe(s, g, node);
+        return DFGSafeToExecute_multiGetIsSafe(s, g, node);
 
     case DFG_StringReplaceString:
         return DFGEdge_useKind(child3) == StringUse;

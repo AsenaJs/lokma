@@ -2,12 +2,12 @@
 #include "DFGEffects.h"
 
 /// producesInteger: the rounding modes that leave when the result is no Int32.
-static bool producesInteger(const DFGNode *node) { return node->opInfo == ArithRoundingMode_Int32 || node->opInfo == ArithRoundingMode_Int32WithNegativeZeroCheck; }
+static bool DFGMayExit_producesInteger(const DFGNode *node) { return node->opInfo == ArithRoundingMode_Int32 || node->opInfo == ArithRoundingMode_Int32WithNegativeZeroCheck; }
 
-static bool isTypedArrayWithoutBigInt(uint8_t type) { return type >= Array_Int8Array && type <= Array_Float64Array; }
+static bool DFGMayExit_isTypedArrayWithoutBigInt(uint8_t type) { return type >= Array_Int8Array && type <= Array_Float64Array; }
 
 /// Only what the kind, its modes and its use kinds say. The checks of the edges follow in the caller.
-static DFGExitMode exitModeOfKind(DFGGraph *g, const DFGNode *node)
+static DFGExitMode DFGMayExit_exitModeOfKind(DFGGraph *g, const DFGNode *node)
 {
     uint32_t count;
     DFGEdge *children = DFGGraph_children(g, (DFGNode *)node, &count);
@@ -108,7 +108,7 @@ static DFGExitMode exitModeOfKind(DFGGraph *g, const DFGNode *node)
         return isBinaryInt32 || isBinaryDouble ? DFG_DoesNotExit : DFG_Exits;
 
     case DFG_ArithRound: case DFG_ArithFloor: case DFG_ArithCeil: case DFG_ArithTrunc:
-        return use1 == DoubleRepUse && !producesInteger(node) ? DFG_DoesNotExit : DFG_Exits;
+        return use1 == DoubleRepUse && !DFGMayExit_producesInteger(node) ? DFG_DoesNotExit : DFG_Exits;
 
     case DFG_ArithSqrt: case DFG_ArithUnary: case DFG_ArithFRound: case DFG_ArithF16Round:
         return use1 == DoubleRepUse ? DFG_DoesNotExit : DFG_Exits;
@@ -131,7 +131,7 @@ static DFGExitMode exitModeOfKind(DFGGraph *g, const DFGNode *node)
 
     case DFG_PutByVal: {
         DFGArrayMode mode = DFG_modeForPut(DFGNode_arrayMode(node));
-        return g->form == DFG_SSA && DFGArrayMode_isInBounds(mode) && isTypedArrayWithoutBigInt(mode.type) ? DFG_DoesNotExit : DFG_Exits;
+        return g->form == DFG_SSA && DFGArrayMode_isInBounds(mode) && DFGMayExit_isTypedArrayWithoutBigInt(mode.type) ? DFG_DoesNotExit : DFG_Exits;
     }
 
     case DFG_ToThis: case DFG_CreateThis: case DFG_CreatePromise: case DFG_CreateGenerator: case DFG_CreateAsyncGenerator: case DFG_CheckTierUpInLoop:
@@ -195,9 +195,9 @@ static DFGExitMode exitModeOfKind(DFGGraph *g, const DFGNode *node)
 }
 
 /// With a state the mark "proved" of the edges says nothing: it was written for the place where the node stands, not for the one that the state describes.
-static DFGExitMode mayExit(DFGGraph *g, DFGNode *node, DFGInPlaceAbstractState *state)
+static DFGExitMode DFGMayExit_mayExit(DFGGraph *g, DFGNode *node, DFGInPlaceAbstractState *state)
 {
-    DFGExitMode result = exitModeOfKind(g, node);
+    DFGExitMode result = DFGMayExit_exitModeOfKind(g, node);
     if (result == DFG_Exits)
         return result;
     DFG_DO_TO_CHILDREN(g, node, edge) {
@@ -211,5 +211,5 @@ static DFGExitMode mayExit(DFGGraph *g, DFGNode *node, DFGInPlaceAbstractState *
     return result;
 }
 
-DFGExitMode DFG_mayExit(DFGGraph *g, DFGNode *node) { return mayExit(g, node, NULL); }
-DFGExitMode DFG_mayExitAtState(DFGGraph *g, DFGNode *node, DFGInPlaceAbstractState *state) { return mayExit(g, node, state); }
+DFGExitMode DFG_mayExit(DFGGraph *g, DFGNode *node) { return DFGMayExit_mayExit(g, node, NULL); }
+DFGExitMode DFG_mayExitAtState(DFGGraph *g, DFGNode *node, DFGInPlaceAbstractState *state) { return DFGMayExit_mayExit(g, node, state); }

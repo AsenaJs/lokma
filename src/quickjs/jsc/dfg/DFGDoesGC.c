@@ -4,7 +4,7 @@
 /// A potentially allocating operation requires a barrier even when JavaScriptCore has a non-allocating fast path.
 #include "DFGEffects.h"
 
-static bool isAnyOf(const DFGNode *node, const DFGUseKind (*pairs)[2], size_t count)
+static bool DFGDoesGC_isAnyOf(const DFGNode *node, const DFGUseKind (*pairs)[2], size_t count)
 {
     for (size_t i = 0; i < count; i++) {
         if (DFG_isSymmetricBinaryUseKind(node, pairs[i][0], pairs[i][1]))
@@ -12,13 +12,13 @@ static bool isAnyOf(const DFGNode *node, const DFGUseKind (*pairs)[2], size_t co
     }
     return false;
 }
-static const DFGUseKind compareWithoutBirth[][2] = { { Int32Use, Int32Use }, { Int52RepUse, Int52RepUse }, { DoubleRepUse, DoubleRepUse }, { HeapBigIntUse, HeapBigIntUse }, { StringIdentUse, StringIdentUse } };
-static const DFGUseKind compareEqWithoutBirth[][2] = { { BooleanUse, BooleanUse }, { SymbolUse, SymbolUse }, { ObjectUse, ObjectUse }, { ObjectUse, ObjectOrOtherUse } };
-static const DFGUseKind compareStrictEqWithoutBirth[][2] = {
+static const DFGUseKind DFGDoesGC_compareWithoutBirth[][2] = { { Int32Use, Int32Use }, { Int52RepUse, Int52RepUse }, { DoubleRepUse, DoubleRepUse }, { HeapBigIntUse, HeapBigIntUse }, { StringIdentUse, StringIdentUse } };
+static const DFGUseKind DFGDoesGC_compareEqWithoutBirth[][2] = { { BooleanUse, BooleanUse }, { SymbolUse, SymbolUse }, { ObjectUse, ObjectUse }, { ObjectUse, ObjectOrOtherUse } };
+static const DFGUseKind DFGDoesGC_compareStrictEqWithoutBirth[][2] = {
     { BooleanUse, BooleanUse }, { BooleanUse, UntypedUse }, { SymbolUse, SymbolUse }, { SymbolUse, UntypedUse }, { ObjectUse, UntypedUse }, { ObjectUse, ObjectUse }, { OtherUse, OtherUse },
     { OtherUse, UntypedUse }, { MiscUse, MiscUse }, { MiscUse, UntypedUse }, { StringIdentUse, NotStringVarUse }, { NotDoubleUse, NeitherDoubleNorHeapBigIntNorStringUse },
 };
-#define IS_ANY_OF(node, pairs) isAnyOf(node, pairs, sizeof(pairs) / sizeof *(pairs))
+#define IS_ANY_OF(node, pairs) DFGDoesGC_isAnyOf(node, pairs, sizeof(pairs) / sizeof *(pairs))
 
 bool DFG_doesGC(DFGGraph *g, DFGNode *node)
 {
@@ -124,10 +124,10 @@ bool DFG_doesGC(DFGGraph *g, DFGNode *node)
         return use1 != StringObjectUse && use1 != StringOrStringObjectUse && use1 != StringOrOtherUse;
 
     case DFG_CompareEq: case DFG_CompareLess: case DFG_CompareLessEq: case DFG_CompareGreater: case DFG_CompareGreaterEq:
-        return !IS_ANY_OF(node, compareWithoutBirth) && !(node->op == DFG_CompareEq && IS_ANY_OF(node, compareEqWithoutBirth));
+        return !IS_ANY_OF(node, DFGDoesGC_compareWithoutBirth) && !(node->op == DFG_CompareEq && IS_ANY_OF(node, DFGDoesGC_compareEqWithoutBirth));
 
     case DFG_CompareStrictEq:
-        return !IS_ANY_OF(node, compareWithoutBirth) && !IS_ANY_OF(node, compareStrictEqWithoutBirth);
+        return !IS_ANY_OF(node, DFGDoesGC_compareWithoutBirth) && !IS_ANY_OF(node, DFGDoesGC_compareStrictEqWithoutBirth);
 
     case DFG_GetByVal: case DFG_GetByValMegamorphic: case DFG_EnumeratorGetByVal:
         return DFGNode_arrayMode(node).type == Array_String;

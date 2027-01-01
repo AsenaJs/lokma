@@ -7,16 +7,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-static _Noreturn void stopAt(const DFGNode *node, const char *what)
+static _Noreturn void DFGCSEPhase_stopAt(const DFGNode *node, const char *what)
 {
     fprintf(stderr, "DFGCSEPhase: D@%u %s: %s\n", node->index, DFG_nodeNames[node->op], what);
     abort();
 }
 
-static bool LazyNode_isSet(DFGLazyNode n) { return n.node || n.constant; }
+static bool DFGCSEPhase_LazyNode_isSet(DFGLazyNode n) { return n.node || n.constant; }
 
 /// LazyNode::ensureIsNode.
-static DFGNode *ensureIsNode(DFGLazyNode *n, DFGInsertionSet *s, DFGBasicBlock *block, uint32_t index)
+static DFGNode *DFGCSEPhase_ensureIsNode(DFGLazyNode *n, DFGInsertionSet *s, DFGBasicBlock *block, uint32_t index)
 {
     if (!n->node)
         n->node = DFGInsertionSet_insertFrozenConstant(s, index, block->nodes.data[index]->origin, n->constant, n->constantOp);
@@ -27,7 +27,7 @@ static DFGNode *ensureIsNode(DFGLazyNode *n, DFGInsertionSet *s, DFGBasicBlock *
 typedef struct PureEntry { DFGPureValue key; Vector(DFGNode *) nodes; struct PureEntry *next; } PureEntry;
 typedef struct PureMap { HashMap table; } PureMap;
 
-static PureEntry *PureMap_add(Arena *a, PureMap *m, const DFGPureValue *key, bool *isNew)
+static PureEntry *DFGCSEPhase_PureMap_add(Arena *a, PureMap *m, const DFGPureValue *key, bool *isNew)
 {
     uint64_t hash = DFGPureValue_hash(key) >> 2;
     uint64_t *slot = HashMap_add(a, &m->table, hash, 0, isNew);
@@ -49,7 +49,7 @@ typedef struct ImpureSlot { DFGHeapLocation key; DFGLazyNode value; struct Impur
 typedef struct ImpureTable { HashMap table; } ImpureTable;
 typedef struct ImpureMap { HashMap stack; ImpureTable fallbackStack, heap; } ImpureMap;
 
-static ImpureSlot *ImpureTable_find(const ImpureTable *t, const DFGHeapLocation *at)
+static ImpureSlot *DFGCSEPhase_ImpureTable_find(const ImpureTable *t, const DFGHeapLocation *at)
 {
     uint64_t *slot = HashMap_find(&t->table, DFGHeapLocation_hash(at) >> 2);
     for (ImpureSlot *e = slot ? (ImpureSlot *)(uintptr_t)*slot : NULL; e; e = e->next) {
@@ -59,7 +59,7 @@ static ImpureSlot *ImpureTable_find(const ImpureTable *t, const DFGHeapLocation 
     return NULL;
 }
 
-static ImpureSlot *newSlot(Arena *a, const DFGHeapLocation *at, DFGLazyNode value, ImpureSlot *next)
+static ImpureSlot *DFGCSEPhase_newSlot(Arena *a, const DFGHeapLocation *at, DFGLazyNode value, ImpureSlot *next)
 {
     ImpureSlot *e = Arena_allocate(a, sizeof *e);
     *e = (ImpureSlot){ *at, value, next };
@@ -67,24 +67,24 @@ static ImpureSlot *newSlot(Arena *a, const DFGHeapLocation *at, DFGLazyNode valu
 }
 
 /// What was there already, or NULL and the new one is in.
-static ImpureSlot *ImpureTable_add(Arena *a, ImpureTable *t, const DFGHeapLocation *at, DFGLazyNode value)
+static ImpureSlot *DFGCSEPhase_ImpureTable_add(Arena *a, ImpureTable *t, const DFGHeapLocation *at, DFGLazyNode value)
 {
-    ImpureSlot *found = ImpureTable_find(t, at);
+    ImpureSlot *found = DFGCSEPhase_ImpureTable_find(t, at);
     if (found)
         return found;
     bool isNew;
     uint64_t *slot = HashMap_add(a, &t->table, DFGHeapLocation_hash(at) >> 2, 0, &isNew);
-    *slot = (uint64_t)(uintptr_t)newSlot(a, at, value, (ImpureSlot *)(uintptr_t)*slot);
+    *slot = (uint64_t)(uintptr_t)DFGCSEPhase_newSlot(a, at, value, (ImpureSlot *)(uintptr_t)*slot);
     return NULL;
 }
 
-static void HashMap_clear(HashMap *m)
+static void DFGCSEPhase_HashMap_clear(HashMap *m)
 {
     while (m->size)
         HashMap_remove(m, m->entries[m->size - 1].key);
 }
 
-static void ImpureTable_clobber(ImpureTable *t, DFGAbstractHeap heap)
+static void DFGCSEPhase_ImpureTable_clobber(ImpureTable *t, DFGAbstractHeap heap)
 {
     for (uint32_t i = t->table.size; i--;) {
         ImpureSlot *first = (ImpureSlot *)(uintptr_t)t->table.entries[i].value, **link = &first;
@@ -101,63 +101,63 @@ static void ImpureTable_clobber(ImpureTable *t, DFGAbstractHeap heap)
     }
 }
 
-static bool isOnStack(const DFGHeapLocation *at) { return at->heap.kind == AbstractHeap_Stack; }
-static uint64_t stackKey(DFGAbstractHeap h) { return (uint64_t)h.payload; }
+static bool DFGCSEPhase_isOnStack(const DFGHeapLocation *at) { return at->heap.kind == AbstractHeap_Stack; }
+static uint64_t DFGCSEPhase_stackKey(DFGAbstractHeap h) { return (uint64_t)h.payload; }
 
-static ImpureSlot *ImpureMap_add(Arena *a, ImpureMap *m, const DFGHeapLocation *at, DFGLazyNode value)
+static ImpureSlot *DFGCSEPhase_ImpureMap_add(Arena *a, ImpureMap *m, const DFGHeapLocation *at, DFGLazyNode value)
 {
-    if (!isOnStack(at))
-        return ImpureTable_add(a, &m->heap, at, value);
+    if (!DFGCSEPhase_isOnStack(at))
+        return DFGCSEPhase_ImpureTable_add(a, &m->heap, at, value);
     if (at->heap.isTop)
-        return ImpureTable_add(a, &m->fallbackStack, at, value);
+        return DFGCSEPhase_ImpureTable_add(a, &m->fallbackStack, at, value);
     bool isNew;
-    uint64_t *slot = HashMap_add(a, &m->stack, stackKey(at->heap), 0, &isNew);
+    uint64_t *slot = HashMap_add(a, &m->stack, DFGCSEPhase_stackKey(at->heap), 0, &isNew);
     if (isNew) {
-        *slot = (uint64_t)(uintptr_t)newSlot(a, at, value, NULL);
+        *slot = (uint64_t)(uintptr_t)DFGCSEPhase_newSlot(a, at, value, NULL);
         return NULL;
     }
     ImpureSlot *there = (ImpureSlot *)(uintptr_t)*slot;
-    return DFGHeapLocation_equal(&there->key, at) ? there : ImpureTable_add(a, &m->fallbackStack, at, value);
+    return DFGHeapLocation_equal(&there->key, at) ? there : DFGCSEPhase_ImpureTable_add(a, &m->fallbackStack, at, value);
 }
 
-static DFGLazyNode ImpureMap_get(const ImpureMap *m, const DFGHeapLocation *at)
+static DFGLazyNode DFGCSEPhase_ImpureMap_get(const ImpureMap *m, const DFGHeapLocation *at)
 {
     const ImpureSlot *found = NULL;
-    if (isOnStack(at)) {
-        uint64_t *slot = HashMap_find(&m->stack, stackKey(at->heap));
+    if (DFGCSEPhase_isOnStack(at)) {
+        uint64_t *slot = HashMap_find(&m->stack, DFGCSEPhase_stackKey(at->heap));
         if (slot && DFGHeapLocation_equal(&((ImpureSlot *)(uintptr_t)*slot)->key, at))
             found = (ImpureSlot *)(uintptr_t)*slot;
     }
     if (!found)
-        found = ImpureTable_find(isOnStack(at) ? &m->fallbackStack : &m->heap, at);
+        found = DFGCSEPhase_ImpureTable_find(DFGCSEPhase_isOnStack(at) ? &m->fallbackStack : &m->heap, at);
     return found ? found->value : (DFGLazyNode){ 0 };
 }
 
-static void ImpureMap_clear(ImpureMap *m)
+static void DFGCSEPhase_ImpureMap_clear(ImpureMap *m)
 {
-    HashMap_clear(&m->stack);
-    HashMap_clear(&m->fallbackStack.table);
-    HashMap_clear(&m->heap.table);
+    DFGCSEPhase_HashMap_clear(&m->stack);
+    DFGCSEPhase_HashMap_clear(&m->fallbackStack.table);
+    DFGCSEPhase_HashMap_clear(&m->heap.table);
 }
 
 /// `conservatively`: everything of the half goes at once, so that the time for a huge block does not grow with the square.
-static void ImpureMap_clobber(ImpureMap *m, DFGAbstractHeap heap, bool conservatively)
+static void DFGCSEPhase_ImpureMap_clobber(ImpureMap *m, DFGAbstractHeap heap, bool conservatively)
 {
     if (heap.kind == AbstractHeap_SideState)
         return;
     if (heap.kind == AbstractHeap_World) {
-        ImpureMap_clear(m);
+        DFGCSEPhase_ImpureMap_clear(m);
         return;
     }
     ImpureTable *half = &m->heap;
     if (heap.kind == AbstractHeap_Stack) {
-        HashMap_remove(&m->stack, stackKey(heap));
+        HashMap_remove(&m->stack, DFGCSEPhase_stackKey(heap));
         half = &m->fallbackStack;
     }
     if (conservatively)
-        HashMap_clear(&half->table);
+        DFGCSEPhase_HashMap_clear(&half->table);
     else
-        ImpureTable_clobber(half, heap);
+        DFGCSEPhase_ImpureTable_clobber(half, heap);
 }
 
 /// SmallMaps: two arrays that are searched from the end, for blocks of up to 100 nodes. LargeMaps and HugeMaps: tables; Huge drops a whole half at each write.
@@ -178,18 +178,18 @@ typedef struct BlockCSE {
     DFGInsertionSet insertionSet;
 } BlockCSE;
 
-static void BlockCSE_clear(BlockCSE *c)
+static void DFGCSEPhase_BlockCSE_clear(BlockCSE *c)
 {
     c->pureLength = c->impureLength = 0;
-    HashMap_clear(&c->pure.table);
-    ImpureMap_clear(&c->impure);
+    DFGCSEPhase_HashMap_clear(&c->pure.table);
+    DFGCSEPhase_ImpureMap_clear(&c->impure);
 }
 
-static void BlockCSE_write(void *data, DFGAbstractHeap heap)
+static void DFGCSEPhase_BlockCSE_write(void *data, DFGAbstractHeap heap)
 {
     BlockCSE *c = data;
     if (c->kind != SmallMaps) {
-        ImpureMap_clobber(&c->impure, heap, c->kind == HugeMaps);
+        DFGCSEPhase_ImpureMap_clobber(&c->impure, heap, c->kind == HugeMaps);
         return;
     }
     if (heap.kind == AbstractHeap_SideState)
@@ -202,11 +202,11 @@ static void BlockCSE_write(void *data, DFGAbstractHeap heap)
     }
 }
 
-static DFGNode *BlockCSE_addPure(BlockCSE *c, const DFGPureValue *value)
+static DFGNode *DFGCSEPhase_BlockCSE_addPure(BlockCSE *c, const DFGPureValue *value)
 {
     if (c->kind != SmallMaps) {
         bool isNew;
-        PureEntry *e = PureMap_add(c->graph->arena, &c->pure, value, &isNew);
+        PureEntry *e = DFGCSEPhase_PureMap_add(c->graph->arena, &c->pure, value, &isNew);
         if (!isNew)
             return e->nodes.data[0];
         Vector_append(c->graph->arena, &e->nodes, c->node);
@@ -217,16 +217,16 @@ static DFGNode *BlockCSE_addPure(BlockCSE *c, const DFGPureValue *value)
             return c->smallPure[i].value;
     }
     if (c->pureLength == SmallMaps_capacity)
-        stopAt(c->node, "the small map of values is full");
+        DFGCSEPhase_stopAt(c->node, "the small map of values is full");
     c->smallPure[c->pureLength].key = *value;
     c->smallPure[c->pureLength++].value = c->node;
     return NULL;
 }
 
-static DFGLazyNode BlockCSE_findReplacement(const BlockCSE *c, const DFGHeapLocation *at)
+static DFGLazyNode DFGCSEPhase_BlockCSE_findReplacement(const BlockCSE *c, const DFGHeapLocation *at)
 {
     if (c->kind != SmallMaps)
-        return ImpureMap_get(&c->impure, at);
+        return DFGCSEPhase_ImpureMap_get(&c->impure, at);
     for (uint32_t i = c->impureLength; i--;) {
         if (DFGHeapLocation_equal(&c->smallImpure[i].key, at))
             return c->smallImpure[i].value;
@@ -235,16 +235,16 @@ static DFGLazyNode BlockCSE_findReplacement(const BlockCSE *c, const DFGHeapLoca
 }
 
 /// The small arrays take no place whose index is a constant without a node: one NewArrayBuffer can define any number of those.
-static DFGLazyNode BlockCSE_addImpure(BlockCSE *c, const DFGHeapLocation *at, DFGLazyNode value)
+static DFGLazyNode DFGCSEPhase_BlockCSE_addImpure(BlockCSE *c, const DFGHeapLocation *at, DFGLazyNode value)
 {
     if (c->kind != SmallMaps) {
-        const ImpureSlot *slot = ImpureMap_add(c->graph->arena, &c->impure, at, value);
+        const ImpureSlot *slot = DFGCSEPhase_ImpureMap_add(c->graph->arena, &c->impure, at, value);
         return slot ? slot->value : (DFGLazyNode){ 0 };
     }
     if (at->index.constant && !at->index.node)
         return (DFGLazyNode){ 0 };
-    DFGLazyNode found = BlockCSE_findReplacement(c, at);
-    if (LazyNode_isSet(found))
+    DFGLazyNode found = DFGCSEPhase_BlockCSE_findReplacement(c, at);
+    if (DFGCSEPhase_LazyNode_isSet(found))
         return found;
     if (c->impureLength == SmallMaps_capacity)
         return (DFGLazyNode){ 0 };
@@ -253,10 +253,10 @@ static DFGLazyNode BlockCSE_addImpure(BlockCSE *c, const DFGHeapLocation *at, DF
     return (DFGLazyNode){ 0 };
 }
 
-static void BlockCSE_defPure(void *data, const DFGPureValue *value)
+static void DFGCSEPhase_BlockCSE_defPure(void *data, const DFGPureValue *value)
 {
     BlockCSE *c = data;
-    DFGNode *match = BlockCSE_addPure(c, value);
+    DFGNode *match = DFGCSEPhase_BlockCSE_addPure(c, value);
     if (!match)
         return;
     DFGNode_replaceWith(c->graph, c->node, match);
@@ -264,11 +264,11 @@ static void BlockCSE_defPure(void *data, const DFGPureValue *value)
 }
 
 /// A GetLocal that goes makes the graph LoadStore, and loses its child first: a Phantom for it would keep the variable alive for nobody.
-static void BlockCSE_defLocation(void *data, const DFGHeapLocation *at, const DFGLazyNode *value)
+static void DFGCSEPhase_BlockCSE_defLocation(void *data, const DFGHeapLocation *at, const DFGLazyNode *value)
 {
     BlockCSE *c = data;
-    DFGLazyNode match = BlockCSE_addImpure(c, at, *value);
-    if (!LazyNode_isSet(match))
+    DFGLazyNode match = DFGCSEPhase_BlockCSE_addImpure(c, at, *value);
+    if (!DFGCSEPhase_LazyNode_isSet(match))
         return;
     if (c->node->op == DFG_GetLocal) {
         c->node->children.child[0] = DFG_NO_EDGE;
@@ -276,14 +276,14 @@ static void BlockCSE_defLocation(void *data, const DFGHeapLocation *at, const DF
     }
     if (value->node != c->node)
         return;
-    DFGNode *by = ensureIsNode(&match, &c->insertionSet, c->block, 0);
+    DFGNode *by = DFGCSEPhase_ensureIsNode(&match, &c->insertionSet, c->block, 0);
     by->owner = c->block;
     DFGNode_replaceWith(c->graph, c->node, by);
     c->changed = true;
 }
 
 /// A store to a place that is known to hold an element needs no question any more: PutByValDirectResolved. Only here: in SSA the question is a node of its own.
-static bool storesToKnownPlace(const BlockCSE *c)
+static bool DFGCSEPhase_storesToKnownPlace(const BlockCSE *c)
 {
     const DFGNode *node = c->node;
     DFGArrayMode mode = DFGNode_arrayMode(node);
@@ -303,27 +303,27 @@ static bool storesToKnownPlace(const BlockCSE *c)
         return false;
     at.base = DFGEdge_node(*DFGGraph_varArgChild(c->graph, node, 0));
     at.index = DFGLazyNode_make(DFGEdge_node(*DFGGraph_varArgChild(c->graph, node, 1)));
-    return LazyNode_isSet(BlockCSE_findReplacement(c, &at));
+    return DFGCSEPhase_LazyNode_isSet(DFGCSEPhase_BlockCSE_findReplacement(c, &at));
 }
 
-static bool isIdentity(const DFGNode *node) { return node->op == DFG_Identity || node->op == DFG_IdentityWithProfile; }
+static bool DFGCSEPhase_isIdentity(const DFGNode *node) { return node->op == DFG_Identity || node->op == DFG_IdentityWithProfile; }
 
-static bool BlockCSE_run(BlockCSE *c, DFGBasicBlock *block, MapsKind kind)
+static bool DFGCSEPhase_BlockCSE_run(BlockCSE *c, DFGBasicBlock *block, MapsKind kind)
 {
     c->kind = kind;
-    BlockCSE_clear(c);
+    DFGCSEPhase_BlockCSE_clear(c);
     c->changed = false;
     c->block = block;
-    const DFGClobberizeVisitor visitor = { .data = c, .write = BlockCSE_write, .defPure = BlockCSE_defPure, .defLocation = BlockCSE_defLocation };
+    const DFGClobberizeVisitor visitor = { .data = c, .write = DFGCSEPhase_BlockCSE_write, .defPure = DFGCSEPhase_BlockCSE_defPure, .defLocation = DFGCSEPhase_BlockCSE_defLocation };
     Vector_for(&block->nodes, i) {
         c->node = block->nodes.data[i];
         DFGGraph_performSubstitution(c->graph, c->node);
-        if (isIdentity(c->node)) {
+        if (DFGCSEPhase_isIdentity(c->node)) {
             DFGNode_replaceWith(c->graph, c->node, DFGEdge_node(c->node->children.child[0]));
             c->changed = true;
             continue;
         }
-        if ((c->node->op == DFG_PutByVal || c->node->op == DFG_PutByValDirect) && storesToKnownPlace(c)) {
+        if ((c->node->op == DFG_PutByVal || c->node->op == DFG_PutByValDirect) && DFGCSEPhase_storesToKnownPlace(c)) {
             c->node->op = DFG_PutByValDirectResolved;
             c->changed = true;
         }
@@ -343,7 +343,7 @@ bool DFG_performLocalCSE(DFGGraph *g)
     for (uint32_t i = g->blocks.size; i--;) {
         DFGBasicBlock *block = g->blocks.data[i];
         if (block)
-            changed |= BlockCSE_run(c, block, block->nodes.size <= SmallMaps_capacity ? SmallMaps : block->nodes.size <= Options.maxDFGNodesInBasicBlockForPreciseAnalysis ? LargeMaps : HugeMaps);
+            changed |= DFGCSEPhase_BlockCSE_run(c, block, block->nodes.size <= SmallMaps_capacity ? SmallMaps : block->nodes.size <= Options.maxDFGNodesInBasicBlockForPreciseAnalysis ? LargeMaps : HugeMaps);
     }
     return changed;
 }
@@ -367,37 +367,37 @@ typedef struct GlobalCSE {
     bool changed;
 } GlobalCSE;
 
-static void addWrite(void *data, DFGAbstractHeap heap)
+static void DFGCSEPhase_addWrite(void *data, DFGAbstractHeap heap)
 {
     GlobalCSE *c = data;
     DFGClobberSet_add(c->graph->arena, &c->impureData->writes, heap);
 }
 
-static void GlobalCSE_write(void *data, DFGAbstractHeap heap)
+static void DFGCSEPhase_GlobalCSE_write(void *data, DFGAbstractHeap heap)
 {
     GlobalCSE *c = data;
-    ImpureMap_clobber(&c->impureData->availableAtTail, heap, false);
+    DFGCSEPhase_ImpureMap_clobber(&c->impureData->availableAtTail, heap, false);
     DFGClobberSet_add(c->graph->arena, &c->writesSoFar, heap);
 }
 
-static bool dominates(const GlobalCSE *c, const DFGBasicBlock *a, const DFGBasicBlock *b) { return Dominators_dominates(c->graph->ssaDominators, a->index, b->index); }
+static bool DFGCSEPhase_dominates(const GlobalCSE *c, const DFGBasicBlock *a, const DFGBasicBlock *b) { return Dominators_dominates(c->graph->ssaDominators, a->index, b->index); }
 
 /// The youngest of them in a block above ours, NULL if there is none.
-static DFGNode *findDominating(const GlobalCSE *c, const PureEntry *e)
+static DFGNode *DFGCSEPhase_findDominating(const GlobalCSE *c, const PureEntry *e)
 {
     for (uint32_t i = e->nodes.size; i--;) {
-        if (dominates(c, e->nodes.data[i]->owner, c->block))
+        if (DFGCSEPhase_dominates(c, e->nodes.data[i]->owner, c->block))
             return e->nodes.data[i];
     }
     return NULL;
 }
 
-static void GlobalCSE_defPure(void *data, const DFGPureValue *value)
+static void DFGCSEPhase_GlobalCSE_defPure(void *data, const DFGPureValue *value)
 {
     GlobalCSE *c = data;
     bool isNew;
-    PureEntry *e = PureMap_add(c->graph->arena, &c->pureValues, value, &isNew);
-    DFGNode *candidate = findDominating(c, e);
+    PureEntry *e = DFGCSEPhase_PureMap_add(c->graph->arena, &c->pureValues, value, &isNew);
+    DFGNode *candidate = DFGCSEPhase_findDominating(c, e);
     if (candidate) {
         DFGNode_replaceWith(c->graph, c->node, candidate);
         c->changed = true;
@@ -406,7 +406,7 @@ static void GlobalCSE_defPure(void *data, const DFGPureValue *value)
     Vector_append(c->graph->arena, &e->nodes, c->node);
 }
 
-static void addPredecessors(const GlobalCSE *c, BlockList *worklist, BitVector *seen, const DFGBasicBlock *block)
+static void DFGCSEPhase_addPredecessors(const GlobalCSE *c, BlockList *worklist, BitVector *seen, const DFGBasicBlock *block)
 {
     for (uint32_t i = block->predecessors.size; i--;) {
         DFGBasicBlock *predecessor = block->predecessors.data[i];
@@ -419,49 +419,49 @@ static void addPredecessors(const GlobalCSE *c, BlockList *worklist, BitVector *
 
 /// Backwards over the predecessors: a block that dominates ours and has the place at its end is the match, and the search does not go beyond it. A write to the place that is met on
 /// any way ends the search, in front of the match or behind it: a block that is neither above the match nor between it and us cannot be met.
-static DFGLazyNode GlobalCSE_findReplacement(GlobalCSE *c, const DFGHeapLocation *at)
+static DFGLazyNode DFGCSEPhase_GlobalCSE_findReplacement(GlobalCSE *c, const DFGHeapLocation *at)
 {
-    DFGLazyNode match = ImpureMap_get(&c->impureData->availableAtTail, at);
-    if (LazyNode_isSet(match) || DFGClobberSet_overlaps(&c->writesSoFar, at->heap))
+    DFGLazyNode match = DFGCSEPhase_ImpureMap_get(&c->impureData->availableAtTail, at);
+    if (DFGCSEPhase_LazyNode_isSet(match) || DFGClobberSet_overlaps(&c->writesSoFar, at->heap))
         return match;
     Vector_for(&c->worklist, i)
         BitVector_clear(&c->seen, c->worklist.data[i]->index);
     Vector_for(&c->seenList, i)
         BitVector_clear(&c->seen, c->seenList.data[i]->index);
     c->worklist.size = c->seenList.size = 0;
-    addPredecessors(c, &c->worklist, &c->seen, c->block);
+    DFGCSEPhase_addPredecessors(c, &c->worklist, &c->seen, c->block);
     while (c->worklist.size) {
         DFGBasicBlock *block = Vector_takeLast(&c->worklist);
         Vector_append(c->graph->arena, &c->seenList, block);
         const ImpureBlockData *data = &c->impureDataMap[block->index];
-        if (block != c->block && dominates(c, block, c->block)) {
-            if (!data->didVisit || LazyNode_isSet(match))
-                stopAt(c->node, "a dominator that was not walked yet, or two matches");
-            match = ImpureMap_get(&data->availableAtTail, at);
-            if (LazyNode_isSet(match))
+        if (block != c->block && DFGCSEPhase_dominates(c, block, c->block)) {
+            if (!data->didVisit || DFGCSEPhase_LazyNode_isSet(match))
+                DFGCSEPhase_stopAt(c->node, "a dominator that was not walked yet, or two matches");
+            match = DFGCSEPhase_ImpureMap_get(&data->availableAtTail, at);
+            if (DFGCSEPhase_LazyNode_isSet(match))
                 continue;
         }
         if (DFGClobberSet_overlaps(&data->writes, at->heap))
             return (DFGLazyNode){ 0 };
-        addPredecessors(c, &c->worklist, &c->seen, block);
+        DFGCSEPhase_addPredecessors(c, &c->worklist, &c->seen, block);
     }
-    if (!LazyNode_isSet(match))
+    if (!DFGCSEPhase_LazyNode_isSet(match))
         return match;
     Vector_for(&c->seenList, i)
-        ImpureMap_add(c->graph->arena, &c->impureDataMap[c->seenList.data[i]->index].availableAtTail, at, match);
-    ImpureMap_add(c->graph->arena, &c->impureData->availableAtTail, at, match);
+        DFGCSEPhase_ImpureMap_add(c->graph->arena, &c->impureDataMap[c->seenList.data[i]->index].availableAtTail, at, match);
+    DFGCSEPhase_ImpureMap_add(c->graph->arena, &c->impureData->availableAtTail, at, match);
     return match;
 }
 
 /// A match that is a constant without a node gets one here, which counts as a value from now on: a constant above us that says the same takes its place.
-static void makeMatchANode(GlobalCSE *c, DFGLazyNode *match)
+static void DFGCSEPhase_makeMatchANode(GlobalCSE *c, DFGLazyNode *match)
 {
-    DFGNode *constant = ensureIsNode(match, &c->insertionSet, c->block, c->nodeIndex);
+    DFGNode *constant = DFGCSEPhase_ensureIsNode(match, &c->insertionSet, c->block, c->nodeIndex);
     constant->owner = c->block;
     DFGPureValue value = { .op = constant->op, .children = constant->children, .info = (uintptr_t)DFGNode_constant(constant) };
     bool isNew;
-    PureEntry *e = PureMap_add(c->graph->arena, &c->pureValues, &value, &isNew);
-    DFGNode *candidate = findDominating(c, e);
+    PureEntry *e = DFGCSEPhase_PureMap_add(c->graph->arena, &c->pureValues, &value, &isNew);
+    DFGNode *candidate = DFGCSEPhase_findDominating(c, e);
     if (candidate) {
         DFGNode_replaceWith(c->graph, constant, candidate);
         *match = DFGLazyNode_make(candidate);
@@ -470,18 +470,18 @@ static void makeMatchANode(GlobalCSE *c, DFGLazyNode *match)
     Vector_append(c->graph->arena, &e->nodes, constant);
 }
 
-static void GlobalCSE_defLocation(void *data, const DFGHeapLocation *at, const DFGLazyNode *value)
+static void DFGCSEPhase_GlobalCSE_defLocation(void *data, const DFGHeapLocation *at, const DFGLazyNode *value)
 {
     GlobalCSE *c = data;
-    DFGLazyNode match = GlobalCSE_findReplacement(c, at);
-    if (!LazyNode_isSet(match)) {
-        ImpureMap_add(c->graph->arena, &c->impureData->availableAtTail, at, *value);
+    DFGLazyNode match = DFGCSEPhase_GlobalCSE_findReplacement(c, at);
+    if (!DFGCSEPhase_LazyNode_isSet(match)) {
+        DFGCSEPhase_ImpureMap_add(c->graph->arena, &c->impureData->availableAtTail, at, *value);
         return;
     }
     if (value->node != c->node)
         return;
     if (!match.node)
-        makeMatchANode(c, &match);
+        DFGCSEPhase_makeMatchANode(c, &match);
     DFGNode_replaceWith(c->graph, c->node, match.node);
     c->changed = true;
 }
@@ -497,7 +497,7 @@ bool DFG_performGlobalCSE(DFGGraph *g)
     c.impureDataMap = Arena_allocate(g->arena, bytes);
     memset(c.impureDataMap, 0, bytes);
 
-    const DFGClobberizeVisitor writes = { .data = &c, .write = addWrite };
+    const DFGClobberizeVisitor writes = { .data = &c, .write = DFGCSEPhase_addWrite };
     Vector_for(&preOrder, i) {
         DFGBasicBlock *block = g->blocks.data[preOrder.data[i]];
         c.impureData = &c.impureDataMap[block->index];
@@ -506,7 +506,7 @@ bool DFG_performGlobalCSE(DFGGraph *g)
     }
 
     DFGGraph_clearReplacements(g);
-    const DFGClobberizeVisitor visitor = { .data = &c, .write = GlobalCSE_write, .defPure = GlobalCSE_defPure, .defLocation = GlobalCSE_defLocation };
+    const DFGClobberizeVisitor visitor = { .data = &c, .write = DFGCSEPhase_GlobalCSE_write, .defPure = DFGCSEPhase_GlobalCSE_defPure, .defLocation = DFGCSEPhase_GlobalCSE_defLocation };
     Vector_for(&preOrder, i) {
         c.block = g->blocks.data[preOrder.data[i]];
         c.impureData = &c.impureDataMap[c.block->index];
@@ -514,7 +514,7 @@ bool DFG_performGlobalCSE(DFGGraph *g)
         for (c.nodeIndex = 0; c.nodeIndex < c.block->nodes.size; c.nodeIndex++) {
             c.node = c.block->nodes.data[c.nodeIndex];
             DFGGraph_performSubstitution(g, c.node);
-            if (isIdentity(c.node)) {
+            if (DFGCSEPhase_isIdentity(c.node)) {
                 DFGNode_replaceWith(g, c.node, DFGEdge_node(c.node->children.child[0]));
                 c.changed = true;
             } else
