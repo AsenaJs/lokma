@@ -4,6 +4,7 @@
 #include "PropertyMethods.h"
 #include "JSValueProperties.h"
 #include "JSHostObject.h"
+#include "JSCell.h"
 #include "NativeExecutable.h"
 #include "Interpreter.h"
 #include "StructureInternals.h"
@@ -139,6 +140,7 @@ static bool js_knows_attributes(JSContext *ctx, JSObject *p, JSAtom name, uint32
     return Structure_get(ctx->rt, JSCell_structure(&p->cell), name, attributes) != invalidOffset || (Structure_hasNonReifiedStaticProperties(s) && Structure_findPropertyHashEntry(s, name, attributes));
 }
 static int JS_GetOwnPropertyInternal2(JSContext *ctx, JSPropertyDescriptor *desc, JSObject *p, JSAtom prop, int *pflags);
+static int js_materialize_own_late(JSContext *ctx, JSObject *p, JSAtom prop);
 /// A bit without its JS_PROP_HAS_ counts for a property that is new, as in today's JS_CreateProperty().
 int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValueConst val, JSValueConst getter, JSValueConst setter, int flags)
 {
@@ -148,6 +150,8 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValu
         return -1;
     }
     JSObject *p = js_cell_object(this_obj);
+    if (!js_is_index(ctx, prop, &index) && js_materialize_own_late(ctx, p, prop) < 0)
+        return -1;
     int unsaid = flags & JS_PROP_C_W_E & ~(flags >> JS_PROP_HAS_SHIFT);
     if (unsaid) {
         int found = JS_GetOwnPropertyInternal2(ctx, NULL, p, prop, NULL);
@@ -243,8 +247,113 @@ JSValue JSGlobalObject_valueOfStaticEntry(JSGlobalObject *caller, JSObject *o, J
     }
     abort();
 }
+typedef struct JSLateCell {
+    CustomGetterSetter base;
+    uint64_t opaque;
+    uint8_t def_type;
+} JSLateCell;
+static JSValue js_late_slot_get(JSGlobalObject *ctx, JSValue base, JSAtom name);
+static bool js_late_slot_put(JSGlobalObject *ctx, JSValue base, JSValue value, JSAtom name);
+static JSValue js_late_slot_materialize(JSGlobalObject *ctx, JSObject *o, JSAtom name, const JSLateCell *late)
+{
+    JSValue marker = JSValue_fromCell(&late->base.cell);
+    uint8_t def_type = late->def_type;
+    uint64_t opaque = late->opaque;
+    JSValue made = def_type == JS_DEF_LATE
+        ? ((JSValue (*)(JSContext *, JSValueConst, JSAtom))(void *)(uintptr_t)opaque)(ctx, JSValue_fromCell(o), name)
+        : js_bytecode_autoinit(ctx, o, name, (void *)(uintptr_t)opaque);
+    JSValue value = js_own_of_c(ctx, made);
+    if (value == ValueEmpty)
+        return JS_EXCEPTION;
+    uint32_t current = 0;
+    JSValue now = JSObject_getDirect(ctx->rt, o, name, &current);
+    if (now == marker)
+        JSObject_putDirect(ctx->rt, o, name, value, current & ~(uint32_t)CustomValue, NULL);
+    return value;
+}
+static JSValue js_late_slot_get(JSGlobalObject *ctx, JSValue base, JSAtom name)
+{
+    JSObject *o = js_cell_object(base);
+    uint32_t attributes = 0;
+    JSValue raw = JSObject_getDirect(ctx->rt, o, name, &attributes);
+    if (raw == ValueEmpty || !(attributes & CustomValue))
+        return raw == ValueEmpty ? ValueUndefined : raw;
+    return js_late_slot_materialize(ctx, o, name, (const JSLateCell *)JSValue_asCell(raw));
+}
+static bool js_late_slot_put(JSGlobalObject *ctx, JSValue base, JSValue value, JSAtom name)
+{
+    JSObject *o = js_cell_object(base);
+    uint32_t attributes = 0;
+    JSValue raw = JSObject_getDirect(ctx->rt, o, name, &attributes);
+    if (raw == ValueEmpty)
+        return true;
+    JSObject_putDirect(ctx->rt, o, name, value, attributes & ~(uint32_t)CustomValue, NULL);
+    return true;
+}
+static int js_materialize_own_late(JSContext *ctx, JSObject *p, JSAtom prop)
+{
+    uint32_t attributes = 0;
+    JSValue raw = JSObject_getDirect(ctx->rt, p, prop, &attributes);
+    if (raw != ValueEmpty && attributes & CustomValue && JSValue_isCell(raw) && JSCell_isCustomGetterSetter(JSValue_asCell(raw))
+        && ((const CustomGetterSetter *)JSValue_asCell(raw))->getter == js_late_slot_get) {
+        if (js_is_exception(js_late_slot_materialize(ctx, p, prop, (const JSLateCell *)JSValue_asCell(raw))))
+            return -1;
+    }
+    return 0;
+}
+__attribute__((weak)) bool JSObject_makeLateProperty(JSGlobalObject *ctx, JSObject *o, JSAtom name)
+{
+    uint32_t attributes = 0;
+    JSValue raw = JSObject_getDirect(ctx->rt, o, name, &attributes);
+    if (raw == ValueEmpty || !(attributes & CustomValue) || !JSValue_isCell(raw) || !JSCell_isCustomGetterSetter(JSValue_asCell(raw)))
+        return true;
+    const CustomGetterSetter *cgs = (const CustomGetterSetter *)JSValue_asCell(raw);
+    if (cgs->getter != js_late_slot_get)
+        return true;
+    return !js_is_exception(js_late_slot_materialize(ctx, o, name, (const JSLateCell *)cgs));
+}
+static JSLateCell *js_late_cell_create(VM *vm, uint8_t def_type, uint64_t opaque)
+{
+    VMStructures *structures = VM_structures(vm);
+    if (!structures->customGetterSetterStructure)
+        structures->customGetterSetterStructure = Structure_create(vm, NULL, ValueNull, CustomGetterSetter_typeInfo, &CustomGetterSetter_info, 0, 0);
+    JSLateCell *cell = Heap_allocate(vm, sizeof *cell, (CellAttributes){ DoesNotNeedDestruction, HeapCell_JSCell }, AllocationFailureMode_Assert);
+    cell->base.getter = js_late_slot_get;
+    cell->base.setter = js_late_slot_put;
+    cell->opaque = opaque;
+    cell->def_type = def_type;
+    JSCell_initialize(&cell->base.cell, structures->customGetterSetterStructure);
+    return JSCell_finishCreation(vm, cell);
+}
 static int js_define_static_entry(JSContext *ctx, JSValueConst obj, JSObject *p, JSAtom name, const JSCFunctionListEntry *e)
 {
+    if ((e->def_type == JS_DEF_LATE || e->def_type == JS_DEF_LATE_BYTECODE) && !JSObject_propertyMethods(p)) {
+        uint32_t index;
+        if (!js_is_index(ctx, name, &index)) {
+            Structure *s = JSCell_structure(&p->cell);
+            uint32_t existing = 0;
+            bool has = Structure_get(ctx->rt, s, name, &existing) != invalidOffset
+                || (Structure_hasNonReifiedStaticProperties(s) && Structure_findPropertyHashEntry(s, name, &existing));
+            if (!has) {
+                if (!Structure_isStructureExtensible(s))
+                    return 0;
+                JSLateCell *late = js_late_cell_create(ctx->rt, e->def_type, e->def_type == JS_DEF_LATE ? e->u.u64 : (uint64_t)(uintptr_t)e->magic);
+                JSObject_putDirect(ctx->rt, p, name, JSValue_fromCell(late), attributesOfStaticEntry(e, name) | CustomValue, NULL);
+                return 0;
+            }
+            uint32_t wanted = attributesOfStaticEntry(e, name);
+            if (!(existing & DontDelete)) {
+                JSLateCell *late = js_late_cell_create(ctx->rt, e->def_type, e->def_type == JS_DEF_LATE ? e->u.u64 : (uint64_t)(uintptr_t)e->magic);
+                JSObject_putDirect(ctx->rt, p, name, JSValue_fromCell(late), wanted | CustomValue, NULL);
+                return 0;
+            }
+            if (!(wanted & DontDelete) || ((existing ^ wanted) & DontEnum) || (existing & (Accessor | CustomAccessor)) || (existing & ReadOnly))
+                return 0;
+            JSLateCell *late = js_late_cell_create(ctx->rt, e->def_type, e->def_type == JS_DEF_LATE ? e->u.u64 : (uint64_t)(uintptr_t)e->magic);
+            JSObject_putDirect(ctx->rt, p, name, JSValue_fromCell(late), wanted | CustomValue, NULL);
+            return 0;
+        }
+    }
     JSValue value = JSGlobalObject_valueOfStaticEntry(ctx, p, name, e);
     if (value == ValueEmpty)
         return -1;
@@ -368,6 +477,29 @@ static int JS_DefineAutoInitProperty(JSContext *ctx, JSValueConst this_obj, JSAt
     abort();
 }
 
+static JSValue js_custom_getter_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic, JSValue *func_data)
+{
+    (void)argc, (void)argv, (void)magic;
+    const CustomGetterSetter *pair = (const CustomGetterSetter *)JSValue_asCell(func_data[0]);
+    JSAtom prop = JS_ValueToAtom(ctx, func_data[1]);
+    if (prop == JS_ATOM_NULL)
+        return JS_EXCEPTION;
+    JSValue answer = pair->getter(ctx, this_val, prop);
+    JS_FreeAtom(ctx, prop);
+    return js_dup(answer);
+}
+static JSValue js_custom_setter_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic, JSValue *func_data)
+{
+    (void)magic;
+    const CustomGetterSetter *pair = (const CustomGetterSetter *)JSValue_asCell(func_data[0]);
+    JSAtom prop = JS_ValueToAtom(ctx, func_data[1]);
+    if (prop == JS_ATOM_NULL)
+        return JS_EXCEPTION;
+    JSValue val = argc > 0 ? argv[0] : JS_UNDEFINED;
+    bool ok = pair->setter(ctx, this_val, val, prop);
+    JS_FreeAtom(ctx, prop);
+    return !ok && JS_HasException(ctx) ? JS_EXCEPTION : JS_UNDEFINED;
+}
 static int JS_GetOwnPropertyInternal2(JSContext *ctx, JSPropertyDescriptor *desc, JSObject *p, JSAtom prop, int *pflags)
 {
     PropertySlot slot;
@@ -394,6 +526,35 @@ static int JS_GetOwnPropertyInternal2(JSContext *ctx, JSPropertyDescriptor *desc
         const GetterSetter *pair = (GetterSetter *)JSValue_asCell(slot.value);
         desc->getter = js_dup(GetterSetter_getterOrUndefined(pair));
         desc->setter = js_dup(GetterSetter_setterOrUndefined(pair));
+        return true;
+    }
+    if (slot.attributes & CustomAccessor) {
+        const CustomGetterSetter *pair = (const CustomGetterSetter *)JSValue_asCell(slot.value);
+        JSValue key = JS_AtomToValue(ctx, prop);
+        if (js_is_exception(key))
+            return -1;
+        JSValueConst data[2] = { slot.value, key };
+        if (pair->getter) {
+            desc->getter = JS_NewCFunctionData(ctx, js_custom_getter_call, 0, 0, 2, data);
+            if (js_is_exception(desc->getter) || js_method_set_properties(ctx, desc->getter, prop, JS_PROP_HAS_GET, JS_UNDEFINED)) {
+                JS_FreeValue(ctx, desc->getter);
+                desc->getter = JS_UNDEFINED;
+                JS_FreeValue(ctx, key);
+                return -1;
+            }
+        }
+        if (pair->setter) {
+            desc->setter = JS_NewCFunctionData(ctx, js_custom_setter_call, 1, 0, 2, data);
+            if (js_is_exception(desc->setter) || js_method_set_properties(ctx, desc->setter, prop, JS_PROP_HAS_SET, JS_UNDEFINED)) {
+                JS_FreeValue(ctx, desc->getter);
+                JS_FreeValue(ctx, desc->setter);
+                desc->getter = JS_UNDEFINED;
+                desc->setter = JS_UNDEFINED;
+                JS_FreeValue(ctx, key);
+                return -1;
+            }
+        }
+        JS_FreeValue(ctx, key);
         return true;
     }
     desc->value = js_dup(PropertySlot_getValue(ctx, &slot, prop, JSValue_fromCell(p)));
@@ -515,10 +676,39 @@ int JS_HasProperty(JSContext *ctx, JSValueConst obj, JSAtom prop)
     uint32_t index;
     if (!js_is_object(obj))
         return false;
-    PropertySlot_init(&slot);
-    slot.internalMethodType = InternalMethodType_HasProperty;
-    bool found = js_is_index(ctx, prop, &index) ? JSObject_getPropertySlotByIndex(ctx, js_cell_object(obj), index, &slot) : JSObject_getPropertySlot(ctx, js_cell_object(obj), prop, &slot);
-    return JS_HasException(ctx) ? -1 : found;
+    JSObject *p = js_cell_object(obj);
+    if (js_is_index(ctx, prop, &index)) {
+        PropertySlot_init(&slot);
+        slot.internalMethodType = InternalMethodType_HasProperty;
+        bool found = JSObject_getPropertySlotByIndex(ctx, p, index, &slot);
+        return JS_HasException(ctx) ? -1 : found;
+    }
+    for (JSObject *at = p; at;) {
+        const Structure *s = JSCell_structure(&at->cell);
+        if (Structure_typeInfo(s).flags & OverridesGetOwnPropertySlot) {
+            PropertySlot_init(&slot);
+            slot.internalMethodType = InternalMethodType_HasProperty;
+            slot.thisValue = obj;
+            bool found = JSObject_getOwnPropertySlot(ctx, at, prop, &slot);
+            if (JS_HasException(ctx))
+                return -1;
+            if (found)
+                return true;
+            if (slot.isTaintedByOpaqueObject)
+                return false;
+        } else {
+            uint32_t attributes;
+            if (js_knows_attributes(ctx, at, prop, &attributes))
+                return true;
+        }
+        if (at->cell.type >= FirstTypedArrayType && at->cell.type <= LastTypedArrayTypeExcludingDataView && JSAtom_isCanonicalNumericIndexString(ctx->rt, prop))
+            return false;
+        if (Structure_typeInfo(s).flags & OverridesGetPrototype)
+            return false;
+        JSValue proto = Structure_storedPrototype(s, at);
+        at = js_is_object(proto) ? js_cell_object(proto) : NULL;
+    }
+    return false;
 }
 
 static int JS_SetPrototypeInternal(JSContext *ctx, JSValueConst obj, JSValueConst proto_val, bool throw_flag)

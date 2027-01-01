@@ -89,7 +89,8 @@ typedef union TestBlock {
 
 _Static_assert(sizeof(TestBlock) == blockSize, "TestBlock matches MarkedBlock size");
 
-static alignas(blockSize) TestBlock test_blocks[TEST_NUM_BLOCKS];
+static alignas(blockSize) TestBlock test_block_pool[TEST_NUM_BLOCKS * 2];
+static TestBlock *test_blocks;
 static MarkedSpace test_marked_space;
 static Subspace test_subspace;
 static VM test_vm;
@@ -617,6 +618,37 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
     return JSValue_fromCell(o);
 }
 
+typedef struct TestCFunctionData {
+    JSFunction fn;
+    JSCFunctionData *func;
+    int magic;
+    JSValue data[2];
+} TestCFunctionData;
+
+JSValue JS_NewCFunctionData(JSContext *ctx, JSCFunctionData *func, int length, int magic, int data_len, JSValueConst *data)
+{
+    (void)length;
+    assert(data_len <= 2);
+    NativeExecutable *ne = test_alloc_cell(sizeof *ne);
+    JSCell_initialize(&ne->cell, test_native_exec_structure);
+    ne->target.any = (void *)func;
+    ne->magic = magic;
+    TestCFunctionData *cf = test_alloc_cell(sizeof *cf);
+    JSCell_initialize(&cf->fn.object.cell, test_js_function_structure);
+    cf->fn.executableOrRareData = (uintptr_t)&ne->cell;
+    cf->fn.scopeChain = (JSScope *)(void *)ctx;
+    cf->func = func;
+    cf->magic = magic;
+    for (int i = 0; i < data_len; i++)
+        cf->data[i] = data[i];
+    return JSValue_fromCell(cf);
+}
+static JSValue test_call_cfunc_data(JSContext *ctx, JSValue fn_val, JSValue this_val, int argc, JSValueConst *argv)
+{
+    TestCFunctionData *cf = (TestCFunctionData *)(void *)JSValue_asCell(fn_val);
+    return cf->func(ctx, this_val, argc, argv, cf->magic, cf->data);
+}
+
 static JSValue JS_NewCFunction4(JSContext *ctx, JSCFunction *func, JSAtom name, int length, JSCFunctionEnum cproto, int magic, JSValueConst proto_val, int n_fields)
 {
     (void)length, (void)proto_val, (void)n_fields;
@@ -667,9 +699,9 @@ static JSValue js_bytecode_autoinit(JSContext *ctx, JSObject *o, JSAtom name, vo
 static bool test_object_flags[TEST_MAX_CELLS][8];
 static uint32_t test_cell_index(const void *p)
 {
-    uintptr_t base = (uintptr_t)&test_blocks[0];
+    uintptr_t base = (uintptr_t)test_blocks;
     uintptr_t off = (uintptr_t)p - base;
-    assert(off < sizeof(test_blocks));
+    assert(off < TEST_NUM_BLOCKS * sizeof(TestBlock));
     uint32_t blk = (uint32_t)(off / blockSize);
     uintptr_t in_blk = (uintptr_t)p - (uintptr_t)&test_blocks[blk].slots[0];
     return blk * TEST_SLOTS_PER_BLOCK + (uint32_t)(in_blk / sizeof(TestCellSlot));
@@ -956,6 +988,8 @@ static HostClass test_host_class = {
 
 const ClassInfo JSFinalObject_info = { .className = "Object", .classID = JS_CLASS_OBJECT };
 const TypeInfo JSFinalObject_typeInfo = { FinalObjectType, 0 };
+const ClassInfo CustomGetterSetter_info = { .className = "CustomGetterSetter" };
+const TypeInfo CustomGetterSetter_typeInfo = { CustomGetterSetterType, StructureIsImmortal };
 const ClassInfo JSBoundFunction_info = { .className = "Function", .classID = JS_CLASS_BOUND_FUNCTION };
 const ClassInfo JSModuleRecord_info = { .className = "ModuleRecord" };
 
@@ -1025,6 +1059,25 @@ static JSValue sample_cfunc_magic(JSContext *ctx, JSValueConst this_val, int arg
 {
     (void)ctx, (void)this_val, (void)argc, (void)argv;
     return JSValue_fromInt32(magic);
+}
+
+static int test_custom_accessor_get_calls = 0;
+static int test_custom_accessor_set_calls = 0;
+static JSValue test_custom_accessor_val = ValueUndefined;
+
+static JSValue sample_custom_accessor_get(JSGlobalObject *ctx, JSValue this_val, JSAtom name)
+{
+    (void)ctx, (void)this_val, (void)name;
+    test_custom_accessor_get_calls++;
+    return test_custom_accessor_val;
+}
+
+static bool sample_custom_accessor_set(JSGlobalObject *ctx, JSValue this_val, JSValue value, JSAtom name)
+{
+    (void)ctx, (void)this_val, (void)name;
+    test_custom_accessor_set_calls++;
+    test_custom_accessor_val = value;
+    return true;
 }
 
 static JSValue sample_late_fn(JSContext *ctx, JSValueConst obj, JSAtom name)
@@ -1156,6 +1209,8 @@ static const ClassInfo string_obj_info = { .className = "String", .classID = JS_
 static void setup_env(void)
 {
     test_init_builtin_atoms();
+    bool first_half_ok = ((uintptr_t)&test_block_pool[0] & ~(uintptr_t)UINT32_MAX) == ((uintptr_t)&test_block_pool[TEST_NUM_BLOCKS - 1] & ~(uintptr_t)UINT32_MAX);
+    test_blocks = first_half_ok ? &test_block_pool[0] : &test_block_pool[TEST_NUM_BLOCKS];
     test_subspace.space = &test_marked_space;
     for (uint32_t i = 0; i < TEST_NUM_BLOCKS; i++) {
         test_blocks[i].header.vm = &test_vm;
@@ -1322,6 +1377,28 @@ static void test_define_assign_delete(JSContext *ctx)
     assert(JS_DefineProperty(ctx, JSValue_fromCell(obj), a_acc, ValueUndefined, ValueUndefined, gfn2, JS_PROP_HAS_SET | JS_PROP_THROW) == -1);
     assert(strstr(test_last_error, "setter"));
     test_clear_error(ctx);
+
+    JSAtom a_cacc = test_intern_atom("cacc", JS_ATOM_KIND_STRING);
+    CustomGetterSetter *cgs = test_alloc_cell(sizeof *cgs);
+    if (!ctx->rt->structures.customGetterSetterStructure)
+        ctx->rt->structures.customGetterSetterStructure = Structure_create(ctx->rt, NULL, ValueNull, CustomGetterSetter_typeInfo, &CustomGetterSetter_info, 0, 0);
+    JSCell_initialize(&cgs->cell, ctx->rt->structures.customGetterSetterStructure);
+    cgs->getter = sample_custom_accessor_get;
+    cgs->setter = sample_custom_accessor_set;
+    JSObject_putDirect(ctx->rt, obj, a_cacc, JSValue_fromCell(cgs), CustomAccessor, NULL);
+    test_custom_accessor_get_calls = 0;
+    test_custom_accessor_set_calls = 0;
+    test_custom_accessor_val = JSValue_fromInt32(321);
+    JSPropertyDescriptor cdesc;
+    assert(JS_GetOwnPropertyInternal2(ctx, &cdesc, obj, a_cacc, &pflags) == true);
+    assert(test_custom_accessor_get_calls == 0);
+    assert((pflags & JS_PROP_GETSET) && JS_IsFunction(ctx, cdesc.getter) && JS_IsFunction(ctx, cdesc.setter));
+    assert(test_call_cfunc_data(ctx, cdesc.getter, JSValue_fromCell(obj), 0, NULL) == JSValue_fromInt32(321));
+    assert(test_custom_accessor_get_calls == 1);
+    JSValueConst set_arg = JSValue_fromInt32(654);
+    assert(test_call_cfunc_data(ctx, cdesc.setter, JSValue_fromCell(obj), 1, &set_arg) == JS_UNDEFINED);
+    assert(test_custom_accessor_set_calls == 1 && test_custom_accessor_val == JSValue_fromInt32(654));
+    JS_FreeAtom(ctx, a_cacc);
 
     test_atom_is_array_index_calls = 0;
     test_parse_index_calls = 0;
@@ -1599,8 +1676,15 @@ static void test_static_tables_and_autoinit(JSContext *ctx)
     int pflags = 0;
     assert(JS_GetOwnPropertyInternal2(ctx, NULL, obj, a_late, &pflags) == true);
     assert(test_late_calls == 0 && (pflags & JS_PROP_C_W_E) == JS_PROP_C_W_E);
+    assert(JS_HasProperty(ctx, JSValue_fromCell(obj), a_late) == true);
+    assert(test_late_calls == 0);
+    JSObject *child_of_late = make_plain_object(ctx, JSValue_fromCell(obj));
+    assert(JS_HasProperty(ctx, JSValue_fromCell(child_of_late), a_late) == true);
+    assert(test_late_calls == 0);
 
     assert(JS_GetProperty(ctx, JSValue_fromCell(obj), a_alias) == JSValue_fromInt32(42));
+    assert(JS_GetProperty(ctx, JSValue_fromCell(obj), a_late) == JSValue_fromInt32(555));
+    assert(test_late_calls == 1);
     assert(JS_GetProperty(ctx, JSValue_fromCell(obj), a_late) == JSValue_fromInt32(555));
     assert(test_late_calls == 1);
     assert(JS_GetProperty(ctx, JSValue_fromCell(obj), a_libfn) == JSValue_fromInt32(770));
@@ -1616,8 +1700,54 @@ static void test_static_tables_and_autoinit(JSContext *ctx)
     assert(JS_DefineAutoInitProperty(ctx, JSValue_fromCell(holder), JS_ATOM_NULL, JS_AUTOINIT_ID_BYTECODE, (void *)(uintptr_t)JS_BUILTIN_ARRAY_FROMASYNC, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) == true);
     JSAtom a_fromAsync = test_intern_atom("fromAsync", JS_ATOM_KIND_STRING);
     test_late_bytecode_calls = 0;
+    assert(JS_HasProperty(ctx, JSValue_fromCell(holder), a_fromAsync) == true && test_late_bytecode_calls == 0);
     assert(JS_GetProperty(ctx, JSValue_fromCell(holder), a_fromAsync) == JSValue_fromInt32(1000 + JS_BUILTIN_ARRAY_FROMASYNC));
     assert(test_late_bytecode_calls == 1);
+
+    JSObject *pop_ctor = make_plain_object(ctx, ValueNull);
+    JSAtom a_from = test_intern_atom("from", JS_ATOM_KIND_STRING);
+    JSAtom a_zip = test_intern_atom("zip", JS_ATOM_KIND_STRING);
+    JSObject_putDirect(ctx->rt, pop_ctor, a_from, JSValue_fromInt32(1), 0, NULL);
+    test_late_bytecode_calls = 0;
+    assert(JS_DefineAutoInitProperty(ctx, JSValue_fromCell(pop_ctor), JS_ATOM_NULL, JS_AUTOINIT_ID_BYTECODE, (void *)(uintptr_t)JS_BUILTIN_ITERATOR_ZIP, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) == true);
+    assert(test_late_bytecode_calls == 0);
+    assert(JS_HasProperty(ctx, JSValue_fromCell(pop_ctor), a_zip) == true && test_late_bytecode_calls == 0);
+    JSPropertyEnum *ptab = NULL;
+    uint32_t plen = 0;
+    assert(JS_GetOwnPropertyNamesInternal(ctx, &ptab, &plen, pop_ctor, JS_GPN_STRING_MASK) == 0);
+    assert(plen == 2 && ptab[0].atom == a_from && ptab[1].atom == a_zip && test_late_bytecode_calls == 0);
+    js_free_prop_enum(ctx, ptab, plen);
+    assert(JS_GetProperty(ctx, JSValue_fromCell(pop_ctor), a_zip) == JSValue_fromInt32(1000 + JS_BUILTIN_ITERATOR_ZIP));
+    assert(test_late_bytecode_calls == 1);
+    assert(JS_GetProperty(ctx, JSValue_fromCell(pop_ctor), a_zip) == JSValue_fromInt32(1000 + JS_BUILTIN_ITERATOR_ZIP));
+    assert(test_late_bytecode_calls == 1);
+
+    JSObject *mixed_late = make_plain_object(ctx, ValueNull);
+    static const JSCFunctionListEntry mixed_entries[] = {
+        JS_PROP_INT32_DEF("pre_i", 1, JS_PROP_C_W_E),
+        { "mid_late", JS_PROP_C_W_E, JS_DEF_LATE, 0, { .u64 = (uint64_t)(uintptr_t)sample_late_fn } },
+        JS_PROP_INT32_DEF("post_i", 2, JS_PROP_C_W_E),
+    };
+    JSAtom a_pre_i = test_intern_atom("pre_i", JS_ATOM_KIND_STRING);
+    JSAtom a_mid_late = test_intern_atom("mid_late", JS_ATOM_KIND_STRING);
+    JSAtom a_post_i = test_intern_atom("post_i", JS_ATOM_KIND_STRING);
+    test_late_calls = 0;
+    assert(JS_SetPropertyFunctionList(ctx, JSValue_fromCell(mixed_late), mixed_entries, 3) == 0);
+    assert(test_late_calls == 0);
+    assert(JS_HasProperty(ctx, JSValue_fromCell(mixed_late), a_mid_late) == true && test_late_calls == 0);
+    assert(JS_GetOwnPropertyNamesInternal(ctx, &ptab, &plen, mixed_late, JS_GPN_STRING_MASK) == 0);
+    assert(plen == 3 && ptab[0].atom == a_pre_i && ptab[1].atom == a_mid_late && ptab[2].atom == a_post_i && test_late_calls == 0);
+    js_free_prop_enum(ctx, ptab, plen);
+    JSObject *heir = make_plain_object(ctx, JSValue_fromCell(mixed_late));
+    assert(JS_SetPropertyInternal2(ctx, JSValue_fromCell(heir), a_mid_late, JSValue_fromInt32(88), JSValue_fromCell(heir), JS_PROP_THROW) == true);
+    assert(JS_GetProperty(ctx, JSValue_fromCell(heir), a_mid_late) == JSValue_fromInt32(88));
+    assert(JS_GetProperty(ctx, JSValue_fromCell(mixed_late), a_mid_late) == JSValue_fromInt32(555));
+    assert(test_late_calls == 1);
+    JS_FreeAtom(ctx, a_from);
+    JS_FreeAtom(ctx, a_zip);
+    JS_FreeAtom(ctx, a_pre_i);
+    JS_FreeAtom(ctx, a_mid_late);
+    JS_FreeAtom(ctx, a_post_i);
 
     JSObject *ord_obj = make_plain_object(ctx, ValueNull);
     JSAtom a_first = test_intern_atom("first", JS_ATOM_KIND_STRING);
