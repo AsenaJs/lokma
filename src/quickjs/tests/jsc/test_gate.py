@@ -120,6 +120,14 @@ class GateTests(unittest.TestCase):
             units.write_text(header + row)
             registry = runpy.run_path(tests / "gate.py")["registry"]
             self.assertIsNone(registry(set())["bindings_test"][1])
+            lifetimes = 'lifetimes\t120\tsh "$top/tests/jsc/lifetimes_test.sh"\n'
+            standalone = "".join(line for line in header.splitlines(keepends=True) if "lifetimes_test.sh" not in line)
+            units.write_text(standalone + row)
+            suites = registry(set())
+            self.assertEqual(suites["lifetimes_test"][1][-1], "--focused")
+            units.write_text(standalone + row + lifetimes)
+            self.assertIsNone(registry(set())["lifetimes_test"][1])
+            units.write_text(header + row)
             host = "src/quickjs/glue/module.c"
             result = run(host)
             self.assertNotEqual(result.returncode, 0)

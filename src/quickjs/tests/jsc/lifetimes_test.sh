@@ -4,6 +4,17 @@ here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../.." && pwd)
 : "${LOKMA:?source tools/env.sh first}"
 limited=${limited:-$LOKMA/tools/limited}
+if [ "${1:-}" = --focused ]; then
+    out=${OUT:?set OUT}/lifetimes
+    mkdir -p "$out"
+    jsc=$top/jsc
+    "$limited" free clang -std=gnu17 -DLOKMA_JSVALUE64 -D_GNU_SOURCE -Wall -Wextra -Werror \
+        -I"$top" -I"$top/engine" -I"$jsc" -I"$jsc/borders" -I"$jsc/runtime" -I"$jsc/bytecode" \
+        -I"$jsc/heap" -I"$jsc/jit" -I"$jsc/wtf" -I"$jsc/dfg" -O1 -g1 -ffunction-sections \
+        -fdata-sections -fsanitize=address,undefined -fno-sanitize-recover=all -fuse-ld=lld \
+        -Wl,--gc-sections "$here/lifetimes_destroy.c" "$jsc/runtime/JSLexicalEnvironment.c" -o "$out/destroy"
+    exec "$limited" run "$out/destroy"
+fi
 out=${1:-${OUT:-${TMPDIR:?source tools/env.sh first}/jsc-lifetimes}/lifetimes}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)

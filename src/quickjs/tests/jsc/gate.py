@@ -62,6 +62,8 @@ def registry(changed):
         if name in suites:
             raise ValueError(f"duplicate suite {name}")
         files = {runner, name + ".c"}
+        if name == "lifetimes_test":
+            files.update(("lifetimes_destroy.c", "lifetimes_osr.c", "lifetimes_test.js", "lifetimes_ctor.js", "lifetimes_scoped.js"))
         if name == "marks/marks":
             files = {runner}
         if name == "yarr/run":
@@ -189,6 +191,7 @@ def registry(changed):
             delegated.add(script)
     engines = dict.fromkeys(("bindings_test", "code_doors", "host_doors", "library_fields",
                              "map_fields", "operator_values", "promise_fields"), "")
+    engines["lifetimes_test"] = "runtime/JSFunction* runtime/JSLexicalEnvironment runtime/Arguments runtime/FunctionPropertyMethods runtime/ScopeInternals tests/jsc/lifetimes_*"
     if (HERE / "marks").exists() or "marks/marks.sh" in delegated:
         engines["marks/marks"] = "tests/jsc/marks/*"
         for file in ("marks/check.c", "marks/listing.c", "marks/cases.txt"):
@@ -199,7 +202,8 @@ def registry(changed):
     )) or "host_fields.sh" in delegated:
         engines["host_fields"] = " ".join(HOST_INPUTS)
     for name, triggers in engines.items():
-        add(name, triggers)
+        args = ["--focused"] if name == "lifetimes_test" else []
+        add(name, triggers, None, *args)
         if name + ".sh" in delegated:
             suites[name] = (suites[name][0], None)
             delegated.remove(name + ".sh")

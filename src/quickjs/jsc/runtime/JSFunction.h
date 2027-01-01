@@ -43,6 +43,7 @@ typedef void OwnNameFunctor(void *opaque, JSAtom name, uint32_t attributes);
 bool JSFunction_forEachOwnName(JSGlobalObject *ctx, JSFunction *f, OwnNameFunctor *functor, void *opaque_);
 
 FunctionRareData *FunctionRareData_create(VM *vm, JSCell *executable);
+void FunctionRareData_destroy(VM *vm, JSCell *cell);
 void FunctionRareData_clear(VM *vm, FunctionRareData *r, const char *reason);
 /// For `new` of a built-in class with this function as new.target: starts the watching, then FunctionRareData_createInternalFunctionAllocationStructureFromBase() of profile.h. Call this one.
 Structure *FunctionRareData_internalFunctionAllocationStructure(VM *vm, JSGlobalObject *baseRealm, FunctionRareData *r, JSObject *prototype, Structure *base);
@@ -72,6 +73,7 @@ void JSLexicalEnvironment_forEachName(JSLexicalEnvironment *e, OwnNameFunctor *f
 
 /// ScopedArgumentsTable. Locked by whoever asks a SymbolTable for it; a change then makes a copy. NULL: no memory.
 ScopedArgumentsTable *ScopedArgumentsTable_tryCreate(VM *vm, uint32_t length);
+void ScopedArgumentsTable_destroy(VM *vm, JSCell *cell);
 ScopedArgumentsTable *ScopedArgumentsTable_trySetLength(VM *vm, ScopedArgumentsTable *t, uint32_t length);
 ScopedArgumentsTable *ScopedArgumentsTable_trySet(VM *vm, ScopedArgumentsTable *t, uint32_t index, ScopeOffset offset);
 void ScopedArgumentsTable_trySetWatchpointSet(ScopedArgumentsTable *t, uint32_t index, InlineWatchpointSet *set);
