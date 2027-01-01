@@ -69,7 +69,7 @@ static void reduceMemoryMove(B3ReduceStrength *r)
         [Width8] = { B3_Load8Z, B3_Int32 }, [Width16] = { B3_Load16Z, B3_Int32 }, [Width32] = { B3_Load, B3_Int32 }, [Width64] = { B3_Load, B3_Int64 }, [Width128] = { B3_Load, B3_V128 },
     };
     const B3BulkMemoryValue *move = (const B3BulkMemoryValue *)r->value;
-    if (!B3Value_hasInt(move->base.child[2]))
+    if (move->base.kind.traps || !B3Value_hasInt(move->base.child[2]))
         return;
     uint64_t count = (uint64_t)B3Value_asInt(move->base.child[2]);
     if (count > BulkThreshold)
@@ -103,7 +103,7 @@ static void insertPattern(void *data, B3Value *v)
 static void reduceMemoryFill(B3ReduceStrength *r)
 {
     const B3BulkMemoryValue *fill = (const B3BulkMemoryValue *)r->value;
-    if (!B3Value_hasInt(fill->base.child[2]))
+    if (fill->base.kind.traps || !B3Value_hasInt(fill->base.child[2]))
         return;
     uint32_t elementSize = Width_bytes(B3BulkMemoryValue_fillWidth(fill));
     uint64_t count = (uint64_t)B3Value_asInt(fill->base.child[2]);

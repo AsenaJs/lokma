@@ -755,7 +755,7 @@ static void handCertainExit(void)
     keep(m, phi);
     giveBack(m, phi);
     reduce(m);
-    WANT(countOf(m, B3_Phi) == 0 && countOf(m, B3_Mul) == 0 && countOf(m, B3_Oops) == 1 && countOf(m, B3_Check) == 0);
+    WANT(countOf(m, B3_Phi) == 0 && countOf(m, B3_Mul) == 0 && countOf(m, B3_Oops) == 1 && countOf(m, B3_Check) == 0 && countOf(m, B3_Patchpoint) == 1);
     Vector_for(&m->p->values, i) {
         const B3PatchpointValue *v = (const B3PatchpointValue *)m->p->values.data[i];
         if (!v || !B3Value_is(&v->stackmap.base, B3_Patchpoint))

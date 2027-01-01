@@ -320,6 +320,8 @@ static void replaceCheckWithExit(B3ReduceStrength *r)
     patchpoint->effects = (B3Effects){ .exitsSideways = true, .reads = B3_HEAP_TOP };
     for (uint32_t i = 1; i < B3Value_numChildren(r->value); i++)
         B3StackmapValue_append(r->proc, &patchpoint->stackmap, child(r, i), B3StackmapValue_rep(check, i));
+    patchpoint->stackmap.earlyClobbered = check->earlyClobbered;
+    patchpoint->stackmap.lateClobbered = check->lateClobbered;
     B3StackmapValue_setGenerator(&patchpoint->stackmap, check->generator, check->generatorData);
 
     for (uint32_t i = r->index + 1; i < r->block->values.size; i++) {
