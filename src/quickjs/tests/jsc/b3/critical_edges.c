@@ -96,8 +96,51 @@ static void singleSuccessor(bool returnsValue)
     Arena_end(&arena);
 }
 
+static void switches(bool repeated)
+{
+    enum { count = 512 };
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    B3BasicBlock *entry = B3Procedure_addBlock(p, 1);
+    B3BasicBlock *sources[] = { B3Procedure_addBlock(p, 2), B3Procedure_addBlock(p, 3) };
+    branch(p, entry, sources[0], sources[1]);
+    B3BasicBlock *targets[count];
+    unsigned n = repeated ? 1 : count;
+    for (unsigned i = 0; i < n; i++) {
+        targets[i] = B3Procedure_addBlock(p, 4);
+        B3BasicBlock_append(p, targets[i], B3Procedure_add(p, B3Kind_make(B3_Return), B3_Void, NULL, 0, NULL));
+    }
+    for (unsigned i = 0; i < 2; i++) {
+        B3BasicBlock *source = sources[i];
+        B3Value *key = B3Procedure_addInt32Constant(p, NULL, i);
+        B3BasicBlock_append(p, source, key);
+        B3Value *v = B3Procedure_add(p, B3Kind_make(B3_Switch), B3_Void, NULL, 1, &key);
+        B3BasicBlock_append(p, source, v);
+        for (unsigned j = 1; j < count; j++)
+            B3SwitchValue_appendCase((B3SwitchValue *)v, source, j, (B3FrequentedBlock){ targets[repeated ? 0 : count - j], FrequencyClass_Normal });
+        B3SwitchValue_setFallThrough((B3SwitchValue *)v, source, (B3FrequentedBlock){ targets[0], FrequencyClass_Rare });
+    }
+    B3Procedure_resetReachability(p);
+    checkGraph(p);
+    B3_breakCriticalEdges(p);
+    B3_check(p->blocks.size == 3 + n + 2 * count, "switch pad count");
+    for (unsigned i = 0; i < 2; i++) {
+        for (unsigned j = 0; j < count; j++) {
+            B3BasicBlock *pad = sources[i]->successors.data[j].block;
+            B3BasicBlock *target = targets[repeated ? 0 : count - 1 - j];
+            B3_check(pad->successors.data[0].block == target, "wrong switch target");
+            B3_check(target->predecessors.data[repeated ? i * count + j : i] == pad, "unstable switch order");
+        }
+    }
+    checkGraph(p);
+    Arena_end(&arena);
+}
+
 int main(void)
 {
+    switches(true);
+    switches(false);
     singleSuccessor(false);
     singleSuccessor(true);
     repeatedEdges(false);

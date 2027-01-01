@@ -14,24 +14,54 @@ B3BasicBlock *B3BlockInsertionSet_insertBefore(B3BlockInsertionSet *s, B3BasicBl
     return result;
 }
 
+static bool needsPad(const B3BasicBlock *block)
+{
+    return block->successors.size > 1 || Vector_last(&block->values)->type != B3_Void;
+}
+
 void B3_breakCriticalEdges(B3Procedure *p)
 {
-    B3BlockInsertionSet insertionSet = { .proc = p };
+    typedef struct Edge { B3BasicBlock *from; B3FrequentedBlock *slot; } Edge;
+    Arena scratch;
+    Arena_begin(&scratch);
+    Vector(Edge) *incoming = NULL;
     Vector_for(&p->blocks, b) {
         B3BasicBlock *block = p->blocks.data[b];
-        if (!block || (block->successors.size <= 1 && Vector_last(&block->values)->type == B3_Void))
+        if (!block || !needsPad(block))
             continue;
         Vector_for(&block->successors, i) {
-            B3BasicBlock *successor = block->successors.data[i].block;
-            if (successor->predecessors.size <= 1)
+            B3FrequentedBlock *slot = &block->successors.data[i];
+            if (slot->block->predecessors.size <= 1)
                 continue;
-            B3BasicBlock *pad = B3BlockInsertionSet_insertBefore(&insertionSet, successor, successor->frequency);
-            B3BasicBlock_append(p, pad, B3Procedure_add(p, B3Kind_make(B3_Jump), B3_Void, successor->values.data[0]->origin, 0, NULL));
-            B3BasicBlock_setSuccessor(pad, (B3FrequentedBlock){ successor, FrequencyClass_Normal });
-            B3BasicBlock_addPredecessor(pad, block);
-            B3BasicBlock_replacePredecessor(successor, block, pad);
-            block->successors.data[i].block = pad;
+            if (!incoming)
+                incoming = Arena_allocate(&scratch, p->blocks.size * sizeof *incoming);
+            Vector_append(&scratch, &incoming[slot->block->index], ((Edge){ block, slot }));
         }
     }
+    B3BlockInsertionSet insertionSet = { .proc = p };
+    if (incoming) {
+        Vector_for(&p->blocks, b) {
+            if (!incoming[b].size)
+                continue;
+            B3BasicBlock *target = p->blocks.data[b];
+            uint32_t kept = 0;
+            Vector_for(&target->predecessors, i) {
+                B3BasicBlock *from = target->predecessors.data[i];
+                if (!needsPad(from))
+                    target->predecessors.data[kept++] = from;
+            }
+            target->predecessors.size = kept;
+            Vector_for(&incoming[b], i) {
+                Edge edge = incoming[b].data[i];
+                B3BasicBlock *pad = B3BlockInsertionSet_insertBefore(&insertionSet, target, target->frequency);
+                B3BasicBlock_append(p, pad, B3Procedure_add(p, B3Kind_make(B3_Jump), B3_Void, target->values.data[0]->origin, 0, NULL));
+                B3BasicBlock_setSuccessor(pad, (B3FrequentedBlock){ target, FrequencyClass_Normal });
+                B3BasicBlock_addPredecessor(pad, edge.from);
+                Vector_append(p->arena, &target->predecessors, pad);
+                edge.slot->block = pad;
+            }
+        }
+    }
+    Arena_end(&scratch);
     B3BlockInsertionSet_execute(&insertionSet);
 }
