@@ -1,10 +1,8 @@
 /// After dfg/DFGDoesGC.cpp of JavaScriptCore (two-clause BSD): whether a collection may begin inside of a node. It may wherever something is born, a rope is resolved, a structure
 /// is made or a script runs. A doubt is a yes: a barrier too many costs time, one too few costs an object.
 ///
-/// Six kinds say yes here and no in JavaScriptCore, because our operation behind them may collect: NotifyWrite, IsCallable, TypeOf, TypeOfIsObject, TypeOfIsFunction, NormalizeMapKey.
+/// A potentially allocating operation requires a barrier even when JavaScriptCore has a non-allocating fast path.
 #include "DFGEffects.h"
-
-enum { maxSingleCharacterString = 0xff };
 
 static bool isAnyOf(const DFGNode *node, const DFGUseKind (*pairs)[2], size_t count)
 {
@@ -148,12 +146,9 @@ bool DFG_doesGC(DFGGraph *g, DFGNode *node)
     case DFG_SameValue:
         return !DFG_isBinaryUseKind(node, DoubleRepUse, DoubleRepUse);
 
-    case DFG_StringFromCharCode: case DFG_StringFromCodePoint: {
-        const DFGNode *child = DFGEdge_node(node->children.child[0]);
-        if (child->op != DFG_JSConstant || !JSValue_isInt32(DFGNode_constant(child)->value))
-            return true;
-        return (uint32_t)JSValue_asInt32(DFGNode_constant(child)->value) > maxSingleCharacterString;
-    }
+    case DFG_StringFromCharCode: case DFG_StringFromCodePoint:
+    case DFG_WeakSetAdd: case DFG_WeakMapSet:
+        return true;
 
     case DFG_Switch: {
         uint8_t kind = DFGNode_switchData(node)->kind;
@@ -162,11 +157,6 @@ bool DFG_doesGC(DFGGraph *g, DFGNode *node)
 
     case DFG_Inc: case DFG_Dec:
         return use1 != Int32Use && use1 != Int52RepUse && use1 != DoubleRepUse;
-
-    case DFG_WeakSetAdd:
-        return DFG_childUseKind(node, 1) != ObjectUse;
-    case DFG_WeakMapSet:
-        return DFGEdge_useKind(*DFGGraph_varArgChild(g, node, 1)) != ObjectUse;
 
     case DFG_NODE_TYPE_COUNT:
         break;

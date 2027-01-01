@@ -208,12 +208,6 @@ bool DFG_safeToExecute(DFGInPlaceAbstractState *s, DFGGraph *g, DFGNode *node, b
     case DFG_GetButterfly:
         return isType(s, child1, SpecObject);
 
-     {
-        StructureSet set;
-        Structure *one;
-        return isType(s, child1, SpecCell) && finiteStructures(s, child1, &set, &one) && set.size == 1 && Structure_type(set.list[0]) == GetterSetterType;
-    }
-
     case DFG_EnumeratorGetByVal: case DFG_GetByVal: case DFG_GetByValMegamorphic: case DFG_GetIndexedPropertyStorage: case DFG_GetArrayLength:
     case DFG_GetUndetachedTypeArrayLength: case DFG_GetTypedArrayLengthAsInt52: case DFG_GetVectorLength: case DFG_ArrayPop: case DFG_ArrayShift: case DFG_HasIndexedProperty:
     case DFG_StringAt: case DFG_StringCharAt: case DFG_StringCharCodeAt: case DFG_StringCodePointAt:

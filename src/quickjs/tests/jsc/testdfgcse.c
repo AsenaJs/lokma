@@ -1,7 +1,7 @@
 /// The effects: the heaps, and both CSE phases. The judge of CSE is a small machine that runs a random graph before and after the phase: the same calls with the same arguments, the same
 /// memory at the end. Two names of one object, calls that change everything, loops and births are in the graphs.
 #include "testing.h"
-#include "dfg_abstract.h"
+#include "jsc/dfg/DFGEffects.h"
 #include "dfg_phases.h"
 #include "options.h"
 #include <stdio.h>
@@ -425,6 +425,16 @@ static void heapsOverlap(void *a, void *b)
     (void)a, (void)b;
     Arena arena;
     Arena_begin(&arena);
+    DFGHeapLocation xTop = { .kind = DFG_IndexedPropertyJSLoc, .heap = { AbstractHeap_IndexedContiguousProperties, true, 0 } };
+    DFGHeapLocation yTop = xTop;
+    yTop.heap.payload = 17;
+    CHECK(DFGHeapLocation_equal(&xTop, &yTop));
+    CHECK(DFGHeapLocation_hash(&xTop) == DFGHeapLocation_hash(&yTop));
+    DFGClobberSet allElements = { 0 };
+    DFGClobberSet_add(&arena, &allElements, (DFGAbstractHeap){ 0 });
+    CHECK(!DFGClobberSet_overlaps(&allElements, (DFGAbstractHeap){ 0 }));
+    DFGClobberSet_add(&arena, &allElements, yTop.heap);
+    CHECK(DFGClobberSet_overlaps(&allElements, xTop.heap));
     enum { count = (DFG_ABSTRACT_HEAP_COUNT - 1) * 3 };
     for (uint32_t i = 0; i < count; i++) {
         for (uint32_t k = 0; k < count; k++) {
@@ -452,10 +462,124 @@ static void heapsOverlap(void *a, void *b)
     Arena_end(&arena);
 }
 
+static void pureVarargs(void *a, void *b)
+{
+    (void)a, (void)b;
+    DFGNode x = { 0 }, y = { 0 };
+    DFGEdge left[] = { as(&x, Int32Use), as(&y, Int32Use) };
+    DFGEdge right[] = { left[0], left[0] };
+    DFGGraph g = { .varArgChildren = { .data = left, .size = 2 } };
+    DFGGraph h = { .varArgChildren = { .data = right, .size = 2 } };
+    DFGPureValue v = { .op = DFG_ArithMin, .children.list.count = 2, .graph = &g };
+    DFGPureValue w = v;
+    w.graph = &h;
+    CHECK(!DFGPureValue_equal(&v, &w));
+    CHECK(!DFGPureValue_equal(&w, &v));
+    right[1] = DFGEdge_withProofStatus(left[1], true);
+    CHECK(DFGPureValue_equal(&v, &w));
+    CHECK(DFGPureValue_hash(&v) == DFGPureValue_hash(&w));
+}
+
+static void countDefinition(void *data, DFGOperand operand, DFGLazyNode value)
+{
+    (void)operand, (void)value;
+    ++*(unsigned *)data;
+}
+
+static void frameBounds(void *a, void *b)
+{
+    (void)a, (void)b;
+    DFGGraph g = { .operands.locals = 1 };
+    DFGStackAccessData access = { .operand = { DFG_OPERAND_LOCAL, 1 } };
+    DFGNode node = { .op = DFG_GetStack, .opInfo = P(&access) };
+    unsigned count = 0;
+    DFGLocalClobberizeVisitor visitor = { .data = &count, .def = countDefinition };
+    DFG_preciseLocalClobberize(&g, &node, &visitor);
+    CHECK(!count);
+    access.operand.value = 0;
+    DFG_preciseLocalClobberize(&g, &node, &visitor);
+    CHECK(count == 1);
+}
+
+static void symbolComparison(void *a, void *b)
+{
+    (void)a, (void)b;
+    DFGGraph g = { 0 };
+    DFGNode x = { 0 }, y = { 0 };
+    DFGNode node = { .children.child = { DFGEdge_withProofStatus(as(&x, SymbolUse), true), DFGEdge_withProofStatus(as(&y, SymbolUse), true) } };
+    DFGNodeType ops[] = { DFG_CompareEq, DFG_CompareStrictEq, DFG_CompareLess, DFG_CompareLessEq, DFG_CompareGreater, DFG_CompareGreaterEq };
+    for (unsigned i = 0; i < sizeof ops / sizeof *ops; i++) {
+        node.op = ops[i];
+        CHECK((DFG_mayExit(&g, &node) == DFG_DoesNotExit) == (i < 2));
+    }
+}
+
+static void gcEffects(void *a, void *b)
+{
+    (void)a, (void)b;
+    DFGNode x = { 0 }, key = { 0 };
+    DFGEdge edges[] = { as(&x, WeakMapObjectUse), as(&key, ObjectUse), as(&x, UntypedUse), as(&key, Int32Use) };
+    DFGGraph g = { .varArgChildren = { .data = edges, .size = 4 }, .planStage = DFG_AfterFixup };
+    DFGNode map = { .children.list.count = 4 };
+    DFGNode_setOpAndDefaultFlags(&map, DFG_WeakMapSet);
+    CHECK(DFG_doesGC(&g, &map));
+    DFGNode set = { .op = DFG_WeakSetAdd, .children.child = { as(&x, WeakSetObjectUse), as(&key, ObjectUse) } };
+    CHECK(DFG_doesGC(&g, &set));
+    DFGFrozenValue v = { .value = JSValue_fromInt32(65) };
+    DFGNode ch = { .op = DFG_JSConstant, .opInfo = P(&v) };
+    DFGNode str = { .op = DFG_StringFromCharCode, .children.child = { as(&ch, Int32Use) } };
+    CHECK(DFG_doesGC(&g, &str));
+    str.op = DFG_StringFromCodePoint;
+    CHECK(DFG_doesGC(&g, &str));
+}
+
+static void localEffects(void *a, void *b)
+{
+    (void)b;
+    bool full = a != NULL;
+    World w = { 0 };
+    Arena_begin(&w.arena);
+    DFGGraph_init(&w.g, &w.arena);
+    w.g.planStage = DFG_AfterFixup;
+    w.g.form = DFG_ThreadedCPS;
+    w.b[0] = DFGBasicBlock_new(&w.g, 0, 1);
+    Vector_append(&w.arena, &w.g.blocks, w.b[0]);
+    DFGVariableAccessData vars[98] = { 0 };
+    w.g.operands.locals = 98;
+    DFGNode base = { 0 }, index = { 0 }, value = { 0 };
+    DFGArrayMode mode = { .type = full ? Array_Double : Array_Contiguous, .arrayClass = Array_IsArray, .speculation = Array_InBounds };
+    if (full) {
+        for (int i = 0; i < 98; i++) {
+            vars[i].operand = (DFGOperand){ DFG_OPERAND_LOCAL, i };
+            put(&w, 0, DFG_GetLocal, P(&vars[i]), DFG_NO_EDGE, DFG_NO_EDGE, DFG_NO_EDGE);
+        }
+    } else {
+        DFGNode *load = putMany(&w, 0, DFG_GetByVal, 0, 3, (DFGEdge[]){ as(&base, KnownCellUse), as(&index, Int32Use), as(&base, KnownCellUse) });
+        DFGNode_setArrayMode(load, mode);
+    }
+    DFGNode *store = putMany(&w, 0, DFG_PutByVal, 0, 4, (DFGEdge[]){ as(&base, KnownCellUse), as(&index, Int32Use), as(&value, full ? DoubleRepUse : UntypedUse), as(&base, KnownCellUse) });
+    mode.action = Array_Write;
+    DFGNode_setArrayMode(store, mode);
+    if (full)
+        put(&w, 0, DFG_GetLocal, P(&vars[0]), DFG_NO_EDGE, DFG_NO_EDGE, DFG_NO_EDGE);
+    CHECK(DFG_performLocalCSE(&w.g));
+    if (full)
+        CHECK(w.g.form == DFG_LoadStore);
+    else
+        CHECK(store->op == DFG_PutByValDirectResolved);
+    Arena_end(&w.arena);
+}
+
 static void addAll(void)
 {
     static const CSECase cases[] = { { DFG_LoadStore, 40, 1500, 10 }, { DFG_LoadStore, 140, 300, 15 }, { DFG_LoadStore, 400, 150, 10 }, { DFG_SSA, 12, 3000, 6 }, { DFG_SSA, 60, 700, 12 } };
     Options.maxDFGNodesInBasicBlockForPreciseAnalysis = 160;
+    Test_add("frameBounds", frameBounds, NULL, NULL);
+    Test_add("symbolComparison", symbolComparison, NULL, NULL);
+    Test_add("gcEffects", gcEffects, NULL, NULL);
+    Test_add("resolveStore", localEffects, NULL, NULL);
+    Test_add("fullMap", localEffects, (void *)1, NULL);
+    Test_add("pureVarargs", pureVarargs, NULL, NULL);
     Test_add("heapsOverlap", heapsOverlap, NULL, NULL);
     Test_add("localSmall", sameProgram, (void *)&cases[0], NULL);
     Test_add("localLarge", sameProgram, (void *)&cases[1], NULL);

@@ -99,9 +99,9 @@ static DFGExitMode exitModeOfKind(DFGGraph *g, const DFGNode *node)
             return DFG_DoesNotExit;
         if (isStrict && ((use1 == OtherUse && (use2 == OtherUse || use2 == UntypedUse)) || (use1 == UntypedUse && use2 == OtherUse)))
             return DFG_DoesNotExit;
-        if ((isStrict || node->op == DFG_CompareEq) && use1 == BooleanUse && use2 == BooleanUse)
+        if ((isStrict || node->op == DFG_CompareEq) && use1 == use2 && (use1 == BooleanUse || use1 == SymbolUse))
             return DFG_DoesNotExit;
-        return isBinaryInt32 || isBinaryDouble || isBinaryInt52 || (use1 == SymbolUse && use2 == SymbolUse) ? DFG_DoesNotExit : DFG_Exits;
+        return isBinaryInt32 || isBinaryDouble || isBinaryInt52 ? DFG_DoesNotExit : DFG_Exits;
     }
 
     case DFG_ArithPow:

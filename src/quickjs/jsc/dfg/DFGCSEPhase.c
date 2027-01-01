@@ -247,7 +247,7 @@ static DFGLazyNode BlockCSE_addImpure(BlockCSE *c, const DFGHeapLocation *at, DF
     if (LazyNode_isSet(found))
         return found;
     if (c->impureLength == SmallMaps_capacity)
-        stopAt(c->node, "the small map of places is full");
+        return (DFGLazyNode){ 0 };
     c->smallImpure[c->impureLength].key = *at;
     c->smallImpure[c->impureLength++].value = value;
     return (DFGLazyNode){ 0 };
@@ -323,8 +323,10 @@ static bool BlockCSE_run(BlockCSE *c, DFGBasicBlock *block, MapsKind kind)
             c->changed = true;
             continue;
         }
-        if ((c->node->op == DFG_PutByVal || c->node->op == DFG_PutByValDirect) && storesToKnownPlace(c))
+        if ((c->node->op == DFG_PutByVal || c->node->op == DFG_PutByValDirect) && storesToKnownPlace(c)) {
             c->node->op = DFG_PutByValDirectResolved;
+            c->changed = true;
+        }
         DFG_clobberize(c->graph, c->node, &visitor);
     }
     DFGInsertionSet_execute(&c->insertionSet, block);
@@ -348,7 +350,11 @@ bool DFG_performLocalCSE(DFGGraph *g)
 
 typedef struct ImpureBlockData { DFGClobberSet writes; ImpureMap availableAtTail; bool didVisit; } ImpureBlockData;
 
+typedef Vector(DFGBasicBlock *) BlockList;
+
 typedef struct GlobalCSE {
+    BlockList worklist, seenList;
+    BitVector seen;
     DFGGraph *graph;
     PureMap pureValues;
     ImpureBlockData *impureDataMap;
@@ -400,8 +406,6 @@ static void GlobalCSE_defPure(void *data, const DFGPureValue *value)
     Vector_append(c->graph->arena, &e->nodes, c->node);
 }
 
-typedef Vector(DFGBasicBlock *) BlockList;
-
 static void addPredecessors(const GlobalCSE *c, BlockList *worklist, BitVector *seen, const DFGBasicBlock *block)
 {
     for (uint32_t i = block->predecessors.size; i--;) {
@@ -420,12 +424,15 @@ static DFGLazyNode GlobalCSE_findReplacement(GlobalCSE *c, const DFGHeapLocation
     DFGLazyNode match = ImpureMap_get(&c->impureData->availableAtTail, at);
     if (LazyNode_isSet(match) || DFGClobberSet_overlaps(&c->writesSoFar, at->heap))
         return match;
-    BlockList worklist = { 0 }, seenList = { 0 };
-    BitVector seen = { 0 };
-    addPredecessors(c, &worklist, &seen, c->block);
-    while (worklist.size) {
-        DFGBasicBlock *block = Vector_takeLast(&worklist);
-        Vector_append(c->graph->arena, &seenList, block);
+    Vector_for(&c->worklist, i)
+        BitVector_clear(&c->seen, c->worklist.data[i]->index);
+    Vector_for(&c->seenList, i)
+        BitVector_clear(&c->seen, c->seenList.data[i]->index);
+    c->worklist.size = c->seenList.size = 0;
+    addPredecessors(c, &c->worklist, &c->seen, c->block);
+    while (c->worklist.size) {
+        DFGBasicBlock *block = Vector_takeLast(&c->worklist);
+        Vector_append(c->graph->arena, &c->seenList, block);
         const ImpureBlockData *data = &c->impureDataMap[block->index];
         if (block != c->block && dominates(c, block, c->block)) {
             if (!data->didVisit || LazyNode_isSet(match))
@@ -436,12 +443,12 @@ static DFGLazyNode GlobalCSE_findReplacement(GlobalCSE *c, const DFGHeapLocation
         }
         if (DFGClobberSet_overlaps(&data->writes, at->heap))
             return (DFGLazyNode){ 0 };
-        addPredecessors(c, &worklist, &seen, block);
+        addPredecessors(c, &c->worklist, &c->seen, block);
     }
     if (!LazyNode_isSet(match))
         return match;
-    Vector_for(&seenList, i)
-        ImpureMap_add(c->graph->arena, &c->impureDataMap[seenList.data[i]->index].availableAtTail, at, match);
+    Vector_for(&c->seenList, i)
+        ImpureMap_add(c->graph->arena, &c->impureDataMap[c->seenList.data[i]->index].availableAtTail, at, match);
     ImpureMap_add(c->graph->arena, &c->impureData->availableAtTail, at, match);
     return match;
 }

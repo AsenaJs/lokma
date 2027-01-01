@@ -40,6 +40,7 @@ static DFGAbstractHeapKind superKind(DFGAbstractHeapKind kind)
 
 static DFGAbstractHeap topOf(DFGAbstractHeapKind kind) { return (DFGAbstractHeap){ (uint8_t)kind, true, 0 }; }
 static DFGAbstractHeap placeIn(DFGAbstractHeapKind kind, int64_t payload) { return (DFGAbstractHeap){ (uint8_t)kind, false, payload }; }
+static uint64_t heapPayload(DFGAbstractHeap h) { return h.isTop ? 0 : (uint64_t)h.payload; }
 static bool isSameHeap(DFGAbstractHeap a, DFGAbstractHeap b) { return a.kind == b.kind && a.isTop == b.isTop && (a.isTop || a.payload == b.payload); }
 static DFGAbstractHeap supertype(DFGAbstractHeap h) { return h.isTop ? topOf(superKind(h.kind)) : topOf(h.kind); }
 
@@ -74,7 +75,7 @@ bool DFGPureValue_equal(const DFGPureValue *a, const DFGPureValue *b)
     if (a->children.list.count != b->children.list.count)
         return false;
     for (uint32_t i = 0; i < a->children.list.count; i++) {
-        DFGEdge x = a->graph->varArgChildren.data[a->children.list.first + i], y = a->graph->varArgChildren.data[b->children.list.first + i];
+        DFGEdge x = a->graph->varArgChildren.data[a->children.list.first + i], y = b->graph->varArgChildren.data[b->children.list.first + i];
         if (sanitized(x).word != sanitized(y).word)
             return false;
     }
@@ -106,7 +107,7 @@ bool DFGHeapLocation_equal(const DFGHeapLocation *a, const DFGHeapLocation *b)
 uint64_t DFGHeapLocation_hash(const DFGHeapLocation *l)
 {
     uint64_t index = l->index.constant ? (uintptr_t)l->index.constant : (uintptr_t)l->index.node;
-    uint64_t hash = mix((uint64_t)l->heap.payload + ((uint64_t)l->kind << 48 | (uint64_t)l->heap.kind << 40));
+    uint64_t hash = mix(heapPayload(l->heap) + ((uint64_t)l->kind << 48 | (uint64_t)l->heap.kind << 40));
     return mix(mix(mix(mix(hash + (uintptr_t)l->base) + index) + (uintptr_t)l->descriptor) + (uintptr_t)l->extraState);
 }
 
@@ -115,7 +116,7 @@ typedef struct ClobberEntry { DFGAbstractHeap heap; bool isDirect; struct Clobbe
 
 static uint64_t heapKey(DFGAbstractHeap h)
 {
-    return mix((uint64_t)h.payload ^ (uint64_t)h.kind << 56 ^ (uint64_t)h.isTop << 55) >> 2;
+    return mix(heapPayload(h) ^ (uint64_t)h.kind << 56 ^ (uint64_t)h.isTop << 55) >> 2;
 }
 
 static ClobberEntry *findEntry(const DFGClobberSet *s, DFGAbstractHeap h)
@@ -148,6 +149,8 @@ static bool addEntry(Arena *a, DFGClobberSet *s, DFGAbstractHeap h, bool isDirec
 
 void DFGClobberSet_add(Arena *a, DFGClobberSet *s, DFGAbstractHeap h)
 {
+    if (h.kind == AbstractHeap_InvalidAbstractHeap || h.kind >= DFG_ABSTRACT_HEAP_COUNT)
+        return;
     ClobberEntry *e = findEntry(s, h);
     if (e && e->isDirect)
         return;
@@ -171,6 +174,8 @@ void DFGClobberSet_addAll(Arena *a, DFGClobberSet *s, const DFGClobberSet *other
 
 bool DFGClobberSet_overlaps(const DFGClobberSet *s, DFGAbstractHeap h)
 {
+    if (h.kind == AbstractHeap_InvalidAbstractHeap || h.kind >= DFG_ABSTRACT_HEAP_COUNT)
+        return false;
     if (findEntry(s, h))
         return true;
     while (h.kind != AbstractHeap_World) {
@@ -1976,8 +1981,11 @@ static void localWrite(void *data, DFGAbstractHeap h)
 static void localDef(void *data, const DFGHeapLocation *at, const DFGLazyNode *value)
 {
     const LocalClobberize *c = data;
-    if (at->kind == DFG_StackLoc && c->v->def)
-        c->v->def(c->v->data, DFGOperand_fromBits((uint64_t)at->heap.payload), *value);
+    if (at->kind != DFG_StackLoc || !c->v->def)
+        return;
+    DFGOperand operand = DFGOperand_fromBits((uint64_t)at->heap.payload);
+    if (isInFrame(c->g, operand))
+        c->v->def(c->v->data, operand, *value);
 }
 
 void DFG_preciseLocalClobberize(DFGGraph *g, DFGNode *node, const DFGLocalClobberizeVisitor *v)
