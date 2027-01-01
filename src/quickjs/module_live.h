@@ -22,9 +22,9 @@ JSValue lk_module_live_mock(JSContext *ctx, JSValueConst namespace);
 /// From now on the namespace object, and every variable that was made from it, read from `mock`.
 void lk_module_live_set_mock(JSContext *ctx, JSValueConst namespace, JSValueConst mock);
 
-/// The variable of an importer that reads the export `name`. With `is_direct` it imports the mocked module itself: reading a
-/// name that the factory left out can throw then, and is `undefined` otherwise. The caller owns it. NULL with an exception.
-JSVarRef *lk_module_live_variable(JSContext *ctx, JSValueConst namespace, JSAtom name, bool is_direct);
+/// The function of a live binding (js_binding_make_export) that reads the export `name` for an importer. With `is_direct` it imports the mocked module itself: reading a
+/// name that the factory left out can throw then, and is `undefined` otherwise. The caller owns it.
+JSValue lk_module_live_reader(JSContext *ctx, JSValueConst namespace, JSAtom name, bool is_direct);
 
 /// The object that a factory has returned and that `object`, a namespace object, reads its export `name` from: what a spy is
 /// put on. `object` itself if it is no such thing. The caller owns the value.

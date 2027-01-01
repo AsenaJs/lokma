@@ -21,6 +21,7 @@ static JSString *js_alloc_string_rt(JSRuntime *rt, int max_len, int is_wide_char
     if (unlikely(!str))
         return NULL;
     JS_REF_COUNT(str) = 1;
+    JS_CELL_KIND(str, JS_TAG_STRING);
     str->is_wide_char = is_wide_char;
     str->len = max_len;
     str->kind = JS_STRING_KIND_NORMAL;

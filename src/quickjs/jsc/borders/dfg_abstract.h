@@ -113,7 +113,7 @@ typedef enum DFGLocationKind {
 #undef DFG_ONE
 } DFGLocationKind;
 /// The value behind a def: a node, or a constant that is made only if somebody wants it.
-typedef struct DFGLazyNode { DFGNode *node; DFGFrozenValue *constant; DFGNodeType constantOp; } DFGLazyNode;
+typedef struct DFGLazyNode { DFGNode *node; const DFGFrozenValue *constant; DFGNodeType constantOp; } DFGLazyNode;
 /// A place in memory as one node names it, and what is known to lie there: the key of the search for equal work. The index is a node or a constant that no node stands for, and a constant of another form (`constantOp`) is another place.
 typedef struct DFGHeapLocation { uint8_t kind; DFGAbstractHeap heap; DFGNode *base; DFGLazyNode index; DFGNode *descriptor; void *extraState; } DFGHeapLocation;
 typedef struct DFGPureValue { uint16_t op; DFGAdjacencyList children; uint64_t info; DFGGraph *graph; } DFGPureValue;
@@ -141,4 +141,11 @@ bool DFG_clobbersExitState(DFGGraph *g, DFGNode *node);
 bool DFG_doesGC(DFGGraph *g, DFGNode *node);
 /// Whether the node may run where its questions have not been asked, if `s` says what is known there. For LICM.
 bool DFG_safeToExecute(DFGInPlaceAbstractState *s, DFGGraph *g, DFGNode *node, bool ignoreEmpty);
+
+/// DFGGraphDesires.c. Graph::tryWatchArrayIteratorProtocol and tryWatchSetIteratorProtocol: true is ProtocolWatchResult::Proven, so to iterate over it runs no script. What to check if it is not proven is left to the phase.
+bool DFGGraph_tryWatchArrayIteratorProtocol(DFGGraph *g, DFGNode *iterable, const DFGAbstractValue *v), DFGGraph_tryWatchSetIteratorProtocol(DFGGraph *g, DFGNode *iterable, const DFGAbstractValue *v);
+/// tryEnsureAbsence and watchConditions in one: neither an object of this structure nor its prototypes have the name.
+bool DFGGraph_tryWatchAbsence(DFGGraph *g, JSGlobalObject *ctx, Structure *headStructure, JSAtom uid);
+/// tryGetFoldableView: a constant view with a length whose fields can be written into the code, watched from then on. NULL if not. Ask only if the array mode is that of a typed array.
+JSArrayBufferView *DFGGraph_tryGetFoldableView(DFGGraph *g, JSValue value);
 #endif
