@@ -450,13 +450,16 @@ UGPRPair llint_default_call(CallFrame *calleeFrame, CallLinkInfo *info)
     if (f->native) return (UGPRPair){ (uintptr_t)llint_test_native, 0 };
     calleeFrame->codeBlock = &f->code->block;
     bool enough = calleeFrame->argumentCountIncludingThis >= f->code->block.numParameters;
-    const void *target = enough ? (const void *)llint_function_for_call_prologue : (const void *)llint_function_for_call_arity_check;
+    bool construct = CallLinkInfo_specializationKindFor((CallType)info->callType) == CodeForConstruct;
+    const void *target = construct
+        ? (enough ? (const void *)llint_function_for_construct_prologue : (const void *)llint_function_for_construct_arity_check)
+        : (enough ? (const void *)llint_function_for_call_prologue : (const void *)llint_function_for_call_arity_check);
     if (info->hasSeenShouldRepatch) info->callee = (uintptr_t)f, info->codeBlock = &f->code->block, info->monomorphicCallDestination = target, info->mode = CallLinkInfo_Monomorphic;
     info->hasSeenShouldRepatch = true;
     return (UGPRPair){ (uintptr_t)target, 0 };
 }
 static bool hostAnswers;
-static inline __attribute__((always_inline)) UGPRPair findOrThrow(CallFrame *calleeFrame)
+static inline __attribute__((always_inline)) UGPRPair findOrThrow(CallFrame *calleeFrame, CallLinkInfo *info)
 {
     check("frame pointer inside of a link", (uintptr_t)__builtin_frame_address(1), (uintptr_t)calleeFrame);
     linksAsked++;
@@ -471,11 +474,12 @@ static inline __attribute__((always_inline)) UGPRPair findOrThrow(CallFrame *cal
         throwValue(INT(88));
         return (UGPRPair){ 0, 1 };
     }
+    bool construct = CallLinkInfo_specializationKindFor((CallType)info->callType) == CodeForConstruct;
     calleeFrame->codeBlock = &f->code->block;
-    return (UGPRPair){ (uintptr_t)llint_function_for_call_arity_check, 0 };
+    return (UGPRPair){ (uintptr_t)(construct ? llint_function_for_construct_arity_check : llint_function_for_call_arity_check), 0 };
 }
-UGPRPair llint_virtual_call(CallFrame *calleeFrame, CallLinkInfo *info) { check("the link", info->mode, CallLinkInfo_Virtual); return findOrThrow(calleeFrame); }
-UGPRPair llint_polymorphic_call(CallFrame *calleeFrame, CallLinkInfo *info) { check("the link", info->mode, CallLinkInfo_Polymorphic); return findOrThrow(calleeFrame); }
+UGPRPair llint_virtual_call(CallFrame *calleeFrame, CallLinkInfo *info) { check("the link", info->mode, CallLinkInfo_Virtual); return findOrThrow(calleeFrame, info); }
+UGPRPair llint_polymorphic_call(CallFrame *calleeFrame, CallLinkInfo *info) { check("the link", info->mode, CallLinkInfo_Polymorphic); return findOrThrow(calleeFrame, info); }
 const void *LLInt_defaultCallThunk = (const void *)llint_default_call_trampoline;
 EncodedJSValue test_native_call(CallFrame *frame);
 EncodedJSValue test_native_call(CallFrame *frame)
@@ -543,11 +547,22 @@ static Function *thrower(int value)
 /// Puts argument values from constants 1.. into the frame at 40 and calls constant 0.
 static uint32_t emitCall(Code *c, int op, int argc)
 {
+    CallLinkInfo *info = metadataOf(c, op, 0);
     EMIT(c, op_mov, -Frame + 5, K(1));
     for (int i = 0; i < argc; i++) EMIT(c, op_mov, -Frame + 6 + i, K(2 + i % 4));
-    if (op == op_construct) return EMIT(c, op, LOCAL(7), K(0), argc + 1, Frame, 1, 0);
-    if (op == op_call_ignore_result) return EMIT(c, op, K(0), argc + 1, Frame, 0);
-    if (op == op_tail_call) return EMIT(c, op, LOCAL(7), K(0), argc + 1, Frame, 0);
+    if (op == op_construct) {
+        info->callType = CallType_Construct;
+        return EMIT(c, op, LOCAL(7), K(0), argc + 1, Frame, 1, 0);
+    }
+    if (op == op_call_ignore_result) {
+        info->callType = CallType_Call;
+        return EMIT(c, op, K(0), argc + 1, Frame, 0);
+    }
+    if (op == op_tail_call) {
+        info->callType = CallType_TailCall;
+        return EMIT(c, op, LOCAL(7), K(0), argc + 1, Frame, 0);
+    }
+    info->callType = CallType_Call;
     return EMIT(c, op, LOCAL(7), K(0), argc + 1, Frame, 1, 0);
 }
 static Function *caller(Function *callee, int op, int argc, Code **codeOut)
@@ -577,8 +592,14 @@ static void ordinaryCalls(void)
     CallLinkInfo *info = metadataOf(c, op_call, 0);
     check("the place is linked", info->callee, c->constants[0]);
     begin("construct");
-    f = caller(adder(1), op_construct, 2, NULL);
+    Function *ctor = adder(1);
+    f = caller(ctor, op_construct, 2, &c);
     for (int i = 0; i < 3; i++) check("result", ENTER(f, INT(1)), INT(50));
+    check("construct leaves this unprofiled", ctor->code->profiles[0].buckets[0], 0);
+    check("construct profiles first argument", ctor->code->profiles[1].buckets[0], INT(20));
+    check("construct profiles second argument", ctor->code->profiles[2].buckets[0], INT(30));
+    info = metadataOf(c, op_construct, 0);
+    check("construct link target", (uintptr_t)info->monomorphicCallDestination, (uintptr_t)llint_function_for_construct_prologue);
     begin("call_ignore_result");
     f = caller(adder(1), op_call_ignore_result, 2, NULL);
     for (int i = 0; i < 3; i++) {
@@ -602,7 +623,15 @@ static void missingArguments(void)
             EMIT(c, op_ret, parameters > 1 ? ARG(parameters - 1) : ARG(0));
             Function *f = caller(newFunction(c, NULL), op_call, argc, NULL);
             EncodedJSValue wanted = parameters == 1 ? INT(10) : parameters - 1 <= argc ? INT(10 * (2 + (parameters - 2) % 4)) : UNDEFINED;
-            for (int i = 0; i < 3; i++) check("the last argument", ENTER(f, INT(1)), wanted);
+            for (int i = 0; i < 3; i++) {
+                __builtin_memset(c->profiles, 0, sizeof(c->profiles));
+                check("the last argument", ENTER(f, INT(1)), wanted);
+                check("profiled this", c->profiles[0].buckets[0], INT(10));
+                for (int p = 1; p < parameters; p++) {
+                    EncodedJSValue expected = p <= argc ? INT(10 * (2 + (p - 1) % 4)) : UNDEFINED;
+                    check("profiled formal argument", c->profiles[p].buckets[0], expected);
+                }
+            }
         }
 }
 static void accessors(void)
@@ -688,7 +717,15 @@ static void tailCalls(void)
             emitCall(middle, op_tail_call, to);
             Function *f = caller(newFunction(middle, NULL), op_call, from, NULL);
             EncodedJSValue wanted = to >= 3 ? INT(4) : UNDEFINED;
-            for (int i = 0; i < 3; i++) check("result", ENTER(f, INT(1)), wanted);
+            for (int i = 0; i < 3; i++) {
+                __builtin_memset(last->profiles, 0, sizeof(last->profiles));
+                check("result", ENTER(f, INT(1)), wanted);
+                check("tail call this", last->profiles[0].buckets[0], INT(1));
+                for (int p = 1; p < 4; p++) {
+                    EncodedJSValue expected = p <= to ? INT(2 + (p - 1) % 4) : UNDEFINED;
+                    check("tail call argument", last->profiles[p].buckets[0], expected);
+                }
+            }
         }
     begin("two thousand tail calls in 6,000 bytes");
     Code *a = newCode(6), *b = newCode(8);
@@ -903,7 +940,7 @@ static void sharedCalls(void)
         for (int closure = 0; closure < 2; closure++) {
             for (int i = 0; i < 3; i++) stub->slots[i] = (CallSlot){ .target = POISON, .codeBlock = (CodeBlock *)POISON };
             stub->slots[0].calleeOrExecutable = closure ? (JSCell *)other->executable : (JSCell *)other;
-            stub->slots[1] = (CallSlot){ .calleeOrExecutable = closure ? (JSCell *)callee->executable : (JSCell *)callee, .target = (const void *)llint_function_for_call_prologue, .codeBlock = &callee->code->block };
+            stub->slots[1] = (CallSlot){ .calleeOrExecutable = closure ? (JSCell *)callee->executable : (JSCell *)callee, .target = (const void *)(kind == 1 ? llint_function_for_construct_prologue : llint_function_for_call_prologue), .codeBlock = &callee->code->block };
             linkBy(c, ops[kind], closure ? (const void *)llint_polymorphic_closure_call_trampoline : (const void *)llint_polymorphic_normal_call_trampoline, CallLinkInfo_Polymorphic)->stub = stub;
             wantCalls(f, INT(50), 0);
             stub->slots[1].calleeOrExecutable = NULL;
