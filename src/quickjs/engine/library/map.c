@@ -157,7 +157,7 @@ static uint32_t map_hash_key(JSContext *ctx, JSValueConst key)
         u.u64 = (uintptr_t)JS_VALUE_GET_PTR(key);
         break;
     case JS_TAG_BOOL:
-        u.u64 = JS_VALUE_GET_INT(key);
+        u.u64 = JS_VALUE_GET_INT_LIKE(key);
         break;
     case JS_TAG_SHORT_BIG_INT:
         u.u64 = (uint32_t)JS_VALUE_GET_SHORT_BIG_INT(key);
@@ -200,7 +200,7 @@ static JSMapRecord *map_find_record_hash(JSContext *ctx, JSMapState *s,
     for(; mr != NULL; mr = mr->hash_next) {
         if (by_content && mr->hash != h)
             continue;
-        if (js_same_value_zero(ctx, mr->key, key))
+        if (js_same_value_zero(ctx, WriteBarrier_get(&mr->key), key))
             return mr;
     }
     return NULL;
@@ -256,148 +256,8 @@ static void map_unlink_record(JSMapState *s, JSMapRecord *mr)
     *pmr = mr->hash_next;
 }
 
-static inline void js_take_weak_ref(JSWeakRefRecord *wr)
-{
-    *wr->weak_link = wr->next_weak_ref;
-    if (wr->next_weak_ref)
-        wr->next_weak_ref->weak_link = wr->weak_link;
-}
-
-static inline void js_put_weak_ref(JSWeakRefRecord **first, JSWeakRefRecord *wr)
-{
-    wr->next_weak_ref = *first;
-    if (*first)
-        (*first)->weak_link = &wr->next_weak_ref;
-    wr->weak_link = first;
-    *first = wr;
-}
-
-static JSWeakRefRecord **get_first_weak_ref(JSValueConst key)
-{
-        switch (JS_VALUE_GET_TAG(key)) {
-        case JS_TAG_OBJECT:
-            {
-                JSObject *p = JS_VALUE_GET_OBJ(key);
-                return &p->first_weak_ref;
-            }
-            break;
-        case JS_TAG_SYMBOL:
-            {
-                JSAtomStruct *p = JS_VALUE_GET_PTR(key);
-                JSKeySymbol *of_symbol = js_key_symbol_of(p);
-                return of_symbol ? &of_symbol->weak.next_weak_ref : &p->first_weak_ref;
-            }
-            break;
-        default:
-            abort();
-        }
-        return NULL; // pacify compiler
-}
-
-static inline JSKeySymbol *js_key_symbol_of(const JSString *symbol)
-{
-    JSWeakRefRecord *wr = symbol->first_weak_ref;
-
-    return wr && wr->kind == JS_WEAK_REF_KIND_KEY_SYMBOL ? container_of(wr, JSKeySymbol, weak) : NULL;
-}
-
-static void js_free_key_symbol(JSRuntime *rt, JSKeySymbol *key)
-{
-    js_take_weak_ref(&key->weak);
-    remove_gc_object(&key->header);
-    js_free_rt(rt, key);
-    rt->key_symbol_count--;
-}
-
-/// The collector has found that only garbage holds this symbol, itself included. Lets go of the values that maps have for it. What stands for the
-/// symbol keeps its mark and goes with it, before the collection ends.
-static void js_end_key_symbol(JSRuntime *rt, JSKeySymbol *key)
-{
-    JSValue symbol = js_dup(JS_MKPTR(JS_TAG_SYMBOL, key->symbol));
-
-    list_del(&key->header.link);
-    list_add_tail(&key->header.link, &rt->gc_zero_ref_count_list);
-    key->entries = 0;
-    reset_weak_ref(rt, &key->weak.next_weak_ref);
-    JS_FreeValueRT(rt, symbol);
-}
-
-/// Whether the collection that runs has found that only garbage holds this symbol.
-static inline bool js_is_dying_symbol(JSValueConst symbol)
-{
-    JSKeySymbol *key = js_key_symbol_of(JS_VALUE_GET_STRING(symbol));
-
-    return key && JS_GC_MARK(key);
-}
-
-/// Whether the key is a symbol that lives as long as the runtime, like `Symbol.iterator`. What a map has for it lives as long as the map, so the map
-/// marks it. The class of the maps learns to do so with the first such key.
-static inline bool js_is_lasting_key(JSValueConst key)
-{
-    return JS_VALUE_GET_TAG(key) == JS_TAG_SYMBOL && __JS_AtomIsConst(JS_VALUE_GET_STRING(key)->hash_next);
-}
-
-/// Counts one more record of a weak map with this symbol as its key. Returns where the list for it begins, NULL without memory.
-static no_inline JSWeakRefRecord **js_enter_key_symbol(JSRuntime *rt, JSValueConst value)
-{
-    JSString *symbol = JS_VALUE_GET_STRING(value);
-    JSKeySymbol *key = js_key_symbol_of(symbol);
-
-    if (js_is_lasting_key(value)) {
-        rt->class_array[JS_CLASS_WEAKMAP].gc_mark = js_map_mark;
-        return &symbol->first_weak_ref;
-    }
-    if (!key) {
-        key = js_malloc_rt(rt, sizeof(*key));
-        if (!key)
-            return NULL;
-        JS_REF_COUNT(key) = 1;
-        add_gc_object(rt, &key->header, JS_GC_OBJ_TYPE_KEY_SYMBOL);
-        key->symbol = symbol;
-        key->entries = 0;
-        key->counted_in = 0;
-        key->weak.kind = JS_WEAK_REF_KIND_KEY_SYMBOL;
-        js_put_weak_ref(&symbol->first_weak_ref, &key->weak);
-        rt->key_symbol_count++;
-    }
-    key->entries++;
-    return &key->weak.next_weak_ref;
-}
-
-static no_inline void js_leave_key_symbol(JSRuntime *rt, JSValueConst symbol)
-{
-    if (js_is_lasting_key(symbol))
-        return;
-    JSKeySymbol *key = js_key_symbol_of(JS_VALUE_GET_STRING(symbol));
-    if (--key->entries == 0)
-        js_free_key_symbol(rt, key);
-}
-
-/// Puts the record of a weak map, which has its key already, into the list of that key. False without memory.
-static inline bool js_enter_key(JSRuntime *rt, JSMapRecord *mr)
-{
-    JSWeakRefRecord *wr = js_weak_ref_of(mr), **first;
-
-    if (likely(JS_VALUE_GET_TAG(mr->key) == JS_TAG_OBJECT))
-        first = &JS_VALUE_GET_OBJ(mr->key)->first_weak_ref;
-    else if (!(first = js_enter_key_symbol(rt, mr->key)))
-        return false;
-    wr->kind = JS_WEAK_REF_KIND_MAP;
-    wr->u.map_record = mr;
-    js_put_weak_ref(first, wr);
-    return true;
-}
-
-/// Takes the record of a weak map out of the list of its key.
-static inline void js_leave_key(JSRuntime *rt, JSMapRecord *mr)
-{
-    js_take_weak_ref(js_weak_ref_of(mr));
-    if (unlikely(JS_VALUE_GET_TAG(mr->key) == JS_TAG_SYMBOL))
-        js_leave_key_symbol(rt, mr->key);
-}
-
-// |h| is the hash of |key|
-static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
+/// `h` is the hash of `key`, and `s` what `owner` has, which is a map or a set. The value is undefined until the caller stores one.
+static JSMapRecord *map_add_record(JSContext *ctx, JSObject *owner, JSMapState *s,
                                    JSValueConst key, uint32_t h)
 {
     JSMapRecord *mr;
@@ -411,15 +271,16 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
     mr->empty = false;
     mr->hash = h;
     if (s->is_weak) {
-        mr->key = unsafe_unconst(key);
+        js_weak_key_set(mr, key);
         if (!js_enter_key(ctx->rt, mr)) {
             js_free(ctx, mr);
             JS_ThrowOutOfMemory(ctx);
             return NULL;
         }
     } else {
-        mr->key = js_dup(key);
+        WriteBarrier_initialize(&mr->key, key);
     }
+    WriteBarrier_initialize(&mr->value, JS_UNDEFINED);
     h &= s->hash_size - 1;
     mr->hash_next = s->hash_table[h];
     s->hash_table[h] = mr;
@@ -427,6 +288,7 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
         list_add(&mr->link, &s->records);
     else
         list_add_tail(&mr->link, &s->records);
+    Heap_writeBarrierOwner(ctx->rt, owner);
     s->record_count++;
     if (s->record_count >= s->record_count_threshold) {
         map_hash_resize(ctx, s);
@@ -443,17 +305,17 @@ static void map_delete_record(JSRuntime *rt, JSMapState *s, JSMapRecord *mr)
     if (s->is_weak) {
         js_leave_key(rt, mr);
     } else {
-        JS_FreeValueRT(rt, mr->key);
+        WriteBarrier_destroy(rt, &mr->key);
     }
-    JS_FreeValueRT(rt, mr->value);
+    WriteBarrier_destroy(rt, &mr->value);
     if (--mr->ref_count == 0) {
         list_del(&mr->link);
         js_free_rt(rt, mr);
     } else {
         /* keep a zombie record for iterators */
         mr->empty = true;
-        mr->key = JS_UNDEFINED;
-        mr->value = JS_UNDEFINED;
+        WriteBarrier_initialize(&mr->key, JS_UNDEFINED);
+        WriteBarrier_initialize(&mr->value, JS_UNDEFINED);
     }
     s->record_count--;
 }
@@ -473,7 +335,7 @@ static JSValue js_map_set(JSContext *ctx, JSValueConst this_val,
 {
     JSMapState *s = JS_GetOpaque2(ctx, this_val, JS_CLASS_MAP + magic);
     JSMapRecord *mr;
-    JSValueConst key, value;
+    JSValueConst key;
     uint32_t h;
     int is_set;
 
@@ -484,20 +346,15 @@ static JSValue js_map_set(JSContext *ctx, JSValueConst this_val,
     key = map_normalize_key_const(ctx, argv[0]);
     if (s->is_weak && !is_valid_weakref_target(key))
         return JS_ThrowTypeError(ctx, "%s must be objects or non-registered symbols", is_set ? "WeakSet values" : "WeakMap keys");
-    if (is_set)
-        value = JS_UNDEFINED;
-    else
-        value = argv[1];
     h = map_hash_key(ctx, key);
     mr = map_find_record_hash(ctx, s, key, h);
-    if (mr) {
-        JS_FreeValue(ctx, mr->value);
-    } else {
-        mr = map_add_record(ctx, s, key, h);
+    if (!mr) {
+        mr = map_add_record(ctx, JS_VALUE_GET_OBJ(this_val), s, key, h);
         if (!mr)
             return JS_EXCEPTION;
     }
-    mr->value = js_dup(value);
+    if (!is_set)
+        WriteBarrier_set(ctx->rt, &mr->value, JS_VALUE_GET_OBJ(this_val), argv[1]);
     return js_dup(this_val);
 }
 
@@ -515,7 +372,7 @@ static JSValue js_map_get(JSContext *ctx, JSValueConst this_val,
     if (!mr)
         return JS_UNDEFINED;
     else
-        return js_dup(mr->value);
+        return js_dup(WriteBarrier_get(&mr->value));
 }
 
 static JSValue js_map_getOrInsert(JSContext *ctx, JSValueConst this_val,
@@ -550,14 +407,14 @@ static JSValue js_map_getOrInsert(JSContext *ctx, JSValueConst this_val,
         } else {
             value = js_dup(argv[1]);
         }
-        mr = map_add_record(ctx, s, key, h);
+        mr = map_add_record(ctx, JS_VALUE_GET_OBJ(this_val), s, key, h);
         if (!mr) {
             JS_FreeValue(ctx, value);
             return JS_EXCEPTION;
         }
-        mr->value = value;
+        WriteBarrier_setOwned(ctx->rt, &mr->value, JS_VALUE_GET_OBJ(this_val), value);
     }
-    return js_dup(mr->value);
+    return js_dup(WriteBarrier_get(&mr->value));
 }
 
 static JSValue js_map_has(JSContext *ctx, JSValueConst this_val,
@@ -648,11 +505,11 @@ static JSValue js_map_forEach(JSContext *ctx, JSValueConst this_val,
         if (!mr->empty) {
             mr->ref_count++;
             /* must duplicate in case the record is deleted */
-            args[1] = js_dup(mr->key);
+            args[1] = js_dup(WriteBarrier_get(&mr->key));
             if (magic)
                 args[0] = args[1];
             else
-                args[0] = js_dup(mr->value);
+                args[0] = js_dup(WriteBarrier_get(&mr->value));
             args[2] = unsafe_unconst(this_val);
             ret = JS_Call(ctx, func, this_arg, 3, vc(args));
             JS_FreeValue(ctx, args[0]);
@@ -768,7 +625,7 @@ static void js_map_finalizer(JSRuntime *rt, JSValueConst val)
     JSMapRecord *mr;
 
     p = JS_VALUE_GET_OBJ(val);
-    s = p->u.map_state;
+    s = js_fields(p, map_state);
     if (s) {
         /* if the object is deleted we are sure that no iterator is
            using it */
@@ -785,8 +642,8 @@ static void js_map_finalizer(JSRuntime *rt, JSValueConst val)
             mr = list_entry(el, JSMapRecord, link);
             if (!mr->empty) {
                 if (!s->is_weak)
-                    JS_FreeValueRT(rt, mr->key);
-                JS_FreeValueRT(rt, mr->value);
+                    WriteBarrier_destroy(rt, &mr->key);
+                WriteBarrier_destroy(rt, &mr->value);
             }
             js_free_rt(rt, mr);
         }
@@ -804,18 +661,18 @@ static void js_map_mark(JSRuntime *rt, JSValueConst val,
     struct list_head *el;
     JSMapRecord *mr;
 
-    s = p->u.map_state;
+    s = js_fields(p, map_state);
     if (s) {
         list_for_each(el, &s->records) {
             mr = list_entry(el, JSMapRecord, link);
             if (s->is_weak) {
-                if (!js_is_lasting_key(mr->key))
+                if (!js_is_lasting_key(WriteBarrier_get(&mr->key)))
                     break;
-                JS_MarkValue(rt, mr->value, mark_func);
+                WriteBarrier_mark(rt, &mr->value, mark_func);
                 continue;
             }
-            JS_MarkValue(rt, mr->key, mark_func);
-            JS_MarkValue(rt, mr->value, mark_func);
+            WriteBarrier_mark(rt, &mr->key, mark_func);
+            WriteBarrier_mark(rt, &mr->value, mark_func);
         }
     }
 }
@@ -823,7 +680,7 @@ static void js_map_mark(JSRuntime *rt, JSValueConst val,
 /* Map Iterator */
 
 typedef struct JSMapIteratorData {
-    JSValue obj;
+    WriteBarrier obj;
     JSIteratorKindEnum kind;
     JSMapRecord *cur_record;
 } JSMapIteratorData;
@@ -834,14 +691,14 @@ static void js_map_iterator_finalizer(JSRuntime *rt, JSValueConst val)
     JSMapIteratorData *it;
 
     p = JS_VALUE_GET_OBJ(val);
-    it = p->u.map_iterator_data;
+    it = js_fields(p, map_iterator_data);
     if (it) {
         /* During the GC sweep phase the Map finalizer may be
            called before the Map iterator finalizer */
-        if (JS_IsLiveObject(rt, it->obj) && it->cur_record) {
+        if (JS_IsLiveObject(rt, WriteBarrier_get(&it->obj)) && it->cur_record) {
             map_decref_record(rt, it->cur_record);
         }
-        JS_FreeValueRT(rt, it->obj);
+        WriteBarrier_destroy(rt, &it->obj);
         js_free_rt(rt, it);
     }
 }
@@ -851,10 +708,10 @@ static void js_map_iterator_mark(JSRuntime *rt, JSValueConst val,
 {
     JSObject *p = JS_VALUE_GET_OBJ(val);
     JSMapIteratorData *it;
-    it = p->u.map_iterator_data;
+    it = js_fields(p, map_iterator_data);
     if (it) {
         /* the record is already marked by the object */
-        JS_MarkValue(rt, it->obj, mark_func);
+        WriteBarrier_mark(rt, &it->obj, mark_func);
     }
 }
 
@@ -879,10 +736,11 @@ static JSValue js_create_map_iterator(JSContext *ctx, JSValueConst this_val,
         JS_FreeValue(ctx, enum_obj);
         goto fail;
     }
-    it->obj = js_dup(this_val);
+    WriteBarrier_initialize(&it->obj, this_val);
     it->kind = kind;
     it->cur_record = NULL;
     JS_SetOpaqueInternal(enum_obj, it);
+    Heap_writeBarrierOwner(ctx->rt, JS_VALUE_GET_OBJ(enum_obj));
     return enum_obj;
  fail:
     return JS_EXCEPTION;
@@ -902,9 +760,9 @@ static JSValue js_map_iterator_next(JSContext *ctx, JSValueConst this_val,
         *pdone = false;
         return JS_EXCEPTION;
     }
-    if (JS_IsUndefined(it->obj))
+    if (JS_IsUndefined(WriteBarrier_get(&it->obj)))
         goto done;
-    s = JS_GetOpaque(it->obj, JS_CLASS_MAP + magic);
+    s = JS_GetOpaque(WriteBarrier_get(&it->obj), JS_CLASS_MAP + magic);
     assert(s != NULL);
     if (unlikely(s->record_count >= 0x10000) && js_poll_interrupts(ctx)) {
         *pdone = false;
@@ -922,8 +780,7 @@ static JSValue js_map_iterator_next(JSContext *ctx, JSValueConst this_val,
             /* no more record  */
             js_count_quietly(ctx, s->record_count);
             it->cur_record = NULL;
-            JS_FreeValue(ctx, it->obj);
-            it->obj = JS_UNDEFINED;
+            WriteBarrier_setOwned(ctx->rt, &it->obj, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED);
         done:
             /* end of enumeration */
             *pdone = true;
@@ -942,14 +799,14 @@ static JSValue js_map_iterator_next(JSContext *ctx, JSValueConst this_val,
     *pdone = false;
 
     if (it->kind == JS_ITERATOR_KIND_KEY) {
-        return js_dup(mr->key);
+        return js_dup(WriteBarrier_get(&mr->key));
     } else {
         JSValueConst args[2];
-        args[0] = mr->key;
+        args[0] = WriteBarrier_get(&mr->key);
         if (magic)
-            args[1] = mr->key;
+            args[1] = WriteBarrier_get(&mr->key);
         else
-            args[1] = mr->value;
+            args[1] = WriteBarrier_get(&mr->value);
         if (it->kind == JS_ITERATOR_KIND_VALUE) {
             return js_dup(args[1]);
         } else {
@@ -1011,11 +868,11 @@ static int js_map_write(BCWriterState *s, struct JSMapState *map_state,
             mr = list_entry(el, JSMapRecord, link);
             if (mr->empty)
                 continue;
-            if (bc_hold(s, JS_ATOM_NULL, js_dup(mr->key)))
+            if (bc_hold(s, JS_ATOM_NULL, js_dup(WriteBarrier_get(&mr->key))))
                 return -1;
             // mr->value is always JS_UNDEFINED for sets
             if (!(magic & MAGIC_SET))
-                if (bc_hold(s, JS_ATOM_NULL, js_dup(mr->value)))
+                if (bc_hold(s, JS_ATOM_NULL, js_dup(WriteBarrier_get(&mr->value))))
                     return -1;
         }
     }
@@ -1296,7 +1153,6 @@ static JSValue js_set_intersection(JSContext *ctx, JSValueConst this_val,
     JSValue has, item, iter, keys, newset, next, rv;
     JSValueConst setlike;
     JSMapState *s, *t;
-    JSMapRecord *mr;
     uint64_t size;
     uint32_t h;
     int done, ok;
@@ -1333,9 +1189,8 @@ static JSValue js_set_intersection(JSContext *ctx, JSValueConst this_val,
                 JS_FreeValue(ctx, item);
             } else if (map_find_record_hash(ctx, t, item, h)) {
                 JS_FreeValue(ctx, item); // no duplicates
-            } else if ((mr = map_add_record(ctx, t, item, h))) {
+            } else if (map_add_record(ctx, JS_VALUE_GET_OBJ(newset), t, item, h)) {
                 JS_FreeValue(ctx, item);
-                mr->value = JS_UNDEFINED;
             } else {
                 JS_FreeValue(ctx, item);
                 goto exception;
@@ -1362,9 +1217,8 @@ static JSValue js_set_intersection(JSContext *ctx, JSValueConst this_val,
                 h = map_hash_key(ctx, item);
                 if (map_find_record_hash(ctx, t, item, h)) {
                     JS_FreeValue(ctx, item); // no duplicates
-                } else if ((mr = map_add_record(ctx, t, item, h))) {
+                } else if (map_add_record(ctx, JS_VALUE_GET_OBJ(newset), t, item, h)) {
                     JS_FreeValue(ctx, item);
-                    mr->value = JS_UNDEFINED;
                 } else {
                     JS_FreeValue(ctx, item);
                     goto exception;
@@ -1453,9 +1307,8 @@ static JSValue js_set_difference(JSContext *ctx, JSValueConst this_val,
                 h = map_hash_key(ctx, item);
                 if (map_find_record_hash(ctx, t, item, h)) {
                     JS_FreeValue(ctx, item); // no duplicates
-                } else if ((mr = map_add_record(ctx, t, item, h))) {
+                } else if (map_add_record(ctx, JS_VALUE_GET_OBJ(newset), t, item, h)) {
                     JS_FreeValue(ctx, item);
-                    mr->value = JS_UNDEFINED;
                 } else {
                     JS_FreeValue(ctx, item);
                     goto exception;
@@ -1514,10 +1367,8 @@ static JSValue js_set_symmetricDifference(JSContext *ctx, JSValueConst this_val,
         mr = list_entry(el, JSMapRecord, link);
         if (mr->empty)
             continue;
-        mr = map_add_record(ctx, t, mr->key, mr->hash);
-        if (!mr)
+        if (!map_add_record(ctx, JS_VALUE_GET_OBJ(newset), t, WriteBarrier_get(&mr->key), mr->hash))
             goto exception;
-        mr->value = JS_UNDEFINED;
     }
     iter = JS_Call(ctx, keys, setlike, 0, NULL);
     if (JS_IsException(iter))
@@ -1550,11 +1401,10 @@ static JSValue js_set_symmetricDifference(JSContext *ctx, JSValueConst this_val,
         } else if (mr) {
             JS_FreeValue(ctx, item);
         } else {
-            mr = map_add_record(ctx, t, item, h);
+            mr = map_add_record(ctx, JS_VALUE_GET_OBJ(newset), t, item, h);
             JS_FreeValue(ctx, item);
             if (!mr)
                 goto exception;
-            mr->value = JS_UNDEFINED;
         }
     }
     goto fini;
@@ -1600,10 +1450,8 @@ static JSValue js_set_union(JSContext *ctx, JSValueConst this_val,
         mr = list_entry(el, JSMapRecord, link);
         if (mr->empty)
             continue;
-        mr = map_add_record(ctx, t, mr->key, mr->hash);
-        if (!mr)
+        if (!map_add_record(ctx, JS_VALUE_GET_OBJ(newset), t, WriteBarrier_get(&mr->key), mr->hash))
             goto exception;
-        mr->value = JS_UNDEFINED;
     }
     iter = JS_Call(ctx, keys, setlike, 0, NULL);
     if (JS_IsException(iter))

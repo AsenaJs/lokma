@@ -154,7 +154,7 @@ static JSValue js_btoa(JSContext *ctx, JSValueConst this_val,
 {
     const uint8_t *in8;
     uint8_t *tmp = NULL;
-    uint8_t *outp;
+    void *letters;
     JSValue val, ret = JS_EXCEPTION;
     JSString *s, *ostr;
     size_t len, out_len, written;
@@ -164,9 +164,9 @@ static JSValue js_btoa(JSContext *ctx, JSValueConst this_val,
         return JS_EXCEPTION;
 
     s = JS_VALUE_GET_STRING(val);
-    len = (size_t)s->len;
+    len = (size_t)js_text_length(s);
 
-    if (likely(!s->is_wide_char)) {
+    if (likely(!js_text_is_wide(s))) {
         in8 = (const uint8_t *)str8(s);
     } else {
         const uint16_t *src = str16(s);
@@ -197,19 +197,16 @@ static JSValue js_btoa(JSContext *ctx, JSValueConst this_val,
         goto fail;
     }
 
-    ostr = js_alloc_string(ctx, out_len, 0);
+    ostr = js_text_begin(ctx, out_len, false, &letters);
     if (unlikely(!ostr))
         goto fail;
 
-    outp = str8(ostr);
-    written = b64_encode(ctx, in8, len, (char *)outp, b64_enc);
+    written = b64_encode(ctx, in8, len, letters, b64_enc);
     if (unlikely(written == 0 && len > 0)) {
         JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, ostr));
         goto fail;
     }
-    outp[written] = '\0';
-    ostr->len = out_len;
-    ret = JS_MKPTR(JS_TAG_STRING, ostr);
+    ret = JS_MKPTR(JS_TAG_STRING, js_text_finish(ctx, ostr, out_len));
 fail:
     if (tmp)
         js_free(ctx, tmp);
@@ -221,7 +218,8 @@ static JSValue js_atob(JSContext *ctx, JSValueConst this_val,
                        int argc, JSValueConst *argv)
 {
     const uint8_t *in;
-    uint8_t *tmp = NULL, *outp;
+    uint8_t *tmp = NULL;
+    void *letters;
     JSValue val, ret = JS_EXCEPTION;
     JSString *s, *ostr;
     size_t slen, out_cap, out_len;
@@ -232,9 +230,9 @@ static JSValue js_atob(JSContext *ctx, JSValueConst this_val,
         return JS_EXCEPTION;
 
     s = JS_VALUE_GET_STRING(val);
-    slen = (size_t)s->len;
+    slen = (size_t)js_text_length(s);
 
-    if (likely(!s->is_wide_char)) {
+    if (likely(!js_text_is_wide(s))) {
         const uint8_t *p = (const uint8_t *)str8(s);
         for (size_t i = 0; i < slen; i++) {
             if (unlikely(p[i] & 0x80)) {
@@ -270,23 +268,20 @@ static JSValue js_atob(JSContext *ctx, JSValueConst this_val,
         goto fail;
     }
 
-    ostr = js_alloc_string(ctx, out_cap, 0);
+    ostr = js_text_begin(ctx, out_cap, false, &letters);
     if (unlikely(!ostr))
         goto fail;
 
-    outp = str8(ostr);
     err = 0;
-    out_len = b64_decode((const char *)in, slen, outp, &err);
+    out_len = b64_decode((const char *)in, slen, letters, &err);
 
     if (unlikely(err)) {
-        js_free_string(ctx->rt, ostr);
+        JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, ostr));
         JS_ThrowDOMException(ctx, "InvalidCharacterError",
             "The string to be decoded is not correctly encoded");
         goto fail;
     }
-    outp[out_len] = '\0';
-    ostr->len = out_len;
-    ret = JS_MKPTR(JS_TAG_STRING, ostr);
+    ret = JS_MKPTR(JS_TAG_STRING, js_text_finish(ctx, ostr, out_len));
 fail:
     if (tmp)
         js_free(ctx, tmp);
@@ -560,7 +555,7 @@ static JSObject *check_uint8array(JSContext *ctx, JSValueConst this_val)
     if (JS_VALUE_GET_TAG(this_val) != JS_TAG_OBJECT)
         goto fail;
     p = JS_VALUE_GET_OBJ(this_val);
-    if (p->class_id != JS_CLASS_UINT8_ARRAY)
+    if (js_class_of(p) != JS_CLASS_UINT8_ARRAY)
         goto fail;
     return p;
 fail:
@@ -578,8 +573,8 @@ static int get_uint8array_bytes(JSContext *ctx, JSObject *p,
         JS_ThrowTypeErrorArrayBufferOOB(ctx);
         return -1;
     }
-    *pdata = p->u.array.u.uint8_ptr;
-    *plen = p->u.array.count;
+    *pdata = ((uint8_t *)js_view_memory(p));
+    *plen = js_elements_length(p);
     return 0;
 }
 
@@ -698,6 +693,7 @@ static JSValue js_uint8array_to_base64(JSContext *ctx, JSValueConst this_val,
     int alphabet, omit_padding;
     size_t out_len, written;
     JSString *ostr;
+    void *letters;
     char *dst;
 
     p = check_uint8array(ctx, this_val);
@@ -728,11 +724,11 @@ static JSValue js_uint8array_to_base64(JSContext *ctx, JSValueConst this_val,
     if (unlikely(out_len > JS_STRING_LEN_MAX))
         return JS_ThrowRangeError(ctx, "output too large");
 
-    ostr = js_alloc_string(ctx, out_len, 0);
+    ostr = js_text_begin(ctx, out_len, false, &letters);
     if (!ostr)
         return JS_EXCEPTION;
+    dst = letters;
 
-    dst = (char *)str8(ostr);
     written = b64_encode(ctx, data, len, dst,
                          alphabet == B64_ALPHABET_BASE64URL ? b64url_enc : b64_enc);
     if (unlikely(written == 0 && len > 0)) {
@@ -743,10 +739,7 @@ static JSValue js_uint8array_to_base64(JSContext *ctx, JSValueConst this_val,
         while (written > 0 && dst[written - 1] == '=')
             written--;
     }
-    dst[written] = '\0';
-
-    ostr->len = written;
-    return JS_MKPTR(JS_TAG_STRING, ostr);
+    return JS_MKPTR(JS_TAG_STRING, js_text_finish(ctx, ostr, written));
 }
 
 /* Uint8Array.prototype.toHex() */
@@ -844,9 +837,7 @@ static JSValue js_uint8array_from_base64(JSContext *ctx, JSValueConst this_val,
 
 static bool js_has_odd_length(JSValueConst str)
 {
-    if (JS_VALUE_GET_TAG(str) == JS_TAG_STRING_ROPE)
-        return JS_VALUE_GET_STRING_ROPE(str)->len & 1;
-    return JS_VALUE_GET_STRING(str)->len & 1;
+    return string_rope_get_len(str) & 1;
 }
 
 /* Uint8Array.fromHex(string) */

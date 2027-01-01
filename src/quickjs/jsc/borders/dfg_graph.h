@@ -123,6 +123,7 @@ typedef struct DFGTransition { Structure *previous, *next; } DFGTransition;
 typedef struct DFGGetByOffsetMethod { enum { DFG_MethodInvalid, DFG_MethodConstant, DFG_MethodLoad, DFG_MethodLoadFromPrototype } kind; DFGFrozenValue *constantOrPrototype; PropertyOffset offset; } DFGGetByOffsetMethod;
 typedef struct DFGMultiGetByOffsetCase { StructureSet set; DFGGetByOffsetMethod method; } DFGMultiGetByOffsetCase;
 typedef struct DFGMultiGetByOffsetData { uint32_t identifierNumber; Vector(DFGMultiGetByOffsetCase) cases; } DFGMultiGetByOffsetData;
+/// `result`: of a delete only, what `delete` answers. A delete that finds nothing to take away has no `newStructure` and invalidOffset.
 typedef struct DFGMultiPutByOffsetCase { StructureSet oldStructures; Structure *newStructure; PropertyOffset offset; bool isTransition, reallocates, result; } DFGMultiPutByOffsetCase;
 typedef struct DFGMultiPutByOffsetData { uint32_t identifierNumber; Vector(DFGMultiPutByOffsetCase) cases; } DFGMultiPutByOffsetData;
 typedef struct DFGMultiDeleteByOffsetData { uint32_t identifierNumber; Vector(DFGMultiPutByOffsetCase) cases; } DFGMultiDeleteByOffsetData;
@@ -130,14 +131,15 @@ typedef struct DFGMatchStructureData { Vector(struct { Structure *structure; boo
 typedef struct DFGMultiByValData { ArrayModes arrayModes, observedArrayModes; DFGArrayMode arrayMode; } DFGMultiByValData;
 typedef struct DFGLoadVarargsData { VirtualRegister start, count, machineStart, machineCount; uint32_t offset, mandatoryMinimum, limit; BitVector *bitVector; } DFGLoadVarargsData;
 typedef struct DFGCallVarargsData { int32_t firstVarArgOffset; BitVector *bitVector; } DFGCallVarargsData;
-/// These three fill one opInfo of 64 bits each. `isLittleEndian` is a TriState: Indeterminate asks a child of the node.
+/// These three fill one opInfo of 64 bits each. `isLittleEndian` is a TriState: Indeterminate asks a child of the node. `isFloatingPoint` is for DataViewSet.
 typedef union DFGNewArrayBufferData { struct { uint32_t vectorLengthHint, indexingMode; }; uint64_t asQuadWord; } DFGNewArrayBufferData;
-typedef union DFGDataViewData { struct { uint8_t byteSize; bool isSigned, isResizable; uint8_t isLittleEndian; }; uint64_t asQuadWord; } DFGDataViewData;
+typedef union DFGDataViewData { struct { uint8_t byteSize; bool isSigned, isResizable, isFloatingPoint; uint8_t isLittleEndian; }; uint64_t asQuadWord; } DFGDataViewData;
 typedef union DFGNewArrayWithSpeciesData { struct { uint32_t arrayMode; uint8_t indexingMode, vectorLengthHint; }; uint64_t asQuadWord; } DFGNewArrayWithSpeciesData;
 _Static_assert(sizeof(DFGNewArrayBufferData) == 8 && sizeof(DFGDataViewData) == 8 && sizeof(DFGNewArrayWithSpeciesData) == 8, "one opInfo");
 typedef struct DFGEntrySwitchData { Vector(DFGBasicBlock *) cases; } DFGEntrySwitchData;
 typedef struct DFGCallCustomAccessorData { const void *customAccessor; CacheableIdentifier identifier; } DFGCallCustomAccessorData;
-typedef struct DFGGetByIdData { CacheableIdentifier identifier; uint8_t cacheType; } DFGGetByIdData;
+/// `throwsIfAbsent`: a global by its name, a ReferenceError if it is gone.
+typedef struct DFGGetByIdData { CacheableIdentifier identifier; uint8_t cacheType; bool throwsIfAbsent; } DFGGetByIdData;
 
 /// What an object that was never made has in it, by name of the place: for exits and for MaterializeNewObject.
 typedef enum DFGPromotedLocationKind {
@@ -182,6 +184,8 @@ struct DFGBasicBlock {
         Vector(DFGNodeFlowProjection) liveAtHead;
         Vector(DFGNodeFlowProjection) liveAtTail;
         struct DFGNodeAbstractValuePair *valuesAtHead, *valuesAtTail;
+        /// How many they are: a later liveness changes liveAtHead and liveAtTail, not these.
+        uint32_t valuesAtHeadCount, valuesAtTailCount;
     } *ssa;
 };
 
@@ -442,6 +446,12 @@ bool DFGGraph_isWatchingGlobalObjectWatchpoint(DFGGraph *g, JSGlobalObject *ctx,
 bool DFGGraph_watchCondition(DFGGraph *g, const ObjectPropertyCondition *c), DFGGraph_watchConditions(DFGGraph *g, const ObjectPropertyConditionSet *c);
 /// ValueEmpty if it is not constant. Loads under the lock of the cell, and watches the replacement of the property.
 JSValue DFGGraph_tryGetConstantProperty(DFGGraph *g, JSValue base, const StructureSet *set, PropertyOffset offset), DFGGraph_tryGetConstantClosureVar(DFGGraph *g, JSValue environment, uint32_t offset);
+/// A load from a prototype becomes a constant if its structure can be watched and the value is known.
+DFGGetByOffsetMethod DFGGraph_promoteToConstant(DFGGraph *g, DFGGetByOffsetMethod method);
+/// False: a `let` of this name has come since, and what the metadata says is old. The caller leaves.
+bool DFGGraph_watchGlobalProperty(DFGGraph *g, JSGlobalObject *ctx, uint32_t identifierNumber);
+/// ValueEmpty if the node is not a constant GetterSetter.
+JSValue DFGGraph_tryGetConstantGetter(DFGGraph *g, const DFGNode *getterSetter), DFGGraph_tryGetConstantSetter(DFGGraph *g, const DFGNode *getterSetter);
 /// A watched condition says that there is a value at this offset of this object.
 bool DFGGraph_isSafeToLoad(DFGGraph *g, JSObject *base, PropertyOffset offset);
 /// The code whose profiles speak for this frame; NULL is the function that is compiled.
