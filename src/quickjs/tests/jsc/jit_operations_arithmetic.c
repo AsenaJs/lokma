@@ -559,7 +559,7 @@ JSValue jsURShift(JSGlobalObject *ctx, JSValue left, JSValue right)
         return throwTypeError(ctx);
     uint32_t lhs = doubleToUint32(numberValue(a));
     uint32_t shift = doubleToUint32(numberValue(b)) & 31u;
-    return unnormalizedDouble((double)(lhs >> shift));
+    return JSValue_fromInt32((int32_t)(lhs >> shift));
 }
 
 JSValue jsBitwiseNot(JSGlobalObject *ctx, JSValue value)
@@ -1126,7 +1126,7 @@ static void testBitwiseAndShifts(TestVM *vm)
     checkInt32Result(operationValueBitNot(ctx, JSValue_fromInt32(-1)), 0);
     checkInt32Result(operationValueBitLShift(ctx, JSValue_fromInt32(1), JSValue_fromInt32(31)), INT32_MIN);
     checkInt32Result(operationValueBitRShift(ctx, JSValue_fromInt32(INT32_MIN), JSValue_fromInt32(31)), -1);
-    checkDoubleResult(operationValueBitURShift(ctx, JSValue_fromInt32(-1), JSValue_fromInt32(0)), 4294967295.0);
+    checkInt32Result(operationValueBitURShift(ctx, JSValue_fromInt32(-1), JSValue_fromInt32(0)), -1);
     checkInt32Result(operationValueBitURShift(ctx, JSValue_fromInt32(-1), JSValue_fromInt32(1)), INT32_MAX);
 
     checkBigIntInt64(operationValueBitAnd(ctx, biF, bi6), 0x06);
