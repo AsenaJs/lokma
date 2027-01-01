@@ -16,6 +16,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
+use bun_sort::SharedSort as _;
 use lokma_cut::Tables;
 
 const TAGS: [&str; 3] = ["task:", "timer:", "poll:"];
@@ -51,7 +52,7 @@ fn main() {
                 .is_some_and(|extension| extension == "words")
         })
         .collect();
-    files.sort();
+    files.shared_sort();
     let mut text = String::new();
     for path in files {
         let words = fs::read_to_string(&path).expect("cannot read the words");

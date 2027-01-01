@@ -11,6 +11,9 @@
 use core::ops::Range;
 use std::collections::BTreeSet;
 
+use bun_core::strings;
+use bun_sort::{SharedSort as _, SortByNumber as _};
+
 use crate::compact::{Order, align_up, shuffle};
 use crate::elf::{ADDRESS_LIMIT, ALIGNMENT_LIMIT, is_within, put, u16_at, u32_at, u64_at};
 use crate::exports::{Export, read_exports, write_exports};
@@ -167,7 +170,7 @@ pub fn take_tables_out(file: &mut [u8]) -> Option<usize> {
 
 fn name_at(data: &[u8], at: usize) -> Result<&[u8], Error> {
     let name = data.get(at..at + 16).ok_or(Error::NotAnExecutable)?;
-    Ok(&name[..name.iter().position(|&byte| byte == 0).unwrap_or(16)])
+    Ok(&name[..strings::index_of_char_usize(name, 0).unwrap_or(16)])
 }
 
 fn usize_of(value: u64) -> Result<usize, Error> {
@@ -423,8 +426,8 @@ impl Chains {
                 }
             }
         }
-        chains.pointers.sort_unstable();
-        chains.imports.sort_unstable();
+        chains.pointers.sort_numbers();
+        chains.imports.sort_numbers();
         Ok(chains)
     }
 
@@ -433,7 +436,7 @@ impl Chains {
     fn write(&self, file: &mut [u8], segments: &[NewSegment], base: u64) -> Result<Vec<u8>, Error> {
         let mut places: Vec<(u64, Option<u64>)> = self.pointers.iter().map(|&place| (place, None)).collect();
         places.extend(self.imports.iter().map(|&(place, entry)| (place, Some(entry))));
-        places.sort_unstable();
+        places.shared_sort_unstable();
         let mut starts = Vec::new();
         let mut offsets = vec![0_u32; segments.len()];
         for (segment, offset) in segments.iter().zip(&mut offsets) {
@@ -721,7 +724,7 @@ impl<'c> Layout<'c> {
         let imports = image.chains.imports.iter();
         let imports = imports.filter_map(|&(place, entry)| Some((self.moved(image, tables, place)?, entry)));
         let mut imports: Vec<_> = imports.collect();
-        imports.sort_unstable();
+        imports.sort_numbers();
         Ok(Chains {
             pointers: pointers.into_iter().collect(),
             imports,
@@ -883,7 +886,7 @@ impl<'c> Layout<'c> {
                 put(&mut entry, 8, address.to_le_bytes());
             }
             let name = data[names.clone()].get(u32_at(&entry, 0)? as usize..).ok_or(Error::NotAnExecutable)?;
-            let end = name.iter().position(|&byte| byte == 0).ok_or(Error::NotAnExecutable)?;
+            let end = strings::index_of_char_usize(name, 0).ok_or(Error::NotAnExecutable)?;
             put(&mut entry, 0, (new_names.len() as u32).to_le_bytes());
             new_names.extend_from_slice(&name[..=end]);
             tail.extend_from_slice(&entry);
