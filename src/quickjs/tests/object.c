@@ -120,7 +120,19 @@ static void scripts_see_new_objects_as_new(void)
                 "kinds.map(make => isConstructor(make())).join() === kinds.map((make, i) => i === 8).join()"));
 }
 
+static void ready_intrinsic_structures(void)
+{
+    CHECK(holds("Array.isArray([]) && Object.getPrototypeOf([]) === Array.prototype && Object.getOwnPropertyDescriptor([], 'length').writable"));
+    CHECK(holds("(function (x) { 'use strict'; x = 2; return arguments[0] === 1 && Object.getPrototypeOf(arguments) === Object.prototype"
+                " && typeof Object.getOwnPropertyDescriptor(arguments, 'callee').get === 'function' })(1)"));
+    CHECK(holds("(function mapped(x) { x = 2; return arguments[0] === 2 && arguments.callee === mapped"
+                " && arguments[Symbol.iterator] === Array.prototype.values })(1)"));
+    CHECK(holds("(() => { const f = (function sum(a, b) { return a + b }).bind(null, 2);"
+                " return Object.getPrototypeOf(f) === Function.prototype && f.name === 'bound sum' && f.length === 1 && f(3) === 5 })()"));
+}
+
 RUN_TESTS(
+    { "ready intrinsic structures", ready_intrinsic_structures },
     { "an object is born in dirty memory", an_object_is_born_in_dirty_memory },
     { "the flags and the class of every kind of object", flags_and_class_of_every_kind },
     { "an object in the memory of one that had every flag", flags_after_an_object_that_had_them_all },
