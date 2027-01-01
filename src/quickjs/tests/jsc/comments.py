@@ -5,8 +5,53 @@ import io, pathlib, re, shlex, sys, tokenize
 
 top = pathlib.Path(__file__).resolve().parents[2]
 C = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*', re.S)
-JS = re.compile(C.pattern + r"|(?:^|[=(:,;!&|?{}\[~^%*<>+-]|\b(?:return|throw|case|yield|await|typeof|void|delete|in|of))\s*/(?![/*])(?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*", re.S | re.M)
+JS_TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*.*?\*/|//[^\n]*|\+\+|--|[\w$]+|\s+|.', re.S)
+JS_REGEXP = re.compile(r"/(?![/*])(?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*")
+JS_TEMPLATE = re.compile(r"\\.|\$\{|`|[^\\`$]+|.", re.S)
 HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:[^ \t;&|()<>'"\\]|\\.|'[^']*'|"(?:\\.|[^"\\])*")+)""")
+
+
+def js_comments(text):
+    substitutions = []
+    template = False
+    expression = True
+    pos = 0
+    while pos < len(text):
+        if template:
+            token = JS_TEMPLATE.match(text, pos)
+            if token[0] == "`":
+                template = False
+                expression = False
+            elif token[0] == "${":
+                substitutions.append(0)
+                template = False
+                expression = True
+            pos = token.end()
+            continue
+        if expression and text[pos] == "/" and (literal := JS_REGEXP.match(text, pos)):
+            pos = literal.end()
+            expression = False
+            continue
+        token = JS_TOKEN.match(text, pos)
+        pos = token.end()
+        word = token[0]
+        if word.isspace():
+            continue
+        if word.startswith(("//", "/*")):
+            yield token
+            continue
+        if word == "`":
+            template = True
+        elif substitutions and word == "{":
+            substitutions[-1] += 1
+        elif substitutions and word == "}":
+            if substitutions[-1]:
+                substitutions[-1] -= 1
+            else:
+                substitutions.pop()
+                template = True
+        if word not in ("++", "--"):
+            expression = word in ("return", "throw", "case", "yield", "await", "typeof", "void", "delete", "in", "of") or word in "=(:,;!&|?{[~^%*<>+-/"
 
 
 def shell_comments(text):
@@ -97,14 +142,14 @@ def shell_comments(text):
 def found_in(path):
     text = path.read_text(errors="replace")
     if path.suffix in (".c", ".h", ".def", ".ts", ".js", ".mjs"):
-        tokens = JS if path.suffix in (".js", ".ts", ".mjs") else C
-        for each in tokens.finditer(text):
+        tokens = js_comments(text) if path.suffix in (".js", ".ts", ".mjs") else C.finditer(text)
+        for each in tokens:
             word = each[0]
             if word.startswith(("//", "/*")) and not word.startswith(("///", "//!", "/**")) and not re.search("copyright|licen[cs]e|SPDX", word, re.I):
                 yield text.count("\n", 0, each.start()) + 1, word
     elif path.suffix == ".py":
         for token in tokenize.generate_tokens(io.StringIO(text).readline):
-            if token.type == tokenize.COMMENT and not token.string.startswith("#!"):
+            if token.type == tokenize.COMMENT and not (token.start == (1, 0) and token.string.startswith("#!")):
                 yield token.start[0], token.string
     elif path.suffix == ".sh":
         yield from shell_comments(text)

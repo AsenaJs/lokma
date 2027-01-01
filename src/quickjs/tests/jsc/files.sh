@@ -93,12 +93,14 @@ awk '$1 ~ /^[TDRBC]$/ { sub(/^[^ ]+ /, ""); print }' tests.symbols > tests/here
 sort -o tests/here tests/here
 uniq -d < tests/here > tests/twice
 [ ! -s tests/twice ] || { echo "error: with two bodies in tests:"; cat tests/twice; }
-sort -u tests/here > tests/defined
-sort -u here > defined
-comm -23 tests/defined defined > dumps
+for each in program tests; do
+  awk '$1 ~ /^[TDRBCWV]$/ { sub(/^[^ ]+ /, ""); print }' "$each.symbols" > "$each.available"
+  sort -u "$each.available" > "$each.defined"
+done
+comm -23 tests.defined program.defined > dumps
 comm -12 asked dumps > missed
 [ ! -s twice ] || { echo "error: with two bodies:"; cat twice; }
 [ ! -s missed ] || { echo "error: a program asks for a function that only builds for tests have:"; cat missed; }
-comm -23 asked defined > unresolved
+comm -23 asked program.defined > unresolved
 awk '/^[A-Z][A-Za-z0-9]*_|^js_|^operation/ { count++ } END { print "asked for and written by nobody yet: " count + 0 }' unresolved
 [ ! -s twice ] && [ ! -s tests/twice ] && [ ! -s missed ]

@@ -42,6 +42,23 @@ class Files(unittest.TestCase):
             self.assertIn(f"{target}: 1 files, 1 of them for a program", log)
         return self.out / f"objects-{target}"
 
+    def test_weak_test_only_definitions(self):
+        self.source.write_text("extern int dump(void); extern int data; int example(void) { return dump() + data; }\n")
+        weak = "__attribute__((weak)) int dump(void) { return 1; } __attribute__((weak)) int data = 1;\n"
+        (self.jsc / "ExampleDump.c").write_text(weak)
+        out = self.check(error="only builds for tests")
+        self.assertEqual((out / "missed").read_text(), "data\ndump\n")
+        self.source.write_text(weak)
+        (self.jsc / "ExampleDump.c").rename(self.jsc / "Other.c")
+        run = subprocess.run(["sh", self.script, "x64"], env=dict(os.environ, OUT=str(self.out)), capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_fresh_relative_places_output(self):
+        script = Path(__file__).resolve().with_name("places.sh")
+        result = subprocess.run(["sh", script], cwd=self.root, env=dict(os.environ, OUT="new/out"), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertTrue((self.root / "new/out/places.txt").is_file())
+
     def test_targets(self):
         clang = shutil.which("clang")
         self.tool("clang", f'echo "$@" > "$OUT/flags"\nexec "{clang}" "$@"')
