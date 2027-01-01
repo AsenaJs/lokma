@@ -795,6 +795,14 @@ static void checkHeapTexts(void)
     failNextUninitialized = 0;
     failNextTerminated = 0;
 
+    JSString *nestedSurrRope = jsString2(&ctx, jsString2(&ctx, make8(&vm, "A"), make16(&vm, hiSurr, 1)), make16(&vm, loSurr, 1));
+    int nestedSurrIdx = 1;
+    failNextUninitialized = 2;
+    assert(string_getc(nestedSurrRope, &nestedSurrIdx) == 0x1f600 && nestedSurrIdx == 3 && JSString_isNonSubstringRope(nestedSurrRope));
+    failNextUninitialized = 0;
+    nestedSurrIdx = 1;
+    assert(string_getc(nestedSurrRope, &nestedSurrIdx) == 0x1f600 && nestedSurrIdx == 3 && !JSString_isRope(nestedSurrRope));
+
     JSString *prefix2 = make8(&vm, "xy");
     JSString *payload = make8(&vm, "0123456789abcdef");
     JSString *prefixPayload = jsString2(&ctx, prefix2, payload);

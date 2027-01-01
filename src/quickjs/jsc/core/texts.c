@@ -151,6 +151,8 @@ static inline uint16_t js_text_char_at(const JSString *p, uint32_t idx)
         int32_t c = JSString_tryGetCharAt(p, idx);
         if (c >= 0)
             return (uint16_t)c;
+        if (JSString_tryResolve(HeapCell_vm(p), (JSString *)(uintptr_t)p))
+            return StringView_at(StringImpl_view(JSString_valueInternal(p)), idx);
         return StringView_at(js_rope_leaf_at(p, idx), 0);
     }
     return StringView_at(js_view_of_text(p), idx);
