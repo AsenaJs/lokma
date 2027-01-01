@@ -455,6 +455,8 @@ const char *JS_ToCStringLen2(JSContext *ctx, size_t *plen, JSValueConst val1, bo
 
 static void copy_str16(uint16_t *dst, JSString *p, int offset, int len) { StringView_getCharacters16(StringView_substring(js_view_of_text(p), offset, len), dst); }
 
+extern bool JSString_resolveToBuffer(JSGlobalObject *ctx, const JSString *s, void *buffer, bool is8Bit);
+
 /// The letters of a wide text are its own, held by a count.
 const uint16_t *JS_ToCStringLenUTF16(JSContext *ctx, size_t *plen, JSValueConst val1)
 {
@@ -464,17 +466,29 @@ const uint16_t *JS_ToCStringLenUTF16(JSContext *ctx, size_t *plen, JSValueConst 
     if (JS_IsException(val))
         return NULL;
     JSString *text = JS_VALUE_GET_STRING(val);
-    StringImpl *impl = JSString_value(ctx, text);
-    if (impl && !StringImpl_is8Bit(impl) && StringImpl_hasInternalLetters(impl)) {
-        StringImpl_ref(impl);
-    } else if (impl) {
+    StringImpl *impl = NULL;
+    if (JSString_isSubstring(text) || (JSString_isNonSubstringRope(text) && JSString_is8Bit(text))) {
         void *room;
-        StringImpl *copy = StringImpl_tryCreateTerminated(impl->length, false, &room);
-        if (copy)
-            copy_str16(room, text, 0, impl->length);
-        else
+        impl = StringImpl_tryCreateTerminated(JSString_length(text), false, &room);
+        if (!impl)
             JS_ThrowOutOfMemory(ctx);
-        impl = copy;
+        else if (!JSString_resolveToBuffer(ctx, text, room, false)) {
+            StringImpl_deref(ctx->rt, impl);
+            impl = NULL;
+        }
+    } else {
+        impl = JSString_value(ctx, text);
+        if (impl && !StringImpl_is8Bit(impl) && StringImpl_hasInternalLetters(impl)) {
+            StringImpl_ref(impl);
+        } else if (impl) {
+            void *room;
+            StringImpl *copy = StringImpl_tryCreateTerminated(impl->length, false, &room);
+            if (copy)
+                copy_str16(room, text, 0, impl->length);
+            else
+                JS_ThrowOutOfMemory(ctx);
+            impl = copy;
+        }
     }
     JS_FreeValue(ctx, val);
     if (!impl)

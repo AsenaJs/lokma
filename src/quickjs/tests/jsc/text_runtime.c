@@ -738,6 +738,37 @@ static void checkHeapTexts(void)
     JSString *tailSlice = jsSubstring(&ctx, prefixPayload, 2, 16);
     assert(tailSlice == payload && JSString_isNonSubstringRope(prefixPayload));
 
+    JSString *tri = jsString3(&ctx, make8(&vm, "ab"), make8(&vm, "cd"), make8(&vm, "ef"));
+    assert(tri && JSString_isNonSubstringRope(tri));
+    JSString *triTail = jsSubstring(&ctx, tri, 4, 2);
+    assert(triTail && JSString_isNonSubstringRope(tri));
+    assert(StringView_equal(StringImpl_view(JSString_value(&ctx, triTail)), view("ef")));
+    JSString *triCross = jsSubstring(&ctx, tri, 3, 2);
+    assert(triCross && StringView_equal(StringImpl_view(JSString_value(&ctx, triCross)), view("de")));
+
+    assert(JSString_isNonSubstringRope(deepA));
+    JSString *deepFirst = jsSubstring(&ctx, deepA, 0, 1);
+    assert(deepFirst == vm.texts.smallStrings.singleCharacterStrings['x'] && !JSString_isRope(deepA));
+
+    void *wideRoom = NULL;
+    JSString *wideEmpty = js_text_begin(&ctx, 4, true, &wideRoom);
+    assert(wideEmpty);
+    wideEmpty = js_text_finish(&ctx, wideEmpty, 0);
+    Symbol *symWideEmpty = Symbol_create(&ctx, wideEmpty);
+    js_free_string(&vm, wideEmpty);
+    assert(symWideEmpty && js_text_length((JSString *)(void *)symWideEmpty) == 0 && !js_text_is_wide((JSString *)(void *)symWideEmpty));
+    assert(js_text_length((JSString *)(void *)symNone) == 0 && js_text_is_wide((JSString *)(void *)symNone));
+
+    JSValue narrowRopeForU16 = JS_ConcatString(&ctx, JS_NewStringLen(&ctx, "ab", 2), JS_NewStringLen(&ctx, "cd", 2));
+    assert(!JS_IsException(narrowRopeForU16) && JSString_isNonSubstringRope(JS_VALUE_GET_STRING(narrowRopeForU16)));
+    size_t u16Len = 0;
+    const uint16_t *u16Ptr = JS_ToCStringLenUTF16(&ctx, &u16Len, narrowRopeForU16);
+    const uint16_t u16Expected[] = { 'a', 'b', 'c', 'd' };
+    assert(u16Ptr && u16Len == 4 && !memcmp(u16Ptr, u16Expected, sizeof u16Expected));
+    assert(JSString_isNonSubstringRope(JS_VALUE_GET_STRING(narrowRopeForU16)));
+    JS_FreeCStringUTF16(&ctx, u16Ptr);
+    JS_FreeValue(&ctx, narrowRopeForU16);
+
     JSStringJoiner emptyRunWithText;
     JSStringJoiner_begin(&emptyRunWithText, &vm, view(""));
     assert(JSStringJoiner_append(&ctx, &emptyRunWithText, JSValue_fromCell(make8(&vm, "pre"))));

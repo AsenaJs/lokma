@@ -404,37 +404,29 @@ JSString *jsSubstring(JSGlobalObject *ctx, JSString *s, uint32_t offset, uint32_
         return s;
     if (!length)
         return VM_texts(JS_GetRuntime(ctx))->smallStrings.emptyString;
-    while (JSString_isNonSubstringRope(s)) {
+    if (JSString_isNonSubstringRope(s)) {
         const JSRopeString *r = (const JSRopeString *)s;
         JSString *f0 = JSRopeString_fiber0(r);
         uint32_t len0 = JSString_length(f0);
         if (offset < len0 && length <= len0 - offset) {
-            s = f0;
-            continue;
-        }
-        if (offset >= len0) {
-            offset -= len0;
+            if (!JSString_isNonSubstringRope(f0))
+                return jsSubstringOfResolved(JS_GetRuntime(ctx), f0, offset, length);
+        } else if (offset >= len0) {
+            uint32_t offset1 = offset - len0;
             JSString *f1 = JSRopeString_fiber1(r);
             uint32_t len1 = JSString_length(f1);
-            if (offset < len1 && length <= len1 - offset) {
-                s = f1;
-                continue;
-            }
-            if (offset >= len1) {
+            if (offset1 < len1 && length <= len1 - offset1) {
+                if (!JSString_isNonSubstringRope(f1))
+                    return jsSubstringOfResolved(JS_GetRuntime(ctx), f1, offset1, length);
+            } else if (offset1 >= len1) {
                 JSString *f2 = JSRopeString_fiber2(r);
-                if (f2) {
-                    offset -= len1;
-                    s = f2;
-                    continue;
-                }
+                if (f2 && !JSString_isNonSubstringRope(f2))
+                    return jsSubstringOfResolved(JS_GetRuntime(ctx), f2, offset1 - len1, length);
             }
         }
-        break;
+        if (!JSString_resolveRope(ctx, s))
+            return NULL;
     }
-    if (!offset && length == JSString_length(s))
-        return s;
-    if (JSString_isNonSubstringRope(s) && !JSString_resolveRope(ctx, s))
-        return NULL;
     return jsSubstringOfResolved(JS_GetRuntime(ctx), s, offset, length);
 }
 

@@ -100,7 +100,7 @@ static inline bool js_text_is_wide(const JSString *s)
     if (likely(s->cell.type != SymbolType))
         return JSString_isSubstring(s) ? !js_view_of_text(s).is8Bit : !JSString_is8Bit(s);
     const StringImpl *impl = ((const Symbol *)(const void *)s)->symbolImpl;
-    return !impl->owner || !StringImpl_is8Bit(impl);
+    return !impl->owner || (impl->length && !StringImpl_is8Bit(impl));
 }
 /// A text that is an index is a name for JavaScriptCore; here it is 0, because the library looks for such a name among the elements.
 static inline int js_text_kind(const JSString *s)
