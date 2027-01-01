@@ -47,7 +47,7 @@ static LkStringView string_view_of_impl(const LkStringImpl *impl)
 
 static LkStringView string_view_of_engine(JSString *string)
 {
-    return (LkStringView){ .characters = strv(string), .length = string->len, .is_16_bit = string->is_wide_char };
+    return (LkStringView){ .characters = strv(string), .length = js_text_length(string), .is_16_bit = js_text_is_wide(string) };
 }
 
 static LkStringView string_view_of_latin1(const void *characters, size_t length)
@@ -364,7 +364,7 @@ static JSValue string_part_of_kept_text(JSContext *ctx, const LkStringImpl *impl
     if (!whole || runtime->text->kind == JS_STRING_KIND_SLICE || string_ownership(impl) != LK_IMPL_SUBSTRING || ((const StringImplOwner *)impl)->owner.base != whole)
         return JS_UNINITIALIZED;
     bool is_wide = !(string_flags(whole) & LK_IMPL_8_BIT);
-    if (is_wide != runtime->text->is_wide_char)
+    if (is_wide != js_text_is_wide(runtime->text))
         return JS_UNINITIALIZED;
     size_t start = ((const uint8_t *)impl->characters - (const uint8_t *)whole->characters) >> is_wide;
     return js_sub_string(ctx, runtime->text, start, start + impl->length);
@@ -493,7 +493,7 @@ static JSString *string_flat(JSValueConst value)
     if (JS_VALUE_GET_TAG(value) != JS_TAG_STRING_ROPE)
         return NULL;
     JSStringRope *rope = JS_VALUE_GET_STRING_ROPE(value);
-    if (JS_VALUE_GET_TAG(rope->right) != JS_TAG_STRING || JS_VALUE_GET_STRING(rope->right)->len
+    if (JS_VALUE_GET_TAG(rope->right) != JS_TAG_STRING || js_text_length(JS_VALUE_GET_STRING(rope->right))
         || JS_VALUE_GET_TAG(rope->left) != JS_TAG_STRING)
         return NULL;
     return JS_VALUE_GET_STRING(rope->left);
@@ -527,8 +527,8 @@ static LkValue string_owned_handle(JSContext *ctx, JSString *string)
 
 static BunString string_bun_borrowing(JSString *string)
 {
-    uintptr_t bits = (uintptr_t)strv(string) | (string->is_wide_char ? LK_SLICE_UTF16 : 0);
-    return (BunString){ .tag = LK_BUN_STRING_SLICE, .impl.encoded = { (const unsigned char *)bits, string->len } };
+    uintptr_t bits = (uintptr_t)strv(string) | (js_text_is_wide(string) ? LK_SLICE_UTF16 : 0);
+    return (BunString){ .tag = LK_BUN_STRING_SLICE, .impl.encoded = { (const unsigned char *)bits, js_text_length(string) } };
 }
 
 static LkValue string_of_value(JSContext *ctx, LkValue value)
@@ -989,7 +989,7 @@ LkStringImpl *JSC__JSString__tryGetValueImpl(LkValue string)
     JSString *flat = string_flat(lk_decode(string));
     if (!flat)
         return NULL;
-    LkStringImpl *impl = flat->len ? lk_impl_of(JS_MKPTR(JS_TAG_STRING, flat)) : string_empty();
+    LkStringImpl *impl = js_text_length(flat) ? lk_impl_of(JS_MKPTR(JS_TAG_STRING, flat)) : string_empty();
     if (impl)
         string_pin(impl);
     return impl;
@@ -1020,7 +1020,7 @@ static size_t string_length_of(LkValue string)
     JSValue value = lk_decode(string);
     if (JS_VALUE_GET_TAG(value) == JS_TAG_STRING_ROPE)
         return JS_VALUE_GET_STRING_ROPE(value)->len;
-    return JS_VALUE_GET_STRING(value)->len;
+    return js_text_length(JS_VALUE_GET_STRING(value));
 }
 
 size_t JSC__JSString__length(LkValue string)
@@ -1058,7 +1058,7 @@ void JSC__JSString__iterate(LkValue string, StringIterator *iterator)
     JSValue value = lk_decode(string);
     JSString *flat = string_flat(value);
     if (flat) {
-        (flat->is_wide_char ? iterator->append16 : iterator->append8)(iterator, strv(flat), flat->len);
+        (js_text_is_wide(flat) ? iterator->append16 : iterator->append8)(iterator, strv(flat), js_text_length(flat));
         return;
     }
     JSStringRopeIter leaves;
@@ -1066,8 +1066,8 @@ void JSC__JSString__iterate(LkValue string, StringIterator *iterator)
     uint32_t offset = 0;
     JSString *leaf;
     while (!iterator->stop && (leaf = string_rope_iter_next(&leaves))) {
-        (leaf->is_wide_char ? iterator->write16 : iterator->write8)(iterator, strv(leaf), leaf->len, offset);
-        offset += leaf->len;
+        (js_text_is_wide(leaf) ? iterator->write16 : iterator->write8)(iterator, strv(leaf), js_text_length(leaf), offset);
+        offset += js_text_length(leaf);
     }
 }
 
@@ -1082,11 +1082,11 @@ uint32_t JSC__JSString__leavesOfRope(LkValue string, BunString *out, uint32_t ca
     bool split = false;
     JSString *leaf;
     while ((leaf = string_rope_iter_next(&leaves))) {
-        if (!leaf->len)
+        if (!js_text_length(leaf))
             continue;
         if (split || count == capacity)
             return 0;
-        split = is_hi_surrogate(string_unit(string_view_of_engine(leaf), leaf->len - 1));
+        split = is_hi_surrogate(string_unit(string_view_of_engine(leaf), js_text_length(leaf) - 1));
         out[count++] = string_bun_borrowing(leaf);
     }
     return count;
@@ -1099,7 +1099,7 @@ uint32_t JSC__JSString__firstCharacters(LkValue string, uint16_t *out, uint32_t 
     uint32_t count = 0;
     JSString *leaf;
     while (count < capacity && (leaf = string_rope_iter_next(&leaves)))
-        for (uint32_t i = 0; i < leaf->len && count < capacity; i++)
+        for (uint32_t i = 0; i < js_text_length(leaf) && count < capacity; i++)
             out[count++] = string_unit(string_view_of_engine(leaf), i);
     return count;
 }
@@ -1299,11 +1299,11 @@ LkValue JSC__JSValue__toUSVString(LkValue value, JSContext *ctx)
     JSString *flat = string_flat(lk_decode(string));
     if (string_is_well_formed(string_view_of_engine(flat)))
         return string;
-    JSString *copy = js_alloc_string(ctx, flat->len, 1);
+    JSString *copy = js_alloc_string(ctx, js_text_length(flat), 1);
     if (!copy)
         return LK_EMPTY;
-    memcpy(str16(copy), str16(flat), (size_t)flat->len * 2);
-    string_replace_lone_surrogates(str16(copy), copy->len);
+    memcpy(str16(copy), str16(flat), (size_t)js_text_length(flat) * 2);
+    string_replace_lone_surrogates(str16(copy), js_text_length(copy));
     return lk_own(ctx, JS_MKPTR(JS_TAG_STRING, copy));
 }
 

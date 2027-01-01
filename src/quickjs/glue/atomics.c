@@ -199,7 +199,7 @@ static JSValue atomics_wait_async(JSContext *ctx, JSValueConst this_value, int a
     JSObject *array = js_atomics_get_buf(ctx, argv[0], argv[1], NULL, &index, 2);
     if (!array)
         return JS_EXCEPTION;
-    bool is_wide = array->class_id == JS_CLASS_BIG_INT64_ARRAY;
+    bool is_wide = js_class_of(array) == JS_CLASS_BIG_INT64_ARRAY;
     int64_t expected;
     int32_t narrow = 0;
     double timeout;
@@ -207,9 +207,9 @@ static JSValue atomics_wait_async(JSContext *ctx, JSValueConst this_value, int a
         return JS_EXCEPTION;
     if (JS_ToFloat64(ctx, &timeout, argv[3]))
         return JS_EXCEPTION;
-    if (index >= array->u.array.count)
+    if (index >= js_elements_length(array))
         return JS_ThrowRangeError(ctx, "out-of-bounds access");
-    void *address = array->u.array.u.uint8_ptr + ((size_t)index << (is_wide ? 3 : 2));
+    void *address = ((uint8_t *)js_view_memory(array)) + ((size_t)index << (is_wide ? 3 : 2));
     AtomicsState *state = atomics_state(ctx->rt);
     AtomicsWait *wait = js_mallocz(ctx, sizeof(*wait));
     if (!wait)

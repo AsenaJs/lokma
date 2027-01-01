@@ -61,16 +61,10 @@ value	engine/quickjs.c	convert_fast_array_to_array	1	tells
 value	engine/quickjs.c	delete_property	1	tells
 value	engine/quickjs.c	js_allocate_fast_array	1	length
 value	engine/quickjs.c	js_append_enumerate	1	length
-value	engine/quickjs.c	js_array_constructor	1	length
-value	engine/quickjs.c	js_array_map	1	length
-value	engine/quickjs.c	js_array_push	1	length
 value	engine/quickjs.c	js_assign_plain	1	tells
 value	engine/quickjs.c	js_build_arguments	2	new
 value	engine/quickjs.c	js_build_mapped_arguments	3	new
 value	engine/quickjs.c	js_closure	2	new
-value	engine/quickjs.c	js_create_array	1	length
-value	engine/quickjs.c	js_create_resolving_functions	2	new
-value	engine/quickjs.c	js_function_bind	4	new
 value	engine/quickjs.c	js_make_bound	1	because: a watched object has an unhashed shape and goes through js_shape_prepare_update before the write
 value	engine/quickjs.c	js_new_array_around	1	new
 value	engine/quickjs.c	js_new_array_of_values	1	new
@@ -81,7 +75,6 @@ value	engine/quickjs.c	js_regexp_match_plain	4	length
 value	engine/quickjs.c	js_regexp_place	2	length
 value	engine/quickjs.c	js_regexp_replace_found	4	length
 value	engine/quickjs.c	js_regexp_replace_plain	1	length
-value	engine/quickjs.c	js_set_length64	1	length
 value	engine/quickjs.c	js_write_value	1	tells
 value	engine/quickjs.c	set_array_length	3	length
 value	glue/collections.c	JSC__JSArray__lengthenWithHoles	1	length
@@ -106,6 +99,14 @@ value	jit/t2_run.h	t2_add_known	1	because: leads from a shape that `t2_keep_writ
 value	jit/t2_run.h	t2_define_in_literal	1	new
 value	jit/t2_run.h	t2_enter_answer	1	length
 value	jit/t2_run.h	t2_far_literal	1	new
-value	jit/t2_run.h	t2_find_getter	1	reads
+value	jit/t2_run.h	t2_get_with_receiver	1	reads
 value	jit/t2_run.h	t2_set_element_slow	1	length
 value	jit/t2_run.h	t2_write_named	2	tells
+value	engine/doors_lists_today.h	js_array_note_length	1	length
+value	engine/doors_objects_today.h	js_new_with_late	1	new
+value	engine/doors_today.h	js_elements_append	1	length
+value	engine/doors_today.h	js_elements_set_length	1	length
+value	engine/doors_today.h	js_new_with	1	new
+value	engine/write_barrier.h	WriteBarrier_values	1	reads
+value	engine/doors_today.h	js_add_own	1	tells
+value	engine/bindings_today.h	js_binding_make_export	1	because: the value is a mark that is only compared, and no property
