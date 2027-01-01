@@ -28,7 +28,7 @@ JSBlockCache JSStartPages JSStartPage JSGCObjectHeader WriteBarrier""".split())
 REALM = set("""current_exception current_stack_frame atom_array atom_hash gc_phase gc_zero_ref_count_list gc_obj_list in_free shape_hash shape_hash_count class_array object_shape array_shape
 function_shape regexp_shape regexp_result_shape regexp_proto_shape promise_shape arguments_shape mapped_arguments_shape std_array_prototype std_array_iterator std_promise_then
 std_promise_species std_promise_resolve interrupt_counter""".split())
-DOORS = {"engine/doors.h", "engine/doors_today.h", "engine/doors_code_today.h", "engine/doors_listing_today.h", "engine/doors_texts_today.h", "engine/doors_host_today.h", "engine/write_barrier.h", "engine/bindings_today.h"}
+DOORS = {"engine/doors_glue_today.h", "engine/doors.h", "engine/doors_today.h", "engine/doors_code_today.h", "engine/doors_listing_today.h", "engine/doors_texts_today.h", "engine/doors_host_today.h", "engine/write_barrier.h", "engine/bindings_today.h"}
 
 
 def usage(stack, c):

@@ -598,7 +598,7 @@ static void gives_call_sites_every_method_of_v8(void)
 
 static void the_default_prepare_stack_trace_formats(void)
 {
-    LkValue prepare = lk_own(ctx, js_dup(error_realm(ctx)->default_prepare));
+    LkValue prepare = lk_own(ctx, js_dup(WriteBarrier_get(&error_realm(ctx)->default_prepare)));
     give("prepare", prepare);
     IS("prepare({ name: 'N', message: 'M' })", "N: M");
     IS("prepare({ name: 'N', message: 'M' }, ['a', {}, null])", "N: M\n    at a\n    at [object Object]\n    at null");
