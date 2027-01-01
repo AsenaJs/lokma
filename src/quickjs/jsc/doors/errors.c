@@ -6,7 +6,7 @@ JSValue JS_Throw(JSContext *ctx, JSValue value)
     return JS_EXCEPTION;
 }
 
-JSValue JS_GetException(JSContext *ctx) { return js_exception_take(ctx->rt); }
+JSValue JS_GetException(JSContext *ctx) { return VM_takeExceptionForHost(ctx); }
 
 /// Every error has its stack from its birth on.
 static JSValue JS_PRINTF_FORMAT_ATTR(3, 0) JS_ThrowError(JSContext *ctx, JSErrorEnum kind, JS_PRINTF_FORMAT const char *format, va_list values)
