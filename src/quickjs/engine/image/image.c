@@ -1546,7 +1546,7 @@ static JSValue JS_ReadBigInt(BCReaderState *s)
  fail:
     if (limbs != local)
         js_free(s->ctx, limbs);
-    return JS_CompactBigInt(s->ctx, p);
+    return p ? JS_CompactBigInt(s->ctx, p) : JS_EXCEPTION;
 #else
     return JS_CompactBigInt(s->ctx, p);
  fail:
