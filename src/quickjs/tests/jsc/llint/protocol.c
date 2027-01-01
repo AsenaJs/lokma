@@ -550,8 +550,9 @@ static Function *caller(Function *callee, int op, int argc, Code **codeOut)
     Code *c = newCode(1);
     c->constants[0] = (uintptr_t)callee;
     for (int i = 1; i < 6; i++) c->constants[i] = INT(10 * i);
+    c->constants[6] = INT(99);
     emit(c, op_enter, 0, NULL);
-    EMIT(c, op_mov, LOCAL(7), K(5));
+    EMIT(c, op_mov, LOCAL(7), K(6));
     PROBE(c);
     emitCall(c, op, argc);
     PROBE(c);
@@ -575,7 +576,11 @@ static void ordinaryCalls(void)
     for (int i = 0; i < 3; i++) check("result", ENTER(f, INT(1)), INT(50));
     begin("call_ignore_result");
     f = caller(adder(1), op_call_ignore_result, 2, NULL);
-    for (int i = 0; i < 3; i++) check("result", ENTER(f, INT(1)), INT(50));
+    for (int i = 0; i < 3; i++) {
+        uint64_t before = probes;
+        check("result", ENTER(f, INT(1)), INT(99));
+        check("callee ran", probes - before, 4);
+    }
     begin("a callee in C that spoils all it may");
     f = caller(newFunction(NULL, nativeSum), op_call, 2, NULL);
     for (int i = 0; i < 3; i++) check("result", ENTER(f, INT(1)), INT(50));
@@ -909,7 +914,10 @@ static void sharedCalls(void)
         check("frames that were left", (uint64_t)lastSkippedFrames, 1);
     }
 }
-static int wantedArguments;
+static int wantedArguments, wantedArgc;
+static uintptr_t wantedRealm;
+static EncodedJSValue wantedThis;
+static const EncodedJSValue *wantedValues;
 static JSValue cellGiven;
 static int unprotected, nativeRuns;
 static uintptr_t nativeFrame;
@@ -922,13 +930,33 @@ static JSValue realNative(JSGlobalObject *ctx, JSValue thisValue, int argc, cons
     if (entryPiece == (const void *)llint_vm_entry_to_native) check("caller of a native function from C", (uintptr_t)frame->callerFrame, (uintptr_t)vm.fields.topEntryFrame);
     else check("topCallFrame in a native call", (uintptr_t)__builtin_frame_address(1), (uintptr_t)frame);
     check("arguments in the frame", wantedArguments > argc || argv == frame->arguments, true);
-    check("realm", (uintptr_t)ctx, 0x4ea10), check("this", (EncodedJSValue)thisValue, frame->thisArgument), check("argc", (uint64_t)argc, frame->argumentCountIncludingThis - 1);
+    check("realm", (uintptr_t)ctx, wantedRealm);
+    check("this", (EncodedJSValue)thisValue, wantedThis);
+    check("frame this", frame->thisArgument, wantedThis);
+    check("argc", (uint64_t)argc, (uint64_t)wantedArgc);
+    check("frame argc", frame->argumentCountIncludingThis - 1, (uint64_t)wantedArgc);
     check("no CodeBlock", (uintptr_t)frame->codeBlock, 0);
     check("the stack is aligned", (uintptr_t)__builtin_frame_address(0) & 15, 0);
-    for (int i = 0; i < argc || i < wantedArguments; i++) check("argument", (EncodedJSValue)argv[i], i < argc ? frame->arguments[i] : UNDEFINED);
+    for (int i = 0; i < argc || i < wantedArguments; i++) {
+        EncodedJSValue expected = i < argc ? wantedValues[i] : UNDEFINED;
+        check("argument", (EncodedJSValue)argv[i], expected);
+        if (i < argc) check("frame argument", frame->arguments[i], expected);
+    }
     if (thrown < 0) { throwValue(INT(88)); return cellGiven ? cellGiven : ValueException; }
     if (cellGiven) return cellGiven;
     return (JSValue)INT(700 + argc);
+}
+static void wantNativeCalls(Function *f, uint64_t wanted, uint64_t expectedUnprotects)
+{
+    linksAsked = 0;
+    for (int i = 0; i < 3; i++) {
+        int before = unprotected;
+        EncodedJSValue v = ENTER(f, INT(1));
+        if (wanted == ValueException) check("what was thrown", ((Exception *)(void *)vm.fields.exception)->value, INT(88)), vm.fields.exception = NULL;
+        else check("result", v, wanted);
+        check("cell unprotect count per call", (uint64_t)(unprotected - before), expectedUnprotects);
+    }
+    check("questions for the target", (uint64_t)linksAsked, 0);
 }
 /// The entry from C into a function in C: it has no thunk that makes its frame.
 static void nativeEntries(void)
@@ -936,9 +964,10 @@ static void nativeEntries(void)
     for (int argc = 0; argc <= 6; argc++) {
         begin("a native function from C");
         Function *n = newFunction(NULL, NULL);
-        wantedArguments = argc, entryPiece = (const void *)llint_vm_entry_to_native, entryOverride = (const void *)realNative;
         EncodedJSValue arguments[6];
         for (int i = 0; i < 6; i++) arguments[i] = INT(40 + i);
+        wantedArguments = wantedArgc = argc, wantedRealm = 0x4ea10, wantedThis = INT(77), wantedValues = arguments, cellGiven = 0;
+        entryPiece = (const void *)llint_vm_entry_to_native, entryOverride = (const void *)realNative;
         check("result", enterCount(n, argc, arguments), INT(700 + argc));
         thrown = -1000;
         check("result", enterCount(n, argc, arguments), ValueException);
@@ -951,30 +980,33 @@ static void nativeEntries(void)
 static JSValue noConstructor(JSGlobalObject *ctx, JSValue thisValue, int argc, const JSValue *argv) { (void)ctx, (void)thisValue, (void)argc, (void)argv; check("the other function of the pair", 1, 0); return ValueException; }
 static void nativeCalls(void)
 {
+    static const EncodedJSValue callValues[4] = { INT(20), INT(30), INT(40), INT(50) };
+    static const EncodedJSValue directValues[2] = { INT(4), INT(5) };
     for (int construct = 0; construct < 2; construct++)
         for (int reads = 0; reads <= 5; reads++)
             for (int argc = 0; argc <= 4; argc++) {
                 begin("native call");
                 Function *n = newFunction(NULL, NULL);
                 nativeExecutable = (NativeExecutable){ .cell.type = 8, .function = construct ? noConstructor : realNative, .constructor = construct ? realNative : noConstructor, .readsArguments = (uint8_t)reads };
-                rareData.executable = &nativeExecutable.cell, wantedArguments = reads;
-                n->callee.scopeChain = (JSScope *)(uintptr_t)0x4ea10;
+                rareData.executable = &nativeExecutable.cell;
+                n->callee.scopeChain = (JSScope *)(uintptr_t)0x5c09e0;
                 n->executable = reads & 1 ? (uintptr_t)&rareData | 1 : (uintptr_t)&nativeExecutable;
                 const void *entry = construct ? (const void *)llint_native_construct_trampoline : (const void *)llint_native_call_trampoline;
                 Code *c;
                 Function *f = caller(n, construct ? op_construct : op_call, argc, &c);
                 linkBy(c, construct ? op_construct : op_call, entry, CallLinkInfo_Monomorphic);
-                wantCalls(f, INT(700 + argc), 0);
-                cellGiven = (uintptr_t)block.bytes + 8192 + 16 * (uint64_t)argc, unprotected = 0;
-                wantCalls(f, cellGiven, 0);
-                check("a cell is let go of once", (uint64_t)unprotected, 3);
+                wantedArguments = reads, wantedArgc = argc, wantedRealm = 0x5c09e0, wantedThis = INT(10), wantedValues = callValues;
+                unprotected = 0;
+                wantNativeCalls(f, INT(700 + argc), 0);
+                cellGiven = (uintptr_t)block.bytes + 8192 + 16 * (uint64_t)argc;
+                wantNativeCalls(f, cellGiven, 1);
                 thrown = -1000;
-                wantCalls(f, ValueException, 0);
-                check("discarded protected results", (uint64_t)unprotected, 6);
+                wantNativeCalls(f, ValueException, 1);
                 cellGiven = 0;
                 thrown = -1000;
-                wantCalls(f, ValueException, 0);
+                wantNativeCalls(f, ValueException, 0);
                 thrown = 0, entryOverride = entry;
+                wantedArgc = 2, wantedThis = INT(77), wantedValues = directValues;
                 check("from C", ENTER(n, INT(4), INT(5)), INT(702));
                 if (reads == 5 && argc == 4) {
                     nativeExecutable.readsArguments = wantedArguments = 255;
@@ -1099,15 +1131,17 @@ static void bench(void)
     }
     printf("a call with enter and ret: %.2f ns\n", best);
 }
-#else
-static void bench(void) {}
 #endif
 
 int main(int argc, char **argv);
 int main(int argc, char **argv)
 {
     (void)argv;
+#if defined(__x86_64__)
     if (argc == 2) return bench(), 0;
+#else
+    (void)argc;
+#endif
     for (int table = 0; table < 2; table++)
         for (width = 1; width <= 4; width *= 2) {
             longTable = table;

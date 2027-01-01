@@ -11,14 +11,36 @@ if [ "$#" = 0 ]; then
         *) exit 2 ;;
     esac
 fi
+check_reg_reject() {
+    printf '.globl llint_op_probe\nllint_op_probe:\n%s\nret\n' "$2" \
+        | clang $1 -c -x assembler - -o "$dir/reg_neg.o"
+    if out_msg=$(sh "$here/registers.sh" "$dir/reg_neg.o" 2>&1); then
+        echo "registers.sh accepted prohibited write: $2" >&2
+        exit 1
+    fi
+    case "$out_msg" in
+        *"writes:"*) ;;
+        *)
+            echo "registers.sh failed without writes diagnostic for: $2 ($out_msg)" >&2
+            exit 1
+            ;;
+    esac
+}
+check_reg_accept() {
+    printf '.globl llint_op_probe\nllint_op_probe:\n%s\nret\n' "$2" \
+        | clang $1 -c -x assembler - -o "$dir/reg_pos.o"
+    sh "$here/registers.sh" "$dir/reg_pos.o" >/dev/null
+}
 for arch do
     dir=$out/$arch
     case "$host/$arch" in
         x86_64/x64)
             target="-ffixed-r12 -ffixed-r13 -ffixed-r14 -ffixed-r15"
+            asm_target=""
             ;;
         x86_64/arm64|aarch64/arm64)
             target="--target=aarch64-unknown-linux-gnu -ffreestanding -fno-builtin -mno-outline-atomics"
+            asm_target="--target=aarch64-unknown-linux-gnu"
             ;;
         *) exit 2 ;;
     esac
@@ -32,6 +54,14 @@ for arch do
     echo "$arch"
     sh "$here/registers.sh" "$dir/frame.o" "$dir/instructions.o"
     if [ "$arch" = arm64 ]; then
+        check_reg_reject "$asm_target" "ldp x24, x25, [x0]"
+        check_reg_reject "$asm_target" "ldr x8, [x26], #8"
+        check_reg_reject "$asm_target" "str x8, [x27, #16]!"
+        check_reg_reject "$asm_target" "stxr w28, x8, [x0]"
+        check_reg_reject "$asm_target" "mov x25, x0"
+        check_reg_accept "$asm_target" "str x25, [x0]
+cmp x26, x27
+add x9, x2, #0x28"
         ld.lld --gc-sections -static --image-base=0x10000000 -o "$dir/protocol" "$dir/protocol.o" "$dir/stubs.o" "$dir/frame.o" "$dir/instructions.o"
         if [ "$host" = x86_64 ]; then
             clang -std=gnu23 -O2 -Wall -Wextra "$here/arm64_run.c" -o "$dir/arm64_run"
@@ -39,6 +69,13 @@ for arch do
             continue
         fi
     else
+        check_reg_reject "$asm_target" "sete %r12b"
+        check_reg_reject "$asm_target" "bswapq %r13"
+        check_reg_reject "$asm_target" "xchgq %r14, %rax"
+        check_reg_reject "$asm_target" "movq %rax, %r15"
+        check_reg_accept "$asm_target" "testq %rax, %r15
+cmpq %rax, %r12
+movq (%r13,%rsi), %rax"
         clang -fuse-ld=lld -Wl,--gc-sections -no-pie "$dir/protocol.o" "$dir/stubs.o" "$dir/frame.o" "$dir/instructions.o" -o "$dir/protocol"
     fi
     "$dir/protocol"
