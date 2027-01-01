@@ -16,6 +16,22 @@ static JSValue copy_of(JSContext *context, JSValueConst this_value, int argc, JS
     return copy;
 }
 
+static void bigints_keep_their_sign_across_byte_and_limb_boundaries(void)
+{
+    CHECK(holds("(() => { if (clone(0n) !== 0n) return false;"
+                "for (const n of [7n, 8n, 15n, 31n, 32n, 63n, 64n, 127n, 255n, 256n, 511n, 1024n])"
+                "for (const sign of [-1n, 1n]) for (const d of [-1n, 0n, 1n]) {"
+                "const x = sign * (1n << n) + d; if (clone(x) !== x) return false; } return true; })()"));
+    static const uint8_t short_body[] = { BC_VERSION, 0xff, 0xff, 0xff, 0xff, 0, BC_TAG_BIG_INT, 5, 0, 0, 0, 0x80 };
+    static const uint8_t bad_length[] = { BC_VERSION, 0xff, 0xff, 0xff, 0xff, 0, BC_TAG_BIG_INT, 0x80 };
+    CHECK(JS_IsException(JS_ReadObject(ctx, short_body, sizeof(short_body), 0)));
+    CHECK(JS_HasException(ctx));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    CHECK(JS_IsException(JS_ReadObject(ctx, bad_length, sizeof(bad_length), 0)));
+    CHECK(JS_HasException(ctx));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+}
+
 static void an_object_that_a_getter_changes_is_written_as_it_was(void)
 {
     CHECK(holds("var o = { a: [0], b: 2, c: 'three' };"
@@ -243,6 +259,7 @@ static void what_does_not_fit_is_not_written_in_part(void)
 {
     a_value_is_written_whole_or_not_at_all("['x'.repeat(5000), { a: 'y'.repeat(700) }, 1, 2]");
     a_value_is_written_whole_or_not_at_all("[new Uint8Array(3000), 1]");
+    a_value_is_written_whole_or_not_at_all("-(1n << 4096n) - 1n");
     a_value_is_written_whole_or_not_at_all("({ ['name'.repeat(500)]: 1, ['other'.repeat(300)]: [2] })");
 }
 
@@ -294,6 +311,7 @@ static void the_clone_is_there(void)
 }
 
 RUN_TESTS({ "the clone is there", the_clone_is_there },
+    { "BigInts keep their sign across byte and limb boundaries", bigints_keep_their_sign_across_byte_and_limb_boundaries },
     { "an object that a getter changes is written as it was", an_object_that_a_getter_changes_is_written_as_it_was },
     { "a map or set that a getter changes is written as it was", a_map_or_set_that_a_getter_changes_is_written_as_it_was },
     { "an object made by a getter is not taken for an earlier one", an_object_made_by_a_getter_is_not_taken_for_an_earlier_one },

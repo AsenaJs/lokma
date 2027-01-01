@@ -412,7 +412,11 @@ static int JS_WriteBigInt(BCWriterState *s, JSValueConst obj)
 {
     JSBigIntBuf buf;
     JSBigInt *p;
-    uint32_t len, i;
+    uint32_t len, i, count;
+    js_limb_t *limbs;
+#ifdef LOKMA_CORE
+    js_limb_t local[8];
+#endif
     js_limb_t v, b;
     int shift;
 
@@ -422,14 +426,24 @@ static int JS_WriteBigInt(BCWriterState *s, JSValueConst obj)
         p = js_bigint_set_short(&buf, obj);
     else
         p = JS_VALUE_GET_PTR(obj);
-    if (p->len == 1 && p->tab[0] == 0) {
+#ifdef LOKMA_CORE
+    count = js_bigint_limb_count(p);
+    limbs = count <= countof(local) ? local : js_malloc(s->ctx, count * sizeof(*limbs));
+    if (!limbs)
+        return -1;
+    js_bigint_write_limbs(p, limbs, count);
+#else
+    count = p->len;
+    limbs = p->tab;
+#endif
+    if (count == 1 && limbs[0] == 0) {
         /* zero case */
         len = 0;
     } else {
         /* compute the length of the two's complement representation
            in bytes */
-        len = p->len * (JS_LIMB_BITS / 8);
-        v = p->tab[p->len - 1];
+        len = count * (JS_LIMB_BITS / 8);
+        v = limbs[count - 1];
         shift = JS_LIMB_BITS - 8;
         while (shift > 0) {
             b = (v >> shift) & 0xff;
@@ -444,12 +458,16 @@ static int JS_WriteBigInt(BCWriterState *s, JSValueConst obj)
     bc_put_leb128(s, len);
     if (len > 0) {
         for(i = 0; i < (len / (JS_LIMB_BITS / 8)); i++) {
-            bc_put_u32(s, p->tab[i]);
+            bc_put_u32(s, limbs[i]);
         }
         for(i = 0; i < len % (JS_LIMB_BITS / 8); i++) {
-            bc_put_u8(s, (p->tab[p->len - 1] >> (i * 8)) & 0xff);
+            bc_put_u8(s, (limbs[count - 1] >> (i * 8)) & 0xff);
         }
     }
+#ifdef LOKMA_CORE
+    if (limbs != local)
+        js_free(s->ctx, limbs);
+#endif
     return 0;
 }
 
@@ -1081,7 +1099,11 @@ uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
         s->first_atom = 1;
     js_dbuf_init(ctx, &s->dbuf);
     js_object_list_init(&s->object_list);
+#ifdef LOKMA_CORE
+    js_seen_begin(&s->seen);
+#else
     js_seen_begin(ctx, &s->seen);
+#endif
 
     if (JS_WriteObjectRec(s, obj))
         goto fail;
@@ -1460,7 +1482,12 @@ static int JS_ReadFunctionBytecode(BCReaderState *s, JSFunctionBytecode *b,
 
 static JSValue JS_ReadBigInt(BCReaderState *s)
 {
-    uint32_t len, i, n;
+    uint32_t len, i, n, count;
+#ifdef LOKMA_CORE
+    js_limb_t local[8], *limbs = local;
+#else
+    js_limb_t *limbs;
+#endif
     JSBigInt *p = NULL;
     js_limb_t v;
     uint8_t v8;
@@ -1477,13 +1504,25 @@ static JSValue JS_ReadBigInt(BCReaderState *s)
         bc_read_error_end(s);
         goto fail;
     }
-    p = js_bigint_new(s->ctx, (len - 1) / (JS_LIMB_BITS / 8) + 1);
+    count = (len - 1) / (JS_LIMB_BITS / 8) + 1;
+#ifdef LOKMA_CORE
+    if (len > JS_BIGINT_MAX_SIZE * sizeof(*limbs) + 1)
+        return JS_ThrowRangeError(s->ctx, "BigInt is too large to allocate");
+    if (count > countof(local)) {
+        limbs = js_malloc(s->ctx, count * sizeof(*limbs));
+        if (!limbs)
+            return JS_EXCEPTION;
+    }
+#else
+    p = js_bigint_new(s->ctx, count);
     if (!p)
         goto fail;
+    limbs = p->tab;
+#endif
     for(i = 0; i < len / (JS_LIMB_BITS / 8); i++) {
         if (bc_get_u32(s, &v))
             goto fail;
-        p->tab[i] = v;
+        limbs[i] = v;
     }
     n = len % (JS_LIMB_BITS / 8);
     if (n != 0) {
@@ -1499,13 +1538,21 @@ static JSValue JS_ReadBigInt(BCReaderState *s)
         if (shift != 0) {
             v = (js_slimb_t)(v << shift) >> shift;
         }
-        p->tab[p->len - 1] = v;
+        limbs[count - 1] = v;
     }
     bc_read_trace(s, "}\n");
+#ifdef LOKMA_CORE
+    p = js_bigint_from_limbs(s->ctx, limbs, count);
+ fail:
+    if (limbs != local)
+        js_free(s->ctx, limbs);
+    return JS_CompactBigInt(s->ctx, p);
+#else
     return JS_CompactBigInt(s->ctx, p);
  fail:
     js_free(s->ctx, p);
     return JS_EXCEPTION;
+#endif
 }
 
 static JSValue JS_ReadObjectRec(BCReaderState *s);
