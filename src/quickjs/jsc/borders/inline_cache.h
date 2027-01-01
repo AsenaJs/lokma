@@ -92,6 +92,7 @@ typedef struct InlineCacheHandler {
         struct { JSCell *holder; JSGlobalObject *globalObject; const void *customAccessor; } s1;
         struct { JSObject *moduleNamespaceObject; JSValue *moduleVariableSlot; } s3;
         struct { JSCell *holder; JSFunction *intrinsicFunction; union { JSGlobalObject *globalObject; uintptr_t intrinsicData; EncodedJSValue intrinsicValue; }; } s4;
+        struct { JSCell *name; JSObject *callee; } proxy;
     } u;
     struct PolymorphicAccessJITStubRoutine *stubRoutine;
     AccessCase *accessCase;
