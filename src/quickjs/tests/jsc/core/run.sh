@@ -7,7 +7,8 @@ cd "$here/../../.."
 sanitizers=(-fsanitize=address,undefined -fno-sanitize-recover=all)
 limited free clang -std=gnu17 -D_GNU_SOURCE -funsigned-char -O0 -w "${sanitizers[@]}" -I. \
     tests/jsc/core/host_check.c engine/{libregexp,libunicode,dtoa}.c -lm -lpthread -o "$out/host"
-limited run "$out/host"
+printf '%s\n' 'export const value = 42' > "$out/dep.js"
+limited run "$out/host" "$out/main.js"
 limited free clang -std=gnu23 -D_GNU_SOURCE -DLOKMA_JSVALUE64 -DLOKMA_REGISTERS -ffunction-sections -fdata-sections -Wl,--gc-sections -O1 \
     "${sanitizers[@]}" -Ijsc/borders -I. -Iengine -Ijsc -Ijsc/runtime -Ijsc/interpreter -Ijsc/bytecode -Ijsc/heap -Ijsc/jit -Ijsc/assembler \
     tests/jsc/core/cache_check.c jsc/bytecode/{MetadataTable,Opcode,Profiles}.c jsc/runtime/OptionsDefaults.c -o "$out/cache"

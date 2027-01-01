@@ -16,22 +16,7 @@ static JSValue Memory_print(JSContext *ctx, JSValueConst this_val, int argc, JSV
     putchar('\n');
     return JS_UNDEFINED;
 }
-static char *Memory_read(const char *path, size_t *length)
-{
-    FILE *f = fopen(path, "rb");
-    if (!f)
-        return NULL;
-    size_t room = 1 << 16, size = 0, got;
-    char *text = malloc(room);
-    while ((got = fread(text + size, 1, room - size - 1, f))) {
-        size += got;
-        if (room - size < 2)
-            text = realloc(text, room *= 2);
-    }
-    fclose(f);
-    text[*length = size] = 0;
-    return text;
-}
+#include "memory_io.h"
 static JSValue Memory_loadFile(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     const char *path = JS_ToCString(ctx, argc ? argv[0] : JS_UNDEFINED);
@@ -109,7 +94,6 @@ static void Memory_countText(const UnlinkedCodeBlock *u)
         memoryOfTexts.bytes[i] += sizes[i], memoryOfTexts.bytesOfUnused += isUnused ? sizes[i] : 0;
 }
 
-typedef struct MemoryRow { const char *name; size_t count, bytes; } MemoryRow;
 static MemoryRow memoryRows[256];
 static bool Memory_count(void *opaque, void *cell, uint8_t kind)
 {
@@ -123,7 +107,6 @@ static bool Memory_count(void *opaque, void *cell, uint8_t kind)
     *(size_t *)opaque += HeapCell_cellSize(cell);
     return false;
 }
-static int Memory_larger(const void *a, const void *b) { return ((const MemoryRow *)a)->bytes < ((const MemoryRow *)b)->bytes ? 1 : -1; }
 static JSValue Memory_table(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     Heap *h = VM_heap(JS_GetRuntime(ctx));
@@ -149,18 +132,6 @@ static JSValue Memory_table(JSContext *ctx, JSValueConst this_val, int argc, JSV
     return JS_UNDEFINED;
 }
 
-static JSModuleDef *Memory_load(JSContext *ctx, const char *path, void *opaque, JSValueConst attributes)
-{
-    size_t length;
-    char *text = Memory_read(path, &length);
-    if (!text) {
-        JS_ThrowReferenceError(ctx, "no module %s", path);
-        return NULL;
-    }
-    JSValue made = JS_Eval(ctx, text, length, path, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
-    free(text);
-    return JS_IsException(made) ? NULL : JS_VALUE_GET_PTR(made);
-}
 static int Memory_run(JSContext *ctx, int argc, char **argv)
 {
     static const struct { const char *of, *name; JSCFunction *f; } functions[] = {

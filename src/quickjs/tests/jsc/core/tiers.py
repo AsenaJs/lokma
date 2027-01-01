@@ -7,7 +7,23 @@ engine, out = sys.argv[1], Path(sys.argv[2])
 out.mkdir(parents=True, exist_ok=True)
 strict = sys.argv[3:4] == ["--strict"]
 inputs = sys.argv[4:] if strict else sys.argv[3:]
-programs = [line.split("\t", 1)[1] for each in inputs for line in Path(each).read_text().split("\n") if "\t" in line and not line.split("\t", 1)[1].startswith("@")]
+programs = []
+for each in inputs:
+    source = Path(each)
+    for number, line in enumerate(source.read_text().split("\n"), 1):
+        if not line:
+            continue
+        kind, tab, program = line.partition("\t")
+        if not kind or not tab or not program:
+            if strict:
+                sys.exit(f"{each}:{number}: malformed program")
+            continue
+        if program.startswith("@"):
+            path = source.parent / program[1:]
+            if not path.is_file():
+                sys.exit(f"{each}:{number}: missing program {path}")
+            program = "@" + os.path.relpath(path, out)
+        programs.append(program)
 if not programs:
     sys.exit("no programs to compare")
 if os.environ.get("REFERENCE") and Path(os.environ["REFERENCE"]).resolve() == out.resolve():

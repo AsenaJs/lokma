@@ -7,14 +7,7 @@ static bool Test262_loadingDependency;
 #include "test262_host.c"
 #include "async_result.h"
 
-static JSValue Test262_print(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
-{
-    const char *text = argc ? JS_ToCString(ctx, argv[0]) : NULL;
-    if (text && !Host_self)
-        snprintf(Test262_said, sizeof Test262_said, "%s", text);
-    JS_FreeCString(ctx, text);
-    return JS_UNDEFINED;
-}
+#include "host_print.h"
 static JSValue Test262_gc(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
 {
     Heap_collectNow(JS_GetRuntime(ctx), CollectionScope_Full);

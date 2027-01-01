@@ -104,6 +104,54 @@ int main(int argc, char **argv)
         path.write_bytes(b"")
         self.assertEqual(subprocess.check_output(["limited", "run", binary, path]), b"1\tran\t\n")
 
+    def test_file_programs(self):
+        (self.root / "case.js").write_text("1 +\n2")
+        rows = "1\tran\t3\n2\tran\t3\n"
+        inputs = "value\t3\nvalue\t@case.js\n"
+        self.assertEqual(self.compare(rows, rows, program=inputs, strict=True), 0)
+        self.assertEqual((self.root / "results/list").read_text(), "3\n@../case.js\n")
+        for bad in ("bad", "value\t", "\t3", "value\t@missing.js"):
+            self.assertNotEqual(self.compare(rows, rows, program=inputs + bad, strict=True), 0)
+
+    def test_output_directory(self):
+        build = HERE.parents[2] / "tools/jsc/build.py"
+        root = self.root / "quickjs"
+        script = root / "tools/jsc/build.py"
+        script.parent.mkdir(parents=True)
+        script.write_bytes(build.read_bytes())
+        (root / "engine").mkdir()
+        header = root / "engine/input.h"
+        header.write_text("original")
+        alias = self.root / "alias"
+        alias.symlink_to(root)
+        out = self.root / "out"
+        out.mkdir()
+        (out / "engine").symlink_to(root / "engine")
+        for dest in (root, alias, out):
+            result = subprocess.run([sys.executable, "-I", script, dest], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("separate from engine sources", result.stderr)
+            self.assertFalse(header.is_symlink())
+            self.assertEqual(header.read_text(), "original")
+
+    def test_magic(self):
+        build = HERE.parents[2] / "tools/jsc/build.py"
+        tree = ast.parse(build.read_text())
+        names = ("functions", "blank", "omit_unused_magic")
+        tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
+        scope = dict(re=re)
+        exec(compile(tree, str(build), "exec"), scope)
+        objects = self.root / "objects.c"
+        unit = self.root / "unit.c"
+        source = "typedef int JSValue;\nstatic JSValue js_call_c_function_data_magic(int a,\n int b)\n{\n    return a + b;\n}\nint after;\n"
+        unit.write_text('#include "objects.c"\n#ifdef CALL\n#define APPLY js_call_c_function_data_magic\nint caller(void) { return APPLY(1, 2); }\n#endif\n')
+        for flags in ([], ["-DCALL"]):
+            objects.write_text(source)
+            processed = subprocess.check_output(["limited", "free", "clang", *flags, "-E", "-P", unit], text=True)
+            scope["omit_unused_magic"](objects, processed)
+            self.assertEqual(objects.read_text(), source if flags else "typedef int JSValue;\n" + "\n" * 5 + "int after;\n")
+            subprocess.run(["limited", "free", "clang", *flags, "-fsyntax-only", unit], check=True)
+
     def test_compiler_failure(self):
         build = HERE.parents[2] / "tools/jsc/build.py"
         tree = ast.parse(build.read_text())

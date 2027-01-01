@@ -20,6 +20,8 @@ from pathlib import Path
 quickjs = Path(__file__).resolve().parents[2]
 words = dict((a[2:].split("=", 1) + ["yes"])[:2] for a in sys.argv[1:] if a.startswith("--"))
 out = Path(next(a for a in sys.argv[1:] if not a.startswith("--"))).resolve()
+if out == quickjs or (out / "engine").resolve() == quickjs / "engine":
+    sys.exit("choose a build directory separate from engine sources")
 arch, kind, jobs = words.get("arch", "x64"), words.get("kind", "test"), int(words.get("jobs", 4))
 limited = os.environ.get("LIMITED") or shutil.which("limited") or sys.exit("limited is not in the path: source tools/env.sh")
 rows = quickjs / "jsc/engine.tsv"
@@ -179,6 +181,23 @@ def place(f, name):
     return next(((a, b) for a, b, n in functions(text[f]) if n == name), None)
 
 
+def omit_unused_magic(objects, unit):
+    name = "js_call_c_function_data_magic"
+    if len(re.findall(rf"\b{name}\b", unit)) != 1 or not re.search(rf"\bstatic\s+JSValue\s+{name}\s*\(", unit):
+        return
+    lines = objects.read_text().split("\n")
+    for first, last, function in functions(lines):
+        if function == name:
+            start = first
+            while start and lines[start - 1].strip() and not lines[start].startswith("static JSValue " + name + "("):
+                start -= 1
+            if not lines[start].startswith("static JSValue " + name + "("):
+                return
+            blank(lines, start, last)
+            objects.write_text("\n".join(lines))
+            return
+
+
 def write():
     """Files that did not change keep their time."""
     numbers = "".join(sorted(set(re.findall(r"#define (?:JS_THROW_|OP_DEFINE_METHOD_)\w+ +\d+\n", (quickjs / "engine/interpreter/interpreter.c").read_text()))))
@@ -188,6 +207,8 @@ def write():
     made["engine.c"] = '#include "before.h"\n' + "".join(f'#include "engine/{f}"\n' for f in files) + "".join(f'#include "{f}"\n' for f in [quickjs / "jsc/runtime/JSAPI.c", *neighbours]) + f'#undef malloc\n#undef free\n#undef realloc\n#include "{quickjs}/jsc/bytecompiler/UnlinkedCode.c"\n'
     for path, body in made.items():
         to = out / path
+        if to.resolve() != to or (to.exists() and to.stat().st_nlink > 1):
+            sys.exit(f"unsafe generated path: {to}")
         to.parent.mkdir(parents=True, exist_ok=True)
         if not to.exists() or to.read_text() != body:
             to.write_text(body)
@@ -196,6 +217,10 @@ def write():
         if not to.is_symlink() or to.resolve() != f:
             to.unlink(missing_ok=True)
             to.symlink_to(f)
+    unit = run("clang", *FLAGS, "-E", "-P", out / "engine.c")
+    if unit.returncode:
+        sys.exit(unit.stderr or f"preprocessing failed with status {unit.returncode}")
+    omit_unused_magic(out / "engine/core/objects.c", unit.stdout)
 
 
 def errors():
@@ -244,6 +269,8 @@ def renew():
                 sys.exit("\n".join(unresolved))
             break
         for (f, a, b, name), message in inside.items():
+            if name == "js_call_c_function_data_magic":
+                sys.exit(f"{f}: {name} still referenced: {message}")
             stop(f, a, b, name)
             list_.append(("stops", f, name, re.sub(r" \(aka .*", "", message)))
         for f, line, message in outside if not inside else []:
