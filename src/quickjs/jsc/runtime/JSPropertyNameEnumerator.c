@@ -32,7 +32,7 @@ void JSPropertyNameEnumerator_visitChildren(JSCell *cell, SlotVisitor *v)
     }
     if (e->cachedStructureIDForNames)
         SlotVisitor_appendCell(v, StructureID_decode(e->cachedStructureIDForNames));
-    if (e->cachedStructureIDForNamesAndOffsets)
+    if (e->cachedStructureIDForNamesAndOffsets && e->cachedStructureIDForNamesAndOffsets != e->cachedStructureIDForNames)
         SlotVisitor_appendCell(v, StructureID_decode(e->cachedStructureIDForNamesAndOffsets));
 }
 JSPropertyNameEnumerator *JSPropertyNameEnumerator_tryCreate(VM *vm, Structure *structure, uint32_t indexedLength, uint32_t numberStructureProperties, JSString *const *names, uint32_t count)
@@ -141,6 +141,7 @@ static bool normalizePrototypeChain(VM *vm, JSObject *base)
 {
     if (!Structure_propertyAccessesAreCacheable(JSCell_structure(&base->cell)))
         return false;
+    uint32_t prototypeCount = 0;
     for (JSObject *o = base;;) {
         Structure *s = JSCell_structure(&o->cell);
         if (flagsOf(s) & OverridesGetPrototype)
@@ -148,7 +149,7 @@ static bool normalizePrototypeChain(VM *vm, JSObject *base)
         JSValue prototype = Structure_storedPrototype(s, o);
         if (prototype == ValueNull)
             return true;
-        if (!JSValue_isCell(prototype))
+        if (!JSValue_isCell(prototype) || ++prototypeCount > maximumPrototypeChainDepth)
             return false;
         o = (JSObject *)JSValue_asCell(prototype);
         s = JSCell_structure(&o->cell);
@@ -508,17 +509,18 @@ int HasOwnPropertyCache_get(VM *vm, const Structure *s, JSAtom name)
 /// Names that such an object makes late, so that its structure does not say whether it has them.
 static bool mayComeLate(const JSObject *o, JSAtom name)
 {
-    return isArgumentsType(o->cell.type) || o->cell.type == ErrorInstanceType || (o->cell.type == JSFunctionType && (name == ScopeAtom_length || name == ScopeAtom_name || name == ScopeAtom_prototype));
+    uint8_t type = o->cell.type;
+    return isArgumentsType(type) || type == ErrorInstanceType || (type >= FirstScopeType && type <= LastScopeType)
+        || (type == JSFunctionType && (name == ScopeAtom_length || name == ScopeAtom_name || name == ScopeAtom_prototype));
 }
-void HasOwnPropertyCache_tryAdd(VM *vm, const PropertySlot *slot, JSObject *o, JSAtom name, bool result)
+static void hasOwnPropertyCacheTryAdd(VM *vm, const PropertySlot *slot, JSObject *o, JSAtom name, bool isIndex, bool result)
 {
     bool isUnset = slot->propertyType == PropertySlot_Unset;
     const Structure *s = JSCell_structure(&o->cell);
     StringImpl *impl = JSAtom_impl(vm, name);
     if (!impl || slot->isTaintedByOpaqueObject || isUnset == result || (!slot->isCacheable && !isUnset) || (isUnset && mayComeLate(o, name)) || o->cell.type == GlobalProxyType)
         return;
-    uint32_t index;
-    if (parseIndexAtom(vm, name, &index)) {
+    if (isIndex) {
         bool mayIntercept = (Structure_indexingModeIncludingHistory(s) & MayHaveIndexedAccessors) || (flagsOf(s) & InterceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero);
         if (result || o->cell.type != FinalObjectType || (Structure_indexingType(s) & IndexingShapeMask) || mayIntercept)
             return;
@@ -530,6 +532,11 @@ void HasOwnPropertyCache_tryAdd(VM *vm, const PropertySlot *slot, JSObject *o, J
     *e = (HasOwnPropertyCache_Entry){ StringImpl_ref(impl), StructureID_encode(s), result };
     if (before)
         StringImpl_deref(vm, before);
+}
+void HasOwnPropertyCache_tryAdd(VM *vm, const PropertySlot *slot, JSObject *o, JSAtom name, bool result)
+{
+    uint32_t index;
+    hasOwnPropertyCacheTryAdd(vm, slot, o, name, parseIndexAtom(vm, name, &index), result);
 }
 void HasOwnPropertyCache_clear(VM *vm, HasOwnPropertyCache_Entry *cache)
 {
@@ -550,11 +557,12 @@ int objectPrototypeHasOwnProperty(JSGlobalObject *ctx, JSObject *o, JSAtom name)
     slot.internalMethodType = InternalMethodType_GetOwnProperty;
     slot.thisValue = JSValue_fromCell(o);
     uint32_t index;
-    bool result = parseIndexAtom(vm, name, &index)
+    bool isIndex = parseIndexAtom(vm, name, &index);
+    bool result = isIndex
         ? JSObject_getOwnPropertySlotByIndex(ctx, o, index, &slot)
         : JSObject_getOwnPropertySlot(ctx, o, name, &slot);
     if (threw(vm))
         return -1;
-    HasOwnPropertyCache_tryAdd(vm, &slot, o, name, result);
+    hasOwnPropertyCacheTryAdd(vm, &slot, o, name, isIndex, result);
     return result;
 }

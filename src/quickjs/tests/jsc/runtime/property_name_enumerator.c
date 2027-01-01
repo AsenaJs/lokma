@@ -94,6 +94,7 @@ typedef struct TestState {
     TestIndexedList indexedLists[32];
     uint32_t indexedListCount;
     TestVisitor *activeVisitor;
+    uint32_t parseIndexCalls;
     uint32_t getOwnSlotCalls;
     uint32_t getOwnNamesCalls;
     uint32_t throwOutOfMemoryCount;
@@ -575,6 +576,7 @@ StringImpl *JSAtom_impl(VM *vm, JSAtom name)
 bool JSAtom_parseIndex(VM *vm, JSAtom name, uint32_t *index)
 {
     (void)vm;
+    ts->parseIndexCalls++;
     if (JSAtom_isInt(name)) {
         *index = name & ~JSAtom_tagInt;
         return true;
@@ -1376,12 +1378,26 @@ static void testGCVisitingAndTryCreateEdgeCases(VM *vm, JSGlobalObject *ctx)
     assert(visitorSawAux(&visitor, e->cachedPropertyNamesVector));
     assert(visitorSawCell(&visitor, e->cachedPropertyNamesVector[0]));
     assert(visitorSawCell(&visitor, e->cachedPropertyNamesVector[1]));
-    uint32_t structureVisits = 0;
-    for (uint32_t i = 0; i < visitor.cellCount; i++) {
-        if (visitor.cells[i] == s)
-            structureVisits++;
-    }
-    assert(structureVisits == 2);
+    assert(visitorSawCell(&visitor, s));
+
+    Structure *namesOnlyStruct = Structure_create(vm, ctx, ValueNull, (TypeInfo){ FinalObjectType, OverridesGetOwnPropertyNames }, &testFinalObjectInfo, 0, defaultInlineCapacity);
+    JSPropertyNameEnumerator *eNamesOnly = JSPropertyNameEnumerator_tryCreate(vm, namesOnlyStruct, 0, 0, e->cachedPropertyNamesVector, 1);
+    assert(eNamesOnly && eNamesOnly->cachedStructureIDForNames == StructureID_encode(namesOnlyStruct));
+    assert(eNamesOnly->cachedStructureIDForNamesAndOffsets == 0);
+    TestVisitor visitor2 = { 0 };
+    ts->activeVisitor = &visitor2;
+    JSPropertyNameEnumerator_visitChildren(&eNamesOnly->cell, &slotVisitor);
+    ts->activeVisitor = NULL;
+    assert(visitorSawCell(&visitor2, namesOnlyStruct));
+    assert(visitorSawCell(&visitor2, eNamesOnly->cachedPropertyNamesVector[0]));
+
+    eNamesOnly->cachedStructureIDForNamesAndOffsets = StructureID_encode(s);
+    TestVisitor visitor3 = { 0 };
+    ts->activeVisitor = &visitor3;
+    JSPropertyNameEnumerator_visitChildren(&eNamesOnly->cell, &slotVisitor);
+    ts->activeVisitor = NULL;
+    assert(visitorSawCell(&visitor3, namesOnlyStruct));
+    assert(visitorSawCell(&visitor3, s));
 }
 
 static void testHasOwnPropertyCache(VM *vm, JSGlobalObject *ctx)
@@ -1395,15 +1411,19 @@ static void testHasOwnPropertyCache(VM *vm, JSGlobalObject *ctx)
     Structure *s1 = JSCell_structure(&o->cell);
 
     ts->getOwnSlotCalls = 0;
+    ts->parseIndexCalls = 0;
     assert(HasOwnPropertyCache_get(vm, s1, foo) == -1);
     assert(objectPrototypeHasOwnProperty(ctx, o, foo) == 1);
     assert(ts->getOwnSlotCalls == 1);
+    assert(ts->parseIndexCalls == 1);
     assert(HasOwnPropertyCache_get(vm, s1, foo) == 1);
     assert(objectPrototypeHasOwnProperty(ctx, o, foo) == 1);
     assert(ts->getOwnSlotCalls == 1);
+    assert(ts->parseIndexCalls == 1);
 
     assert(objectPrototypeHasOwnProperty(ctx, o, bar) == 0);
     assert(ts->getOwnSlotCalls == 2);
+    assert(ts->parseIndexCalls == 2);
     assert(HasOwnPropertyCache_get(vm, s1, bar) == 0);
     assert(objectPrototypeHasOwnProperty(ctx, o, bar) == 0);
     assert(ts->getOwnSlotCalls == 2);
@@ -1474,6 +1494,19 @@ static void testHasOwnPropertyCache(VM *vm, JSGlobalObject *ctx)
     assert(HasOwnPropertyCache_get(vm, errStruct, stackAtom) == -1);
     assert(objectPrototypeHasOwnProperty(ctx, errWithStack, stackAtom) == 1);
     assert(HasOwnPropertyCache_get(vm, errStruct, stackAtom) == -1);
+    ts->errorWithLazyStack = NULL;
+    ts->lazyStackAtom = 0;
+
+    Structure *modEnvStruct = Structure_create(vm, ctx, ValueNull, (TypeInfo){ ModuleEnvironmentType, OverridesGetOwnPropertySlot | OverridesGetOwnSpecialPropertyNames | OverridesPut }, &testErrorInfo, 0, defaultInlineCapacity);
+    JSObject *modEnvA = makeObject(vm, modEnvStruct);
+    JSObject *modEnvB = makeObject(vm, modEnvStruct);
+    JSAtom bindingAtom = internAtom(vm, "exportedBinding", false, false);
+    ts->errorWithLazyStack = modEnvB;
+    ts->lazyStackAtom = bindingAtom;
+    assert(objectPrototypeHasOwnProperty(ctx, modEnvA, bindingAtom) == 0);
+    assert(HasOwnPropertyCache_get(vm, modEnvStruct, bindingAtom) == -1);
+    assert(objectPrototypeHasOwnProperty(ctx, modEnvB, bindingAtom) == 1);
+    assert(HasOwnPropertyCache_get(vm, modEnvStruct, bindingAtom) == -1);
     ts->errorWithLazyStack = NULL;
     ts->lazyStackAtom = 0;
 
