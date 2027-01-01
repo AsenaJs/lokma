@@ -62,6 +62,9 @@ def registry(changed):
         if name in suites:
             raise ValueError(f"duplicate suite {name}")
         files = {runner, name + ".c"}
+        if name == "b3/check_special":
+            files.add("b3/check_special_arm64.c")
+            triggers += " tests/jsc/b3/check_special_arm64.c"
         if name == "marks/marks":
             files = {runner}
         if name == "yarr/run":
