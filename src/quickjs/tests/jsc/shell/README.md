@@ -40,7 +40,7 @@ A failed `CHECK` ends its test, the others go on, and the unit ends with 1. With
 
 ## Stand-ins
 
-**Operations.** Each of the 693 of `operations.def` is there as a weak function. It says `stand-in: operationX has no body in this unit` and ends the process with **70**; `run.sh` prints FAIL.
+**Operations.** Each of the 694 of `operations.def` is there as a weak function. It says `stand-in: operationX has no body in this unit` and ends the process with **70**; `run.sh` prints FAIL.
 
 - A test gives a body: `Test_setOperation(operationIDValueAdd, mine)`, in `addAll`. The signature has to be the one of the row, nobody can check that. All arguments and results go through untouched.
 - **Your real body wins by itself:** define `operationValueAdd` in a file of `testfoo.sources`. `Test_setOperation` then refuses.

@@ -304,7 +304,7 @@ JIT_OPERATION_ATTRIBUTES ExceptionOperationVoidResult operationThrowIteratorResu
 
 static void theTableIsTheDocuments(void *a, void *b)
 {
-    CHECK(numberOfJITOperations == 693);
+    CHECK(numberOfJITOperations == 694);
     CHECK(!strcmp(jitOperations[0].name, "LookupExceptionHandler") && !strcmp(jitOperations[8].name, "GetByIdOptimize"));
     int noexcept = 0, floats = 0, pairs = 0, reads = 0;
     for (int i = 0; i < numberOfJITOperations; i++) {
