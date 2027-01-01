@@ -74,9 +74,7 @@ for arch do
         check_reg_reject "$asm_target" "str x8, [x27, #16]!"
         check_reg_reject "$asm_target" "stxr w28, x8, [x0]"
         check_reg_reject "$asm_target" "mov x25, x0"
-        check_reg_accept "$asm_target" "str x25, [x0]
-cmp x26, x27
-add x9, x2, #0x28"
+        check_reg_accept "$asm_target" "$(printf 'str x25, [x0]\ncmp x26, x27\nadd x9, x2, #0x28')"
         check_init_call_reject "$asm_target" "bl llint_op_probe"
         ld.lld --gc-sections -static --image-base=0x10000000 -o "$dir/protocol" "$dir/protocol.o" "$dir/stubs.o" "$dir/frame.o" "$dir/instructions.o"
         if [ "$host" = x86_64 ]; then

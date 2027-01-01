@@ -75,7 +75,7 @@ for object in "$@"; do
         print file ": writes: " body " " $0
         bad = 1
       }
-      if (((!arm && op ~ /^push/) || (arm && ops ~ /\[sp, #-/)) && body != last) {
+      if (((!arm && op ~ /^push/) || (arm && ops ~ /\[sp,[ ]#-/)) && body != last) {
         print file ": saves registers: " body
         last = body
       }
