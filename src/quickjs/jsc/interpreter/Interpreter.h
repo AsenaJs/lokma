@@ -33,7 +33,7 @@ JSCallee *JSCallee_create(VM *vm, JSGlobalObject *ctx, JSScope *scope);
 void JSCallee_setScope(VM *vm, JSCallee *callee, JSScope *scope);
 
 /// VM::isSafeToRecurseSoft: a function in C asks before it goes deeper.
-static inline __attribute__((always_inline)) bool VM_isSafeToRecurseSoft(VM *vm) { return (uintptr_t)__builtin_frame_address(0) >= (uintptr_t)VM_fields(vm)->softStackLimit; }
+static inline __attribute__((always_inline)) bool VM_isSafeToRecurseSoft(VM *vm) { return (uintptr_t)__builtin_stack_address() >= (uintptr_t)VM_fields(vm)->softStackLimit; }
 
 /// CachedCall. Lies on the stack of the function in C, which begins it and ends it on every way out; `function` is a function of a script (getCallData() says JS). When its code is replaced or
 /// thrown away in the middle, it goes on with the new one at the next call.
