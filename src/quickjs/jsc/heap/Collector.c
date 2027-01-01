@@ -74,7 +74,7 @@ static void runFixpoint(Heap *h)
         bool converged = MarkingConstraintSet_executeConvergence(&h->constraints, v);
         if (converged && SlotVisitor_isEmpty(v) && !h->mutatorMarkStack.size)
             return;
-        SlotVisitor_drain(v);
+        SlotVisitor_drainInParallel(v);
     }
 }
 
@@ -83,7 +83,8 @@ static void runFixpoint(Heap *h)
 static void verify(Heap *h)
 {
     AddressMap seen = { 0 };
-    SlotVisitor v = { .heap = h, .verifier = &seen, .scope = CollectionScope_Full, .markingVersion = h->visitor.markingVersion };
+    ConcurrentPtrHashSet opaqueRoots = { 0 };
+    SlotVisitor v = { .heap = h, .opaqueRoots = &opaqueRoots, .verifier = &seen, .scope = CollectionScope_Full, .markingVersion = h->visitor.markingVersion };
     size_t before;
     do {
         before = v.visitCount;
@@ -96,7 +97,7 @@ static void verify(Heap *h)
             Heap_crash(__FILE__, __LINE__, "verifyGC");
         }
     AddressMap_clear(&seen);
-    AddressMap_clear(&v.opaqueRoots);
+    ConcurrentPtrHashSet_clear(&opaqueRoots);
     MarkStack_clear(&v.collectorStack);
 }
 static bool verifyMarkedCell(void *opaque, void *cell, uint8_t kind)
@@ -193,12 +194,16 @@ static void collect(Heap *h, CollectionScope scope, bool sweepNow)
     MarkedSpace_stopAllocating(space);
     MarkedSpace_prepareForConservativeScan(space, scope);
     if (scope == CollectionScope_Full) {
+        ConcurrentPtrHashSet_clear(&h->opaqueRoots);
         MarkStack_clear(&h->mutatorMarkStack);
         h->totalBytesVisited = h->extraMemorySize = 0;
     }
     MarkedSpace_beginMarking(space, scope);
     SlotVisitor_didStartMarking(v, scope, space->markingVersion);
+    ParallelMarkers_begin(h);
     runFixpoint(h);
+    ParallelMarkers_end(h);
+    ConcurrentPtrHashSet_deleteOldTables(&h->opaqueRoots);
     if (Options.verifyGC)
         verify(h);
     if (Options.verifyHeap)

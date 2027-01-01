@@ -110,6 +110,7 @@ Heap *Heap_create(VM *vm, HeapType type)
             IsoSubspace_initialize(&h->structureSpaces[i], &h->objectSpace, "structure", &h->structureType, sizeOfStructures[i], &h->structureAllocator);
     }
     h->visitor.heap = h;
+    h->visitor.opaqueRoots = &h->opaqueRoots;
     h->conservativeRoots.space = &h->objectSpace;
     h->stackOrigin = endOfThreadStack;
     h->barrier = (HeapBarrierState){ blackThreshold, false };
@@ -138,7 +139,8 @@ void Heap_destroy(Heap *h)
     MarkStack_clear(&h->mutatorMarkStack);
     MarkStack_clear(&h->visitor.collectorStack);
     MarkStack_clear(&h->visitor.mutatorStack);
-    AddressMap_clear(&h->visitor.opaqueRoots);
+    ParallelMarkers_destroy(h);
+    ConcurrentPtrHashSet_clear(&h->opaqueRoots);
     free(h->conservativeRoots.roots);
     free(h);
 }
