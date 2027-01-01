@@ -369,7 +369,7 @@ DFGNode *DFGInsertionSet_insertNode(DFGInsertionSet *s, uint32_t index, Speculat
     return node;
 }
 
-DFGNode *DFGInsertionSet_insertFrozenConstant(DFGInsertionSet *s, uint32_t index, DFGNodeOrigin origin, DFGFrozenValue *value, DFGNodeType op)
+DFGNode *DFGInsertionSet_insertFrozenConstant(DFGInsertionSet *s, uint32_t index, DFGNodeOrigin origin, const DFGFrozenValue *value, DFGNodeType op)
 {
     return DFGInsertionSet_insertNode(s, index, speculationFromValue(value->value), op, origin, (uint64_t)(uintptr_t)value, 0, DFG_NO_EDGE, DFG_NO_EDGE, DFG_NO_EDGE);
 }
