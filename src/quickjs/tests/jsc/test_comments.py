@@ -1,0 +1,68 @@
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+class ShellComments(unittest.TestCase):
+    def check_script(self, source, expected=()):
+        with tempfile.TemporaryDirectory() as directory:
+            script = pathlib.Path(directory) / "example.sh"
+            script.write_text(source)
+            checker = pathlib.Path(__file__).with_name("comments.py")
+            result = subprocess.run([sys.executable, "-I", checker, script], capture_output=True, text=True)
+            self.assertEqual(result.returncode, int(bool(expected)), result.stderr or result.stdout)
+            self.assertEqual(result.stdout.splitlines(), [
+                *(f"error: a comment: {script}:{line}: {comment}" for line, comment in expected),
+                f"1 files, {len(expected)} comments",
+            ])
+
+    def test_comments_at_word_boundaries(self):
+        self.check_script(
+            "#!/bin/sh\necho ok # explanation\n  # full line\ntrue;# after operator\n"
+            "echo '# literal'\t# trailing\n#! later\n#define text\necho ok #include\n",
+            [(2, "# explanation"), (3, "# full line"), (4, "# after operator"),
+             (5, "# trailing"), (6, "#! later"), (7, "#define text"), (8, "#include")],
+        )
+
+    def test_literal_hashes(self):
+        self.check_script(
+            r"""#!/usr/bin/env bash
+echo '# quoted' "also # quoted" \#escaped word#suffix key=#value
+echo $'escaped \' # quoted'
+echo $# ${#arg} ${arg#prefix} ${arg##*/} ${arg:-#} ${arg:-a # b}
+echo "escaped \" # still quoted" foo\ #attached
+echo 'multiple
+# lines' "more
+# lines"
+echo word\
+#suffix
+echo $((1 << 3)) 16#ff
+cat <<< '# here string'
+"""
+        )
+
+    def test_nested_commands_and_continuations(self):
+        self.check_script(
+            'echo "$(echo "a # b" # inner\n)" # outer\necho \\\n# continued\n',
+            [(1, "# inner"), (2, "# outer"), (4, "# continued")],
+        )
+
+    def test_shifts_are_not_heredocs(self):
+        self.check_script(
+            'echo "$((1 << (2 + 1)))" # after expansion\n((n <<= 1)) # after shift\necho ok # visible\n',
+            [(1, "# after expansion"), (2, "# after shift"), (3, "# visible")],
+        )
+
+    def test_heredocs(self):
+        self.check_script(
+            "cat <<'END' # opener\n# data\necho # data\nEND\n"
+            'cat <<A <<-"B"\n# first\nA\n\t# second\n\tB\n'
+            "cat <<\\DONE\n# literal\nDONE\necho ok # after\n",
+            [(1, "# opener"), (13, "# after")],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
