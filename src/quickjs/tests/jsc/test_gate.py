@@ -23,7 +23,12 @@ def copy_fixture(source, root):
 class GateTests(unittest.TestCase):
     def test_selection(self):
         paths = ["src/quickjs/jsc/jit/RegisterSet.c", "src/quickjs/tests/jsc/register_set.c"]
-        self.assertEqual(set(SELECT(paths)), {"register_set", "b3/stackmap_params"})
+        expected = {"register_set", "b3/stackmap_params"}
+        if (HERE / "b3/check_special.sh").exists():
+            expected.add("b3/check_special")
+            for source in ("B3CheckSpecial", "air/AirCCallSpecial"):
+                self.assertIn("b3/check_special", SELECT([f"src/quickjs/jsc/b3/{source}.c"]))
+        self.assertEqual(set(SELECT(paths)), expected)
         self.assertIn("testdfggraph", SELECT(["src/quickjs/jsc/dfg/DFGGraph.c"]))
         self.assertEqual(set(SELECT(["src/quickjs/tests/jsc/gate.py"])), {"options_defaults", "gate"})
         self.assertIn("testdfgchecks", SELECT(["src/quickjs/jsc/dfg/DFGDoesGCCheck.h"]))

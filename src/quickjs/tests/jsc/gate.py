@@ -98,6 +98,9 @@ def registry(changed):
 
     for source in ("jit/RegisterSet.c", "b3/air/AirCode.c", "wtf/graph/Dominators.c"):
         require(TOP / "jsc" / source)
+    specials = ("jsc/b3/B3CheckSpecial.c", "jsc/b3/air/AirCCallSpecial.c")
+    if any((TOP / source).exists() or source in changed for source in specials):
+        add("b3/check_special", "b3/B3CheckSpecial b3/air/AirCCallSpecial b3/B3StackmapSpecial jit/SelectScratchGPR jit/RegisterSet")
     add("b3/stackmap_params", "b3/B3Stackmap* b3/air/AirCode jit/RegisterSet borders/assembler borders/b3")
     add("b3/stackmap_operands", "b3/B3Stackmap* b3/B3Patchpoint* b3/B3ValueRep borders/b3 borders/air")
     replay = HERE / "b3/round_trip.txt"
