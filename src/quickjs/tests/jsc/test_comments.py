@@ -57,6 +57,20 @@ class ShellComments(unittest.TestCase):
         for prefix in ("f(n)", "o.if(n)", "o?.while(n)", "(n + 1)"):
             self.check_script(prefix + " / d; // note", [(1, "// note")], ".js")
 
+    def test_postfix_assertion(self):
+        self.check_script("const ratio = n! / d; // note", [(1, "// note")], ".ts")
+        self.check_script("const ratio = (n!)! / d; // note", [(1, "// note")], ".ts")
+        self.check_script(r"const missing = !/\//.test(s);", suffix=".ts")
+
+    def test_statement_prefixes(self):
+        self.check_script("if (ok) f(); else /[//]/.test(s);", suffix=".js")
+        self.check_script("do /[//]/.test(s); while (ok);", suffix=".js")
+        self.check_script("const ratio = o?.else / d; // note", [(1, "// note")], ".js")
+
+    def test_c_line_splicing(self):
+        self.check_script("int x; /\\\n/ note\nint y; /\\\n* block *\\\n/\n// last", [(1, "// note"), (3, "/* block */"), (6, "// last")], ".c")
+        self.check_script('const char *s = "/\\\n/ text";\n// note', [(3, "// note")], ".h")
+
     def test_digit_separators(self):
         self.check_script("int a = 0b1'000; /* note */ int b = 0B1'001;", [(1, "/* note */")], ".c")
         self.check_script("double a = 0x1.A'Bp2; /* note */ double b = 1e1'2;", [(1, "/* note */")], ".c")
