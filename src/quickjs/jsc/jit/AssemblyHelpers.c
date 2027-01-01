@@ -12,17 +12,6 @@
 #define BARRIER_THRESHOLD(vm) ((AbsoluteAddress){ &Heap_barrierState(vm)->barrierThreshold })
 #define FREE_LIST(field) ((int32_t)offsetof(LocalAllocator, freeList.field))
 
-GPRReg selectScratchGPR(RegisterSet preserved)
-{
-    enum { numberOfTemporaries = X64 ? 8 : 16 };
-    for (uint32_t i = 0; i < numberOfTemporaries; i++) {
-        GPRReg reg = GPRInfo_toRegister(i);
-        if (!RegisterSet_contains(preserved, reg))
-            return reg;
-    }
-    abort();
-}
-
 void emitFunctionPrologue(MacroAssembler *jit)
 {
 #if X64
