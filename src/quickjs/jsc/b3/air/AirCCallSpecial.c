@@ -29,9 +29,9 @@ static bool AirCCallSpecial_isValid(AirSpecial *s, AirInst *i)
     if (i->numArgs < AirCCallSpecial_argArgOffset)
         return false;
     const AirArg *args = AirInst_args(i), *callee = &args[AirCCallSpecial_calleeArgOffset];
-    if (!AirArg_isGP(callee))
+    if (!AirArg_isGP(callee) || !AirArg_isValidFormForWidth(callee, Width64))
         return false;
-    if (callee->kind != AirArg_BigImm && callee->kind != AirArg_Tmp && callee->kind != AirArg_Addr && callee->kind != AirArg_ExtendedOffsetAddr && callee->kind != AirArg_Stack
+    if (callee->kind != AirArg_Imm && callee->kind != AirArg_BigImm && callee->kind != AirArg_Tmp && callee->kind != AirArg_Addr && callee->kind != AirArg_ExtendedOffsetAddr && callee->kind != AirArg_Stack
         && callee->kind != AirArg_CallArg)
         return false;
     if (!AirCCallSpecial_isRegister(&args[AirCCallSpecial_returnGPArgOffset], returnValueGPR) || !AirCCallSpecial_isRegister(&args[AirCCallSpecial_returnGPArgOffset + 1], returnValueGPR2) || !AirCCallSpecial_isRegister(&args[AirCCallSpecial_returnFPArgOffset], returnValueFPR))

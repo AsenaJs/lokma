@@ -49,6 +49,39 @@ static void testCheck(AirCode *code, AirOpcode opcode)
     assert(size && jit->buffer.size > size && exits == 1);
 }
 
+static void testAddressRecovery(AirCode *code, AirOpcode opcode, bool fourArgs)
+{
+    B3Procedure *p = code->proc;
+    B3Type type = opcode == Air_BranchAdd64 ? B3_Int64 : B3_Int32;
+    B3Value *x = B3Procedure_addIntConstant(p, NULL, type, 7);
+    B3Value *check = B3Procedure_add(p, B3Kind_make(opcode == Air_BranchSub32 ? B3_CheckSub : B3_CheckAdd), type, NULL, 2, (B3Value *[]){ x, x });
+    B3StackmapValue *stackmap = (B3StackmapValue *)check;
+    B3StackmapValue_append(p, stackmap, x, B3ValueRep_reg(regT0));
+    unsigned exits = 0;
+    B3StackmapValue_setGenerator(stackmap, exitGenerator, &exits);
+    AirSpecial *s = AirCode_checkSpecial(code, opcode, false, fourArgs ? 4 : 3, RoleMode_ForceLateUseUnlessRecoverable);
+    AirArg mem = AirArg_addr(AirTmp_fromReg(regT0), 8), dst = reg(regT0);
+    AirInst inst = fourArgs
+        ? AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_resCond(Overflow), dst, mem, dst, dst)
+        : AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_resCond(Overflow), mem, dst, dst);
+    assert(s->type->isValid(s, &inst));
+    MacroAssembler *jit = MacroAssembler_new(code->arena);
+    AirGenerationContext context = { .code = code };
+    s->type->generate(s, &inst, jit, &context);
+    assert(context.latePaths.size == 1);
+    AirLatePath path = context.latePaths.data[0];
+    path.run(jit, &context, path.data);
+    MacroAssembler *expected = MacroAssembler_new(code->arena);
+    push_r(expected, regT0);
+    Jump fail = opcode == Air_BranchSub32 ? branchSub32_cmr(expected, Overflow, (Address){ regT0, 8 }, regT0)
+        : branchAdd64_cmr(expected, Overflow, (Address){ regT0, 8 }, regT0);
+    add64_ir(expected, TrustedImm(8), stackPointerRegister);
+    Jump_link(expected, fail);
+    pop_r(expected, regT0);
+    assert(exits == 1 && jit->buffer.size == expected->buffer.size);
+    assert(!memcmp(jit->buffer.data, expected->buffer.data, jit->buffer.size));
+}
+
 static void testCall(AirCode *code)
 {
     AirSpecial *s = AirCode_cCallSpecial(code);
@@ -56,6 +89,11 @@ static void testCall(AirCode *code)
     AirInst inst = AirInst_of(code, Air_Patch, NULL, AirArg_special(s), reg(regT3), reg(returnValueGPR),
         reg(returnValueGPR2), reg(returnValueFPR), reg(argumentGPR0));
     assert(s->type->isValid(s, &inst));
+    AirInst_args(&inst)[1] = AirArg_addr(AirTmp_fromReg(returnValueFPR), 0);
+    assert(!s->type->isValid(s, &inst));
+    AirInst_args(&inst)[1] = AirArg_imm(42);
+    assert(s->type->isValid(s, &inst));
+    AirInst_args(&inst)[1] = reg(regT3);
     AirInst_args(&inst)[2] = reg(returnValueGPR2);
     assert(!s->type->isValid(s, &inst));
     AirInst_args(&inst)[2] = reg(returnValueGPR);
@@ -71,6 +109,10 @@ static void testCall(AirCode *code)
     s->type->generate(s, &inst, jit, &context);
     MacroAssembler *expected = MacroAssembler_new(code->arena);
     call_r(expected, regT3);
+    AirInst_args(&inst)[1] = AirArg_imm(42);
+    s->type->generate(s, &inst, jit, &context);
+    move_ir(expected, TrustedImm(42), nonPreservedNonArgumentGPR0);
+    call_r(expected, nonPreservedNonArgumentGPR0);
     assert(jit->buffer.size && jit->buffer.size == expected->buffer.size);
     assert(!memcmp(jit->buffer.data, expected->buffer.data, jit->buffer.size));
 }
@@ -83,6 +125,9 @@ int main(void)
     AirCode *code = AirCode_new(p);
     testCheck(code, Air_BranchAdd32);
     testCheck(code, Air_BranchAdd64);
+    testAddressRecovery(code, Air_BranchAdd64, false);
+    testAddressRecovery(code, Air_BranchAdd64, true);
+    testAddressRecovery(code, Air_BranchSub32, false);
     testCall(code);
     Arena_end(&arena);
     return 0;
