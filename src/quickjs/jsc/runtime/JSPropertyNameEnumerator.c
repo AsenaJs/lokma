@@ -10,6 +10,16 @@ typedef struct EnumeratorWatchpoints { uint32_t count; StructureChainInvalidatio
 
 static bool threw(VM *vm) { return VM_fields(vm)->exception; }
 static uint32_t flagsOf(const Structure *s) { return Structure_typeInfo(s).flags; }
+/// Of the interpreter (PropertiesForCode.h).
+bool JSAtom_parseIndex(VM *vm, JSAtom name, uint32_t *index);
+static bool parseIndexAtom(VM *vm, JSAtom name, uint32_t *index)
+{
+    if (JSAtom_isInt(name)) {
+        *index = name & ~JSAtom_tagInt;
+        return true;
+    }
+    return JSAtom_parseIndex(vm, name, index);
+}
 
 void JSPropertyNameEnumerator_visitChildren(JSCell *cell, SlotVisitor *v)
 {
@@ -22,9 +32,13 @@ void JSPropertyNameEnumerator_visitChildren(JSCell *cell, SlotVisitor *v)
     }
     if (e->cachedStructureIDForNames)
         SlotVisitor_appendCell(v, StructureID_decode(e->cachedStructureIDForNames));
+    if (e->cachedStructureIDForNamesAndOffsets)
+        SlotVisitor_appendCell(v, StructureID_decode(e->cachedStructureIDForNamesAndOffsets));
 }
 JSPropertyNameEnumerator *JSPropertyNameEnumerator_tryCreate(VM *vm, Structure *structure, uint32_t indexedLength, uint32_t numberStructureProperties, JSString *const *names, uint32_t count)
 {
+    if (count > UINT32_MAX / sizeof(JSString *))
+        return NULL;
     ScopeSpaces *s = ScopeSpaces_of(vm);
     if (!s->propertyNameEnumeratorStructure)
         s->propertyNameEnumeratorStructure = Structure_create(vm, NULL, ValueNull, JSPropertyNameEnumerator_typeInfo, &JSPropertyNameEnumerator_info, 0, 0);
@@ -39,7 +53,7 @@ JSPropertyNameEnumerator *JSPropertyNameEnumerator_tryCreate(VM *vm, Structure *
     StructureID id = structure ? StructureID_encode(structure) : 0;
     e->cachedPropertyNamesVector = vector;
     e->cachedStructureIDForNames = id;
-    e->cachedStructureIDForNamesAndOffsets = structure && Structure_canAccessPropertiesQuicklyForEnumeration(structure) ? id : 0;
+    e->cachedStructureIDForNamesAndOffsets = structure && Structure_canAccessPropertiesQuicklyForEnumeration(structure) && !Structure_hasNonReifiedStaticProperties(structure) ? id : 0;
     e->indexedLength = indexedLength;
     e->endStructurePropertyIndex = numberStructureProperties;
     e->endGenericPropertyIndex = count;
@@ -89,7 +103,8 @@ void StructureRareData_clearCachedPropertyNameEnumerator(StructureRareData *r)
 void StructureChainInvalidationWatchpoint_fireInternal(VM *vm, StructureChainInvalidationWatchpoint *w, const FireDetail *detail)
 {
     (void)vm, (void)detail;
-    StructureRareData_clearCachedPropertyNameEnumerator(w->structureRareData);
+    if (!HeapCell_isPendingDestruction(w->structureRareData))
+        StructureRareData_clearCachedPropertyNameEnumerator(w->structureRareData);
 }
 static bool tryCachePropertyNameEnumeratorViaWatchpoint(StructureRareData *r, const Structure *base, const StructureChain *chain)
 {
@@ -101,6 +116,8 @@ static bool tryCachePropertyNameEnumeratorViaWatchpoint(StructureRareData *r, co
         if (!Structure_dfgMayWatch(s) || Structure_hasPolyProto(s))
             return false;
     }
+    if (!size)
+        return true;
     EnumeratorWatchpoints *w = zeroedMalloc(sizeof *w + size * sizeof *w->watchpoints);
     w->count = size;
     for (uint32_t i = 0; i < size; i++) {
@@ -131,13 +148,18 @@ static bool normalizePrototypeChain(VM *vm, JSObject *base)
         JSValue prototype = Structure_storedPrototype(s, o);
         if (prototype == ValueNull)
             return true;
+        if (!JSValue_isCell(prototype))
+            return false;
         o = (JSObject *)JSValue_asCell(prototype);
         s = JSCell_structure(&o->cell);
         if (Structure_isDictionary(s)) {
-            if (Structure_hasAnyOfBitFieldFlags(s, Structure_hasBeenFlattenedBefore))
+            if (!Structure_canFlattenForCaching(s))
                 return false;
             Structure_flattenDictionaryStructure(vm, s, o);
+            s = JSCell_structure(&o->cell);
         }
+        if (!Structure_propertyAccessesAreCacheable(s))
+            return false;
     }
 }
 
@@ -146,8 +168,10 @@ typedef struct RawName { uint32_t value; bool isIndex; } RawName;
 typedef struct PropertyNames { VM *vm; JSGlobalObject *ctx; JSAtom *names; uint32_t size, capacity, *places, placesMask, indexedLength; RawName *raw; uint32_t rawSize, rawCapacity; bool includesDontEnum; } PropertyNames;
 static void *grown(void *old, uint32_t *capacity, size_t size)
 {
+    if (*capacity > UINT32_MAX / 2)
+        crashBecauseMemoryIsExhausted("the names for a loop");
     *capacity = *capacity ? 2 * *capacity : 16;
-    void *p = realloc(old, *capacity * size);
+    void *p = realloc(old, (size_t)*capacity * size);
     if (!p)
         crashBecauseMemoryIsExhausted("the names for a loop");
     return p;
@@ -189,10 +213,12 @@ static void PropertyNames_add(PropertyNames *n, JSAtom name)
     n->names[n->size++] = name;
     if (n->size < namesWithoutHash)
         return;
-    if (!n->places || 2 * n->size > n->placesMask) {
+    if (!n->places || (size_t)2 * n->size > n->placesMask) {
+        if (n->placesMask >= (UINT32_MAX >> 1))
+            crashBecauseMemoryIsExhausted("the names for a loop");
         free(n->places);
         n->placesMask = n->placesMask ? 2 * n->placesMask + 1 : 63;
-        n->places = zeroedMalloc((n->placesMask + 1) * sizeof *n->places);
+        n->places = zeroedMalloc(((size_t)n->placesMask + 1) * sizeof *n->places);
         for (uint32_t i = 0; i < n->size; i++)
             *placeOf(n, n->names[i]) = i + 1;
     } else
@@ -202,8 +228,16 @@ static void addRaw(PropertyNames *n, uint32_t value, bool isIndex, uint32_t attr
 {
     if (!n->includesDontEnum && attributes != OwnPropertyNames_attributesUnknown && attributes & DontEnum)
         return;
-    if (isIndex ? value < n->indexedLength : JSAtom_isSymbol(n->vm, value) || JSAtom_isPrivateName(n->vm, value))
-        return;
+    if (isIndex) {
+        if (value < n->indexedLength)
+            return;
+    } else {
+        if (JSAtom_isSymbol(n->vm, value) || JSAtom_isPrivateName(n->vm, value))
+            return;
+        uint32_t index;
+        if (n->indexedLength && parseIndexAtom(n->vm, value, &index) && index < n->indexedLength)
+            return;
+    }
     if (n->rawSize == n->rawCapacity)
         n->raw = grown(n->raw, &n->rawCapacity, sizeof *n->raw);
     n->raw[n->rawSize++] = (RawName){ isIndex ? value : JS_DupAtomRT(n->vm, value), isIndex };
@@ -234,9 +268,17 @@ uint32_t JSObject_getEnumerableLength(const JSObject *o)
 {
     if (flagsOf(JSCell_structure(&o->cell)) & (InterceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero | OverridesGetOwnPropertyNames))
         return 0;
-    uint32_t length = arrayLengthOf(o);
+    uint8_t shape = JSObject_indexingShape(o);
+    if (shape != Int32Shape && shape != ContiguousShape && shape != DoubleShape)
+        return 0;
+    if (!o->butterfly)
+        return 0;
+    const IndexingHeader *header = Butterfly_indexingHeader(o->butterfly);
+    uint32_t length = header->publicLength;
+    if (!length || length > header->vectorLength)
+        return 0;
     const JSValue *values = (const JSValue *)(const void *)o->butterfly;
-    switch (JSObject_indexingShape(o)) {
+    switch (shape) {
     case Int32Shape:
     case ContiguousShape:
         for (uint32_t i = 0; i < length; i++) {
@@ -259,7 +301,9 @@ static bool getEnumerablePropertyNames(PropertyNames *n, JSObject *base, uint32_
 {
     VM *vm = n->vm;
     Structure *s = JSCell_structure(&base->cell);
-    if (Structure_canAccessPropertiesQuicklyForEnumeration(s) && !Structure_hasNonReifiedStaticProperties(s) && *indexedLength == arrayLengthOf(base)) {
+    bool fastSpecials = !(flagsOf(s) & OverridesGetOwnSpecialPropertyNames) || base->cell.type == ArrayType || base->cell.type == DerivedArrayType;
+    if (Structure_canAccessPropertiesQuicklyForEnumeration(s) && !Structure_hasNonReifiedStaticProperties(s) && fastSpecials && JSObject_indexingShape(base) < ArrayStorageShape
+        && *indexedLength == arrayLengthOf(base)) {
         n->indexedLength = *indexedLength;
         n->includesDontEnum = false;
         Structure_forEachProperty(vm, s, takeEntry, n);
@@ -269,7 +313,7 @@ static bool getEnumerablePropertyNames(PropertyNames *n, JSObject *base, uint32_
         *indexedLength = 0;
         if (!takeOwnNames(n, base))
             return false;
-        if (Structure_canCacheOwnPropertyNames(s) && !(flagsOf(s) & OverridesGetOwnPropertySlot))
+        if (Structure_canCacheOwnPropertyNames(s) && !(flagsOf(s) & OverridesGetOwnPropertySlot) && !Structure_hasNonReifiedStaticProperties(s))
             *structurePropertyCount = n->size;
     }
     uint32_t prototypeCount = 0;
@@ -290,8 +334,17 @@ static bool getEnumerablePropertyNames(PropertyNames *n, JSObject *base, uint32_
 }
 static JSPropertyNameEnumerator *createFrom(PropertyNames *n, Structure *s, uint32_t indexedLength, uint32_t numberStructureProperties)
 {
-    if (!indexedLength && !n->size)
-        return VM_emptyPropertyNameEnumerator(n->vm);
+    if (!n->size) {
+        JSPropertyNameEnumerator *e = !indexedLength ? VM_emptyPropertyNameEnumerator(n->vm)
+            : JSPropertyNameEnumerator_tryCreate(n->vm, s, indexedLength, 0, NULL, 0);
+        if (!e)
+            throwOutOfMemoryError(n->ctx);
+        return e;
+    }
+    if (n->size > (UINT32_MAX - sizeof(JSCellButterfly)) / sizeof(JSValue)) {
+        throwOutOfMemoryError(n->ctx);
+        return NULL;
+    }
     JSCellButterfly *texts = Heap_allocate(n->vm, sizeof *texts + n->size * sizeof(JSValue), (CellAttributes){ DoesNotNeedDestruction, HeapCell_JSCellWithIndexingHeader }, AllocationFailureMode_ReturnNull);
     if (!texts) {
         throwOutOfMemoryError(n->ctx);
@@ -301,6 +354,7 @@ static JSPropertyNameEnumerator *createFrom(PropertyNames *n, Structure *s, uint
     for (uint32_t i = 0; i < n->size; i++)
         texts->values[i] = ValueUndefined;
     Cell_initialize(&texts->cell, VM_arrays(n->vm)->cellButterflyStructures[(ContiguousShape - Int32Shape) / 2]);
+    JSCell_finishCreation(n->vm, texts);
     for (uint32_t i = 0; i < n->size; i++) {
         JSValue text = JSString_fromAtom(n->ctx, n->names[i]);
         if (text == ValueException)
@@ -321,10 +375,10 @@ JSPropertyNameEnumerator *propertyNameEnumerator(JSGlobalObject *ctx, JSObject *
     Structure *s = JSCell_structure(&base->cell);
     if (!indexedLength && !arrayLengthOf(base)) {
         const StructureRareData *r = Structure_tryRareData(s);
-        uintptr_t word = r ? r->cachedPropertyNameEnumeratorAndFlag : 0;
+        uintptr_t word = r ? __atomic_load_n(&r->cachedPropertyNameEnumeratorAndFlag, __ATOMIC_ACQUIRE) : 0;
         if (word & 1) {
             Structure_prototypeChain(vm, s, base);
-            word = r->cachedPropertyNameEnumeratorAndFlag & ~(uintptr_t)1;
+            word = __atomic_load_n(&r->cachedPropertyNameEnumeratorAndFlag, __ATOMIC_ACQUIRE) & ~(uintptr_t)1;
         }
         if (word)
             return (JSPropertyNameEnumerator *)word;
@@ -350,11 +404,10 @@ JSPropertyNameEnumerator *propertyNameEnumerator(JSGlobalObject *ctx, JSObject *
     return e;
 }
 
-/// Of the interpreter (PropertiesForCode.h).
-bool JSAtom_parseIndex(VM *vm, JSAtom name, uint32_t *index);
 static bool hasEnumerable(JSGlobalObject *ctx, JSObject *o, JSAtom name, uint32_t index, bool isIndex)
 {
     VM *vm = VM_ofCell(o);
+    uint32_t prototypeCount = 0;
     while (true) {
         PropertySlot slot;
         PropertySlot_init(&slot);
@@ -370,6 +423,10 @@ static bool hasEnumerable(JSGlobalObject *ctx, JSObject *o, JSAtom name, uint32_
         JSValue prototype = JSObject_getPrototype(ctx, o);
         if (prototype == ValueException || prototype == ValueNull)
             return false;
+        if (++prototypeCount > maximumPrototypeChainDepth) {
+            throwStackOverflowError(ctx);
+            return false;
+        }
         o = (JSObject *)JSValue_asCell(prototype);
     }
 }
@@ -377,13 +434,14 @@ bool JSObject_hasEnumerablePropertyByIndex(JSGlobalObject *ctx, JSObject *o, uin
 bool JSObject_hasEnumerableProperty(JSGlobalObject *ctx, JSObject *o, JSAtom name)
 {
     uint32_t index;
-    return JSAtom_parseIndex(VM_ofCell(o), name, &index) ? hasEnumerable(ctx, o, 0, index, true) : hasEnumerable(ctx, o, name, 0, false);
+    return parseIndexAtom(VM_ofCell(o), name, &index) ? hasEnumerable(ctx, o, 0, index, true) : hasEnumerable(ctx, o, name, 0, false);
 }
 static JSString *textOfIndex(JSGlobalObject *ctx, uint32_t index)
 {
     JSAtom name = JSAtom_fromIndex(ctx, index);
     JSValue text = name ? JSString_fromAtom(ctx, name) : ValueException;
-    JS_FreeAtomRT(HeapCell_vm(JSGlobalObject_cell(ctx)), name);
+    if (name)
+        JS_FreeAtomRT(HeapCell_vm(JSGlobalObject_cell(ctx)), name);
     return text == ValueException ? NULL : (JSString *)JSValue_asCell(text);
 }
 JSString *JSPropertyNameEnumerator_computeNext(JSGlobalObject *ctx, JSPropertyNameEnumerator *e, JSObject *base, uint32_t *index, uint32_t *mode, bool shouldAllocateIndexedNameString)
@@ -445,8 +503,14 @@ void HasOwnPropertyCache_tryAdd(VM *vm, const PropertySlot *slot, JSObject *o, J
     bool isUnset = slot->propertyType == PropertySlot_Unset;
     const Structure *s = JSCell_structure(&o->cell);
     StringImpl *impl = JSAtom_impl(vm, name);
-    if (!impl || (!slot->isCacheable && !isUnset) || (isUnset && mayComeLate(o, name)) || o->cell.type == GlobalProxyType)
+    if (!impl || slot->isTaintedByOpaqueObject || isUnset == result || (!slot->isCacheable && !isUnset) || (isUnset && mayComeLate(o, name)) || o->cell.type == GlobalProxyType)
         return;
+    uint32_t index;
+    if (parseIndexAtom(vm, name, &index)) {
+        bool mayIntercept = (Structure_indexingModeIncludingHistory(s) & MayHaveIndexedAccessors) || (flagsOf(s) & InterceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero);
+        if (result || o->cell.type != FinalObjectType || (Structure_indexingType(s) & IndexingShapeMask) || mayIntercept)
+            return;
+    }
     if (!Structure_propertyAccessesAreCacheable(s) || (isUnset && !Structure_propertyAccessesAreCacheableForAbsence(s)) || Structure_isDictionary(s))
         return;
     HasOwnPropertyCache_Entry *e = entryFor(vm, s, impl);
@@ -473,7 +537,10 @@ int objectPrototypeHasOwnProperty(JSGlobalObject *ctx, JSObject *o, JSAtom name)
     PropertySlot_init(&slot);
     slot.internalMethodType = InternalMethodType_GetOwnProperty;
     slot.thisValue = JSValue_fromCell(o);
-    bool result = JSAtom_isInt(name) ? JSObject_getOwnPropertySlotByIndex(ctx, o, name & ~JSAtom_tagInt, &slot) : JSObject_getOwnPropertySlot(ctx, o, name, &slot);
+    uint32_t index;
+    bool result = parseIndexAtom(vm, name, &index)
+        ? JSObject_getOwnPropertySlotByIndex(ctx, o, index, &slot)
+        : JSObject_getOwnPropertySlot(ctx, o, name, &slot);
     if (threw(vm))
         return -1;
     HasOwnPropertyCache_tryAdd(vm, &slot, o, name, result);
