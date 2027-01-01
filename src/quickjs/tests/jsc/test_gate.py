@@ -40,6 +40,11 @@ class GateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 SELECT(invalid)
 
+    def test_core(self):
+        for path in ("tests/jsc/core/cache_judge.c", "tests/jsc/core/test262_bun.ts", "tests/jsc/core/timers.h",
+                     "tests/jsc/core/cache_check.c", "tests/jsc/core/host_check.c", "jsc/engine.tsv", "tools/jsc/build.py"):
+            self.assertEqual(SELECT(["src/quickjs/" + path]), {"core/run": ["bash", HERE / "core/run.sh"]})
+
     def test_fixture(self):
         with tempfile.TemporaryDirectory(dir=os.environ["OUT"]) as folder:
             root = Path(folder)
@@ -57,6 +62,23 @@ class GateTests(unittest.TestCase):
                     [sys.executable, "-I", tests / "gate.py", path],
                     cwd=root, env=dict(os.environ, OUT=out, NO_VALIDATION="0"), text=True, capture_output=True,
                 )
+
+            for name in ("main.c", "cache_judge.c", "run.sh", "host_check.c", "cache_check.c", "timers.h"):
+                driver = tests / "core" / name
+                saved = driver.read_bytes()
+                driver.unlink()
+                result = run("src/quickjs/tests/jsc/core/cache_judge.c")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("missing or empty input src/quickjs/tests/jsc/core/" + name, result.stderr)
+                driver.write_bytes(saved)
+
+            runner = tests / "core/run.sh"
+            saved = runner.read_bytes()
+            runner.write_text("exit 37\n")
+            result = run("src/quickjs/tools/jsc/build.py")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("FAIL  core/run", result.stdout)
+            runner.write_bytes(saved)
 
             passed = run()
             self.assertEqual(passed.returncode, 0, passed.stderr + passed.stdout)

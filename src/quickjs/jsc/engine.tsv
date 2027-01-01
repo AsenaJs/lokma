@@ -1,0 +1,616 @@
+what	file	name	why
+open		JSString_length	
+open		JS_ConcatString3	
+open		JS_GetOwnPropertyNames2	
+open		insert_weakref_record	
+open		js_Date_now	
+open		js_create_iterator_result	
+open		js_disposable_stack_mark	
+open		js_function_toString	
+open		js_get_function_name	
+open		js_is_array	
+open		js_is_reaction_to_stop	
+open		js_object_assign	
+open		js_object_toString	
+open		js_poll_interrupts	
+open		js_promise_resolve	
+open		js_promise_then	
+open		js_reflect_ownKeys	
+open		js_regexp_Symbol_split	
+open		js_regexp_constructor	
+open		js_same_value_zero	
+open		js_string_fromCodePoint	
+open		js_string_includes	
+open		js_string_indexOf	
+open		js_string_localeCompare	
+open		js_string_match	
+open		js_string_replace	
+open		js_string_replace_usual	
+open		js_string_split	
+open		js_string_toLowerCase	
+open		js_string_toString	
+open		js_string_trim	
+open		js_throw_without_new	
+open		js_typed_array_constructor	
+given	arguments/arguments.c	JS_CopyDataProperties	
+given	arguments/arguments.c	JS_GetActiveFunction	
+given	arguments/arguments.c	JS_IteratorClose	
+given	arguments/arguments.c	JS_IteratorNext2	
+given	arguments/arguments.c	js_closure	
+given	arguments/arguments.c	js_get_fast_array	
+given	arguments/arguments.c	js_is_fast_array	
+given	arguments/arguments.c	js_is_stopped	
+given	calls/calls.c	JS_CallConstructorInternal	
+given	calls/calls.c	JS_GetFunctionRealm	
+given	calls/calls.c	js_call_directly	
+given	calls/calls.c	js_create_from_ctor	
+given	calls/coroutines.c	js_async_function_call	
+given	calls/coroutines.c	js_async_function_resolve_call	
+given	calls/coroutines.c	js_async_function_resolve_finalizer	
+given	calls/coroutines.c	js_async_function_resolve_mark	
+given	calls/coroutines.c	js_async_generator_function_call	
+given	calls/coroutines.c	js_async_generator_next	
+given	calls/coroutines.c	js_async_generator_resolve_function	
+given	calls/coroutines.c	js_call_generator_function	
+given	calls/coroutines.c	js_generator_next	
+given	core/classes.c	JS_GetClassID	
+given	core/classes.c	JS_IsRegisteredClass	
+given	core/classes.c	JS_NewClass1	
+given	core/collector.c	JS_FreeValueRT	
+given	core/collector.c	JS_IsLiveObject	
+given	core/collector.c	JS_MarkValue	
+given	core/collector.c	add_gc_object	
+given	core/collector.c	js_bytecode_function_finalizer	
+given	core/collector.c	js_bytecode_function_mark	
+given	core/collector.c	remove_gc_object	
+given	core/contexts.c	JS_DupContext	
+given	core/contexts.c	JS_FreeContext	
+given	core/contexts.c	JS_FreeRuntime	
+given	core/contexts.c	JS_GetClassProto	
+given	core/contexts.c	JS_NewContextRaw	
+given	core/contexts.c	JS_SetClassProto	
+given	core/contexts.c	JS_SetMaxStackSize	
+given	core/contexts.c	JS_UpdateStackTop	
+given	core/convert.c	JS_IsHTMLDDA	
+given	core/convert.c	JS_ToBoolFree	
+given	core/errors.c	JS_GetException	
+given	core/errors.c	JS_HasException	
+given	core/errors.c	JS_Throw	
+given	core/errors.c	JS_ThrowError	
+given	core/errors.c	JS_ThrowInterrupted	
+given	core/errors.c	__js_poll_interrupts	
+given	core/errors.c	build_backtrace	
+given	core/errors.c	js_ask_host	
+given	core/errors.c	js_count_steps_done	
+given	core/errors.c	js_counter_is_out	
+given	core/errors.c	js_get_builtin_name	
+given	core/errors.c	js_is_out_of_memory_error	
+given	core/errors.c	js_only_hands_on	
+given	core/errors.c	js_promise_of	
+given	core/errors.c	js_ran_out_of_memory	
+given	core/head.c	str16	
+given	core/head.c	str8	
+given	core/head.c	strv	
+given	core/memory.c	js_calloc_rt	
+given	core/memory.c	js_free_block	
+given	core/memory.c	js_free_rt	
+given	core/memory.c	js_malloc_rt	
+given	core/memory.c	js_malloc_usable_size_rt	
+given	core/memory.c	js_realloc_rt	
+given	core/memory.c	string_get	
+given	core/objects.c	JS_GetFunctionBytecode	
+given	core/objects.c	JS_NewCClosure	
+given	core/objects.c	JS_NewCFunction4	
+given	core/objects.c	JS_NewCFunctionData	
+given	core/objects.c	JS_NewCFunctionData2	
+given	core/objects.c	JS_NewObject	
+given	core/objects.c	JS_NewObjectFromShape	
+given	core/objects.c	JS_NewObjectProtoClass	
+given	core/objects.c	JS_SetObjectData	
+given	core/objects.c	js_birth	
+given	core/objects.c	js_may_be_number	
+given	core/objects.c	js_method_set_home_object	
+given	core/objects.c	js_new_array_around	
+given	core/objects.c	js_new_array_of_values	
+given	core/objects.c	js_new_object_of_values	
+given	core/objects.c	js_own_data_set	
+given	core/objects.c	js_replace_c_function	
+given	core/objects.c	js_walk_begin	
+given	core/objects.c	js_walk_next	
+given	core/objects.c	js_walk_position	
+given	core/objects.c	js_walk_values	
+given	core/properties.c	JS_DefineAutoInitProperty	
+given	core/properties.c	JS_DefineProperty	
+given	core/properties.c	JS_GetAnyOpaque	
+given	core/properties.c	JS_GetOpaque	
+given	core/properties.c	JS_GetOpaque2	
+given	core/properties.c	JS_GetOwnPropertyInternal2	
+given	core/properties.c	JS_GetOwnPropertyNamesInternal	
+given	core/properties.c	JS_GetPropertyInternal	
+given	core/properties.c	JS_GetPrototype	
+given	core/properties.c	JS_HasProperty	
+given	core/properties.c	JS_IsCFunction	
+given	core/properties.c	JS_IsConstructor	
+given	core/properties.c	JS_IsExtensible	
+given	core/properties.c	JS_IsFunction	
+given	core/properties.c	JS_IsInstanceOf	
+given	core/properties.c	JS_IsUncatchableError	
+given	core/properties.c	JS_OrdinaryIsInstanceOf	
+given	core/properties.c	JS_PreventExtensions	
+given	core/properties.c	JS_ResetUncatchableError	
+given	core/properties.c	JS_SetConstructorBit	
+given	core/properties.c	JS_SetIgnoresAssignment	
+given	core/properties.c	JS_SetOpaque	
+given	core/properties.c	JS_SetOpaqueInternal	
+given	core/properties.c	JS_SetPropertyInternal2	
+given	core/properties.c	JS_SetPropertyValue	
+given	core/properties.c	JS_SetPrototypeInternal	
+given	core/properties.c	delete_property	
+given	core/properties.c	js_allocate_fast_array	
+given	core/properties.c	js_can_append	
+given	core/properties.c	js_get_fast_array_element	
+given	core/properties.c	js_is_es_module_atom	
+given	core/properties.c	js_is_module_ns	
+given	core/properties.c	js_reserve_elements	
+given	core/properties.c	js_set_uncatchable_error	
+given	core/properties.c	js_string_obj_get_length	
+given	core/properties.c	js_throw_not_extensible	
+given	core/runtime.c	JS_ExecutePendingJob	
+given	core/runtime.c	JS_GetPendingJobContext	
+given	core/runtime.c	JS_IsJobPending	
+given	core/runtime.c	JS_NewRuntime3	
+given	core/runtime.c	JS_SetInterruptHandler	
+given	core/runtime.c	JS_SetMemoryLimit	
+given	core/runtime.c	js_check_native_recursion	
+given	core/runtime.c	js_check_stack_overflow	
+given	core/runtime.c	js_hold_jobs	
+given	core/runtime.c	js_release_held_job	
+given	core/runtime.c	js_try_enqueue_job	
+given	core/shapes.c	js_dup_shape	
+given	core/shapes.c	js_new_shape_nohash	
+given	core/values.c	js_dup	
+given	image/eval.c	JS_EvalFunctionInternal	
+given	image/image.c	JS_WriteArrayBuffer	
+given	image/image.c	JS_WriteSharedArrayBuffer	
+given	image/image.c	JS_WriteTypedArray	
+given	library/array.c	js_array_concat	
+given	library/array.c	js_array_fill	
+given	library/array.c	js_array_includes	
+given	library/array.c	js_array_indexOf	
+given	library/array.c	js_array_join	
+given	library/array.c	js_array_lastIndexOf	
+given	library/array.c	js_array_pop	
+given	library/array.c	js_array_push	
+given	library/array.c	js_array_reverse	
+given	library/array.c	js_array_slice	
+given	library/array.c	js_array_sort	
+given	library/async.c	js_async_from_sync_iterator_next	
+given	library/callsite.c	js_new_callsite	
+given	library/callsite.c	js_new_callsite_data	
+given	library/domexception.c	js_domexception_constructor0	
+given	library/function.c	js_function_bind	
+given	library/iterator.c	js_array_iterator_next	
+given	library/iterator.c	js_create_array_iterator	
+given	library/lists.c	JS_SetPropertyFunctionList	
+given	library/object.c	js_object_seal	
+given	library/promise.c	JS_PromiseResult	
+given	library/promise.c	JS_PromiseState	
+given	library/promise.c	fulfill_or_reject_promise	
+given	library/promise.c	js_create_resolving_functions	
+given	library/promise.c	js_leave_async_context	
+given	library/promise.c	js_new_promise_capability	
+given	library/promise.c	js_promise_all_resolve_element	
+given	library/promise.c	js_promise_finally_directly	
+given	library/promise.c	js_promise_follow_member	
+given	library/promise.c	js_promise_follows_std	
+given	library/promise.c	js_promise_has_std_then	
+given	library/promise.c	js_promise_new	
+given	library/promise.c	js_promise_set_handled	
+given	library/promise.c	js_promise_settle	
+given	library/promise.c	js_promise_then	
+given	library/promise.c	perform_promise_then	
+given	library/proxy.c	JS_GetProxyHandler	
+given	library/proxy.c	JS_GetProxyTarget	
+given	library/proxy.c	JS_NewProxy	
+given	library/proxy.c	js_proxy_isArray	
+given	library/proxy.c	js_proxy_revoke	
+given	library/regexp.c	JS_AddIntrinsicRegExpCompiler	
+given	library/regexp.c	JS_RegExpDelete	
+given	library/regexp.c	js_compile_regexp	
+given	library/regexp.c	js_get_regexp	
+given	library/regexp.c	js_regexp_Symbol_matchAll	
+given	library/regexp.c	js_regexp_compile	
+given	library/regexp.c	js_regexp_compiled_of	
+given	library/regexp.c	js_regexp_constructor_internal	
+given	library/regexp.c	js_regexp_exec	
+given	library/regexp.c	js_regexp_flags_of	
+given	library/regexp.c	js_regexp_get_legacy	
+given	library/regexp.c	js_regexp_groups_of	
+given	library/regexp.c	js_regexp_has_own_matches	
+given	library/regexp.c	js_regexp_has_plain_match	
+given	library/regexp.c	js_regexp_match_plain	
+given	library/regexp.c	js_regexp_note_match	
+given	library/regexp.c	js_regexp_pattern_of	
+given	library/regexp.c	js_regexp_place	
+given	library/regexp.c	js_regexp_registers_of	
+given	library/regexp.c	js_regexp_replace_by_function	
+given	library/regexp.c	js_regexp_replace_plain	
+given	library/regexp.c	js_regexp_rewind	
+given	library/regexp.c	js_regexp_run	
+given	library/regexp.c	js_regexp_set_legacy	
+given	library/regexp.c	js_regexp_split_plain	
+given	library/regexp.c	js_regexp_string_iterator_next	
+given	library/regexp.c	js_regexp_was_last	
+given	library/regexp.c	lre_check_timeout	
+given	library/string.c	js_string_iterator_next	
+given	library/typed_array.c	JS_DetachArrayBuffer	
+given	library/typed_array.c	JS_GetArrayBuffer	
+given	library/typed_array.c	JS_GetTypedArrayBuffer	
+given	library/typed_array.c	JS_GetUint8Array	
+given	library/typed_array.c	JS_IsImmutableArrayBuffer	
+given	library/typed_array.c	JS_PinArrayBuffer	
+given	library/typed_array.c	JS_SetImmutableArrayBuffer	
+given	library/typed_array.c	array_buffer_is_resizable	
+given	library/typed_array.c	dataview_is_oob	
+given	library/typed_array.c	js_array_buffer_constructor3	
+given	library/typed_array.c	js_array_buffer_get_byteLength	
+given	library/typed_array.c	js_array_buffer_get_detached	
+given	library/typed_array.c	js_array_buffer_get_maxByteLength	
+given	library/typed_array.c	js_array_buffer_get_resizable	
+given	library/typed_array.c	js_array_buffer_resize	
+given	library/typed_array.c	js_array_buffer_slice	
+given	library/typed_array.c	js_array_buffer_transfer	
+given	library/typed_array.c	js_dataview_constructor	
+given	library/typed_array.c	js_dataview_getValue	
+given	library/typed_array.c	js_dataview_get_buffer	
+given	library/typed_array.c	js_dataview_get_byteLength	
+given	library/typed_array.c	js_dataview_get_byteOffset	
+given	library/typed_array.c	js_dataview_setValue	
+given	library/typed_array.c	js_get_array_buffer	
+given	library/typed_array.c	js_new_uint8array	
+given	library/typed_array.c	js_typed_array_constructor	
+given	library/typed_array.c	js_typed_array_constructor_obj	
+given	library/typed_array.c	js_typed_array_constructor_ta	
+given	library/typed_array.c	js_typed_array_get_buffer	
+given	library/typed_array.c	js_typed_array_get_byteLength	
+given	library/typed_array.c	js_typed_array_get_byteOffset	
+given	library/typed_array.c	js_typed_array_set_internal	
+given	library/typed_array.c	js_typed_array_subarray	
+given	library/typed_array.c	js_typed_array_with	
+given	library/typed_array.c	typed_array_is_immutable	
+given	library/typed_array.c	typed_array_is_oob	
+given	library/typed_array.c	typed_array_length	
+given	operators/numbers.c	JS_NewBigInt64	
+given	operators/numbers.c	JS_NewBigUint64	
+given	parser/code.c	js_create_function	
+given	parser/modules.c	JS_GetModuleNamespaceOfPhase	
+given	parser/modules.c	JS_SetModuleExport	
+given	parser/modules.c	js_build_module_ns	
+given	parser/modules.c	js_create_module_bytecode_function	
+given	parser/modules.c	js_create_module_function	
+given	parser/modules.c	js_execute_async_module	
+given	parser/modules.c	js_execute_required_module	
+given	parser/modules.c	js_execute_sync_module	
+given	parser/modules.c	js_free_module_body	
+given	parser/modules.c	js_free_module_def	
+given	parser/modules.c	js_inner_module_linking	
+given	parser/parser.c	js_find_throw_site	
+given	parser/parser.c	js_new_module_def	
+given	parser/parser.c	js_put_class_name	
+given	parser/parser.c	js_put_site_text	
+given	parser/parser.c	js_throw_not_iterable	
+given	parser/parser.c	js_throw_type_error_text	
+given	shared/objects.c	JS_NewObjectProtoClassAlloc	
+given	shared/properties.c	JS_DefinePropertyValueInt64	
+given	shared/runtime.c	JS_SetAsyncContext	
+given	shared/values.c	__JS_NewShortBigInt	
+stops	arguments/arguments.c	build_for_in_iterator	no member named 'u' in 'struct JSObject'
+stops	arguments/arguments.c	get_var_ref	incomplete definition of type 'JSStackFrame'
+stops	arguments/arguments.c	js_append_enumerate	no member named 'class_id' in 'struct JSObject'
+stops	arguments/arguments.c	js_arguments_define_own_property	no member named 'fast_array' in 'struct JSObject'
+stops	arguments/arguments.c	js_assign_plain	incomplete definition of type 'JSShapeProperty'
+stops	arguments/arguments.c	js_build_arguments	array has incomplete element type 'JSProperty'
+stops	arguments/arguments.c	js_build_mapped_arguments	array has incomplete element type 'JSProperty'
+stops	arguments/arguments.c	js_capture	incomplete definition of type 'const JSFunctionBytecode'
+stops	arguments/arguments.c	js_capture_for_unread	incomplete definition of type 'const JSFunctionBytecode'
+stops	arguments/arguments.c	js_chain_knows	no member named 'shape' in 'struct JSObject'
+stops	arguments/arguments.c	js_closure2	no member named 'u' in 'struct JSObject'
+stops	arguments/arguments.c	js_create_var_ref	invalid application of 'sizeof' to an incomplete type 'JSVarRef'
+stops	arguments/arguments.c	js_for_in_next	no member named 'class_id' in 'struct JSObject'
+stops	arguments/arguments.c	js_for_of_close_uninit_throw	no member named 'current_exception' in 'struct JSRuntime'
+stops	arguments/arguments.c	js_for_of_next	no member named 'fast_array' in 'struct JSObject'
+stops	arguments/arguments.c	js_for_of_start_iterator	no member named 'class_id' in 'struct JSObject'
+stops	arguments/arguments.c	js_for_of_start_lazy	no member named 'class_id' in 'struct JSObject'
+stops	arguments/arguments.c	js_forget_catches	no member named 'current_stack_frame' in 'struct JSRuntime'
+stops	arguments/arguments.c	js_mapped_arguments_finalizer	no member named 'fast_array' in 'struct JSObject'
+stops	arguments/arguments.c	js_mapped_arguments_mark	no member named 'fast_array' in 'struct JSObject'
+stops	arguments/arguments.c	js_op_define_class	incomplete definition of type 'JSFunctionBytecode'
+stops	arguments/arguments.c	js_open_var_ref	invalid application of 'sizeof' to an incomplete type 'JSVarRef'
+stops	arguments/arguments.c	js_shape_comes_back	no member named 'shape' in 'struct JSObject'
+stops	arguments/arguments.c	js_var_refs_inside	invalid application of 'sizeof' to an incomplete type 'JSMallocBlockHeader'
+stops	calls/calls.c	js_call_held	no member named 'class_id' in 'struct JSObject'
+stops	calls/coroutines.c	async_func_free	incomplete definition of type 'JSStackFrame'
+stops	calls/coroutines.c	async_func_go_on	incomplete definition of type 'JSStackFrame'
+stops	calls/coroutines.c	async_func_init	no member named 'u' in 'struct JSObject'
+stops	calls/coroutines.c	async_func_mark	incomplete definition of type 'JSStackFrame'
+stops	calls/coroutines.c	async_func_set_gc_obj	incomplete definition of type 'JSStackFrame'
+stops	calls/coroutines.c	js_async_function_call1	incomplete definition of type 'JSMallocBlockHeader'
+stops	calls/coroutines.c	js_async_function_free	incomplete definition of type 'JSMallocBlockHeader'
+stops	calls/coroutines.c	js_async_function_free0	incomplete definition of type 'JSAsyncFunctionData'
+stops	calls/coroutines.c	js_async_function_resolve_create	incomplete definition of type 'JSMallocBlockHeader'
+stops	calls/coroutines.c	js_async_function_resume	no member named 'current_exception' in 'struct JSRuntime'
+stops	calls/coroutines.c	js_async_function_terminate	incomplete definition of type 'JSAsyncFunctionData'
+stops	calls/coroutines.c	js_async_generator_enter_delegate	no member named 'frame' in 'struct JSAsyncFunctionState'
+stops	calls/coroutines.c	js_async_generator_resume_next	no member named 'frame' in 'struct JSAsyncFunctionState'
+stops	calls/coroutines.c	js_async_step	incomplete definition of type 'JSAsyncFunctionData'
+stops	calls/coroutines.c	js_generator_mark	no member named 'u' in 'struct JSObject'
+stops	core/classes.c	JS_GetClassName	no member named 'class_array' in 'struct JSRuntime'
+stops	core/collector.c	JS_ComputeMemoryUsage	invalid application of 'sizeof' to an incomplete type 'JSClass'
+stops	core/collector.c	JS_DumpMemoryUsage	invalid application of 'sizeof' to an incomplete type 'JSFunctionBytecode'
+stops	core/collector.c	JS_RunGC	no member named 'gc_phase' in 'struct JSRuntime'
+stops	core/collector.c	compute_bytecode_size	invalid application of 'sizeof' to an incomplete type 'JSFunctionBytecode'
+stops	core/collector.c	compute_jsstring_size	no member named 'atom_type' in 'struct JSString'
+stops	core/collector.c	find_own_property	no member named 'shape' in 'struct JSObject'
+stops	core/collector.c	find_own_property1	no member named 'shape' in 'struct JSObject'
+stops	core/collector.c	free_gc_object	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/collector.c	free_object	no member named 'free_mark' in 'struct JSObject'
+stops	core/collector.c	free_property	incomplete definition of type 'JSProperty'
+stops	core/collector.c	free_var_ref	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/collector.c	free_zero_refcount	no member named 'gc_phase' in 'struct JSRuntime'
+stops	core/collector.c	gc_decref	no member named 'tmp_obj_list' in 'struct JSRuntime'
+stops	core/collector.c	gc_decref_child	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/collector.c	gc_free_cycles	no member named 'gc_phase' in 'struct JSRuntime'
+stops	core/collector.c	gc_scan	no member named 'gc_obj_list' in 'struct JSRuntime'
+stops	core/collector.c	gc_scan_incref_child	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/collector.c	gc_scan_incref_child2	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/collector.c	js_array_finalizer	no member named 'u' in 'struct JSObject'
+stops	core/collector.c	js_array_mark	no member named 'u' in 'struct JSObject'
+stops	core/collector.c	js_bound_function_finalizer	no member named 'u' in 'struct JSObject'
+stops	core/collector.c	js_bound_function_mark	no member named 'u' in 'struct JSObject'
+stops	core/collector.c	js_c_function_finalizer	no member named 'u' in 'struct JSObject'
+stops	core/collector.c	js_c_function_mark	no member named 'u' in 'struct JSObject'
+stops	core/collector.c	js_collect_young	no member named 'gc_phase' in 'struct JSRuntime'
+stops	core/collector.c	js_end_object	no member named 'shape' in 'struct JSObject'
+stops	core/collector.c	js_for_in_iterator_finalizer	no member named 'u' in 'struct JSObject'
+stops	core/collector.c	js_for_in_iterator_mark	no member named 'u' in 'struct JSObject'
+stops	core/collector.c	js_frame_lets_go	no member named 'var_refs_held' in 'struct JSRuntime'
+stops	core/collector.c	js_free_first	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/collector.c	js_free_value_slow	no member named 'gc_phase' in 'struct JSRuntime'
+stops	core/collector.c	js_leave_list	incomplete definition of type 'JSGCObjectHeader'
+stops	core/collector.c	js_mark_children	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/collector.c	js_mark_children_fast	no member named 'key_symbol_count' in 'struct JSRuntime'
+stops	core/collector.c	js_mark_names	incomplete definition of type 'JSShape'
+stops	core/collector.c	js_mark_symbol	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/collector.c	js_object_data_finalizer	no member named 'u' in 'struct JSObject'
+stops	core/collector.c	js_object_data_mark	no member named 'u' in 'struct JSObject'
+stops	core/collector.c	js_plan_young	no member named 'young_threshold' in 'struct JSRuntime'
+stops	core/collector.c	js_release_coro	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/collector.c	js_var_ref_dies	incomplete definition of type 'JSVarRef'
+stops	core/collector.c	young_decref_child	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/collector.c	young_incref_child	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/collector.c	young_incref_child2	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/contexts.c	JS_MarkContext	no member named 'class_count' in 'struct JSRuntime'
+stops	core/contexts.c	JS_SetJITCodeSize	no member named 't2_code_size' in 'struct JSRuntime'
+stops	core/contexts.c	is_strict_mode	no member named 'current_stack_frame' in 'struct JSRuntime'
+stops	core/contexts.c	js_is_surrounding	no member named 'is_prototype' in 'struct JSObject'
+stops	core/contexts.c	js_note_change	no member named 'host_has_changed' in 'struct JSRuntime'
+stops	core/contexts.c	js_shape_to_share	no member named 'shape' in 'struct JSObject'
+stops	core/contexts.c	js_tell_change	no member named 'shape' in 'struct JSObject'
+stops	core/contexts.c	js_write_value	incomplete definition of type 'JSProperty'
+stops	core/contexts.c	update_stack_limit	no member named 'stack_size' in 'struct JSRuntime'
+stops	core/convert.c	JS_SetIsHTMLDDA	no member named 'is_HTMLDDA' in 'struct JSObject'
+stops	core/errors.c	JS_ThrowReferenceErrorUninitialized2	incomplete definition of type 'JSFunctionBytecode'
+stops	core/errors.c	can_add_backtrace	no member named 'class_id' in 'struct JSObject'
+stops	core/errors.c	can_store_error_stack	no member named 'class_id' in 'struct JSObject'
+stops	core/errors.c	find_line_num	incomplete definition of type 'JSFunctionBytecode'
+stops	core/errors.c	get_func_name	incomplete definition of type 'JSShapeProperty'
+stops	core/errors.c	js_ask_again	no member named 't2_watch' in 'struct JSRuntime'
+stops	core/errors.c	js_async_caller_frame	incomplete definition of type 'JSStackFrame'
+stops	core/errors.c	js_async_handler	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/errors.c	js_find_call_start	incomplete definition of type 'JSFunctionBytecode'
+stops	core/errors.c	js_host_takes_stop	no member named 'stopped_host' in 'struct JSRuntime'
+stops	core/errors.c	js_is_async_function_frame	incomplete definition of type 'JSStackFrame'
+stops	core/errors.c	js_is_live_binding	incomplete definition of type 'const JSVarRef'
+stops	core/errors.c	js_keep_thrown	no member named 'u' in 'struct JSObject'
+stops	core/errors.c	js_make_backtrace	incompatible pointer types passing 'CallFrame *'
+stops	core/errors.c	js_name_of_running	no member named 'func_name' in 'struct FunctionExecutable'
+stops	core/errors.c	js_read_uninitialized	incomplete definition of type 'JSVarRef'
+stops	core/errors.c	js_stop_is_taken	no member named 'current_stack_frame' in 'struct JSRuntime'
+stops	core/errors.c	js_throw_kept	no member named 'class_id' in 'struct JSObject'
+stops	core/errors.c	js_thrown_finalizer	no member named 'u' in 'struct JSObject'
+stops	core/errors.c	js_thrown_mark	no member named 'u' in 'struct JSObject'
+stops	core/errors.c	js_unborn_in_part	incomplete definition of type 'const JSFunctionBytecode'
+stops	core/errors.c	js_works_for_stopped_host	no member named 'current_stack_frame' in 'struct JSRuntime'
+stops	core/head.c	js_has_self_held_to_ask	no member named 'self_held_new' in 'struct JSRuntime'
+stops	core/head.c	js_is_unread	incomplete definition of type 'const JSFunctionBytecode'
+stops	core/head.c	js_pc2line_len	incomplete definition of type 'const JSFunctionBytecode'
+stops	core/head.c	js_pc_at_depth	incomplete definition of type 'const JSFunctionBytecode'
+stops	core/head.c	js_rc	offsetof of incomplete type 'JSMallocBlockHeader'
+stops	core/memory.c	arena_calloc_large	invalid application of 'sizeof' to an incomplete type 'JSMallocBlockHeader'
+stops	core/memory.c	arena_give_back	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/memory.c	arena_malloc_large	invalid application of 'sizeof' to an incomplete type 'JSMallocBlockHeader'
+stops	core/memory.c	arena_new	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/memory.c	arena_with_room	no member named 'arena_state' in 'struct JSRuntime'
+stops	core/memory.c	arena_zero_block	no member named 'arena_state' in 'struct JSRuntime'
+stops	core/memory.c	js_arena_free	offsetof of incomplete type 'JSMallocBlockHeader'
+stops	core/memory.c	js_arena_free_all	no member named 'arena_state' in 'struct JSRuntime'
+stops	core/memory.c	js_arena_init	no member named 'arena_state' in 'struct JSRuntime'
+stops	core/memory.c	js_arena_malloc	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/memory.c	js_arena_realloc	offsetof of incomplete type 'JSMallocBlockHeader'
+stops	core/memory.c	js_arena_usable_size	offsetof of incomplete type 'JSMallocBlockHeader'
+stops	core/memory.c	js_collect_all	no member named 'gc_phase' in 'struct JSRuntime'
+stops	core/memory.c	js_flush_block_caches	no member named 'arena_state' in 'struct JSRuntime'
+stops	core/memory.c	js_free_to_arena	offsetof of incomplete type 'JSMallocBlockHeader'
+stops	core/memory.c	js_judge_young	no member named 'young_step' in 'struct JSRuntime'
+stops	core/memory.c	js_malloc_batch	no member named 'arena_state' in 'struct JSRuntime'
+stops	core/memory.c	js_realloc_small	offsetof of incomplete type 'JSMallocBlockHeader'
+stops	core/memory.c	js_room_after_collection	no member named 'forgotten' in 'struct JSRuntime'
+stops	core/memory.c	js_set_young_step	no member named 'malloc_gc_threshold' in 'struct JSRuntime'
+stops	core/memory.c	js_start_block	no member named 'start_pages' in 'struct JSRuntime'
+stops	core/memory.c	js_start_drop_page	no member named 'start_pages' in 'struct JSRuntime'
+stops	core/memory.c	js_start_give_back	no member named 'start_pages' in 'struct JSRuntime'
+stops	core/memory.c	js_start_pages_room	no member named 'start_pages' in 'struct JSRuntime'
+stops	core/memory.c	js_trigger_gc	no member named 'malloc_gc_threshold' in 'struct JSRuntime'
+stops	core/memory.c	start_page_of	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/objects.c	js_autoinit_free	incomplete definition of type 'JSProperty'
+stops	core/objects.c	js_autoinit_get_id	incomplete definition of type 'JSProperty'
+stops	core/objects.c	js_autoinit_get_realm	incomplete definition of type 'JSProperty'
+stops	core/objects.c	js_autoinit_mark	incomplete definition of type 'JSProperty'
+stops	core/objects.c	js_call_c_closure	variable has incomplete type 'JSStackFrame'
+stops	core/objects.c	js_call_c_function_data	variable has incomplete type 'JSStackFrame'
+stops	core/objects.c	js_init_object_head	invalid application of 'sizeof' to an incomplete type 'JSGCObjectHeader'
+stops	core/objects.c	js_judge_births	incomplete definition of type 'JSShape'
+stops	core/objects.c	js_object_from	no member named 'object_shape' in 'struct JSContext'
+stops	core/objects.c	js_shape_with_room	no member named 'shape_hash' in 'struct JSRuntime'
+stops	core/objects.c	js_walk_to	incompatible pointer types initializing 'CallFrame *'
+stops	core/objects.c	js_walk_to_part	incomplete definition of type 'const JSFunctionBytecode'
+stops	core/properties.c	JS_AddBrand	incomplete definition of type 'JSProperty'
+stops	core/properties.c	JS_AutoInitProperty	no member named 'shape' in 'struct JSObject'
+stops	core/properties.c	JS_CheckBrand	no member named 'class_id' in 'struct JSObject'
+stops	core/properties.c	JS_CheckDefineGlobalVar	incomplete definition of type 'JSShapeProperty'
+stops	core/properties.c	JS_CreateProperty	no member named 'is_exotic' in 'struct JSObject'
+stops	core/properties.c	JS_DefineGlobalFunction	incomplete definition of type 'JSShapeProperty'
+stops	core/properties.c	JS_DefineGlobalVar	no member named 'is_exotic' in 'struct JSObject'
+stops	core/properties.c	JS_DefinePrivateField	no member named 'extensible' in 'struct JSObject'
+stops	core/properties.c	JS_GetGlobalVar	incomplete definition of type 'JSProperty'
+stops	core/properties.c	JS_GetGlobalVarRef	incomplete definition of type 'JSProperty'
+stops	core/properties.c	JS_GetPrivateField	incomplete definition of type 'JSProperty'
+stops	core/properties.c	JS_SetGlobalVar	incomplete definition of type 'JSProperty'
+stops	core/properties.c	add_fast_array_element	no member named 'u' in 'struct JSObject'
+stops	core/properties.c	add_property	variable has incomplete type 'struct JSCopiedShape'
+stops	core/properties.c	convert_fast_array_to_array	no member named 'is_prototype' in 'struct JSObject'
+stops	core/properties.c	expand_fast_array	no member named 'u' in 'struct JSObject'
+stops	core/properties.c	js_copies_meet	variable has incomplete type 'struct JSCopiedShape'
+stops	core/properties.c	js_count_asked	incomplete definition of type 'JSFunctionBytecode'
+stops	core/properties.c	js_count_growth	no member named 'shape' in 'struct JSObject'
+stops	core/properties.c	js_goes_alone	incomplete definition of type 'struct JSCopiedShape'
+stops	core/properties.c	js_is_settled	incomplete definition of type 'JSShapeProperty'
+stops	core/properties.c	js_known_copy	variable has incomplete type 'struct JSCopiedShape'
+stops	core/properties.c	js_make_all_bound	no member named 'bound_walks' in 'struct JSRuntime'
+stops	core/properties.c	js_make_bound	no member named 'prop' in 'struct JSObject'
+stops	core/properties.c	js_object_has_name	incomplete definition of type 'JSShapeProperty'
+stops	core/properties.c	js_runs_a_builtin	no member named 'current_stack_frame' in 'struct JSRuntime'
+stops	core/properties.c	js_shape_prepare_update	no member named 'is_prototype' in 'struct JSObject'
+stops	core/properties.c	js_shape_with_flags	incomplete definition of type 'JSShape'
+stops	core/properties.c	js_update_property_flags	incomplete definition of type 'JSShapeProperty'
+stops	core/properties.c	js_waits_for	no member named 'prop' in 'struct JSObject'
+stops	core/properties.c	set_array_length	no member named 'shape' in 'struct JSObject'
+stops	core/runtime.c	JS_GetGCThreshold	no member named 'malloc_gc_threshold' in 'struct JSRuntime'
+stops	core/runtime.c	JS_SetGCThreshold	no member named 'malloc_gc_threshold' in 'struct JSRuntime'
+stops	core/runtime.c	js_async_handler_of	offsetof of incomplete type 'JSAsyncFunctionData'
+stops	core/runtime.c	js_async_take_value	incomplete definition of type 'JSAsyncFunctionData'
+stops	core/runtime.c	js_mark_job	incomplete definition of type 'JSAsyncFunctionData'
+stops	core/runtime.c	js_realm_let_go	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/shapes.c	JS_DumpShape	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/shapes.c	JS_DumpShapes	no member named 'shape_hash_size' in 'struct JSRuntime'
+stops	core/shapes.c	add_shape_property	incomplete definition of type 'JSShape'
+stops	core/shapes.c	compact_properties	no member named 'shape' in 'struct JSObject'
+stops	core/shapes.c	find_hashed_shape_prop	incomplete definition of type 'JSShape'
+stops	core/shapes.c	find_hashed_shape_proto	no member named 'shape_hash_bits' in 'struct JSRuntime'
+stops	core/shapes.c	get_shape_prop	incomplete definition of type 'JSShape'
+stops	core/shapes.c	get_shape_size	invalid application of 'sizeof' to an incomplete type 'JSShape'
+stops	core/shapes.c	init_shape_hash	no member named 'shape_hash_bits' in 'struct JSRuntime'
+stops	core/shapes.c	js_class_answers_names	no member named 'class_array' in 'struct JSRuntime'
+stops	core/shapes.c	js_clone_shape	incomplete definition of type 'JSShape'
+stops	core/shapes.c	js_copied_shape	no member named 'copied_shapes' in 'struct JSRuntime'
+stops	core/shapes.c	js_drop_kept_shapes	no member named 'shape_history' in 'struct JSRuntime'
+stops	core/shapes.c	js_free_shape	incomplete definition of type 'JSMallocBlockHeader'
+stops	core/shapes.c	js_free_shape0	no member named 'forgets' in 'struct JSRuntime'
+stops	core/shapes.c	js_keep_shape	no member named 'shape_history' in 'struct JSRuntime'
+stops	core/shapes.c	js_new_shape2	no member named 'shape_hash_count' in 'struct JSRuntime'
+stops	core/shapes.c	js_new_shape_history	no member named 'shape_history' in 'struct JSRuntime'
+stops	core/shapes.c	js_props_are_inside	no member named 'prop' in 'struct JSObject'
+stops	core/shapes.c	js_props_inside	invalid application of 'sizeof' to an incomplete type 'JSMallocBlockHeader'
+stops	core/shapes.c	js_resize_props	no member named 'prop' in 'struct JSObject'
+stops	core/shapes.c	js_shape_comes_again	no member named 'keeps_shapes' in 'struct JSRuntime'
+stops	core/shapes.c	js_shape_hash_link	incomplete definition of type 'JSShape'
+stops	core/shapes.c	js_shape_hash_unlink	incomplete definition of type 'JSShape'
+stops	core/shapes.c	js_shape_leave_links	incomplete definition of type 'JSShape'
+stops	core/shapes.c	js_shape_link	incomplete definition of type 'JSShape'
+stops	core/shapes.c	js_shape_was_seen	no member named 'shape_history' in 'struct JSRuntime'
+stops	core/shapes.c	js_take_copied_shape	variable has incomplete type 'struct JSCopiedShape'
+stops	core/shapes.c	prop_hash_end	incomplete definition of type 'JSShape'
+stops	core/shapes.c	resize_properties	variable has incomplete type 'struct JSCopiedShape'
+stops	core/shapes.c	resize_shape_hash	no member named 'shape_hash' in 'struct JSRuntime'
+stops	core/shapes.c	shape_hash	no member named 'atom_array' in 'struct JSRuntime'
+stops	image/image.c	JS_ReadCodeImage	no member named 'image_count' in 'struct JSRuntime'
+stops	image/image.c	JS_ReadFunctionBody	incomplete definition of type 'JSFunctionBytecode'
+stops	image/image.c	JS_ReadFunctionBytecode	incomplete definition of type 'JSFunctionBytecode'
+stops	image/image.c	JS_ReadFunctionDebug	incomplete definition of type 'JSFunctionBytecode'
+stops	image/image.c	JS_ReadFunctionSource	incomplete definition of type 'JSFunctionBytecode'
+stops	image/image.c	JS_ReadFunctionTables	incomplete definition of type 'JSFunctionBytecode'
+stops	image/image.c	JS_ReadFunctionTag	variable has incomplete type 'JSFunctionBytecode'
+stops	image/image.c	JS_WriteFunctionBytecode	incomplete definition of type 'const JSFunctionBytecode'
+stops	image/image.c	JS_WriteFunctionTag	incomplete definition of type 'JSFunctionBytecode'
+stops	image/image.c	JS_WriteObjectRec	no member named 'regexp' in 'union JSClassFields'
+stops	image/image.c	js_read_body	incomplete definition of type 'JSFunctionBytecode'
+stops	image/image.c	js_read_body2	variable has incomplete type 'JSFunctionBytecode'
+stops	image/image.c	js_read_object	no member named 'binary_object_count' in 'struct JSContext'
+stops	image/image.c	js_reader_goes_into	incomplete definition of type 'const JSFunctionBytecode'
+stops	image/image.c	js_write_source_place	incomplete definition of type 'const JSFunctionBytecode'
+stops	image/image.c	js_writer_goes_into	incomplete definition of type 'const JSFunctionBytecode'
+stops	interpreter/interpreter.c	JS_CallInternal	variable has incomplete type 'JSStackFrame'
+stops	interpreter/interpreter.c	close_lexical_var	incomplete definition of type 'JSFunctionBytecode'
+stops	interpreter/interpreter.c	close_var_ref	incomplete definition of type 'JSVarRef'
+stops	interpreter/interpreter.c	close_var_refs	incomplete definition of type 'JSStackFrame'
+stops	interpreter/interpreter.c	js_assert_var_refs_closed	incomplete definition of type 'const JSStackFrame'
+stops	interpreter/interpreter.c	js_call_bound_function	no member named 'u' in 'struct JSObject'
+stops	interpreter/interpreter.c	js_call_c_function	variable has incomplete type 'JSStackFrame'
+stops	interpreter/interpreter.c	js_code_of	incomplete definition of type 'const JSStackFrame'
+stops	interpreter/interpreter.c	js_join_frame	incomplete definition of type 'JSStackFrame'
+stops	interpreter/interpreter.c	js_joined_frame_size	incomplete definition of type 'const JSFunctionBytecode'
+stops	library/end.c	js_std_cmd	use of undeclared identifier 'js_text_storage'
+stops	library/promise.c	js_async_queue	use of undeclared identifier 'js_waiting_handler'
+stops	library/promise.c	js_is_std_then	no member named 'cfunc' in 'union JSClassFields'
+stops	library/promise.c	js_job_context_of_many	no member named 'bound_function' in 'union JSClassFields'
+stops	library/promise.c	js_promise_await	use of undeclared identifier 'js_waiting_job'
+stops	library/promise.c	js_promise_finalizer	no member named 'promise' in 'union JSClassFields'
+stops	library/promise.c	js_promise_mark	no member named 'promise' in 'union JSClassFields'
+stops	library/promise.c	js_promise_react	incompatible pointer types initializing 'JSWaiting *'
+stops	library/promise.c	js_promise_resolve_function_call	no member named 'promise_function_data' in 'union JSClassFields'
+stops	library/promise.c	js_promise_resolve_function_finalizer	no member named 'promise_function_data' in 'union JSClassFields'
+stops	library/promise.c	js_promise_resolve_function_mark	no member named 'promise_function_data' in 'union JSClassFields'
+stops	library/regexp.c	js_is_own_builtin	no member named 'cfunc' in 'union JSClassFields'
+stops	library/regexp.c	js_is_own_method	no member named 'cfunc' in 'union JSClassFields'
+stops	library/regexp.c	js_regexp_finalizer	no member named 'regexp' in 'union JSClassFields'
+stops	library/regexp.c	js_regexp_find_places	no member named 'regexp_proto_shape' in 'struct JSContext'
+stops	library/regexp.c	js_regexp_is_untouched	no member named 'shape' in 'struct JSObject'
+stops	library/regexp.c	js_regexp_matches_plainly	no member named 'shape' in 'struct JSObject'
+stops	library/regexp.c	js_regexp_replace_found	no member named 'regexp' in 'union JSClassFields'
+stops	library/regexp.c	js_regexp_splits_plainly	no member named 'shape' in 'struct JSObject'
+stops	library/regexp.c	js_regexp_string_iterator_finalizer	no member named 'regexp_string_iterator_data' in 'union JSClassFields'
+stops	library/regexp.c	js_regexp_string_iterator_mark	no member named 'regexp_string_iterator_data' in 'union JSClassFields'
+stops	library/typed_array.c	js_array_buffer_finalizer	no member named 'array_buffer' in 'union JSClassFields'
+stops	library/typed_array.c	js_array_buffer_get_immutable	no member named 'immutable' in 'struct JSArrayBuffer'
+stops	library/typed_array.c	js_array_buffer_update_typed_arrays	no member named 'byte_length' in 'struct JSArrayBuffer'
+stops	library/typed_array.c	js_count_buffer	no member named 'is_foreign' in 'struct JSArrayBuffer'
+stops	library/typed_array.c	js_typed_array_finalizer	no member named 'typed_array' in 'union JSClassFields'
+stops	library/typed_array.c	js_typed_array_mark	no member named 'typed_array' in 'union JSClassFields'
+stops	library/typed_array.c	typed_array_init	no member named 'array_buffer' in 'union JSClassFields'
+stops	operators/operators.c	js_add_slow	use of undeclared identifier 'js_grow_captured'
+stops	parser/code.c	add_closure_variables	incomplete definition of type 'JSFunctionBytecode'
+stops	parser/code.c	free_function_bytecode	incomplete definition of type 'JSFunctionBytecode'
+stops	parser/code.c	has_argument_scope	incomplete definition of type 'const JSFunctionBytecode'
+stops	parser/code.c	js_free_function_body	incomplete definition of type 'JSFunctionBytecode'
+stops	parser/code.c	js_free_function_head	incomplete definition of type 'JSFunctionBytecode'
+stops	parser/modules.c	js_create_module_var	invalid application of 'sizeof' to an incomplete type 'JSVarRef'
+stops	parser/modules.c	js_get_local_export_var_ref1	no member named 'u' in 'struct JSObject'
+stops	parser/parser.c	js_mark_module_def	incomplete definition of type 'JSVarRef'
+stops	parser/parser.c	js_put_constructor_name	incomplete definition of type 'JSShapeProperty'
+out	calls/coroutines.c	static JSValue js_waiting_generator_function(JSValueConst generator)	static declaration of 'js_waiting_generator_function' follows non-static declaration
+out	core/head.c	/* XXX: could use an object instead to avoid the	field has incomplete type 'JSGCObjectHeader'
+out	core/head.c	JSStackFrame frame;	field has incomplete type 'JSStackFrame'
+out	core/head.c	_Alignas(JS_ARENA_ALIGN) uint8_t zero_size_block[sizeof(JSMallocBlockHeader)];	invalid application of 'sizeof' to an incomplete type 'JSMallocBlockHeader'
+out	core/head.c	_Static_assert(!(offsetof(JSMallocBlockHeader, user_data) - 8), "js_cell_tag() looks at the byte behind block_size_idx");	offsetof of incomplete type 'JSMallocBlockHeader'
+out	core/head.c	_Static_assert(JS_GC_OBJ_TYPE_ASYNC_FUNCTION == JS_CELL_KIND_OF_COROUTINE, "as js_cell_tag() has it");	use of undeclared identifier 'JS_CELL_KIND_OF_COROUTINE'
+out	core/head.c	typedef struct JSArrayBuffer {	type 'struct JSArrayBuffer' has incompatible definitions
+out	core/head.c	typedef struct JSBoundFunction {	type 'struct JSBoundFunction' has incompatible definitions
+out	core/head.c	typedef struct JSKeySymbol {	field has incomplete type 'JSGCObjectHeader'
+out	core/properties.c	static struct JSCopiedShape js_known_copy(JSRuntime *rt, const JSShape *sh)	incomplete result type 'struct JSCopiedShape' in function definition
+out	core/shapes.c	_Static_assert(offsetof(JSObject, class_id) == sizeof(JSGCObjectHeader) + sizeof(uint16_t), "the flags and the class of an object fill one word");	no member named 'class_id' in 'JSObject'
+out	core/shapes.c	static JSShape *js_new_shape_with2(JSContext *ctx, JSObject *proto,	array has incomplete element type 'const JSShapeProperty'
+out	core/shapes.c	static int js_new_shape_with(JSContext *ctx, JSShape **psh, JSValueConst proto,	array has incomplete element type 'const JSShapeProperty'
+out	core/shapes.c	static struct JSCopiedShape js_take_copied_shape(JSRuntime *rt, const JSShape *sh)	incomplete result type 'struct JSCopiedShape' in function definition
+out	library/promise.c	static int js_promise_await(JSContext *ctx, JSWaiting *s, JSValue value)	conflicting types for 'js_promise_await'
+out	parser/functions.c	// caveat emptor: intended to be called during execution of bytecode	conflicting types for 'dump_single_byte_code'
+out	parser/functions.c	static __maybe_unused void print_func_name(JSCode *b)	conflicting types for 'print_func_name'

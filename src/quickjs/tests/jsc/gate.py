@@ -62,6 +62,12 @@ def registry(changed):
         if name in suites:
             raise ValueError(f"duplicate suite {name}")
         files = {runner, name + ".c"}
+        if name == "core/run":
+            files = {"core/" + file for file in (
+                "async_result.h", "timers.h", "host_check.c", "cache_check.c",
+                "run.sh", "test_driver.py", "batch_io.h", "main.c", "cache_judge.c", "baseline_standins.c", "memory.c", "test262.c",
+                "test262_host.c", "test262.py", "test262_bun.ts", "tiers.py", "caches.txt", "list_names.txt", "tierup.txt",
+            )}
         if name == "marks/marks":
             files = {runner}
         if name == "yarr/run":
@@ -90,6 +96,7 @@ def registry(changed):
     suites["gate"] = (["tests/jsc/gate.py", "tests/jsc/test_gate.py"],
                       [sys.executable, "-I", HERE / "test_gate.py"])
     covered.add("test_gate.py")
+    add("core/run", "tests/jsc/core/* jsc/engine.tsv tools/jsc/build.py")
     add("options_defaults", "tests/jsc/GATE.md tests/jsc/gate.py tests/jsc/test_gate.py runtime/OptionsDefaults borders/options* tests/jsc/options_override.c")
     add("baseline_alternative", "bytecode/CodeBlockBaselineAlternative borders/code_block borders/baseline")
     add("register_set", "jit/RegisterSet borders/assembler")
@@ -221,7 +228,7 @@ def select(paths):
             raise ValueError(f"invalid path {path!r}")
         if path.startswith("src/quickjs/"):
             relative = path.removeprefix("src/quickjs/")
-            if relative.startswith(("jsc/", TEST)) or relative in HOST_INPUTS:
+            if relative.startswith(("jsc/", TEST)) or relative in HOST_INPUTS or relative == "tools/jsc/build.py":
                 changed.add(relative)
     if not changed:
         raise ValueError("no JSC paths")
