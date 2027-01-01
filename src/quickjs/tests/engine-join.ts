@@ -112,6 +112,13 @@ try {
   writeFileSync(change, unrelated + shifted);
   assert.match(run("patch", change).stderr.toString(), /does not match/);
   assert.equal(get("shared/b.c"), repeated);
+  const adjacent = "int a;\nint b;\n";
+  put("shared/b.c", adjacent);
+  const appended = "--- a/quickjs.c\n+++ b/quickjs.c\n@@ -4,2 +4,4 @@\n int a;\n int b;\n+\n+int a;\n";
+  const partial = "--- a/cut.tsv\n+++ b/cut.tsv\n@@ -4 +4,2 @@\n-shared/b.c\tshared\t4\n+shared/b.c\tshared\t5\n+shared/more.c\tshared\t7\n";
+  writeFileSync(change, appended + partial);
+  assert.match(run("patch", change).stderr.toString(), /does not match/);
+  assert.equal(get("shared/b.c"), adjacent);
   const moved = "int first(void) {\n    return 1;\n}";
   const kept = "int second(void) { return 2; }";
   const prefix = "int prefix;";

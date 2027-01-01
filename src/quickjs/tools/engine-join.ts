@@ -138,7 +138,8 @@ function extractedStart(original: string, retained: string, extracted: string, p
   const start = original.indexOf("\n" + kept + "\n");
   if (start < 0) return false;
   const prefix = original.slice(0, start).replace(/^\n+|\n+$/g, "");
-  return unique(extracted, prefix) && unique(retained, kept) && unique(patched, moved) && unique(patched, kept);
+  return unique(extracted, moved) && unique(extracted, prefix) && unique(retained, kept)
+    && unique(patched, moved) && unique(patched, kept);
 }
 
 /// Moves each border by the lines that changes before it added or took away. What is added exactly at a border goes to the piece before it.
