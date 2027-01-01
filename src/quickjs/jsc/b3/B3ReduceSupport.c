@@ -305,6 +305,8 @@ void B3ReduceStrength_replaceTerminalWithJump(B3ReduceStrength *r, B3FrequentedB
             B3BasicBlock_removePredecessor(successor, r->block);
     }
     B3BasicBlock_replaceTerminalWithJump(r->block, r->value, target);
+    B3BasicBlock_addPredecessor(target.block, r->block);
+    r->changed = true;
     r->changedCFG = true;
 }
 
