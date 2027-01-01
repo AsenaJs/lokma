@@ -3319,9 +3319,11 @@ static void execute(State *s, uint32_t clobberLimit, DFGNode *node)
     case DFG_NewArrayWithSize:
         executeNewArrayWithSize(s, node);
         break;
-    case DFG_NewArrayWithSizeAndStructure:
-        setNodeType(s, node, SpecArray);
+    case DFG_NewArrayWithSizeAndStructure: {
+        const Structure *structure = DFGNode_structure(node);
+        setNodeType(s, node, structure ? speculationFromJSType(Structure_type(structure)) : SpecArray | SpecDerivedArray);
         break;
+    }
     case DFG_NewButterflyWithSize:
         DFGAbstractValue_clear(freshNode(s, node));
         break;

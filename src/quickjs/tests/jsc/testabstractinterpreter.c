@@ -5,6 +5,7 @@
 #include "dfg_abstract.h"
 #include "dfg_phases.h"
 #include "operations.h"
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -543,6 +544,40 @@ static int32_t bitOperation(uint16_t op, int32_t a, int32_t b)
 }
 static bool space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
 
+static double radixNumber(const char *data, uint32_t length, unsigned width)
+{
+    uint64_t significand = 0;
+    int bits = 0;
+    bool guard = false, sticky = false;
+    for (uint32_t i = 0; i < length; i++) {
+        char c = data[i];
+        if (c >= 'A' && c <= 'F')
+            c += 32;
+        unsigned digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : 16;
+        if (digit >= (1u << width))
+            return NAN;
+        for (unsigned j = width; j--;) {
+            unsigned bit = (digit >> j) & 1;
+            if ((!bits && !bit) || bits > DBL_MAX_EXP)
+                continue;
+            if (bits < DBL_MANT_DIG)
+                significand = (significand << 1) | bit;
+            else if (bits == DBL_MANT_DIG)
+                guard = bit;
+            else
+                sticky |= bit;
+            bits++;
+        }
+    }
+    if (bits > DBL_MAX_EXP)
+        return INFINITY;
+    if (bits <= DBL_MANT_DIG)
+        return (double)significand;
+    if (guard && (sticky || (significand & 1)))
+        significand++;
+    return ldexp((double)significand, bits - DBL_MANT_DIG);
+}
+
 static double textNumber(Run *run, JSValue value)
 {
     const char *data = textLetters(value);
@@ -555,20 +590,9 @@ static double textNumber(Run *run, JSValue value)
         return 0;
     if (length > 2 && data[0] == '0') {
         char prefix = data[1] | 32;
-        int base = prefix == 'b' ? 2 : prefix == 'o' ? 8 : prefix == 'x' ? 16 : 0;
-        if (base) {
-            double number = 0;
-            for (uint32_t i = 2; i < length; i++) {
-                char c = data[i];
-                if (c >= 'A' && c <= 'F')
-                    c += 32;
-                int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : 16;
-                if (digit >= base)
-                    return NAN;
-                number = number * base + digit;
-            }
-            return number;
-        }
+        unsigned width = prefix == 'b' ? 1 : prefix == 'o' ? 3 : prefix == 'x' ? 4 : 0;
+        if (width)
+            return radixNumber(data + 2, length - 2, width);
     }
     uint32_t sign = data[0] == '-' || data[0] == '+';
     if (length == 8 + sign && !memcmp(data + sign, "Infinity", 8))
@@ -1022,13 +1046,12 @@ static Outcome stepOfRow(Run *run, DFGNode *n, const Real *a, const Real *b, Rea
 static Outcome step(Run *run, DFGNode *n)
 {
     uint32_t count;
-    const DFGEdge none[2] = { DFG_NO_EDGE, DFG_NO_EDGE }, *e = DFGGraph_children(&run->g, n, &count);
-    if (count < 2)
-        e = count ? (const DFGEdge[2]){ e[0], DFG_NO_EDGE } : none;
-    const Real *a = e[0].word ? &run->nodes[DFGEdge_node(e[0])->index] : NULL, *b = e[1].word ? &run->nodes[DFGEdge_node(e[1])->index] : NULL;
+    const DFGEdge *e = DFGGraph_children(&run->g, n, &count);
+    const Real *a = count && e[0].word ? &run->nodes[DFGEdge_node(e[0])->index] : NULL;
+    const Real *b = count > 1 && e[1].word ? &run->nodes[DFGEdge_node(e[1])->index] : NULL;
     Real *to = &run->nodes[n->index];
     const uint32_t variable = n->op == DFG_GetLocal || n->op == DFG_SetLocal ? DFGOperandCounts_operandIndex(run->g.operands, DFGNode_variableAccessData(n)->operand) : 0;
-    for (int i = 0; i < 2 && e[i].word; i++) {
+    for (uint32_t i = 0; i < count && i < 2 && e[i].word; i++) {
         const bool passes = !(kindOf(i ? b : a) & ~DFG_typeFilterFor(DFGEdge_useKind(e[i])));
         CHECK(passes || !DFGEdge_isProved(e[i]));
         if (!passes)
@@ -1698,8 +1721,137 @@ static void comparisonWithNaN(void *u, void *w)
     Arena_end(&run.arena);
 }
 
+static void arrayStructure(void *u, void *w)
+{
+    (void)u, (void)w;
+    Run run;
+    seed = 37;
+    startGraph(&run, 1);
+    DFGGraph *g = &run.g;
+    DFGBasicBlock *block = g->blocks.data[0];
+    DFGNode *target = constant(&run, block, cellValue(&cells[0].cell));
+    DFGNode *size = constant(&run, block, JSValue_fromInt32(4));
+    Vector_append(&run.arena, &g->varArgChildren, DFGEdge_make(target, CellUse));
+    Vector_append(&run.arena, &g->varArgChildren, DFGEdge_make(target, CellUse));
+    Vector_append(&run.arena, &g->varArgChildren, DFGEdge_make(size, Int32Use));
+    Structure shapes[2] = { 0 };
+    for (uint32_t i = 0; i < 2; i++) {
+        shapes[i].typeInfoBlob = ((i ? DerivedArrayType : ArrayType) << 8) | IsArray | ContiguousShape;
+        DFGNode *array = DFGGraph_addVarArgNode(g, DFG_Construct, origin, 0, 0, 0, 3);
+        DFGNode_convertToNewArrayWithSizeAndStructure(g, array, &shapes[i]);
+        CHECK(DFGNode_structure(array) == &shapes[i] && DFGEdge_node(array->children.child[0]) == size);
+        DFGBasicBlock_append(g, block, array);
+        add(&run, block, DFG_IsCellWithType, DerivedArrayType | (DerivedArrayType << 8), array, CellUse, NULL, 0);
+    }
+    DFGInPlaceAbstractState state;
+    DFGInPlaceAbstractState_init(&state, g);
+    DFGInPlaceAbstractState_beginBasicBlock(&state, block);
+    CHECK(DFGAbstractInterpreter_execute(&state, 0));
+    CHECK(DFGAbstractInterpreter_execute(&state, 1));
+    for (uint32_t i = 0; i < 2; i++) {
+        uint32_t index = 2 + 2 * i;
+        CHECK(DFGAbstractInterpreter_execute(&state, index));
+        CHECK(DFGAbstractInterpreter_execute(&state, index + 1));
+        CHECK(DFGInPlaceAbstractState_forNode(&state, DFGNodeFlowProjection_of(block->nodes.data[index + 1]))->value == (i ? ValueTrue : ValueFalse));
+        CHECK(DFGInPlaceAbstractState_forNode(&state, DFGNodeFlowProjection_of(block->nodes.data[index]))->type == (i ? SpecDerivedArray : SpecArray));
+    }
+    DFGInPlaceAbstractState_reset(&state);
+    DFGInPlaceAbstractState_end(&state);
+    Arena_end(&run.arena);
+}
+
+static unsigned binaryBits = 1, octalBits = 3, hexBits = 4;
+static void radixInteger(void *u, void *w)
+{
+    (void)w;
+    Run run;
+    seed = 41;
+    startGraph(&run, 1);
+    unsigned bits = *(const unsigned *)u;
+    char prefix = bits == 1 ? 'b' : bits == 3 ? 'O' : 'x';
+    static const struct { uint64_t input; double expected; } cases[] = {
+        { (UINT64_C(1) << 57) + 17, 0x1p57 + 32 },
+        { (UINT64_C(1) << 57) + 15, 0x1p57 },
+        { (UINT64_C(1) << 57) + 16, 0x1p57 },
+        { (UINT64_C(1) << 57) + 48, 0x1p57 + 64 },
+        { (UINT64_C(1) << 53) - 1, 0x1p53 - 1 },
+        { (UINT64_C(1) << 53) + 1, 0x1p53 },
+        { (UINT64_C(1) << 53) + 3, 0x1p53 + 4 },
+        { UINT64_MAX, 0x1p64 },
+    };
+    for (uint32_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        uint64_t value = cases[i].input;
+        char digits[68], *start = digits + sizeof digits;
+        while (value) {
+            *--start = "0123456789abcdef"[value & ((1u << bits) - 1)];
+            value >>= bits;
+        }
+        *--start = '0';
+        *--start = prefix;
+        *--start = '0';
+        Real input = madeText(&run, start, (uint32_t)(digits + sizeof digits - start), false);
+        CHECK(textNumber(&run, input.value) == cases[i].expected);
+    }
+    char large[1030];
+    memset(large, '0', sizeof large);
+    large[1] = prefix;
+    large[2] = '1';
+    uint32_t length = 3 + 120 / bits;
+    large[length - 1 - 67 / bits] = (char)('0' + (1u << (67 % bits)));
+    CHECK(textNumber(&run, madeText(&run, large, length, false).value) == 0x1p120);
+    large[length - 1] = '1';
+    CHECK(textNumber(&run, madeText(&run, large, length, false).value) == 0x1.0000000000001p120);
+    CHECK(textNumber(&run, madeText(&run, large, sizeof large, false).value) == INFINITY);
+    large[sizeof large - 1] = 'z';
+    CHECK(isnan(textNumber(&run, madeText(&run, large, sizeof large, false).value)));
+    Arena_end(&run.arena);
+}
+
+static void radixBitNot(void *u, void *w)
+{
+    (void)u, (void)w;
+    Run run;
+    seed = 43;
+    startGraph(&run, 1);
+    static const char digits[] = "0x200000000000011";
+    Real value = madeText(&run, digits, sizeof digits - 1, false);
+    DFGBasicBlock *block = run.g.blocks.data[0];
+    DFGNode *input = constant(&run, block, value.value);
+    DFGNode *op = add(&run, block, DFG_ValueBitNot, 0, input, UntypedUse, NULL, 0);
+    run.nodes = Arena_allocate(&run.arena, run.g.nodes.size * sizeof *run.nodes);
+    run.nodes[input->index] = value;
+    CHECK(step(&run, op) == GoesOn && run.nodes[op->index].value == JSValue_fromInt32(-33));
+    Arena_end(&run.arena);
+}
+
+static void shortVarargs(void *u, void *w)
+{
+    (void)u, (void)w;
+    Run run;
+    seed = 47;
+    startGraph(&run, 1);
+    DFGGraph *g = &run.g;
+    DFGNode *input = constant(&run, g->blocks.data[0], ValueNull);
+    Vector_append(&run.arena, &g->varArgChildren, DFGEdge_make(input, Int32Use));
+    DFGNode *empty = DFGGraph_addVarArgNode(g, DFG_CheckVarargs, origin, 0, 0, 0, 0);
+    DFGNode *one = DFGGraph_addVarArgNode(g, DFG_CheckVarargs, origin, 0, 0, 0, 1);
+    run.nodes = Arena_allocate(&run.arena, g->nodes.size * sizeof *run.nodes);
+    run.nodes[input->index] = primitive(ValueNull);
+    CHECK(step(&run, empty) == GoesOn);
+    CHECK(step(&run, one) == CheckFails);
+    run.nodes[input->index] = number(1);
+    CHECK(step(&run, one) == GoesOn);
+    Arena_end(&run.arena);
+}
+
 static void addAll(void)
 {
+    Test_add("array structure", arrayStructure, NULL, NULL);
+    Test_add("binary integer", radixInteger, &binaryBits, NULL);
+    Test_add("octal integer", radixInteger, &octalBits, NULL);
+    Test_add("hex integer", radixInteger, &hexBits, NULL);
+    Test_add("radix bitnot", radixBitNot, NULL, NULL);
+    Test_add("short varargs", shortVarargs, NULL, NULL);
     Test_add("unvisited tail", unvisitedTail, NULL, NULL);
     Test_add("comparison with NaN", comparisonWithNaN, NULL, NULL);
     Test_add("primitive binary", primitiveBinary, NULL, NULL);
