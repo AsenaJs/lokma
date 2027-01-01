@@ -119,6 +119,7 @@ def registry(changed):
     add("realm_layout", "runtime/JSGlobalObject runtime/JSSegmentedVariableObject runtime/VM")
     add("random_state", "doors/random borders/doors borders/layout runtime/JSGlobalObject")
     add("value_recovery", "bytecode/ValueRecovery jit/CallFrameShuffler")
+    add("jit_operations_arithmetic", "jit/JITOperationsArithmetic runtime/NumbersForCode runtime/OperatorsForCode runtime/JSBigInt borders/operations")
 
     shell = {
         "testdfgchecks": "dfg/DFGDoesGCCheck borders/dfg_graph borders/dfg_abstract",

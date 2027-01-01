@@ -426,7 +426,7 @@ JIT_OPERATION_ATTRIBUTES ExceptionOperationResult operationNormalizeMapKeyHeapBi
 }
 JIT_OPERATION_ATTRIBUTES uint64_t operationMapHashHeapBigInt(VM *vm, JSBigInt *key)
 {
-    (void)vm;
+    JIT_OPERATION_PROLOGUE(vm);
     return jsMapHash(NULL, JSValue_fromCell(key));
 }
 
