@@ -34,6 +34,10 @@ static void a_builtin_is_named_without_running_script(void)
 {
     CHECK(holds("var ran = 0; Object.defineProperty(Array.prototype.map, 'name', { get() { ran++ }, configurable: true });"
                 "try { [1].map() } catch (error) { ran === 0 && error.message === 'Array.prototype. callback must be a function' }"));
+    CHECK(holds("Object.defineProperty(Array.prototype.map, 'name', { value: 'get renamed', configurable: true });"
+                "try { [1].map() } catch (error) { error.message === 'Array.prototype.renamed callback must be a function' }"));
+    CHECK(holds("Object.defineProperty(Array.prototype.map, 'name', { value: { toString() { ran++ } }, configurable: true });"
+                "try { [1].map() } catch (error) { ran === 0 && error.message === 'Array.prototype. callback must be a function' }"));
     js("Object.defineProperty(Array.prototype.map, 'name', { value: 'map', configurable: true }); delete globalThis.ran");
 }
 
