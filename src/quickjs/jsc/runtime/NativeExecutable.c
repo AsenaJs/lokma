@@ -130,6 +130,7 @@ static const WeakHandleOwner executableOwner = { .finalize = finalizeExecutable 
 static JITCode callCode = { .refCount = 1, .jitType = JITType_HostCallThunk, .entry = { (void *)llint_native_call_trampoline, (void *)llint_native_call_trampoline } };
 static JITCode constructCode = { .refCount = 1, .jitType = JITType_HostCallThunk, .entry = { (void *)llint_native_construct_trampoline, (void *)llint_native_construct_trampoline } };
 
+#if defined(LOKMA_JIT)
 /// NativeJITCode: the entry is a thunk, which stays until the runtime ends.
 static void destroyNativeCode(VM *vm, JITCode *code)
 {
@@ -144,6 +145,7 @@ static JITCode *newNativeCode(const void *entry)
     *code = (JITCode){ .vtable = &nativeCodeMethods, .refCount = 1, .jitType = JITType_HostCallThunk, .entry = { (void *)(uintptr_t)entry, (void *)(uintptr_t)entry } };
     return code;
 }
+#endif
 /// JITThunks::hostFunctionStub(). Without machine code every executable has the two trampolines of the interpreter, and `thunk` is not used: so does JavaScriptCore with useJIT off.
 NativeExecutable *VM_getHostFunction(JSGlobalObject *ctx, const HostFunctionKey *key, ThunkGenerator *thunk, Intrinsic intrinsic, const struct DOMJITSignature *signature, uint8_t readsArguments)
 {
@@ -166,12 +168,15 @@ NativeExecutable *VM_getHostFunction(JSGlobalObject *ctx, const HostFunctionKey 
         .name = JS_DupAtomRT(vm, key->name), .magic = key->magic, .cproto = key->cproto, .length = key->length, .intrinsic = (uint8_t)intrinsic, .implementationVisibility = key->implementationVisibility,
         .readsArguments = readsArguments > reads ? readsArguments : reads, .signature = signature,
     };
+#if defined(LOKMA_JIT)
     if (Options.useJIT) {
         e->jitCodeForCall = newNativeCode(thunk ? JITThunks_getByGenerator(vm, thunk) : JITThunks_get(vm, ThunkID_NativeCall));
         e->jitCodeForConstruct = newNativeCode(JITThunks_get(vm, ThunkID_NativeConstruct));
         e->jitCodeForCallWithArityCheck = e->jitCodeForCall->entry.addressForCallWithArityCheck;
         e->jitCodeForConstructWithArityCheck = e->jitCodeForConstruct->entry.addressForCallWithArityCheck;
-    } else {
+    } else
+#endif
+    {
         JITCode_ref(&callCode);
         JITCode_ref(&constructCode);
     }
@@ -371,7 +376,12 @@ void JSFunction_setNativeConstructor(JSGlobalObject *ctx, JSFunction *f, bool co
         return;
     HostFunctionKey key = keyOf(old);
     key.constructor = constructs ? constructorFor(&key) : callHostFunctionAsConstructor;
-    replaceExecutable(ctx->rt, f, VM_getHostFunction(ctx, &key, VM_thunkGeneratorForIntrinsic(NativeExecutable_intrinsic(old)), NativeExecutable_intrinsic(old), old->signature, old->readsArguments));
+    Intrinsic intrinsic = NativeExecutable_intrinsic(old);
+    ThunkGenerator *thunk = NULL;
+#if defined(LOKMA_JIT)
+    thunk = VM_thunkGeneratorForIntrinsic(intrinsic);
+#endif
+    replaceExecutable(ctx->rt, f, VM_getHostFunction(ctx, &key, thunk, intrinsic, old->signature, old->readsArguments));
 }
 
 /// runStdFunction: the function in C lies in the object, not in the executable.
