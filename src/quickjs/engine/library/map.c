@@ -378,9 +378,11 @@ static JSValue js_map_set(JSContext *ctx, JSValueConst this_val,
     if (!p)
         return JS_EXCEPTION;
     is_set = (magic & MAGIC_SET);
-    if ((magic & MAGIC_WEAK) && !is_valid_weakref_target(argv[0]))
+    if (!js_map_key(ctx, p, argv[0], &key))
+        return JS_EXCEPTION;
+    if ((magic & MAGIC_WEAK) && key.value == ValueEmpty)
         return JS_ThrowTypeError(ctx, "%s must be objects or non-registered symbols", is_set ? "WeakSet values" : "WeakMap keys");
-    if (!js_map_key(ctx, p, argv[0], &key) || !js_map_put(ctx, p, &key, is_set ? JS_UNDEFINED : argv[1]))
+    if (!js_map_put(ctx, p, &key, is_set ? JS_UNDEFINED : argv[1]))
         return JS_EXCEPTION;
 #endif
     return js_dup(this_val);
@@ -409,6 +411,8 @@ static JSValue js_map_get(JSContext *ctx, JSValueConst this_val,
 
     if (!p || !js_map_key(ctx, p, argv[0], &key))
         return JS_EXCEPTION;
+    if (magic & MAGIC_WEAK)
+        return js_dup(js_weak_map_get(p, &key));
     if (!js_map_find(ctx, p, &key, &value))
         return JS_UNDEFINED;
     return js_dup(value);
@@ -469,10 +473,10 @@ static JSValue js_map_getOrInsert(JSContext *ctx, JSValueConst this_val,
     if (computed && js_check_callback(ctx, argv[1], is_weak ? "WeakMap.prototype" : "Map.prototype",
                                       "requires the callback argument to be callable."))
         return JS_EXCEPTION;
-    if (is_weak && !is_valid_weakref_target(argv[0]))
-        return JS_ThrowTypeError(ctx, "WeakMap keys must be objects or non-registered symbols");
     if (!js_map_key(ctx, p, argv[0], &key))
         return JS_EXCEPTION;
+    if (is_weak && key.value == ValueEmpty)
+        return JS_ThrowTypeError(ctx, "WeakMap keys must be objects or non-registered symbols");
     if (js_map_find(ctx, p, &key, &found))
         return js_dup(found);
     if (!computed)
@@ -1476,8 +1480,9 @@ static JSValue js_set_intersection(JSContext *ctx, JSValueConst this_val,
                 goto exception;
             }
 #else
-            ok = js_set_holds(ctx, s, item);
-            put = ok >= 0 && (!ok || js_set_put(ctx, t, item));
+            JSMapKey key;
+            put = js_map_key(ctx, s, item, &key)
+                && (!js_map_find(ctx, s, &key, NULL) || js_map_put(ctx, t, &key, JS_UNDEFINED));
             JS_FreeValue(ctx, item);
             if (!put)
                 goto exception;

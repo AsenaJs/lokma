@@ -30,20 +30,26 @@ static inline uint32_t js_map_size(JSObject *p) { return JSOrderedHashTable_size
 static inline bool js_map_key(JSContext *ctx, JSObject *p, JSValueConst value, JSMapKey *key)
 {
     if (js_map_is_weak(p)) {
-        *key = (JSMapKey){ value, JSValue_isCell(value) ? jsWeakMapHash(JSValue_asCell(value)) : 0 };
+        *key = (JSMapKey){ canBeHeldWeakly(value) ? value : ValueEmpty, 0 };
         return true;
     }
     key->value = normalizeMapKey(ctx, value);
+    if (key->value == ValueEmpty)
+        return false;
     key->hash = jsMapHash(ctx, key->value);
     return key->hash != UINT32_MAX || !js_has_exception(JS_GetRuntime(ctx));
+}
+static inline JSValue js_weak_map_get(JSObject *p, const JSMapKey *key)
+{
+    return key->value == ValueEmpty ? ValueUndefined : JSWeakMap_get((JSWeakMap *)(void *)p, JSValue_asCell(key->value));
 }
 static inline bool js_map_find(JSContext *ctx, JSObject *p, const JSMapKey *key, JSValueConst *value)
 {
     if (js_map_is_weak(p)) {
-        if (!JSValue_isCell(key->value) || !WeakMapImpl_has((WeakMapImpl *)(void *)p, JSValue_asCell(key->value)))
+        if (key->value == ValueEmpty || !WeakMapImpl_has((WeakMapImpl *)(void *)p, JSValue_asCell(key->value)))
             return false;
         if (value)
-            *value = p->cell.type == JSWeakMapType ? JSWeakMap_get((JSWeakMap *)(void *)p, JSValue_asCell(key->value)) : ValueUndefined;
+            *value = p->cell.type == JSWeakMapType ? js_weak_map_get(p, key) : ValueUndefined;
         return true;
     }
     JSCellButterfly *storage = js_map_table(p)->storage;
@@ -59,24 +65,30 @@ static bool js_map_put(JSContext *ctx, JSObject *p, const JSMapKey *key, JSValue
 {
     if (!js_map_is_weak(p))
         return JSOrderedHashTable_addNormalized(ctx, js_map_table(p), key->value, value, key->hash);
-    WeakMapImpl_add(JS_GetRuntime(ctx), (WeakMapImpl *)(void *)p, JSValue_asCell(key->value), value, key->hash);
+    JSCell *cell = JSValue_asCell(key->value);
+    WeakMapImpl_add(JS_GetRuntime(ctx), (WeakMapImpl *)(void *)p, cell, value, jsWeakMapHash(cell));
     return true;
 }
 static inline int js_map_remove(JSContext *ctx, JSObject *p, const JSMapKey *key)
 {
     bool removed;
     if (js_map_is_weak(p))
-        return JSValue_isCell(key->value) && WeakMapImpl_remove(JS_GetRuntime(ctx), (WeakMapImpl *)(void *)p, JSValue_asCell(key->value));
+        return key->value != ValueEmpty && WeakMapImpl_remove(JS_GetRuntime(ctx), (WeakMapImpl *)(void *)p, JSValue_asCell(key->value));
     return JSOrderedHashTable_removeNormalized(ctx, js_map_table(p), key->value, key->hash, &removed) ? removed : -1;
 }
 static inline bool js_map_make_empty(JSContext *ctx, JSObject *p) { return JSOrderedHashTable_clear(ctx, js_map_table(p)); }
 
 static JSValue js_set_copy(JSContext *ctx, JSObject *from)
 {
-    JSValue made = js_map_new(ctx, JS_UNDEFINED, JS_CLASS_SET);
-    if (JS_IsException(made))
-        return JS_EXCEPTION;
-    JSOrderedHashTable *copy = JSOrderedHashTable_clone(ctx, js_map_table(from), JSCell_structure(JSValue_asCell(made)));
+    Structure *structure = atomic_load_explicit(&ctx->classStructures.of[ClassStructure_Set], memory_order_acquire);
+    JSValue made = JS_UNDEFINED;
+    if (!structure) {
+        made = js_map_new(ctx, JS_UNDEFINED, JS_CLASS_SET);
+        if (JS_IsException(made) || !js_map_size(from))
+            return made;
+        structure = JSCell_structure(JSValue_asCell(made));
+    }
+    JSOrderedHashTable *copy = JSOrderedHashTable_clone(ctx, js_map_table(from), structure);
     JS_FreeValue(ctx, made);
     return copy ? js_dup(JSValue_fromCell(&copy->object.cell)) : JS_EXCEPTION;
 }
@@ -99,7 +111,7 @@ static bool js_map_walk_next(JSContext *ctx, JSMapWalk *walk, JSValueConst *key,
 
 static JSValue js_map_iterator_new(JSContext *ctx, JSValueConst of, JSIteratorKindEnum kind, int magic)
 {
-    const RealmIteration *realm = JSGlobalObject_iteration(ctx);
+    const RealmIteration *realm = &ctx->iteration;
     IterationKind as = kind == JS_ITERATOR_KIND_KEY ? IterationKind_Keys : kind == JS_ITERATOR_KIND_VALUE ? IterationKind_Values : IterationKind_Entries;
     JSObject *map = (JSObject *)(void *)JSValue_asCell(of);
     JSObject *made = magic ? JSSetIterator_create(JS_GetRuntime(ctx), realm->setIteratorStructure, map, ValueEmpty, as) : JSMapIterator_create(JS_GetRuntime(ctx), realm->mapIteratorStructure, map, ValueEmpty, as);
@@ -113,6 +125,8 @@ static inline int js_map_iterator_step(JSContext *ctx, JSValueConst iterator, in
     }
     JSObject *it = (JSObject *)(void *)JSValue_asCell(iterator);
     const JSInternalFieldObject *fields = (const JSInternalFieldObject *)(const void *)it;
+    if (JSInternalFieldObject_get(fields, JSMapIterator_Storage) == JSValue_fromCell(VM_orderedHashTableSentinel(JS_GetRuntime(ctx))))
+        return 0;
     uint32_t size = js_map_size((JSObject *)(void *)JSValue_asCell(JSInternalFieldObject_get(fields, JSMapIterator_IteratedObject)));
     if (size >= 0x10000 && js_poll_interrupts(ctx))
         return -1;
