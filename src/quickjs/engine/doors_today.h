@@ -9,6 +9,8 @@ typedef struct JSStackFrame CallFrame;
 
 JS_DOOR int js_class_of(const JSObject *p) { return p->class_id; }
 JS_DOOR JSObject *js_proto_of(const JSObject *p) { return p->shape->proto; }
+JS_DOOR JSValue js_regexp_last_index(const JSObject *p) { return p->prop[0].u.value; }
+JS_DOOR void js_regexp_set_int_index(JSObject *p, int32_t index) { p->prop[0].u.value = js_int32(index); }
 JS_DOOR bool js_is_extensible(const JSObject *p) { return p->extensible; }
 JS_DOOR bool js_is_exotic(const JSObject *p) { return p->is_exotic; }
 

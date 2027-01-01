@@ -63,6 +63,8 @@ void DFG_validateMayExit(DFGGraph *g, DFGNode *node)
     if (!Options.validateDFGMayExit || !node || DFG_mayExit(g, node) != DFG_DoesNotExit)
         return;
     fprintf(stderr, "Error: an exit is written for D@%u %s, which never exits\n", node->index, DFG_nodeNames[node->op]);
+#ifdef LOKMA_JIT_TESTS
     DFGGraph_dump(g, "validateDFGMayExit");
+#endif
     abort();
 }

@@ -41,7 +41,7 @@ const processors: [RegExp, Processor][] = [
 ];
 
 /** From `src/quickjs`: a file names a header of its neighbours without their folder. */
-export const includes = ["jsc/borders", ".", "engine", "jsc/runtime", "jsc/heap", "jsc/bytecode", "jsc/interpreter", "jsc/llint"];
+export const includes = ["jsc/borders", ".", "engine", "jsc/runtime", "jsc/heap", "jsc/bytecode", "jsc/interpreter", "jsc/llint", "jsc", "jsc/jit", "jsc/assembler", "jsc/dfg", "jsc/wtf/graph", "jsc/ftl", "jsc/b3", "jsc/b3/air"];
 
 const inTheUnit = /^jsc\/(bytecompiler|core|doors)\/|^jsc\/runtime\/JSAPI\w*\.c$/;
 const onlyInTests = /(Dump|Dumper|DumpEffects|Validate|ValidateUnlinked)\.c$/;
@@ -50,8 +50,10 @@ const onlyInTests = /(Dump|Dumper|DumpEffects|Validate|ValidateUnlinked)\.c$/;
 const interpreter = ["-O2", "-fomit-frame-pointer", "-fno-vectorize", "-fno-slp-vectorize", "-fno-unroll-loops", "-fno-stack-protector", "-ffunction-sections"];
 const fixed = ["-ffixed-r12", "-ffixed-r13", "-ffixed-r14", "-ffixed-r15"];
 
+const calledByTheFrame = /\/(CommonSlowPaths|JITOperations|JITPropertyAccess|DFGOperations|FTLOperations)\w*\.c$/;
+
 function flagsOf(path: string, processor: Processor): string[] {
-  if (!path.startsWith("jsc/llint/")) return ["-Os"];
+  if (!path.startsWith("jsc/llint/")) return ["-Os", ...(processor === "x64" && calledByTheFrame.test(path) ? fixed : [])];
   const isFrame = path === "jsc/llint/LLIntStubs.c" || path.startsWith("jsc/llint/LowLevelInterpreter");
   return [...(isFrame ? interpreter : ["-Os"]), ...(processor === "x64" ? fixed : [])];
 }

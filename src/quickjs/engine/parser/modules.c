@@ -2935,4 +2935,6 @@ JSValue JS_EvaluateModuleOfPhase(JSContext *ctx, JSModuleDef *m, JSImportPhase p
     goto done;
 }
 
+#ifndef LOKMA_CORE
 #include "../bindings_today.h"
+#endif

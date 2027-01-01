@@ -23,7 +23,9 @@
 /// `tools/doors-left.py` lists every place that is not behind a door yet.
 #ifndef LOKMA_ENGINE_DOORS_H
 #define LOKMA_ENGINE_DOORS_H
+#ifndef LOKMA_CORE
 #include "doors_today.h"
 #include "doors_code_today.h"
 #include "doors_host_today.h"
+#endif
 #endif

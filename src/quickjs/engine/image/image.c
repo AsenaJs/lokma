@@ -517,12 +517,12 @@ static no_inline __attribute__((minsize)) int JS_WriteFunctionTag(BCWriterState 
     bc_put_u8(s, b->is_strict_mode);
     bc_put_atom(s, b->func_name);
 
-    bc_put_leb128(s, b->arg_count);
-    bc_put_leb128(s, b->var_count);
+    bc_put_leb128(s, js_code_argument_count(b));
+    bc_put_leb128(s, js_code_variable_count(b));
     bc_put_leb128(s, b->defined_arg_count);
     bc_put_leb128(s, b->stack_size);
     bc_put_leb128(s, b->var_ref_count);
-    bc_put_leb128(s, b->closure_var_count);
+    bc_put_leb128(s, js_code_captured_count(b));
     if (s->allow_debug) {
         bc_put_atom(s, b->filename);
         bc_put_leb128(s, b->line_num);

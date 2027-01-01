@@ -95,7 +95,13 @@ export const quickjs: Dependency = {
   build: cfg => ({
     kind: "direct",
     sources: [
-      { path: "lokma.c", implicitInputs: [join(cfg.codegenDir, "ErrorCode.generated.h")] },
+      {
+        path: "lokma.c",
+        implicitInputs: [
+          join(cfg.codegenDir, "ErrorCode.generated.h"),
+          ...(cfg.core === "jsc" ? [resolve(cfg.cwd, directory, "jsc/engine.c")] : []),
+        ],
+      },
       "regexp.c",
       { path: "pack_starter.c", implicitInputs: packs(cfg) ? [packStarter(cfg)] : [] },
       ...["dtoa.c", "libregexp.c", "libunicode.c"].map(name => join("engine", name)),

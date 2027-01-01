@@ -1,5 +1,5 @@
 unit	seconds	command
-marks	90	sh tests/jsc/marks/marks.sh
+marks	90	MARKS_OUT="$(mktemp -d "$OUT/marks.XXXXXXXX")" && export MARKS_OUT && sh tests/jsc/marks/marks.sh
 bindings	60	sh "$top/tests/jsc/bindings_test.sh" . "$OUT/bindings"
 promise_fields	90	sh tests/jsc/promise_fields.sh
 code_doors	60	bash "$top/tests/jsc/code_doors.sh"
