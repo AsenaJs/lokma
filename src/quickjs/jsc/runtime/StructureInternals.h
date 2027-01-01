@@ -65,6 +65,8 @@ PropertyOffset PropertyTable_take(VM *vm, PropertyTable *t, JSAtom key);
 void PropertyTable_addDeletedOffset(PropertyTable *t, PropertyOffset offset);
 PropertyOffset PropertyTable_updateAttributeIfExists(PropertyTable *t, JSAtom key, uint8_t attributes);
 /// The entries in the order of birth. `*cursor` is 0 at first; false behind the last one.
+uint32_t PropertyTable_end(const PropertyTable *t);
+PropertyTableEntry PropertyTable_entryAt(const PropertyTable *t, uint32_t at);
 bool PropertyTable_next(const PropertyTable *t, uint32_t *cursor, PropertyTableEntry *entry);
 void PropertyTable_seal(VM *vm, PropertyTable *t), PropertyTable_freeze(VM *vm, PropertyTable *t);
 bool PropertyTable_isSealed(VM *vm, const PropertyTable *t), PropertyTable_isFrozen(VM *vm, const PropertyTable *t);

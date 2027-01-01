@@ -67,27 +67,39 @@ Structure *Structure_previousID(const Structure *s)
 
 StructureRareData *Structure_ensureRareData(VM *vm, Structure *s)
 {
-    StructureRareData *rareData = Structure_tryRareData(s);
-    if (rareData)
-        return rareData;
-    rareData = VM_allocateStructureRareData(vm);
+    JSCell *existing = __atomic_load_n(&s->previousOrRareData, __ATOMIC_ACQUIRE);
+    if (isRareData(existing))
+        return (StructureRareData *)existing;
+    StructureRareData *rareData = VM_allocateStructureRareData(vm);
     memset(rareData, 0, sizeof *rareData);
     initializeCell(&rareData->cell, VM_structures(vm)->structureRareDataStructure);
-    Structure *previous = Structure_previousID(s);
-    rareData->previousID = previous ? StructureID_encode(previous) : 0;
     rareData->maxOffset = rareData->transitionOffset = invalidOffset;
     rareData->cachedHasDefaultToPrimitiveFastAndNonObservable = TriState_Indeterminate;
-    setCell(vm, &s->previousOrRareData, &s->cell, rareData);
-    return JSCell_finishCreation(vm, rareData);
+    JSCell_finishCreation(vm, rareData);
+    for (;;) {
+        if (isRareData(existing))
+            return (StructureRareData *)existing;
+        __atomic_store_n(&rareData->previousID, existing ? StructureID_encode((Structure *)existing) : 0, __ATOMIC_RELAXED);
+        if (__atomic_compare_exchange_n(&s->previousOrRareData, &existing, &rareData->cell, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
+            Heap_writeBarrier(vm, &s->cell, JSValue_fromCell(rareData));
+            return rareData;
+        }
+    }
 }
 
 static void clearPreviousID(Structure *s)
 {
-    StructureRareData *rareData = Structure_tryRareData(s);
-    if (rareData)
-        __atomic_store_n(&rareData->previousID, 0, __ATOMIC_RELAXED);
-    else
-        __atomic_store_n(&s->previousOrRareData, NULL, __ATOMIC_RELAXED);
+    JSCell *existing = __atomic_load_n(&s->previousOrRareData, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (isRareData(existing)) {
+            __atomic_store_n(&((StructureRareData *)existing)->previousID, 0, __ATOMIC_RELEASE);
+            return;
+        }
+        if (!existing)
+            return;
+        if (__atomic_compare_exchange_n(&s->previousOrRareData, &existing, NULL, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+            return;
+    }
 }
 
 static PropertyOffset loadOffset(const Structure *s, const uint16_t *field, size_t placeInRareData)
@@ -671,13 +683,15 @@ void Structure_forEachProperty(VM *vm, Structure *s, StructurePropertyFunctor *f
     opaque((uintptr_t)table);
 }
 
-static bool wasSeen(const TransitionSnapshots *transitions, uint32_t before, JSAtom name)
+enum { seenPropertyEmpty = 0, seenPropertyDone = 1, seenPropertyAttributeOverride = 2 };
+typedef struct SeenPropertySlot { JSAtom key; uint8_t state, attributes; } SeenPropertySlot;
+
+static SeenPropertySlot *seenPropertySlotFor(SeenPropertySlot *slots, uint32_t mask, JSAtom key)
 {
-    for (uint32_t i = 0; i < before; i++) {
-        if (transitions->data[i].propertyName == name)
-            return true;
-    }
-    return false;
+    uint32_t i = JSAtom_hash(key) & mask;
+    while (slots[i].state && slots[i].key != key)
+        i = (i + 1) & mask;
+    return &slots[i];
 }
 
 void Structure_forEachPropertyConcurrently(Structure *s, StructurePropertyFunctor *functor, void *opaque_)
@@ -685,21 +699,64 @@ void Structure_forEachPropertyConcurrently(Structure *s, StructurePropertyFuncto
     TransitionSnapshots transitions;
     PropertyTable *table = NULL;
     Structure *tableStructure = findStructuresAndMapForMaterialization(s, &transitions, &table);
+    SeenPropertySlot inlineSeen[32];
+    SeenPropertySlot *seen = NULL;
+    uint32_t seenMask = 0;
+    if (transitions.size) {
+        uint32_t capacity = 32;
+        while (capacity / 2 < transitions.size)
+            capacity *= 2;
+        if (capacity == 32) {
+            memset(inlineSeen, 0, sizeof inlineSeen);
+            seen = inlineSeen;
+        } else
+            seen = fastZeroedMalloc(capacity * sizeof *seen);
+        seenMask = capacity - 1;
+    }
     bool goesOn = true;
     for (uint32_t i = 0; i < transitions.size && goesOn; i++) {
         const TransitionSnapshot *t = &transitions.data[i];
-        if (t->kind == PropertyDeletion || t->kind == SetBrand || wasSeen(&transitions, i, t->propertyName))
+        if (t->kind == SetBrand)
             continue;
-        goesOn = functor(opaque_, &(PropertyTableEntry){ t->propertyName, t->offset, t->attributes });
+        SeenPropertySlot *slot = seenPropertySlotFor(seen, seenMask, t->propertyName);
+        if (slot->state == seenPropertyDone)
+            continue;
+        if (t->kind == PropertyDeletion) {
+            slot->key = t->propertyName;
+            slot->state = seenPropertyDone;
+            continue;
+        }
+        if (t->kind == PropertyAttributeChange) {
+            if (!slot->state) {
+                slot->key = t->propertyName;
+                slot->state = seenPropertyAttributeOverride;
+                slot->attributes = t->attributes;
+            }
+            continue;
+        }
+        uint8_t attributes = slot->state == seenPropertyAttributeOverride ? slot->attributes : t->attributes;
+        slot->key = t->propertyName;
+        slot->state = seenPropertyDone;
+        goesOn = functor(opaque_, &(PropertyTableEntry){ t->propertyName, t->offset, attributes });
     }
     if (tableStructure) {
-        PropertyTableEntry entry;
-        for (uint32_t cursor = 0; goesOn && PropertyTable_next(table, &cursor, &entry);) {
-            if (!wasSeen(&transitions, transitions.size, entry.key))
-                goesOn = functor(opaque_, &entry);
+        for (uint32_t i = PropertyTable_end(table); goesOn && i--;) {
+            PropertyTableEntry entry = PropertyTable_entryAt(table, i);
+            if (!entry.key)
+                continue;
+            if (seen) {
+                const SeenPropertySlot *slot = seenPropertySlotFor(seen, seenMask, entry.key);
+                if (slot->state == seenPropertyDone)
+                    continue;
+                if (slot->state == seenPropertyAttributeOverride)
+                    entry.attributes = slot->attributes;
+            }
+            goesOn = functor(opaque_, &entry);
         }
         Lock_unlock(&tableStructure->lock);
     }
+    if (seen && seen != inlineSeen)
+        free(seen);
     endSnapshots(&transitions);
 }
 
@@ -795,6 +852,7 @@ static PropertyOffset removeProperty(VM *vm, Structure *s, JSAtom name, bool sho
         unlockForMutation(vm, s);
         return invalidOffset;
     }
+    s->propertyHash ^= JSAtom_hash(name);
     setBits(s, Structure_isQuickPropertyAccessAllowedForEnumeration, false);
     PropertyTable_addDeletedOffset(table, offset);
     endChange(vm, s, offset, Structure_maxOffset(s), func, opaque_);
@@ -1382,6 +1440,111 @@ InlineWatchpointSet *Structure_sharedPolyProtoWatchpoint(const Structure *s)
     return rareData && rareData->polyProtoWatchpoint ? &rareData->polyProtoWatchpoint->set : NULL;
 }
 
+typedef struct CollectedProperties { PropertyTableEntry *data, inlineData[16]; uint32_t size, capacity; } CollectedProperties;
+
+static bool collectProperty(void *opaque_, const PropertyTableEntry *entry)
+{
+    CollectedProperties *p = opaque_;
+    if (p->size == p->capacity) {
+        PropertyTableEntry *grown = fastZeroedMalloc(p->capacity * 2 * sizeof *grown);
+        memcpy(grown, p->data, p->size * sizeof *grown);
+        if (p->data != p->inlineData)
+            free(p->data);
+        p->data = grown;
+        p->capacity *= 2;
+    }
+    p->data[p->size++] = *entry;
+    return true;
+}
+
+static void endCollectedProperties(CollectedProperties *p)
+{
+    if (p->data != p->inlineData)
+        free(p->data);
+}
+
+static bool haveSameBrands(const Structure *a, const Structure *b)
+{
+    if (a->structureVariant != b->structureVariant)
+        return false;
+    if (!Structure_isBrandedStructure(a))
+        return true;
+    const BrandedStructure *ba = (const BrandedStructure *)a, *bb = (const BrandedStructure *)b;
+    for (;;) {
+        if (ba->brand != bb->brand)
+            return false;
+        if (!ba->parentBrand || !bb->parentBrand)
+            return !ba->parentBrand && !bb->parentBrand;
+        ba = (const BrandedStructure *)StructureID_decode(ba->parentBrand);
+        bb = (const BrandedStructure *)StructureID_decode(bb->parentBrand);
+    }
+}
+
+static bool haveSameProperties(const Structure *a, const Structure *b)
+{
+    CollectedProperties aProps, bProps;
+    aProps.data = aProps.inlineData;
+    aProps.size = 0;
+    aProps.capacity = 16;
+    bProps.data = bProps.inlineData;
+    bProps.size = 0;
+    bProps.capacity = 16;
+    Structure_forEachPropertyConcurrently((Structure *)a, collectProperty, &aProps);
+    Structure_forEachPropertyConcurrently((Structure *)b, collectProperty, &bProps);
+    bool same = aProps.size == bProps.size;
+    if (same && aProps.size) {
+        bool inOrder = true;
+        for (uint32_t i = 0; i < aProps.size; i++) {
+            if (aProps.data[i].key != bProps.data[i].key || aProps.data[i].offset != bProps.data[i].offset || aProps.data[i].attributes != bProps.data[i].attributes) {
+                inOrder = false;
+                break;
+            }
+        }
+        if (!inOrder) {
+            uint32_t capacity = 32;
+            while (capacity / 2 < bProps.size)
+                capacity *= 2;
+            PropertyTableEntry inlineMap[32];
+            PropertyTableEntry *map = capacity == 32 ? inlineMap : fastZeroedMalloc(capacity * sizeof *map);
+            if (map == inlineMap)
+                memset(inlineMap, 0, sizeof inlineMap);
+            uint32_t mask = capacity - 1;
+            for (uint32_t i = 0; i < bProps.size; i++) {
+                uint32_t place = JSAtom_hash(bProps.data[i].key) & mask;
+                while (map[place].key)
+                    place = (place + 1) & mask;
+                map[place] = bProps.data[i];
+            }
+            for (uint32_t i = 0; i < aProps.size; i++) {
+                uint32_t place = JSAtom_hash(aProps.data[i].key) & mask;
+                while (map[place].key && map[place].key != aProps.data[i].key)
+                    place = (place + 1) & mask;
+                if (!map[place].key || map[place].offset != aProps.data[i].offset || map[place].attributes != aProps.data[i].attributes) {
+                    same = false;
+                    break;
+                }
+            }
+            if (map != inlineMap)
+                free(map);
+        }
+    }
+    endCollectedProperties(&aProps);
+    endCollectedProperties(&bProps);
+    return same;
+}
+
+static bool haveSameLayout(const Structure *a, const Structure *b)
+{
+    if (a == b)
+        return true;
+    if (a->propertyHash != b->propertyHash || a->typeInfoBlob != b->typeInfoBlob || a->outOfLineTypeFlags != b->outOfLineTypeFlags
+        || a->inlineCapacity != b->inlineCapacity || a->classInfo != b->classInfo
+        || Structure_dictionaryKind(a) != Structure_dictionaryKind(b) || Structure_isStructureExtensible(a) != Structure_isStructureExtensible(b)
+        || Structure_hasPolyProto(a) != Structure_hasPolyProto(b) || !haveSameBrands(a, b))
+        return false;
+    return haveSameProperties(a, b);
+}
+
 bool Structure_shouldConvertToPolyProto(const Structure *a, const Structure *b)
 {
     if (!a || !b || a == b || a->propertyHash != b->propertyHash)
@@ -1391,11 +1554,13 @@ bool Structure_shouldConvertToPolyProto(const Structure *a, const Structure *b)
         return false;
     if (Structure_hasPolyProto(a) || Structure_hasPolyProto(b) || a->prototype == b->prototype)
         return false;
+    if (!haveSameLayout(a, b))
+        return false;
     JSObject *aObject = storedPrototypeObject(a, NULL), *bObject = storedPrototypeObject(b, NULL);
     while (aObject && bObject) {
         a = JSCell_structure(&aObject->cell);
         b = JSCell_structure(&bObject->cell);
-        if (a->propertyHash != b->propertyHash)
+        if (!haveSameLayout(a, b))
             return false;
         aObject = storedPrototypeObject(a, aObject);
         bObject = storedPrototypeObject(b, bObject);

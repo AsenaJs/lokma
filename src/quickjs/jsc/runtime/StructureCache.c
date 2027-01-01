@@ -3,17 +3,20 @@
 #include "ScopeInternals.h"
 #include "StructureCache.h"
 
-typedef struct StructureCacheEntry { JSGlobalObject *realm; JSObject *prototype; const ClassInfo *classInfo; FunctionExecutable *executable; Structure *structure; uint32_t inlineCapacity; uint8_t indexingType; } StructureCacheEntry;
+enum { minimumStructureCacheCapacity = 64 };
+typedef struct StructureCacheEntry { JSGlobalObject *realm; JSObject *prototype; const ClassInfo *classInfo; FunctionExecutable *executable; Structure *structure; uint32_t inlineCapacity; TypeInfo typeInfo; uint8_t indexingType; } StructureCacheEntry;
 struct StructureCache { WeakGCHashTable table; uint32_t size, capacity; StructureCacheEntry *entries; Lock lock; };
 
 static uint32_t hashOf(const StructureCacheEntry *e)
 {
-    uint64_t h = ((uintptr_t)e->prototype >> 3) * 0x9e3779b97f4a7c15u ^ ((uintptr_t)e->classInfo >> 3) * 0xc2b2ae3d27d4eb4fu ^ ((uintptr_t)e->realm >> 4) ^ ((uintptr_t)e->executable >> 4) * 31;
+    uint64_t h = ((uintptr_t)e->prototype >> 3) * 0x9e3779b97f4a7c15u ^ ((uintptr_t)e->classInfo >> 3) * 0xc2b2ae3d27d4eb4fu ^ ((uintptr_t)e->realm >> 4) ^ ((uintptr_t)e->executable >> 4) * 31
+        ^ (((uint64_t)e->typeInfo.flags << 8 | e->typeInfo.type) * 0x85ebca6bu);
     return (uint32_t)((h + e->inlineCapacity * 0x165667b1u + e->indexingType) >> 29);
 }
 static bool isSameKey(const StructureCacheEntry *a, const StructureCacheEntry *b)
 {
-    return a->prototype == b->prototype && a->classInfo == b->classInfo && a->realm == b->realm && a->executable == b->executable && a->inlineCapacity == b->inlineCapacity && a->indexingType == b->indexingType;
+    return a->prototype == b->prototype && a->classInfo == b->classInfo && a->realm == b->realm && a->executable == b->executable && a->inlineCapacity == b->inlineCapacity
+        && a->typeInfo.type == b->typeInfo.type && a->typeInfo.flags == b->typeInfo.flags && a->indexingType == b->indexingType;
 }
 static StructureCacheEntry *placeFor(const StructureCache *c, const StructureCacheEntry *key)
 {
@@ -44,11 +47,51 @@ static bool isAlive(const StructureCacheEntry *e, const void *opaque)
     return Heap_isMarked(e->structure) && (!e->prototype || Heap_isMarked(e->prototype)) && (!e->executable || Heap_isMarked(e->executable)) && (!e->realm || Heap_isMarked(JSGlobalObject_cell(e->realm)));
 }
 static bool isOfAnotherRealm(const StructureCacheEntry *e, const void *realm) { return e->realm != realm; }
+static void removeAt(StructureCache *c, uint32_t hole)
+{
+    uint32_t mask = c->capacity - 1;
+    for (uint32_t next = (hole + 1) & mask; c->entries[next].structure; next = (next + 1) & mask) {
+        uint32_t ideal = hashOf(&c->entries[next]) & mask;
+        if (((next - ideal) & mask) >= ((next - hole) & mask)) {
+            c->entries[hole] = c->entries[next];
+            hole = next;
+        }
+    }
+    c->entries[hole] = (StructureCacheEntry){ 0 };
+    c->size--;
+}
 static void reconcile(VM *vm, WeakGCHashTable *table)
 {
     (void)vm;
     StructureCache *c = (StructureCache *)table;
-    rebuild(c, c->capacity, isAlive, NULL);
+    if (!c->size && c->capacity == minimumStructureCacheCapacity)
+        return;
+    uint32_t live = 0, dead = 0;
+    for (uint32_t i = 0; i < c->capacity; i++) {
+        if (!c->entries[i].structure)
+            continue;
+        if (isAlive(&c->entries[i], NULL))
+            live++;
+        else
+            dead++;
+    }
+    uint32_t newCapacity = c->capacity;
+    while (newCapacity > minimumStructureCacheCapacity && 4 * (uint64_t)live < newCapacity)
+        newCapacity /= 2;
+    if (!dead && newCapacity == c->capacity)
+        return;
+    if (newCapacity != c->capacity) {
+        rebuild(c, newCapacity, isAlive, NULL);
+        return;
+    }
+    Lock_lock(&c->lock);
+    for (uint32_t i = 0; i < c->capacity;) {
+        if (c->entries[i].structure && !isAlive(&c->entries[i], NULL))
+            removeAt(c, i);
+        else
+            i++;
+    }
+    Lock_unlock(&c->lock);
 }
 static StructureCache *cacheOf(VM *vm)
 {
@@ -56,7 +99,7 @@ static StructureCache *cacheOf(VM *vm)
     StructureCache *c = *at;
     if (!c) {
         c = zeroedMalloc(sizeof *c);
-        rebuild(c, 64, keepAll, NULL);
+        rebuild(c, minimumStructureCacheCapacity, keepAll, NULL);
         c->table.reconcile = reconcile;
         Heap_registerWeakGCHashTable(vm, &c->table);
         __atomic_store_n(at, c, __ATOMIC_RELEASE);
@@ -76,7 +119,7 @@ void StructureCache_end(VM *vm)
 Structure *StructureCache_structureFor(VM *vm, JSGlobalObject *ctx, JSObject *prototype, TypeInfo typeInfo, const ClassInfo *classInfo, uint8_t indexingType, uint32_t inlineCapacity, FunctionExecutable *polyProtoExecutable)
 {
     StructureCache *c = cacheOf(vm);
-    StructureCacheEntry key = { ctx, prototype, classInfo, polyProtoExecutable, NULL, inlineCapacity, indexingType };
+    StructureCacheEntry key = { .realm = ctx, .prototype = prototype, .classInfo = classInfo, .executable = polyProtoExecutable, .inlineCapacity = inlineCapacity, .typeInfo = typeInfo, .indexingType = indexingType };
     StructureCacheEntry *found = placeFor(c, &key);
     if (found->structure)
         return found->structure;
@@ -105,7 +148,7 @@ Structure *StructureCache_emptyObjectStructureConcurrently(JSGlobalObject *ctx, 
     StructureCache *c = __atomic_load_n(VM_structureCache(HeapCell_vm(JSGlobalObject_cell(ctx))), __ATOMIC_ACQUIRE);
     if (!c)
         return NULL;
-    const StructureCacheEntry key = { ctx, prototype, &JSFinalObject_info, NULL, NULL, inlineCapacity, 0 };
+    const StructureCacheEntry key = { .realm = ctx, .prototype = prototype, .classInfo = &JSFinalObject_info, .inlineCapacity = inlineCapacity, .typeInfo = JSFinalObject_typeInfo };
     Lock_lock(&c->lock);
     Structure *found = placeFor(c, &key)->structure;
     Lock_unlock(&c->lock);
