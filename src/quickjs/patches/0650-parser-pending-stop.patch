@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -47500,8 +47500,7 @@
+@@ -47500,9 +47500,14 @@
      if (likely(!js_is_stopped(ctx)))
          return js_parse_whole_program(s);
      async_context = JS_GetExceptionAsyncContext(ctx->rt);
@@ -8,8 +8,15 @@
 -    ctx->rt->current_exception = JS_UNINITIALIZED;
 +    stop = js_exception_take(ctx->rt);
      err = js_parse_whole_program(s);
++#ifdef LOKMA_CORE
++    if (JS_IsUndefined(stop))
++        VM_throwTerminationException(ctx->rt);
++    else if (js_is_stopped(ctx))
++        VM_clearException(ctx->rt);
++#endif
      js_throw_from(ctx, stop, async_context);
      return err;
+ }
 --- a/cut.tsv
 +++ b/cut.tsv
 @@ -41,37 +41,37 @@
@@ -50,37 +57,37 @@
 -library/domexception.c	shared	76841
 -library/base64.c	shared	77073
 -library/end.c	shared	78121
-+image/eval.c	shared	47511
-+image/image.c	shared	47894
-+library/lists.c	shared	50719
-+library/object.c	shared	51187
-+library/function.c	shared	52705
-+library/error.c	shared	53193
-+library/array.c	shared	53503
-+library/iterator.c	shared	55695
-+library/number.c	shared	57290
-+library/string.c	shared	57653
-+library/math.c	shared	59614
-+library/regexp.c	shared	60286
-+library/json.c	shared	62668
-+library/reflect.c	shared	63731
-+library/proxy.c	shared	63910
-+library/symbol.c	shared	65005
-+core/weak_keys.c	core	65136
-+library/map.c	shared	65311
-+library/generator.c	shared	66937
-+library/promise.c	shared	67629
-+library/async.c	shared	69282
-+library/uri.c	shared	69639
-+library/date.c	shared	69930
-+library/bigint_object.c	shared	71181
-+library/base_objects.c	shared	71442
-+library/typed_array.c	shared	71840
-+library/atomics.c	shared	75210
-+library/performance.c	shared	75764
-+library/weak.c	shared	75914
-+core/weak_dead.c	core	76334
-+library/callsite.c	shared	76644
-+library/domexception.c	shared	76840
-+library/base64.c	shared	77072
-+library/end.c	shared	78120
++image/eval.c	shared	47517
++image/image.c	shared	47900
++library/lists.c	shared	50725
++library/object.c	shared	51193
++library/function.c	shared	52711
++library/error.c	shared	53199
++library/array.c	shared	53509
++library/iterator.c	shared	55701
++library/number.c	shared	57296
++library/string.c	shared	57659
++library/math.c	shared	59620
++library/regexp.c	shared	60292
++library/json.c	shared	62674
++library/reflect.c	shared	63737
++library/proxy.c	shared	63916
++library/symbol.c	shared	65011
++core/weak_keys.c	core	65142
++library/map.c	shared	65317
++library/generator.c	shared	66943
++library/promise.c	shared	67635
++library/async.c	shared	69288
++library/uri.c	shared	69645
++library/date.c	shared	69936
++library/bigint_object.c	shared	71187
++library/base_objects.c	shared	71448
++library/typed_array.c	shared	71846
++library/atomics.c	shared	75216
++library/performance.c	shared	75770
++library/weak.c	shared	75920
++core/weak_dead.c	core	76340
++library/callsite.c	shared	76650
++library/domexception.c	shared	76846
++library/base64.c	shared	77078
++library/end.c	shared	78126

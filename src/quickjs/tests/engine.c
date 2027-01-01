@@ -454,32 +454,6 @@ static JSValue run_enter(JSContext *context, JSValueConst this_value, int argc, 
     return JS_UNDEFINED;
 }
 
-static void parsing_preserves_a_pending_stop(void)
-{
-    const char *sources[] = { "1 + 2", "let =" };
-    for (int i = 0; i < countof(sources); i++) {
-        JSValue frame = JS_NewObject(ctx);
-        JS_SetAsyncContext(rt, js_dup(frame));
-        JS_ThrowInterrupted(ctx);
-        JSValue stop = js_dup(js_exception_get(rt));
-        JS_SetAsyncContext(rt, JS_UNDEFINED);
-        JSValue code = JS_Eval(ctx, sources[i], strlen(sources[i]), "pending.js", JS_EVAL_FLAG_COMPILE_ONLY);
-        CHECK(JS_IsException(code) == (i == 1));
-        JS_FreeValue(ctx, code);
-        JS_RunGC(rt);
-        JSValue context = JS_GetExceptionAsyncContext(rt);
-        JSValue error = JS_GetException(ctx);
-        CHECK(JS_IsUncatchableError(error));
-        CHECK(JS_IsStrictEqual(ctx, error, stop));
-        CHECK(JS_IsStrictEqual(ctx, context, frame));
-        CHECK(!JS_HasException(ctx));
-        JS_FreeValue(ctx, error);
-        JS_FreeValue(ctx, context);
-        JS_FreeValue(ctx, stop);
-        JS_FreeValue(ctx, frame);
-    }
-}
-
 static void an_error_keeps_its_async_context(void)
 {
     static const struct {
@@ -1621,6 +1595,38 @@ static void a_date_of_one_number_is_read_as_in_bun(void)
 static int stops_at_once(JSContext *context, void *opaque)
 {
     return 1;
+}
+
+static void parsing_preserves_a_pending_stop(void)
+{
+    const char *sources[] = { "1 + 2", "let =", "1 + 2 + 3 + 4" };
+    for (int i = 0; i < countof(sources); i++) {
+        JSValue frame = JS_NewObject(ctx);
+        JS_SetAsyncContext(rt, js_dup(frame));
+        JS_ThrowInterrupted(ctx);
+        JSValue stop = js_dup(js_exception_get(rt));
+        JS_SetAsyncContext(rt, JS_UNDEFINED);
+        if (i == 2) {
+            JS_SetInterruptHandler(rt, stops_at_once, NULL);
+            ctx->interrupt_counter = 1;
+        }
+        JSValue code = JS_Eval(ctx, sources[i], strlen(sources[i]), "pending.js", JS_EVAL_FLAG_COMPILE_ONLY);
+        if (i == 2)
+            JS_SetInterruptHandler(rt, NULL, NULL);
+        CHECK(JS_IsException(code) == (i != 0));
+        JS_FreeValue(ctx, code);
+        JS_RunGC(rt);
+        JSValue context = JS_GetExceptionAsyncContext(rt);
+        JSValue error = JS_GetException(ctx);
+        CHECK(JS_IsUncatchableError(error));
+        CHECK(JS_IsStrictEqual(ctx, error, stop));
+        CHECK(JS_IsStrictEqual(ctx, context, frame));
+        CHECK(!JS_HasException(ctx));
+        JS_FreeValue(ctx, error);
+        JS_FreeValue(ctx, context);
+        JS_FreeValue(ctx, stop);
+        JS_FreeValue(ctx, frame);
+    }
 }
 
 static void last_index_is_zero_after_a_stop(void)
