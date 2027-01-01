@@ -1109,8 +1109,8 @@ static uint32_t js_string_obj_get_length(JSContext *ctx, JSValueConst obj)
 
     /* This is a class exotic method: obj class_id is JS_CLASS_STRING */
     p = JS_VALUE_GET_OBJ(obj);
-    if (JS_VALUE_GET_TAG(p->u.object_data) == JS_TAG_STRING) {
-        p1 = JS_VALUE_GET_STRING(p->u.object_data);
+    if (JS_VALUE_GET_TAG(WriteBarrier_get(&p->u.object_data)) == JS_TAG_STRING) {
+        p1 = JS_VALUE_GET_STRING(WriteBarrier_get(&p->u.object_data));
         len = p1->len;
     }
     return len;

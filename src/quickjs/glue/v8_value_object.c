@@ -519,8 +519,8 @@ static V8Local v8_collection_entries(V8Local this, bool is_map)
             break;
         if (record->empty)
             continue;
-        if (JS_DefinePropertyValueUint32(ctx, entries, count++, js_dup(record->key), JS_PROP_C_W_E) < 0
-            || (is_map && JS_DefinePropertyValueUint32(ctx, entries, count++, js_dup(record->value), JS_PROP_C_W_E) < 0)) {
+        if (JS_DefinePropertyValueUint32(ctx, entries, count++, js_dup(WriteBarrier_get(&record->key)), JS_PROP_C_W_E) < 0
+            || (is_map && JS_DefinePropertyValueUint32(ctx, entries, count++, js_dup(WriteBarrier_get(&record->value)), JS_PROP_C_W_E) < 0)) {
             JS_FreeValue(ctx, entries);
             entries = JS_EXCEPTION;
         }

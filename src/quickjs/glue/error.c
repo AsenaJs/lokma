@@ -776,7 +776,7 @@ static uint8_t error_type_when_made(JSContext *ctx, JSObject *error, bool by_con
 /// holds it, and when the trace is gone, its place in the error does.
 static uint8_t error_type_of(JSRuntime *rt, JSObject *error)
 {
-    JSValueConst data = js_fields(error, object_data);
+    JSValueConst data = WriteBarrier_get(&js_fields(error, object_data));
     ErrorTrace *trace = error_trace_of(rt, data);
     if (trace)
         return trace->type;
@@ -791,11 +791,11 @@ static void error_set_type(JSContext *ctx, JSValueConst v, uint8_t type)
     JSObject *error = error_object(v);
     if (!error)
         return;
-    ErrorTrace *trace = error_trace_of(ctx->rt, js_fields(error, object_data));
+    ErrorTrace *trace = error_trace_of(ctx->rt, WriteBarrier_get(&js_fields(error, object_data)));
     if (trace)
         trace->type = type;
     else
-        error->u.object_data = js_int32(type);
+        WriteBarrier_setOwned(ctx->rt, &js_fields(error, object_data), error, js_int32(type));
 }
 
 /// `adds_position` is false where the stack of an error that had frames is captured again: what it has of a position stays where
@@ -805,9 +805,7 @@ static void error_set_trace(JSContext *ctx, JSValueConst error, JSValue holder, 
     JSObject *object = JS_VALUE_GET_OBJ(error);
     ErrorTrace *trace = error_trace_of(ctx->rt, holder);
     trace->type = error_type_of(ctx->rt, object);
-    JSValue previous = js_fields(object, object_data);
-    object->u.object_data = holder;
-    JS_FreeValue(ctx, previous);
+    WriteBarrier_setOwned(ctx->rt, &js_fields(object, object_data), object, holder);
     bool is_empty = !trace->count && JS_IsUndefined(trace->parsed_file);
     if (!is_empty && adds_position) {
         if (error_trace_has_position(trace)) {
@@ -1036,7 +1034,7 @@ static void error_give_stack(JSContext *ctx, JSValueConst error, const char *fil
     error_note_missing_part(ctx, error);
     size_t limit;
     JSValue holder = JS_NULL;
-    object->u.object_data = js_int32(error_type_when_made(ctx, object, skip_first));
+    WriteBarrier_setOwned(ctx->rt, &js_fields(object, object_data), object, js_int32(error_type_when_made(ctx, object, skip_first)));
     if (error_stack_limit(ctx, &limit) && limit) {
         holder = error_trace_create(ctx, error_walk_of_new(ctx, object, skip_first), limit);
         if (JS_IsException(holder)) {
@@ -1092,7 +1090,7 @@ static void error_on_backtrace(JSContext *ctx, JSValueConst error, const char *f
     JSValue async_context = JS_GetExceptionAsyncContext(rt);
     rt->current_exception = JS_UNINITIALIZED;
     JSObject *object = error_object(error);
-    if (object && JS_IsUndefined(js_fields(object, object_data)) && !error_has_own(object, JS_ATOM_stack))
+    if (object && JS_IsUndefined(WriteBarrier_get(&js_fields(object, object_data))) && !error_has_own(object, JS_ATOM_stack))
         error_give_stack(ctx, error, file, line, column, skip_first);
     if (!JS_IsUninitialized(pending) && error_same_value(pending, error))
         error_record_throw(ctx, error);
@@ -1236,7 +1234,7 @@ bool lk_error_throw_site(JSContext *ctx, JSValueConst error, const JSCode **code
     JSObject *object = error_object(error);
     ErrorTrace *trace = error_trace_of(ctx->rt, error_trace_of_throw(ctx->rt, error));
     if (!trace && object)
-        trace = error_trace_of(ctx->rt, js_fields(object, object_data));
+        trace = error_trace_of(ctx->rt, WriteBarrier_get(&js_fields(object, object_data)));
     if (!trace || !trace->count)
         return false;
     *code = error_code_of(trace->frames[0].function);
@@ -1957,11 +1955,11 @@ static int error_move_to_end(JSContext *ctx, JSValueConst error, const JSAtom *a
 static int error_materialize(JSContext *ctx, JSValueConst error, JSAtom atom)
 {
     JSObject *object = error_object(error);
-    ErrorTrace *trace = object ? error_trace_of(ctx->rt, js_fields(object, object_data)) : NULL;
+    ErrorTrace *trace = object ? error_trace_of(ctx->rt, WriteBarrier_get(&js_fields(object, object_data))) : NULL;
     if (!trace)
         return 0;
-    JSValue holder = js_fields(object, object_data);
-    object->u.object_data = js_int32(trace->type);
+    JSValue holder = WriteBarrier_take(ctx->rt, &js_fields(object, object_data));
+    WriteBarrier_initialize(&js_fields(object, object_data), js_int32(trace->type));
     bool has_stack = error_has_own(object, JS_ATOM_stack);
     JSAtom made[countof(error_lazy_names)];
     size_t count = 0;
@@ -2043,7 +2041,7 @@ static JSValue error_capture_stack_trace(JSContext *ctx, JSValueConst this_value
     if (JS_IsException(holder))
         return holder;
     JSObject *object = error_object(target);
-    const ErrorTrace *old = object ? error_trace_of(ctx->rt, js_fields(object, object_data)) : NULL;
+    const ErrorTrace *old = object ? error_trace_of(ctx->rt, WriteBarrier_get(&js_fields(object, object_data))) : NULL;
     if (old) {
         bool was_born_without_frames = !old->count && JS_IsUndefined(old->parsed_file) && !old->stays_without_position;
         if (was_born_without_frames && error_trace_has_position(error_trace_of(ctx->rt, holder)))
@@ -2093,8 +2091,8 @@ static JSValue error_append_stack_trace(JSContext *ctx, JSValueConst this_value,
     JSObject *destination = error_object(argv[1]);
     if (!source || !destination)
         return JS_ThrowTypeError(ctx, "First & second argument must be an Error object");
-    ErrorTrace *appended = error_trace_of(ctx->rt, js_fields(source, object_data));
-    const ErrorTrace *kept = error_trace_of(ctx->rt, js_fields(destination, object_data));
+    ErrorTrace *appended = error_trace_of(ctx->rt, WriteBarrier_get(&js_fields(source, object_data)));
+    const ErrorTrace *kept = error_trace_of(ctx->rt, WriteBarrier_get(&js_fields(destination, object_data)));
     if (source == destination || !kept || !appended)
         return JS_UNDEFINED;
     JSValue holder = error_trace_join(ctx, kept, kept->count, appended, SIZE_MAX);
@@ -3994,7 +3992,7 @@ void JSC__Exception__getStackTrace(LkValue exception, JSContext *ctx, ErrorZigTr
     ErrorTrace *trace = error_trace_of(ctx->rt, cell->slots[ERROR_EXCEPTION_TRACE]);
     JSObject *error = error_object(cell->slots[ERROR_EXCEPTION_VALUE]);
     if (!trace && error)
-        trace = error_trace_of(ctx->rt, js_fields(error, object_data));
+        trace = error_trace_of(ctx->rt, WriteBarrier_get(&js_fields(error, object_data)));
     if (trace)
         error_zig_trace_fill(ctx, trace, to);
 }
@@ -4228,7 +4226,7 @@ static bool error_is_top_in_text(JSContext *ctx, const ErrorTrace *thrown, uint3
 /// null then stands for the text of its `stack`.
 static const ErrorTrace *error_frames_to_print(JSContext *ctx, JSValueConst error, const ErrorTrace *thrown)
 {
-    const ErrorTrace *made = error_trace_of(ctx->rt, js_fields(JS_VALUE_GET_OBJ(error), object_data));
+    const ErrorTrace *made = error_trace_of(ctx->rt, WriteBarrier_get(&js_fields(JS_VALUE_GET_OBJ(error), object_data)));
     if (made && made->count)
         return error_is_thrown_where_made(thrown, 0, made, 0, false) ? thrown : made;
     uint32_t top = error_next_position(thrown, 0);
@@ -4356,7 +4354,7 @@ static void error_fill_own_position(JSContext *ctx, JSValueConst error, ErrorZig
 static void error_fill_from_error(JSContext *ctx, JSValueConst error, ErrorZigException *to, const ErrorTrace *without_text, bool has_frames)
 {
     JSObject *object = JS_VALUE_GET_OBJ(error);
-    const ErrorTrace *made = error_trace_of(ctx->rt, js_fields(object, object_data));
+    const ErrorTrace *made = error_trace_of(ctx->rt, WriteBarrier_get(&js_fields(object, object_data)));
     bool needs_text = !has_frames;
     if (needs_text && made && made->count) {
         to->stack.frames_source = ERROR_FRAMES_OF_ERROR;
@@ -4571,7 +4569,7 @@ void ZigException__collectSourceLines(LkValue value, JSContext *ctx, ErrorZigExc
     JSObject *error = error_object(error_unwrap(value));
     const ErrorTrace *trace = NULL;
     if (to->stack.frames_source == ERROR_FRAMES_OF_ERROR && error)
-        trace = error_trace_of(ctx->rt, js_fields(error, object_data));
+        trace = error_trace_of(ctx->rt, WriteBarrier_get(&js_fields(error, object_data)));
     else if (to->stack.frames_source == ERROR_FRAMES_OF_THROW && cell)
         trace = error_trace_of(ctx->rt, cell->slots[ERROR_EXCEPTION_TRACE]);
     for (uint8_t i = 0; trace && i < to->stack.frames_length; i++) {
@@ -4670,7 +4668,7 @@ static const ErrorTrace *error_trace_of_call_site(JSContext *ctx, LkValue call_s
 void ExpectDeferred__continueStackAt(JSContext *ctx, LkValue error, LkValue call_site)
 {
     JSObject *object = error_object(lk_decode(error));
-    const ErrorTrace *thrown = object ? error_trace_of(ctx->rt, js_fields(object, object_data)) : NULL;
+    const ErrorTrace *thrown = object ? error_trace_of(ctx->rt, WriteBarrier_get(&js_fields(object, object_data))) : NULL;
     const ErrorTrace *called = error_trace_of_call_site(ctx, call_site);
     if (!thrown || !called)
         return;
@@ -4762,7 +4760,7 @@ static bool error_set_async_stack(JSContext *ctx, LkValue error, LkValue promise
 {
     size_t limit;
     JSObject *object = error_object(lk_decode(error));
-    if (JS_VALUE_GET_TAG(js_fields(object, object_data)) == JS_TAG_INT || !error_stack_limit(ctx, &limit) || !limit)
+    if (JS_VALUE_GET_TAG(WriteBarrier_get(&js_fields(object, object_data))) == JS_TAG_INT || !error_stack_limit(ctx, &limit) || !limit)
         return false;
     ErrorWalk walk = { .is_async = true };
     js_walk_to(&walk.at, error_awaiting_frame(lk_decode(promise)));
@@ -4782,7 +4780,7 @@ void Bun__attachAsyncStackFromPromise(JSContext *ctx, LkValue error, LkValue pro
     JSObject *object = error_object(lk_decode(error));
     if (!object || promise == LK_EMPTY)
         return;
-    const ErrorTrace *made = error_trace_of(ctx->rt, js_fields(object, object_data));
+    const ErrorTrace *made = error_trace_of(ctx->rt, WriteBarrier_get(&js_fields(object, object_data)));
     if (made && error_trace_has_position(made))
         return;
     error_set_async_stack(ctx, error, promise);

@@ -1274,8 +1274,8 @@ static int test_runner_find_equal_key(JSContext *ctx, const TestRunnerMode *mode
     TestRunnerRecords records = { ctx, map };
     int found = false;
     while (!found && test_runner_next_record(&records)) {
-        JSValue other = js_dup(records.current->key);
-        JSValue value = js_dup(records.current->value);
+        JSValue other = js_dup(WriteBarrier_get(&records.current->key));
+        JSValue value = js_dup(WriteBarrier_get(&records.current->value));
         found = test_runner_compare(ctx, mode, stack, key, other, false);
         JS_FreeValue(ctx, other);
         if (found > 0 && found_value)
@@ -1295,9 +1295,9 @@ static int test_runner_compare_sets(JSContext *ctx, const TestRunnerMode *mode, 
     TestRunnerRecords records = { ctx, first };
     int same = true;
     while (same > 0 && test_runner_next_record(&records)) {
-        if (map_find_record(ctx, second, records.current->key))
+        if (map_find_record(ctx, second, WriteBarrier_get(&records.current->key)))
             continue;
-        JSValue key = js_dup(records.current->key);
+        JSValue key = js_dup(WriteBarrier_get(&records.current->key));
         same = test_runner_find_equal_key(ctx, mode, stack, key, second, NULL);
         JS_FreeValue(ctx, key);
     }
@@ -1313,10 +1313,10 @@ static int test_runner_compare_maps(JSContext *ctx, const TestRunnerMode *mode, 
     TestRunnerRecords records = { ctx, first };
     int same = true;
     while (same > 0 && test_runner_next_record(&records)) {
-        JSValue key = js_dup(records.current->key);
-        JSValue value = js_dup(records.current->value);
+        JSValue key = js_dup(WriteBarrier_get(&records.current->key));
+        JSValue value = js_dup(WriteBarrier_get(&records.current->value));
         const JSMapRecord *match = map_find_record(ctx, second, key);
-        JSValue other = match ? js_dup(match->value) : JS_UNDEFINED;
+        JSValue other = match ? js_dup(WriteBarrier_get(&match->value)) : JS_UNDEFINED;
         if (JS_IsUndefined(other))
             same = test_runner_find_equal_key(ctx, mode, stack, key, second, &other);
         if (same > 0)
@@ -1371,7 +1371,7 @@ static int test_runner_compare_data_views(JSContext *ctx, const TestRunnerMode *
 
 static int test_runner_compare_dates(const TestRunnerMode *mode, JSObject *a, JSObject *b)
 {
-    double first = test_runner_number(js_fields(a, object_data)), second = test_runner_number(js_fields(b, object_data));
+    double first = test_runner_number(WriteBarrier_get(&js_fields(a, object_data))), second = test_runner_number(WriteBarrier_get(&js_fields(b, object_data)));
     if (!mode->is_node)
         return first == second;
     return first == second || (isnan(first) && isnan(second)) ? TEST_RUNNER_UNDECIDED : TEST_RUNNER_DIFFERENT;
@@ -1583,7 +1583,7 @@ static int test_runner_compare_string_objects(JSContext *ctx, const TestRunnerMo
 /// Boxed primitives other than strings.
 static int test_runner_compare_boxes(JSContext *ctx, JSObject *a, JSObject *b)
 {
-    if (js_class_of(a) != js_class_of(b) || !js_same_value(ctx, js_fields(a, object_data), js_fields(b, object_data)))
+    if (js_class_of(a) != js_class_of(b) || !js_same_value(ctx, WriteBarrier_get(&js_fields(a, object_data)), WriteBarrier_get(&js_fields(b, object_data))))
         return false;
     return TEST_RUNNER_UNDECIDED;
 }
@@ -3032,8 +3032,8 @@ bool SnapshotFormat__forEachOfCollection(JSContext *ctx, LkValue value, LkValue 
     bool goes_on = true;
     for (uint32_t shown = 0; goes_on && test_runner_next_record(&records); shown++) {
         size_t mark = lk_scope_open(runtime);
-        LkValue first = lk_own(ctx, js_dup(records.current->key));
-        LkValue second = lk_own(ctx, js_dup(records.current->value));
+        LkValue first = lk_own(ctx, js_dup(WriteBarrier_get(&records.current->key)));
+        LkValue second = lk_own(ctx, js_dup(WriteBarrier_get(&records.current->value)));
         bool is_too_wide = shown == max_width;
         goes_on = each(context, is_too_wide ? LK_EMPTY : first, second) && !is_too_wide && !JS_HasException(ctx);
         lk_scope_close(runtime, mark);

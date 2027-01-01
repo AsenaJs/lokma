@@ -2,6 +2,7 @@
 /* runtime functions & objects */
 #include "../doors_objects_today.h"
 #include "../doors_lists_today.h"
+#include "../doors_texts_today.h"
 
 static JSValue js_string_constructor(JSContext *ctx, JSValueConst this_val,
                                      int argc, JSValueConst *argv);

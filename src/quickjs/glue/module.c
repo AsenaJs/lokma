@@ -2276,7 +2276,7 @@ static JSValue module_directory(JSContext *ctx, JSValueConst filename, JSValueCo
 
 static JSValue module_node_dirname(JSContext *ctx, JSValueConst path)
 {
-    JSValueConst text = JS_GetClassID(path) == JS_CLASS_STRING ? js_fields(JS_VALUE_GET_OBJ(path), object_data) : path;
+    JSValueConst text = JS_GetClassID(path) == JS_CLASS_STRING ? WriteBarrier_get(&js_fields(JS_VALUE_GET_OBJ(path), object_data)) : path;
     if (!JS_IsString(text))
         return module_throw_invalid_type(ctx, "path", text);
 #ifdef _WIN32
@@ -6757,7 +6757,7 @@ void lk_module_evict_all(JSContext *ctx, bool keeps_packages)
     list_for_each_safe(el, next, &map->records) {
         JSMapRecord *record = list_entry(el, JSMapRecord, link);
         LkStringView view;
-        if (!keeps_packages || !lk_view(ctx, record->key, &view) || !lk_module_is_in_package(&view))
+        if (!keeps_packages || !lk_view(ctx, WriteBarrier_get(&record->key), &view) || !lk_module_is_in_package(&view))
             map_delete_record(ctx->rt, map, record);
     }
 }
@@ -6775,7 +6775,7 @@ static void module_keep_required(JSContext *ctx, ModuleState *state)
         list_for_each(el, &map->records) {
             const JSMapRecord *record = list_entry(el, JSMapRecord, link);
             if (succeeded && !record->empty)
-                succeeded = module_map_set(ctx, kept, record->key, record->value);
+                succeeded = module_map_set(ctx, kept, WriteBarrier_get(&record->key), WriteBarrier_get(&record->value));
         }
     }
     if (succeeded) {
@@ -7161,9 +7161,9 @@ static bool module_add_importers(JSContext *ctx, ModuleState *state, ModuleKeys 
     if (records) {
         list_for_each(el, &records->records) {
             const JSMapRecord *record = list_entry(el, JSMapRecord, link);
-            if (!succeeded || record->empty || !module_has_required(ctx, record->value, required))
+            if (!succeeded || record->empty || !module_has_required(ctx, WriteBarrier_get(&record->value), required))
                 continue;
-            JSAtom requirer = JS_ValueToAtom(ctx, record->key);
+            JSAtom requirer = JS_ValueToAtom(ctx, WriteBarrier_get(&record->key));
             succeeded = requirer != JS_ATOM_NULL && module_keys_add(ctx, &found, requirer);
             JS_FreeAtom(ctx, requirer);
         }
@@ -7321,15 +7321,15 @@ static void module_require_preloaded(JSContext *ctx, ModuleState *state)
         if (record->empty)
             continue;
         JSValueConst map = module_require_map(ctx, state);
-        if (module_map_has(ctx, map, record->key)) {
-            JSValue current = module_map_get(ctx, map, record->key);
-            bool is_same = JS_IsSameValue(ctx, current, record->value);
+        if (module_map_has(ctx, map, WriteBarrier_get(&record->key))) {
+            JSValue current = module_map_get(ctx, map, WriteBarrier_get(&record->key));
+            bool is_same = JS_IsSameValue(ctx, current, WriteBarrier_get(&record->value));
             JS_FreeValue(ctx, current);
             if (is_same)
                 continue;
         }
-        module_let_go(ctx, state, record->key);
-        module_map_set(ctx, map, record->key, record->value);
+        module_let_go(ctx, state, WriteBarrier_get(&record->key));
+        module_map_set(ctx, map, WriteBarrier_get(&record->key), WriteBarrier_get(&record->value));
     }
 }
 
@@ -7358,10 +7358,10 @@ static void module_let_go_of_dependents(JSContext *ctx, ModuleState *state)
             continue;
         list_for_each_safe(el, next, &map->records) {
             const JSMapRecord *record = list_entry(el, JSMapRecord, link);
-            if (record->empty || module_is_required_by_preloads(ctx, state, record->key, record->value) || !module_has_required_replaced(ctx, record->value))
+            if (record->empty || module_is_required_by_preloads(ctx, state, WriteBarrier_get(&record->key), WriteBarrier_get(&record->value)) || !module_has_required_replaced(ctx, WriteBarrier_get(&record->value)))
                 continue;
             has_changed = true;
-            JSValue name = js_dup(record->key);
+            JSValue name = js_dup(WriteBarrier_get(&record->key));
             module_let_go(ctx, state, name);
             JS_FreeValue(ctx, name);
         }
@@ -8879,7 +8879,7 @@ static int module_cache_get_own_property_names(JSContext *caller, JSPropertyEnum
         JSMapRecord *record = list_entry(el, JSMapRecord, link);
         if (record->empty || length == capacity)
             continue;
-        JSAtom key = JS_ValueToAtom(ctx, record->key);
+        JSAtom key = JS_ValueToAtom(ctx, WriteBarrier_get(&record->key));
         if (key == JS_ATOM_NULL) {
             js_free_prop_enum(ctx, list, length);
             return -1;

@@ -531,8 +531,7 @@ static JSValue js_json_parse(JSContext *ctx, JSValueConst this_val,
             goto fail1;
 
         obj = JS_ParseJSON_internal(ctx, str, len, "<input>", pr1,
-                                    JS_VALUE_GET_TAG(argv[0]) == JS_TAG_STRING_ROPE ? JS_VALUE_GET_STRING_ROPE(argv[0])->is_wide_char
-                                    : JS_VALUE_GET_TAG(argv[0]) == JS_TAG_STRING && js_text_is_wide(JS_VALUE_GET_STRING(argv[0])));
+                                    js_value_text_is_wide(argv[0]));
         if (JS_IsException(obj))
             goto fail1;
 
@@ -721,7 +720,7 @@ static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
                 goto exception;
             goto concat_primitive;
         } else if (cl == JS_CLASS_BOOLEAN || cl == JS_CLASS_BIG_INT) {
-            set_value(ctx, &val, js_dup(js_fields(p, object_data)));
+            set_value(ctx, &val, js_dup(WriteBarrier_get(&js_fields(p, object_data))));
             goto concat_primitive;
         } else if (cl == JS_CLASS_RAWJSON) {
             JSValue val1;

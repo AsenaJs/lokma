@@ -987,7 +987,7 @@ static LkValue collections_try_copy(JSContext *ctx, LkValue source, int magic)
     struct list_head *el;
     list_for_each(el, &from->records) {
         JSMapRecord *record = list_entry(el, JSMapRecord, link);
-        if (!record->empty && !(collections_can_stay(record->key) && collections_can_stay(record->value)))
+        if (!record->empty && !(collections_can_stay(WriteBarrier_get(&record->key)) && collections_can_stay(WriteBarrier_get(&record->value))))
             return LK_EMPTY;
     }
     JSValue copy = js_map_constructor(ctx, JS_UNDEFINED, 0, NULL, magic);
@@ -998,12 +998,12 @@ static LkValue collections_try_copy(JSContext *ctx, LkValue source, int magic)
         JSMapRecord *record = list_entry(el, JSMapRecord, link);
         if (record->empty)
             continue;
-        JSMapRecord *added = map_add_record(ctx, to, record->key, record->hash);
+        JSMapRecord *added = map_add_record(ctx, JS_VALUE_GET_OBJ(copy), to, WriteBarrier_get(&record->key), record->hash);
         if (!added) {
             JS_FreeValue(ctx, copy);
             return collections_give_up(ctx);
         }
-        added->value = js_dup(record->value);
+        WriteBarrier_set(ctx->rt, &added->value, JS_VALUE_GET_OBJ(copy), WriteBarrier_get(&record->value));
     }
     return lk_own(ctx, copy);
 }
@@ -1043,11 +1043,12 @@ LkValue JSC__JSSet__keys(LkValue set, JSContext *ctx)
     return collections_iterator(ctx, set, JS_ITERATOR_KIND_KEY, MAGIC_SET);
 }
 
-static JSMapRecord *collections_iterator_step(JSContext *ctx, JSMapIteratorData *iterator)
+static JSMapRecord *collections_iterator_step(JSContext *ctx, JSObject *p)
 {
-    if (JS_IsUndefined(iterator->obj))
+    JSMapIteratorData *iterator = js_fields(p, map_iterator_data);
+    if (JS_IsUndefined(WriteBarrier_get(&iterator->obj)))
         return NULL;
-    JSMapState *state = js_fields(JS_VALUE_GET_OBJ(iterator->obj), map_state);
+    JSMapState *state = js_fields(JS_VALUE_GET_OBJ(WriteBarrier_get(&iterator->obj)), map_state);
     struct list_head *el = state->records.next;
     if (iterator->cur_record) {
         el = iterator->cur_record->link.next;
@@ -1063,29 +1064,28 @@ static JSMapRecord *collections_iterator_step(JSContext *ctx, JSMapIteratorData 
         el = record->link.next;
     }
     iterator->cur_record = NULL;
-    JS_FreeValue(ctx, iterator->obj);
-    iterator->obj = JS_UNDEFINED;
+    WriteBarrier_setOwned(ctx->rt, &iterator->obj, p, JS_UNDEFINED);
     return NULL;
 }
 
 LkValue JSC__JSMapOrSetIterator__next(LkValue iterator, JSContext *ctx, LkValue *value)
 {
     JSObject *p = collections_object(iterator);
-    JSMapRecord *record = collections_iterator_step(ctx, js_fields(p, map_iterator_data));
+    JSMapRecord *record = collections_iterator_step(ctx, p);
     if (!record)
         return LK_EMPTY;
     if (js_class_of(p) == JS_CLASS_MAP_ITERATOR)
-        *value = lk_own(ctx, js_dup(record->value));
-    return lk_own(ctx, js_dup(record->key));
+        *value = lk_own(ctx, js_dup(WriteBarrier_get(&record->value)));
+    return lk_own(ctx, js_dup(WriteBarrier_get(&record->key)));
 }
 
 void JSC__JSMapOrSetIterator__upcoming(LkValue iterator, JSContext *ctx, CollectionsUpcoming *upcoming)
 {
     JSObject *p = collections_object(iterator);
     JSMapIteratorData *data = js_fields(p, map_iterator_data);
-    if (JS_IsUndefined(data->obj))
+    if (JS_IsUndefined(WriteBarrier_get(&data->obj)))
         return;
-    JSMapState *state = js_fields(JS_VALUE_GET_OBJ(data->obj), map_state);
+    JSMapState *state = js_fields(JS_VALUE_GET_OBJ(WriteBarrier_get(&data->obj)), map_state);
     struct list_head *first = data->cur_record ? data->cur_record->link.next : state->records.next;
     uint32_t count = 0;
     for (struct list_head *el = first; el != &state->records && count < COLLECTIONS_QUICK_ENTRIES; el = el->next)
@@ -1104,9 +1104,9 @@ void JSC__JSMapOrSetIterator__upcoming(LkValue iterator, JSContext *ctx, Collect
         JSMapRecord *record = list_entry(el, JSMapRecord, link);
         if (record->empty)
             continue;
-        snapshot->entries[filled * stride] = lk_peek(js_dup(record->key));
+        snapshot->entries[filled * stride] = lk_peek(js_dup(WriteBarrier_get(&record->key)));
         if (has_values)
-            snapshot->entries[filled * stride + 1] = lk_peek(js_dup(record->value));
+            snapshot->entries[filled * stride + 1] = lk_peek(js_dup(WriteBarrier_get(&record->value)));
         filled++;
     }
     *upcoming = (CollectionsUpcoming){
@@ -1124,9 +1124,8 @@ void JSC__JSMapOrSetIterator__moveTo(LkValue iterator, JSContext *ctx, LkValue s
     if (!storage)
         return;
     CollectionsSnapshot *snapshot = (void *)(uintptr_t)storage;
-    JSMapIteratorData *data = collections_object(iterator)->u.map_iterator_data;
     for (uint32_t i = 0; i < entry; i++)
-        collections_iterator_step(ctx, data);
+        collections_iterator_step(ctx, collections_object(iterator));
     for (uint32_t i = 0; i < snapshot->count * snapshot->stride; i++) {
         if (i < entry * snapshot->stride)
             lk_own(ctx, lk_decode(snapshot->entries[i]));

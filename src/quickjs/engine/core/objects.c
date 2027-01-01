@@ -132,7 +132,7 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
     case JS_CLASS_SYMBOL:
     case JS_CLASS_DATE:
     case JS_CLASS_BIG_INT:
-        p->u.object_data = JS_UNDEFINED;
+        WriteBarrier_initialize(&p->u.object_data, JS_UNDEFINED);
         goto set_exotic;
     case JS_CLASS_REGEXP:
         p->u.regexp.pattern = NULL;
@@ -287,9 +287,7 @@ static int JS_SetObjectData(JSContext *ctx, JSValueConst obj, JSValue val)
         case JS_CLASS_SYMBOL:
         case JS_CLASS_DATE:
         case JS_CLASS_BIG_INT:
-            JS_FreeValue(ctx, p->u.object_data);
-            p->u.object_data = val; /* for JS_CLASS_STRING, 'val' must
-                                       be JS_TAG_STRING (and not a rope) */
+            WriteBarrier_setOwned(ctx->rt, &p->u.object_data, p, val);
             return 0;
         }
     }

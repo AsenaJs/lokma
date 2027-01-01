@@ -29,7 +29,7 @@ static void what_is_it(void)
         js_set_flag(p, flag, before);
         CHECK(js_has_flag(p, flag) == before);
     }
-    CHECK(JS_VALUE_GET_INT(js_fields(object("new Number(41)"), object_data)) == 41);
+    CHECK(JS_VALUE_GET_INT(WriteBarrier_get(&js_fields(object("new Number(41)"), object_data))) == 41);
 }
 
 static void properties_are_found_and_changed(void)

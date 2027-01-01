@@ -791,8 +791,8 @@ static void profiler_object_edges(ProfilerGraph *graph, const JSObject *object)
             if (record->empty)
                 continue;
             if (js_class_of(object) == JS_CLASS_MAP)
-                profiler_named_value_edge(graph, "key", record->key);
-            profiler_named_value_edge(graph, "value", js_class_of(object) == JS_CLASS_MAP ? record->value : record->key);
+                profiler_named_value_edge(graph, "key", WriteBarrier_get(&record->key));
+            profiler_named_value_edge(graph, "value", js_class_of(object) == JS_CLASS_MAP ? WriteBarrier_get(&record->value) : WriteBarrier_get(&record->key));
         }
     } else if (js_class_of(object) == JS_CLASS_PROMISE) {
         profiler_named_value_edge(graph, "result", WriteBarrier_get(&js_fields(object, promise).promise_result));

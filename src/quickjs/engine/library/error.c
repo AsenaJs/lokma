@@ -186,7 +186,7 @@ static JSValue js_error_get_stack(JSContext *ctx, JSValueConst this_val)
     p = JS_VALUE_GET_OBJ(this_val);
     if (js_class_of(p) != JS_CLASS_ERROR)
         return JS_UNDEFINED;
-    return js_dup(js_fields(p, object_data));
+    return js_dup(WriteBarrier_get(&js_fields(p, object_data)));
 }
 
 static JSValue js_error_set_stack(JSContext *ctx, JSValueConst this_val,
