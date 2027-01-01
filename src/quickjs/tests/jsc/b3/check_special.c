@@ -26,6 +26,9 @@ static void testCheck(AirCode *code, AirOpcode opcode)
     assert(s != AirCode_checkSpecial(code, opcode, true, 3, RoleMode_ForceLateUseUnlessRecoverable));
     AirInst inst = AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_resCond(Overflow), reg(regT0), reg(regT0), reg(regT0));
     assert(s->type->isValid(s, &inst));
+    inst.origin = x;
+    assert(!s->type->isValid(s, &inst));
+    inst.origin = check;
     AirInst shortInst = AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_resCond(Overflow), reg(regT0));
     assert(!s->type->isValid(s, &shortInst));
     code->frameSize = 96;
@@ -49,7 +52,7 @@ static void testCheck(AirCode *code, AirOpcode opcode)
     assert(size && jit->buffer.size > size && exits == 1);
 }
 
-static void testAddressRecovery(AirCode *code, AirOpcode opcode, bool fourArgs)
+static void testAddressRecovery(AirCode *code, AirOpcode opcode, bool fourArgs, GPRReg base)
 {
     B3Procedure *p = code->proc;
     B3Type type = opcode == Air_BranchAdd64 ? B3_Int64 : B3_Int32;
@@ -60,7 +63,7 @@ static void testAddressRecovery(AirCode *code, AirOpcode opcode, bool fourArgs)
     unsigned exits = 0;
     B3StackmapValue_setGenerator(stackmap, exitGenerator, &exits);
     AirSpecial *s = AirCode_checkSpecial(code, opcode, false, fourArgs ? 4 : 3, RoleMode_ForceLateUseUnlessRecoverable);
-    AirArg mem = AirArg_addr(AirTmp_fromReg(regT0), 8), dst = reg(regT0);
+    AirArg mem = AirArg_addr(AirTmp_fromReg(base), 8), dst = reg(regT0);
     AirInst inst = fourArgs
         ? AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_resCond(Overflow), dst, mem, dst, dst)
         : AirInst_of(code, Air_Patch, check, AirArg_special(s), AirArg_resCond(Overflow), mem, dst, dst);
@@ -73,8 +76,8 @@ static void testAddressRecovery(AirCode *code, AirOpcode opcode, bool fourArgs)
     path.run(jit, &context, path.data);
     MacroAssembler *expected = MacroAssembler_new(code->arena);
     push_r(expected, regT0);
-    Jump fail = opcode == Air_BranchSub32 ? branchSub32_cmr(expected, Overflow, (Address){ regT0, 8 }, regT0)
-        : branchAdd64_cmr(expected, Overflow, (Address){ regT0, 8 }, regT0);
+    Jump fail = opcode == Air_BranchSub32 ? branchSub32_cmr(expected, Overflow, (Address){ base, 8 }, regT0)
+        : branchAdd64_cmr(expected, Overflow, (Address){ base, 8 }, regT0);
     add64_ir(expected, TrustedImm(8), stackPointerRegister);
     Jump_link(expected, fail);
     pop_r(expected, regT0);
@@ -125,9 +128,10 @@ int main(void)
     AirCode *code = AirCode_new(p);
     testCheck(code, Air_BranchAdd32);
     testCheck(code, Air_BranchAdd64);
-    testAddressRecovery(code, Air_BranchAdd64, false);
-    testAddressRecovery(code, Air_BranchAdd64, true);
-    testAddressRecovery(code, Air_BranchSub32, false);
+    testAddressRecovery(code, Air_BranchAdd64, false, regT0);
+    testAddressRecovery(code, Air_BranchAdd64, false, regT1);
+    testAddressRecovery(code, Air_BranchAdd64, true, regT0);
+    testAddressRecovery(code, Air_BranchSub32, false, regT0);
     testCall(code);
     Arena_end(&arena);
     return 0;

@@ -68,7 +68,7 @@ static void B3CheckSpecial_forEachArg(AirSpecial *base, AirInst *i, AirArgCallba
 static bool B3CheckSpecial_isValid(AirSpecial *base, AirInst *i)
 {
     const B3CheckSpecial *s = (const B3CheckSpecial *)base;
-    if (i->numArgs <= s->numCheckArgs || !i->origin)
+    if (i->numArgs <= s->numCheckArgs || !i->origin || !B3Opcode_isCheck((B3Opcode)i->origin->kind.opcode))
         return false;
     B3StackmapArgs ignored = B3CheckSpecial_ignoredArgs(s, i);
     uint32_t children = B3Value_numChildren(i->origin);
@@ -110,7 +110,7 @@ static uint32_t B3CheckSpecial_shouldTryAliasingDef(AirSpecial *base, AirInst *i
     return branchDef == UINT32_MAX ? UINT32_MAX : branchDef + 1;
 }
 
-typedef struct B3CheckSpecial_LatePath { const B3CheckSpecial *special; B3StackmapValue *value; B3ValueRep *reps; uint32_t numReps; Jump fail; AirTmp savedBase; AirArg args[]; } B3CheckSpecial_LatePath;
+typedef struct B3CheckSpecial_LatePath { const B3CheckSpecial *special; B3StackmapValue *value; B3ValueRep *reps; uint32_t numReps; Jump fail; AirTmp savedDestination; AirArg args[]; } B3CheckSpecial_LatePath;
 
 static void B3CheckSpecial_generateTwo(MacroAssembler *jit, AirGenerationContext *context, AirOpcode opcode, const AirArg *src, const AirArg *dst)
 {
@@ -165,7 +165,7 @@ static void B3CheckSpecial_undoOperation(MacroAssembler *jit, AirGenerationConte
     }
 }
 
-static AirTmp B3CheckSpecial_overwrittenBase(AirInst *branch)
+static AirTmp B3CheckSpecial_destinationToSave(AirInst *branch)
 {
     if (branch->opcode != Air_BranchAdd32 && branch->opcode != Air_BranchAdd64 && branch->opcode != Air_BranchSub32 && branch->opcode != Air_BranchSub64)
         return 0;
@@ -173,8 +173,10 @@ static AirTmp B3CheckSpecial_overwrittenBase(AirInst *branch)
     const AirArg *dst = &args[branch->numArgs - 1];
     if (!AirArg_isReg(dst))
         return 0;
+    bool inPlace = branch->numArgs == 3 || AirArg_equals(&args[1], dst) || AirArg_equals(&args[2], dst);
     for (uint32_t n = 1; n + 1 < branch->numArgs; ++n) {
-        if (args[n].kind == AirArg_Addr && args[n].base == dst->base)
+        if (args[n].kind == AirArg_Addr && args[n].base != AirTmp_fromReg(stackPointerRegister)
+            && (inPlace || args[n].base == dst->base))
             return dst->base;
     }
     return 0;
@@ -184,8 +186,8 @@ static void B3CheckSpecial_runLatePath(MacroAssembler *jit, AirGenerationContext
 {
     const B3CheckSpecial_LatePath *path = data;
     Jump_link(jit, path->fail);
-    if (path->savedBase)
-        popToRestore_r(jit, AirTmp_reg(path->savedBase));
+    if (path->savedDestination)
+        popToRestore_r(jit, AirTmp_reg(path->savedDestination));
     else
         B3CheckSpecial_undoOperation(jit, context, path);
     B3StackmapGenerationParams params = { path->value, path->reps, path->numReps, NULL, NULL, context, context->code->proc };
@@ -200,11 +202,11 @@ static Jump B3CheckSpecial_generate(AirSpecial *base, AirInst *i, MacroAssembler
     Arena *arena = base->code->arena;
     AirInst hidden = B3CheckSpecial_hiddenBranch(s, i);
     B3CheckSpecial_LatePath *path = Arena_allocate(arena, sizeof *path + s->numCheckArgs * sizeof *path->args);
-    path->savedBase = B3CheckSpecial_overwrittenBase(&hidden);
-    if (path->savedBase)
-        pushToSave_r(jit, AirTmp_reg(path->savedBase));
+    path->savedDestination = B3CheckSpecial_destinationToSave(&hidden);
+    if (path->savedDestination)
+        pushToSave_r(jit, AirTmp_reg(path->savedDestination));
     path->fail = AirInst_generate(&hidden, jit, context);
-    if (path->savedBase)
+    if (path->savedDestination)
         add64_ir(jit, TrustedImm(sizeof(uint64_t)), stackPointerRegister);
     B3_check(Jump_isSet(path->fail), "a check whose branch gives no jump");
     B3StackmapArgs ignored = B3CheckSpecial_ignoredArgs(s, i);
