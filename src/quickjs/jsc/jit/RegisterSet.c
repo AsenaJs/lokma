@@ -60,13 +60,12 @@ RegisterSet RegisterSet_registersToSaveForCCall(RegisterSet live) { return witho
 
 RegisterAtOffsetList *RegisterAtOffsetList_new(Arena *arena, RegisterSet set, OffsetBaseType base)
 {
+    set.bits |= set.upper;
     RegisterAtOffsetList *list = Arena_allocate(arena, sizeof *list + RegisterSet_numberOfSetRegisters(set) * sizeof list->registers[0]);
     int32_t offset = base == FramePointerBased ? -(int32_t)RegisterSet_byteSizeOfSetRegisters(set) : 0;
     list->count = 0;
     RegisterSet_for(set, reg) {
         bool wide = set.upper & RegisterSet_bit(reg);
-        if (wide)
-            offset = (offset + 15) & ~15;
         list->registers[list->count++] = (RegisterAtOffset){ reg, wide ? Width128 : Width64, offset };
         offset += wide ? 16 : 8;
     }
