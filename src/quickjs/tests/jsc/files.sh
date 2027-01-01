@@ -70,7 +70,7 @@ for each in program only; do
     }' "$each.objects" "$each.nm" > "$each.symbols" ||
     { echo "error: incomplete llvm-nm inspection of $each" >&2; exit 1; }
   xargs -r llvm-readelf --wide --symbols < "$each.objects" > "$each.elf"
-  awk '$1 ~ /^[0-9]+:$/ && $5 != "LOCAL" { print $8 }' "$each.elf" > "$each.expected"
+  awk '$1 ~ /^[0-9]+:$/ && $5 != "LOCAL" { for (i = 1; i <= 7; i++) sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+/, ""); print }' "$each.elf" > "$each.expected"
   cut -d ' ' -f 2- "$each.symbols" > "$each.actual"
   for names in "$each.expected" "$each.actual"; do sort -o "$names" "$names"; done
   cmp -s "$each.expected" "$each.actual" ||
@@ -79,12 +79,12 @@ done
 xargs llvm-size -t < program.objects > size
 bytes=$(awk '$NF == "(TOTALS)" { sum += $1 + $2; totals++ } END { if (!totals) exit 1; print sum }' size)
 echo "$processor: $(wc -l < tests.tsv) files, $(wc -l < program.tsv) of them for a program, $bytes bytes"
-awk '$1 ~ /^[TDRBC]$/ { print $2 }' program.symbols > here
+awk '$1 ~ /^[TDRBC]$/ { sub(/^[^ ]+ /, ""); print }' program.symbols > here
 sort -o here here
 uniq -d < here > twice
-awk '$1 == "U" { print $2 }' program.symbols > asked
+awk '$1 == "U" { sub(/^[^ ]+ /, ""); print }' program.symbols > asked
 sort -u -o asked asked
-awk '$1 == "T" { print $2 }' only.symbols > dumps
+awk '$1 == "T" { sub(/^[^ ]+ /, ""); print }' only.symbols > dumps
 sort -u -o dumps dumps
 comm -12 asked dumps > missed
 [ ! -s twice ] || { echo "error: with two bodies:"; cat twice; }

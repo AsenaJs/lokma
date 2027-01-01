@@ -112,6 +112,11 @@ class Files(unittest.TestCase):
         self.tool("llvm-nm", f'case "$*" in *Dump.c.o*) exit 1 ;; esac\nexec "{nm}" "$@"')
         self.check(error="llvm-nm failed for only")
 
+    def test_spaces_in_symbol(self):
+        self.source.write_text('int example(void) __asm__("example function");\nint example(void) { return 42; }\n')
+        out = self.check()
+        self.assertEqual((out / "here").read_text(), "example function\n")
+
     def test_duplicate(self):
         (self.jsc / "Other.c").write_text("int example(void) { return 1; }\n")
         out = self.check(error="with two bodies")
