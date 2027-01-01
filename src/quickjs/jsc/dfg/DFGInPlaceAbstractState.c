@@ -117,8 +117,8 @@ Value *DFGInPlaceAbstractState_operand(State *s, DFGOperand o) { return DFGInPla
 Value *DFGInPlaceAbstractState_variables(State *s)
 {
     for (uint32_t i = DFGOperandCounts_numberOfOperands(s->graph->operands); i--;)
-        activate(s, i);
-    return s->variables;
+        DFGInPlaceAbstractState_atIndex(s, i);
+    return s->kind == DFG_AtTail ? s->block->valuesAtTail : s->variables;
 }
 Value *DFGInPlaceAbstractState_forNode(State *s, DFGNodeFlowProjection node)
 {
@@ -129,9 +129,16 @@ Value *DFGInPlaceAbstractState_forNode(State *s, DFGNodeFlowProjection node)
 Value *DFGInPlaceAbstractState_forTupleNode(State *s, DFGNode *node, uint32_t index) { return forTuple(s, node, index); }
 bool DFGInPlaceAbstractState_hasClearedAbstractState(State *s, DFGNodeFlowProjection node)
 {
+    DFGNode *n = DFGNodeFlowProjection_node(node);
+    if (DFGNode_isTuple(n)) {
+        for (uint32_t i = 0; i < DFGNode_tupleSize(n); i++) {
+            if (!DFGAbstractValue_isClear(State_tuplePlace(s, n, i)))
+                return false;
+        }
+        return true;
+    }
     if (!DFGAbstractValue_isClear(State_place(s, node)))
         return false;
-    DFGNode *n = DFGNodeFlowProjection_node(node);
     return n->op != DFG_Phi || DFGNodeFlowProjection_isShadow(node) || DFGAbstractValue_isClear(State_place(s, DFGNodeFlowProjection_shadowOf(n)));
 }
 

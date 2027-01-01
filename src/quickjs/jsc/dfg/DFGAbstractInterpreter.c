@@ -4,6 +4,7 @@
 #include "DFGAbstractState.h"
 #include "operations.h"
 #include "../interpreter/Interpreter.h"
+#include "../runtime/JSString.h"
 #include <math.h>
 #include <stdio.h>
 
@@ -170,7 +171,7 @@ static TriState constantToBoolean(JSValue v)
     if (cell->type == HeapBigIntType)
         return ((const JSBigInt *)cell)->length ? TriState_True : TriState_False;
     if (cell->type == StringType) {
-        const uintptr_t fiber = ((const JSString *)cell)->fiber;
+        const uintptr_t fiber = JSString_fiberConcurrently((const JSString *)cell);
         return fiber & isRopeInPointer || ((const StringImpl *)(fiber & ~(uintptr_t)7))->length ? TriState_True : TriState_False;
     }
     if (cell->flags & MasqueradesAsUndefined)
@@ -561,8 +562,7 @@ static const StringImpl *lettersOf(JSValue v)
 {
     if (!isStringValue(v))
         return NULL;
-    const uintptr_t fiber = ((const JSString *)JSValue_asCell(v))->fiber;
-    return fiber & isRopeInPointer ? NULL : (const StringImpl *)(fiber & ~(uintptr_t)7);
+    return JSString_tryGetValueImpl((const JSString *)JSValue_asCell(v));
 }
 static bool hasLazyJSValue(const DFGNode *node) { return node->op == DFG_LazyJSConstant; }
 /// Node::tryGetString.
@@ -1620,7 +1620,10 @@ static void executeMultiGetByVal(State *s, DFGNode *node)
         setNonCellNodeType(s, node, SpecInt52Any);
     else if (!inBounds || data->arrayModes & ArrayModeOfContiguous)
         heapTop(s, node);
-    else
+    else if (data->arrayModes & (BigInt64ArrayMode | BigUint64ArrayMode)) {
+        const bool alsoNumber = data->arrayModes & ~(BigInt64ArrayMode | BigUint64ArrayMode);
+        setNodeType(s, node, alsoNumber ? SpecBigInt | SpecBytecodeNumber : SpecBigInt);
+    } else
         setNonCellNodeType(s, node, SpecBytecodeNumber);
 }
 static void executePutByVal(State *s, DFGNode *node)

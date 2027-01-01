@@ -114,7 +114,7 @@ def registry(changed):
     add("value_recovery", "bytecode/ValueRecovery jit/CallFrameShuffler")
 
     shell = {
-        "testabstractinterpreter": "dfg/DFGAbstractState borders/dfg_abstract* borders/dfg_graph borders/dfg_phases borders/dfg_nodes interpreter/Interpreter runtime/JSObjectElements",
+        "testabstractinterpreter": "dfg/DFGAbstractState borders/dfg_abstract* borders/dfg_graph borders/dfg_phases borders/dfg_nodes interpreter/Interpreter runtime/JSObjectElements runtime/JSString",
         "testdfgchecks": "dfg/DFGDoesGCCheck borders/dfg_graph borders/dfg_abstract",
         "testdfgcse": "dfg/DFGSafeToExecute borders/dfg_graph borders/dfg_phases borders/dfg_abstract",
         "testabstractvalue": "borders/dfg_abstract* tests/jsc/abstract_world.h",

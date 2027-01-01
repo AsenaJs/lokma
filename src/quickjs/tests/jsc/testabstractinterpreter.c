@@ -89,7 +89,7 @@ static uint32_t dice(uint32_t sides)
 typedef enum Form { Boxed, Fraction, Whole, Integers, Objects, Texts, FORMS } Form;
 typedef enum What { Primitive, Object, Text, Big } What;
 typedef struct Real { uint8_t form, what; bool rope; JSValue value; double fraction; int64_t whole; uint32_t object; } Real;
-typedef struct Run { DFGGraph g; Arena arena; DFGVariableAccessData *variables[VARIABLES]; uint32_t objectStructure[OBJECTS], frozenStructure[OBJECTS]; bool invalidated; uint32_t initializedAt; Real *nodes; Real now[VARIABLES]; } Run;
+typedef struct Run { DFGGraph g; Arena arena; DFGVariableAccessData *variables[VARIABLES]; uint32_t objectStructure[OBJECTS], frozenStructure[OBJECTS]; bool invalidated; uint32_t initializedAt; Vector(uint32_t) rowForNode; Real *nodes; Real now[VARIABLES]; } Run;
 
 static JSValue boxed(double d) { return d == (double)(int32_t)d && !(d == 0 && signbit(d)) ? JSValue_fromInt32((int32_t)d) : JSValue_fromDouble(purifyNaN(d)); }
 static JSValue boxNumber(double d) { return d >= -2147483648.0 && d <= 2147483647.0 ? boxed(d) : JSValue_fromDouble(purifyNaN(d)); }
@@ -255,7 +255,12 @@ static uint64_t infoFor(const Row *row)
     default: return 0;
     }
 }
-static _Thread_local uint32_t rowsMade[sizeof rows / sizeof *rows], rowsRun[DFG_NODE_TYPE_COUNT], rowsFolded[DFG_NODE_TYPE_COUNT];
+enum { rowCount = sizeof rows / sizeof *rows };
+static _Thread_local uint32_t rowsMade[rowCount], rowsRun[rowCount], rowsFolded[rowCount];
+static uint32_t rowOf(const Run *run, const DFGNode *node)
+{
+    return node->index < run->rowForNode.size ? run->rowForNode.data[node->index] : 0;
+}
 static DFGNode *addRow(Run *run, DFGBasicBlock *b, Pool *p, uint32_t which, DFGNode *x, DFGNode *y, uint64_t info);
 static void randomRow(Run *run, DFGBasicBlock *b, Pool *p)
 {
@@ -281,6 +286,8 @@ static DFGNode *addRow(Run *run, DFGBasicBlock *b, Pool *p, uint32_t which, DFGN
         DFGBasicBlock_append(&run->g, b, n);
     } else
         n = add(run, b, row->op, info, x, row->useA, y, row->useB);
+    Vector_resize(&run->arena, &run->rowForNode, n->index + 1);
+    run->rowForNode.data[n->index] = which + 1;
     rowsMade[which]++;
     uint8_t result = row->result;
     if (row->useA == DoubleRepUse && (row->op == DFG_ArithRound || row->op == DFG_ArithFloor || row->op == DFG_ArithCeil || row->op == DFG_ArithTrunc))
@@ -534,6 +541,50 @@ static int32_t bitOperation(uint16_t op, int32_t a, int32_t b)
     default: return (int32_t)((uint32_t)a >> (b & 31));
     }
 }
+static bool space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+
+static double textNumber(Run *run, JSValue value)
+{
+    const char *data = textLetters(value);
+    uint32_t length = textLength(value);
+    while (length && space(*data))
+        data++, length--;
+    while (length && space(data[length - 1]))
+        length--;
+    if (!length)
+        return 0;
+    if (length > 2 && data[0] == '0') {
+        char prefix = data[1] | 32;
+        int base = prefix == 'b' ? 2 : prefix == 'o' ? 8 : prefix == 'x' ? 16 : 0;
+        if (base) {
+            double number = 0;
+            for (uint32_t i = 2; i < length; i++) {
+                char c = data[i];
+                if (c >= 'A' && c <= 'F')
+                    c += 32;
+                int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : 16;
+                if (digit >= base)
+                    return NAN;
+                number = number * base + digit;
+            }
+            return number;
+        }
+    }
+    uint32_t sign = data[0] == '-' || data[0] == '+';
+    if (length == 8 + sign && !memcmp(data + sign, "Infinity", 8))
+        return data[0] == '-' ? -INFINITY : INFINITY;
+    for (uint32_t i = 0; i < length; i++) {
+        char c = data[i];
+        if ((c < '0' || c > '9') && c != 'e' && c != 'E' && c != '.' && c != '+' && c != '-')
+            return NAN;
+    }
+    char *copy = Arena_allocate(&run->arena, (size_t)length + 1), *end;
+    memcpy(copy, data, length);
+    copy[length] = 0;
+    double result = strtod(copy, &end);
+    return end == copy + length ? result : NAN;
+}
+
 static Real genericResult(Run *run, uint16_t op, const Real *a, const Real *b)
 {
     if (a->what == Primitive && b->what == Primitive) {
@@ -563,7 +614,7 @@ static bool numeric(Run *run, const Real *r, double *to, bool *big)
             *big = isBig;
         else if (isBig)
             return false;
-        *to = r->what == Text ? (textLength(r->value) ? NAN : 0) : dice(2) ? 0.5 : (double)dice(9) - 3;
+        *to = r->what == Text ? textNumber(run, r->value) : dice(2) ? 0.5 : (double)dice(9) - 3;
         return true;
     }
     if (big)
@@ -679,8 +730,6 @@ static Real madeText(Run *run, const char *data, uint32_t length, bool atom)
     string->fiber = (uintptr_t)impl;
     return (Real){ .form = Boxed, .what = Text, .value = cellValue(&string->cell) };
 }
-
-static bool space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
 
 static Outcome stepOfRow(Run *run, DFGNode *n, const Real *a, const Real *b, Real *to)
 {
@@ -888,7 +937,9 @@ static Outcome step(Run *run, DFGNode *n)
         if (!passes)
             return CheckFails;
     }
-    rowsRun[n->op]++;
+    uint32_t row = rowOf(run, n);
+    if (row)
+        rowsRun[row - 1]++;
     switch (n->op) {
     case DFG_JSConstant: {
         const JSValue v = DFGNode_constant(n)->value;
@@ -914,14 +965,14 @@ static Outcome step(Run *run, DFGNode *n)
         }
         break;
     case DFG_ArithBitNot: *to = number(~(int32_t)toNumber(a)); break;
-    case DFG_ValueBitNot:
-        if (a->what == Primitive)
-            *to = number(~toWhole(toNumber(a)));
-        else {
-            scriptRuns(run);
-            *to = a->what != Text && dice(2) ? (Real){ .form = Boxed, .what = Big } : number(-7);
-        }
+    case DFG_ValueBitNot: {
+        bool big;
+        double x;
+        if (!numeric(run, a, &x, &big))
+            return Exits;
+        *to = big ? (Real){ .form = Boxed, .what = Big } : number(~toWhole(x));
         break;
+    }
     case DFG_UInt32ToNumber:
         if (n->opInfo == ArithMode_DoOverflow)
             *to = whole((uint32_t)(int32_t)toNumber(a));
@@ -957,7 +1008,6 @@ static void look(Run *run, DFGInPlaceAbstractState *s, DFGBasicBlock *b, uint32_
 {
     DFGAbstractValue *variables = DFGInPlaceAbstractState_variables(s);
     for (uint32_t i = 0; i < VARIABLES; i++) {
-        DFGAbstractValue_fastForwardTo(&variables[i], &run->g, s->effectEpoch);
         CHECK(lies(run, &run->now[i], &variables[i]));
     }
     for (uint32_t i = 0; i <= until; i++) {
@@ -984,7 +1034,9 @@ static void look(Run *run, DFGInPlaceAbstractState *s, DFGBasicBlock *b, uint32_
             CHECK(false);
         }
         constants += v->value != ValueEmpty && n->op != DFG_JSConstant;
-        rowsFolded[n->op] += v->value != ValueEmpty;
+        uint32_t row = rowOf(run, n);
+        if (row && v->value != ValueEmpty)
+            rowsFolded[row - 1]++;
         sharp += DFGStructureAbstractValue_isNeitherClearNorTop(&v->structure);
     }
 }
@@ -1075,6 +1127,9 @@ static void begin(void)
 static void realValues(void *x, void *y)
 {
     steps = constants = sharp = effects = invalidations = 0;
+    memset(rowsRun, 0, sizeof rowsRun);
+    memset(rowsMade, 0, sizeof rowsMade);
+    memset(rowsFolded, 0, sizeof rowsFolded);
     const uint32_t graphs = getenv("GRAPHS") ? (uint32_t)atoi(getenv("GRAPHS")) : 6000;
     for (uint32_t round = 1; round <= graphs; round++) {
         Run run;
@@ -1090,9 +1145,9 @@ static void realValues(void *x, void *y)
     if (getenv("SHOW"))
         fprintf(stderr, "%u graphs, %u nodes run, %u constants found, %u sets of structures, %u effects, %u invalidations\n", graphs, steps, constants, sharp, effects, invalidations);
     for (uint32_t i = 0; i < sizeof rows / sizeof *rows; i++) {
-        if (getenv("SHOW") && (!rowsMade[i] || !rowsRun[rows[i].op] || !rowsFolded[rows[i].op]))
-            fprintf(stderr, "%s: made %u, run %u, constant %u\n", DFG_nodeNames[rows[i].op], rowsMade[i], rowsRun[rows[i].op], rowsFolded[rows[i].op]);
-        CHECK(graphs < 6000 || rowsRun[rows[i].op]);
+        if (getenv("SHOW") && (!rowsMade[i] || !rowsRun[i] || !rowsFolded[i]))
+            fprintf(stderr, "%s: made %u, run %u, constant %u\n", DFG_nodeNames[rows[i].op], rowsMade[i], rowsRun[i], rowsFolded[i]);
+        CHECK(graphs < 6000 || rowsRun[i]);
     }
     CHECK(steps > graphs * 10 && constants > graphs && sharp > graphs && effects > graphs / 4 && invalidations > graphs / 100);
 }
@@ -1221,7 +1276,7 @@ static void constantCell(void *u, void *w)
     CHECK(DFGStructureAbstractValue_onlyStructure(&DFGInPlaceAbstractState_atIndex(&s, ARGUMENTS)->structure) == &structures[0]);
     DFGInPlaceAbstractState_reset(&s);
     DFGInPlaceAbstractState_beginBasicBlock(&s, b[2]);
-    CHECK(DFGStructureAbstractValue_isClobbered(&DFGInPlaceAbstractState_atIndex(&s, ARGUMENTS)->structure));
+    CHECK(DFGStructureAbstractValue_isClobbered(&DFGInPlaceAbstractState_variables(&s)[ARGUMENTS].structure));
     CHECK(DFGAbstractInterpreter_execute(&s, 0));
     CHECK(DFGStructureAbstractValue_isClobbered(&DFGInPlaceAbstractState_forNode(&s, DFGNodeFlowProjection_of(again))->structure));
     DFGInPlaceAbstractState_reset(&s);
@@ -1292,6 +1347,7 @@ static void ssaPhi(void *u, void *w)
     CHECK(DFGStructureAbstractValue_contains(&v->structure, &structures[1]));
     DFGInPlaceAbstractState_reset(&state);
     DFGInPlaceAbstractState_beginBasicBlock(&state, join);
+    CHECK(!DFGInPlaceAbstractState_hasClearedAbstractState(&state, DFGNodeFlowProjection_of(tuple)));
     CHECK(DFGInPlaceAbstractState_forTupleNode(&state, tuple, 1)->type == SpecInt32Only);
     DFGInPlaceAbstractState_reset(&state);
     DFGInPlaceAbstractState_end(&state);
@@ -1299,6 +1355,7 @@ static void ssaPhi(void *u, void *w)
     DFGAtTailAbstractState_initializeTo(&state, entry);
     CHECK(DFGInPlaceAbstractState_forNode(&state, shadow)->value == expected);
     CHECK(DFGInPlaceAbstractState_forTupleNode(&state, tuple, 0)->type == SpecString);
+    CHECK(!DFGInPlaceAbstractState_hasClearedAbstractState(&state, DFGNodeFlowProjection_of(tuple)));
     CHECK(DFGInPlaceAbstractState_forTupleNode(&state, tuple, 1)->type == SpecInt32Only);
     DFGAtTailAbstractState_initializeTo(&state, join);
     CHECK(DFGInPlaceAbstractState_forNode(&state, DFGNodeFlowProjection_of(extracted))->type == SpecInt32Only);
@@ -1332,13 +1389,58 @@ static void stringResults(void *u, void *w)
     CHECK(stepOfRow(&run, &node, &minusOne, NULL, &result) == Exits);
     Real invalid = number(0x110000);
     CHECK(stepOfRow(&run, &node, &invalid, NULL, &result) == Exits);
+    Real digits = madeText(&run, " 12 ", 4, false);
+    CHECK(textNumber(&run, digits.value) == 12);
+    CHECK(textNumber(&run, text(TEXTS + ' ').value) == 0);
+    CHECK(isnan(textNumber(&run, a.value)));
+    DFGBasicBlock *block = run.g.blocks.data[0];
+    DFGNode *input = constant(&run, block, digits.value);
+    DFGNode *bitNot = add(&run, block, DFG_ValueBitNot, 0, input, UntypedUse, NULL, 0);
+    run.nodes = Arena_allocate(&run.arena, run.g.nodes.size * sizeof *run.nodes);
+    run.nodes[input->index] = digits;
+    uint32_t before = effects;
+    CHECK(step(&run, bitNot) == GoesOn && run.nodes[bitNot->index].value == JSValue_fromInt32(-13));
+    CHECK(effects == before);
     Real valid = number(65);
     CHECK(stepOfRow(&run, &node, &valid, NULL, &result) == GoesOn && result.value == text(TEXTS + 'A').value);
     Arena_end(&run.arena);
 }
 
+static void typedArrayResults(void *u, void *w)
+{
+    (void)u, (void)w;
+    Run run;
+    seed = 11;
+    startGraph(&run, 1);
+    DFGGraph *g = &run.g;
+    DFGBasicBlock *block = g->blocks.data[0];
+    DFGNode *base = constant(&run, block, cellValue(&cells[0].cell));
+    DFGNode *index = constant(&run, block, JSValue_fromInt32(0));
+    Vector_append(&run.arena, &g->varArgChildren, DFGEdge_make(base, CellUse));
+    Vector_append(&run.arena, &g->varArgChildren, DFGEdge_make(index, Int32Use));
+    DFGMultiByValData data = { .arrayMode = DFGArrayMode_make(Array_AnyTypedArray, Array_NonArray, Array_InBounds, Array_AsIs, Array_Read) };
+    DFGNode *read = DFGGraph_addVarArgNode(g, DFG_MultiGetByVal, origin, (uintptr_t)&data, 0, 0, 2);
+    DFGBasicBlock_append(g, block, read);
+    DFGInPlaceAbstractState state;
+    DFGInPlaceAbstractState_init(&state, g);
+    DFGInPlaceAbstractState_beginBasicBlock(&state, block);
+    CHECK(DFGAbstractInterpreter_execute(&state, 0));
+    CHECK(DFGAbstractInterpreter_execute(&state, 1));
+    const ArrayModes modes[] = { BigInt64ArrayMode, BigUint64ArrayMode | Uint32ArrayMode, Int8ArrayMode };
+    const SpeculatedType expected[] = { SpecBigInt, SpecBigInt | SpecBytecodeNumber, SpecBytecodeNumber };
+    for (uint32_t i = 0; i < 3; i++) {
+        data.arrayModes = modes[i];
+        CHECK(DFGAbstractInterpreter_execute(&state, 2));
+        CHECK(DFGInPlaceAbstractState_forNode(&state, DFGNodeFlowProjection_of(read))->type == expected[i]);
+    }
+    DFGInPlaceAbstractState_reset(&state);
+    DFGInPlaceAbstractState_end(&state);
+    Arena_end(&run.arena);
+}
+
 static void addAll(void)
 {
+    Test_add("typed array result unions", typedArrayResults, NULL, NULL);
     Test_add("concrete string results", stringResults, NULL, NULL);
     Test_add("SSA phi at block boundaries", ssaPhi, NULL, NULL);
     Test_add("real values", realValues, NULL, NULL);
