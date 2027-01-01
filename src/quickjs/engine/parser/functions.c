@@ -697,6 +697,7 @@ static void js_free_function_def(JSContext *ctx, JSFunctionDef *fd)
     dbuf_free(&fd->byte_code);
     js_free(ctx, fd->jump_slots);
     js_free(ctx, fd->label_slots);
+    js_free(ctx, fd->marks);
     js_free(ctx, fd->source_loc_slots);
     js_free(ctx, fd->source_range_slots);
 

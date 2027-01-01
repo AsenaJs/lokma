@@ -57,7 +57,7 @@ trap 'rm -rf "$out"' EXIT
 
 engine_objects() {
   key=$(cd "$top/engine" && find . -type f -name '*.[ch]' | LC_ALL=C sort | xargs cat | cksum | cut -d' ' -f1) || return 1
-  store=$LOKMA/.cache/glue/jsc-$key-$1
+  store=${OUT:-$LOKMA/.cache/glue}/jsc-$key-$1
   mkdir -p "$store" || return 1
   for part in quickjs libregexp libunicode dtoa; do
     [ -f "$store/$part.o" ] && continue
