@@ -51,11 +51,11 @@ class GateTests(unittest.TestCase):
                     copy_fixture(top, Path(nested))
                     self.assertFalse(list(Path(nested).rglob(Path(nested).name)))
 
-            def run():
+            def run(path="src/quickjs/jsc/unmapped.c"):
                 out = tempfile.mkdtemp(dir=root)
                 return subprocess.run(
-                    [sys.executable, "-I", tests / "gate.py", "src/quickjs/jsc/unmapped.c"],
-                    cwd=root, env=dict(os.environ, OUT=out), text=True, capture_output=True,
+                    [sys.executable, "-I", tests / "gate.py", path],
+                    cwd=root, env=dict(os.environ, OUT=out, NO_VALIDATION="0"), text=True, capture_output=True,
                 )
 
             passed = run()
@@ -93,20 +93,65 @@ class GateTests(unittest.TestCase):
             self.assertIn("invalid B3 replay", result.stderr)
             replay.write_text(original)
 
+            phases = tests / "b3/phases.sh"
+            output = "".join(f"{phase} 1 procedures, 1 the same as bun's, 0 changed\n"
+                             for phase in ("eliminateDeadCode", "pureCSE", "eliminateCommonSubexpressions",
+                                           "hoistLoopInvariantValues"))
+            script = 'test -z "${NO_VALIDATION+x}" || exit 37\ncat <<EOF\n' + output + "EOF\n"
+            phases.write_text(script)
+            driver = "src/quickjs/tests/jsc/b3/replay.c"
+            result = run(driver)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for bad in ("pureCSETypo 1 procedures, 1", "pureCSE 0 procedures, 0", "pureCSE 1 procedures, 0"):
+                phases.write_text(script.replace("pureCSE 1 procedures, 1", bad))
+                result = run(driver)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("missing matching B3 comparisons: pureCSE", result.stdout)
+
+            (tests / "host_fields.c").write_text("int main(void) { return 0; }")
+            (tests / "host_fields.sh").write_text("exit 19")
             (tests / "both.sh").write_text("exit 0")
             units = tests / "units.tsv"
             header = "unit\tseconds\tcommand\n"
             row = 'bindings\t60\tsh "$top/tests/jsc/bindings_test.sh" . "$OUT/bindings"\n'
             if units.exists():
                 header += "".join(line for line in units.read_text().splitlines(keepends=True)[1:]
-                                  if "bindings_test.sh" not in line)
+                                  if "bindings_test.sh" not in line and "host_fields.sh" not in line)
             units.write_text(header + row)
             registry = runpy.run_path(tests / "gate.py")["registry"]
-            self.assertNotIn("bindings_test", registry(set()))
+            self.assertIsNone(registry(set())["bindings_test"][1])
+            host = "src/quickjs/glue/module.c"
+            result = run(host)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("FAIL  host_fields", result.stdout)
+            (tests / "options_defaults.c").write_bytes((HERE / "options_defaults.c").read_bytes())
+            units.write_text(header + row + "host_fields\t90\tsh tests/jsc/host_fields.sh\n")
+            result = run(host)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertIn("delegated to both.sh: host_fields", result.stdout)
+            self.assertNotIn("coverage gap", result.stdout)
+            (tests / "host_fields.sh").unlink()
+            with self.assertRaisesRegex(ValueError, "host_fields.sh"):
+                registry(set())
+            (tests / "host_fields.sh").write_text("exit 19")
+            for prefix in ("echo", "false && sh", "sh other.sh"):
+                units.write_text(header + row.replace("\tsh ", f"\t{prefix} "))
+                with self.assertRaisesRegex(ValueError, "invalid unit command"):
+                    registry(set())
             units.write_text(header + row + row)
             with self.assertRaisesRegex(ValueError, "duplicate unit"):
                 registry(set())
             units.write_text(header + row)
+            sources = tests / "dfg_register_bank.sources"
+            original = sources.read_text()
+            for alias in ("dfg/./", "dfg//"):
+                sources.write_text(original.replace("dfg/", alias))
+                with self.assertRaisesRegex(ValueError, "invalid source"):
+                    registry(set())
+            sources.write_text(original + original)
+            with self.assertRaisesRegex(ValueError, "duplicate source"):
+                registry(set())
+            sources.write_text(original)
             (tests / "testdfggraph.sources").write_text("jsc/missing.c\n")
             result = run()
             self.assertNotEqual(result.returncode, 0)

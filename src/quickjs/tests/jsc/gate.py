@@ -2,7 +2,6 @@ from fnmatch import fnmatchcase
 import os
 from pathlib import Path
 import re
-import shlex
 import subprocess
 import sys
 
@@ -10,6 +9,34 @@ HERE = Path(__file__).resolve().parent
 TOP = HERE.parents[1]
 ROOT = TOP.parents[1]
 TEST = "tests/jsc/"
+HOST_INPUTS = (
+    "engine/doors_glue_today.h", "engine/bindings_today.h", "glue/error.c", "glue/module.c",
+    "glue/module_live.c", "glue/module_mock.c", "glue/node_vm.c", "glue/test_runner.c",
+)
+REPLAY_PHASES = ("eliminateDeadCode", "pureCSE", "eliminateCommonSubexpressions", "hoistLoopInvariantValues")
+
+
+def unit_script(command):
+    setup = 'MARKS_OUT="$(mktemp -d "$OUT/marks.XXXXXXXX")" && export MARKS_OUT && '
+    invocation = command.removeprefix(setup)
+    match = re.fullmatch(
+        r'(?:sh|bash) (?:tests/jsc/([\w./-]+[.]sh)|"\$top/tests/jsc/([\w./-]+[.]sh)")'
+        r'(?: [.] "\$OUT/bindings")?', invocation)
+    if not match:
+        raise ValueError(f"invalid unit command {command!r}")
+    script = match[1] or match[2]
+    if Path(script).is_absolute() or ".." in Path(script).parts or str(Path(script)) != script:
+        raise ValueError(f"invalid unit script {script!r}")
+    return script
+
+
+def missing_comparisons(log):
+    compared = set()
+    for line in log.read_text(errors="replace").splitlines():
+        row = re.fullmatch(r"(\w+)\s+([1-9]\d*) procedures,\s+\2 the same as bun's,\s+\d+ changed", line)
+        if row:
+            compared.add(row[1])
+    return sorted(set(REPLAY_PHASES) - compared)
 
 
 def require(path):
@@ -35,6 +62,8 @@ def registry(changed):
         if name in suites:
             raise ValueError(f"duplicate suite {name}")
         files = {runner, name + ".c"}
+        if name == "marks/marks":
+            files = {runner}
         if name == "yarr/run":
             files = {runner, "yarr/tables.c", "yarr/stress.c", "yarr/matchstress.c"}
         if name in ("bytecode_rewrite", "bytecode_validation", "testdfgchecks"):
@@ -47,7 +76,7 @@ def registry(changed):
             if len(lines) != len(set(lines)):
                 raise ValueError(f"duplicate source in {sources.name}")
             for line in lines:
-                if not re.fullmatch(r"(?:jsc|tests/jsc)/[A-Za-z0-9_./-]+[.]c", line) or ".." in Path(line).parts:
+                if not re.fullmatch(r"(?:jsc|tests/jsc)/[A-Za-z0-9_./-]+[.]c", line) or ".." in Path(line).parts or str(Path(line)) != line:
                     raise ValueError(f"invalid source in {sources.name}: {line!r}")
                 require(TOP / line)
                 triggers += " " + line
@@ -73,8 +102,7 @@ def registry(changed):
     add("yarr/run", "yarr/* borders/yarr tests/jsc/yarr/*")
 
     add("heap_poison", "heap/* borders/heap")
-    if (TOP / "jsc/heap/ConcurrentMarking.c").exists() or "jsc/heap/ConcurrentMarking.c" in changed:
-        add("parallel_marking", "heap/* borders/heap runtime/HelperThreadPool")
+    add("parallel_marking", "heap/* borders/heap runtime/HelperThreadPool")
     add("value_recovery", "bytecode/ValueRecovery jit/CallFrameShuffler")
 
     shell = {
@@ -105,8 +133,7 @@ def registry(changed):
     add("b3/stackmap_operands", "b3/B3Stackmap* b3/B3Patchpoint* b3/B3ValueRep borders/b3 borders/air")
     replay = HERE / "b3/round_trip.txt"
     require(replay)
-    stages = ("initial", "eliminateDeadCode", "pureCSE", "eliminateCommonSubexpressions",
-              "hoistLoopInvariantValues", "validation")
+    stages = ("initial", *REPLAY_PHASES, "validation")
     headers = [line for line in replay.read_text().splitlines() if line.startswith("B3 after ")]
     if headers != [f"B3 after {a}, before {b}:" for a, b in zip(stages, stages[1:])]:
         raise ValueError("invalid B3 replay phase sequence in b3/round_trip.txt")
@@ -139,6 +166,7 @@ def registry(changed):
 
     both = HERE / "both.sh"
     units = HERE / "units.tsv"
+    delegated = set()
     if both.exists() or units.exists():
         require(both)
         require(units)
@@ -152,19 +180,29 @@ def registry(changed):
             if not unit or unit in seen or not seconds.isdecimal():
                 raise ValueError(f"invalid or duplicate unit {unit!r}")
             seen.add(unit)
-            scripts = [word.removeprefix("$top/") for word in shlex.split(command) if word.endswith(".sh")]
-            if not scripts:
-                raise ValueError(f"missing script for {unit}")
-            for script in scripts:
-                if script.startswith(TEST):
-                    covered.add(script.removeprefix(TEST))
-    for name in ("bindings_test", "code_doors", "host_doors", "library_fields", "map_fields", "operator_values", "promise_fields"):
-        if name + ".sh" in covered:
-            require(HERE / (name + ".sh"))
-            require(HERE / (name + ".c"))
-            covered.add(name + ".c")
-        else:
-            add(name, "")
+            script = unit_script(command)
+            if script in covered or script in delegated:
+                raise ValueError(f"duplicate unit script {script}")
+            require(HERE / script)
+            delegated.add(script)
+    engines = dict.fromkeys(("bindings_test", "code_doors", "host_doors", "library_fields",
+                             "map_fields", "operator_values", "promise_fields"), "")
+    if (HERE / "marks").exists() or "marks/marks.sh" in delegated:
+        engines["marks/marks"] = "tests/jsc/marks/*"
+        for file in ("marks/check.c", "marks/listing.c", "marks/cases.txt"):
+            require(HERE / file)
+            covered.add(file)
+    if any((TOP / path).exists() or path in changed for path in (
+        "engine/doors_glue_today.h", TEST + "host_fields.c", TEST + "host_fields.sh"
+    )) or "host_fields.sh" in delegated:
+        engines["host_fields"] = " ".join(HOST_INPUTS)
+    for name, triggers in engines.items():
+        add(name, triggers)
+        if name + ".sh" in delegated:
+            suites[name] = (suites[name][0], None)
+            delegated.remove(name + ".sh")
+    if delegated:
+        raise ValueError(f"unregistered unit scripts: {sorted(delegated)}")
     for file in HERE.rglob("*"):
         relative = file.relative_to(HERE).as_posix()
         if relative in covered:
@@ -181,8 +219,10 @@ def select(paths):
     for path in paths:
         if not path or path.startswith("/") or any(p in ("", ".", "..") for p in path.split("/")):
             raise ValueError(f"invalid path {path!r}")
-        if path.startswith(("src/quickjs/jsc/", "src/quickjs/tests/jsc/")):
-            changed.add(path.removeprefix("src/quickjs/"))
+        if path.startswith("src/quickjs/"):
+            relative = path.removeprefix("src/quickjs/")
+            if relative.startswith(("jsc/", TEST)) or relative in HOST_INPUTS:
+                changed.add(relative)
     if not changed:
         raise ValueError("no JSC paths")
     suites = registry(changed)
@@ -193,8 +233,14 @@ def select(paths):
             for pattern in patterns)}
         if not matches:
             print(f"coverage gap: {path!r}, running options_defaults")
-            matches.add("options_defaults")
+            selected.add("options_defaults")
         selected.update(matches)
+    for name in sorted(selected):
+        if suites[name][1] is None:
+            print(f"delegated to both.sh: {name}")
+            selected.remove(name)
+    if not selected:
+        selected.add("options_defaults")
     return {name: suites[name][1] for name in sorted(selected)}
 
 
@@ -205,16 +251,23 @@ def main(paths):
     out = Path(os.environ["OUT"]).resolve()
     out.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, OUT=str(out), TMPDIR=str(out))
-    for key in ("MODES", "BORDERS", "WTF", "WTF_SOURCES", "GRAPH_SOURCES", "AIR_SOURCES", "JIT_SOURCES", "ENGINE", "TAG", "SANITIZE", "ONLY_BUILD", "EXTRA", "LINK", "SHARE", "PHASE", "QUICK"):
+    for key in (
+        "MODES", "BORDERS", "WTF", "WTF_SOURCES", "GRAPH_SOURCES", "AIR_SOURCES", "JIT_SOURCES",
+        "ENGINE", "TAG", "SANITIZE", "ONLY_BUILD", "EXTRA", "LINK", "SHARE", "PHASE", "QUICK",
+        "NO_VALIDATION", "QUICKJS", "PARTS", "FLAGS", "MARKS_OUT",
+    ):
         env.pop(key, None)
     failed = 0
     for name, command in selected.items():
         log = out / (name.replace("/", "-") + ".log")
         with log.open("wb") as stream:
             result = subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT)
-        if result.returncode:
+        missing = missing_comparisons(log) if name == "b3/replay" else []
+        if result.returncode or missing:
             failed += 1
             print(f"FAIL  {name}")
+            if missing:
+                print("  | missing matching B3 comparisons:", ", ".join(missing))
             for line in log.read_text(errors="replace").splitlines()[-60:]:
                 print("  |", line)
         else:
