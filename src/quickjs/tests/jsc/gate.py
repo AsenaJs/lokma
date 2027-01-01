@@ -111,6 +111,7 @@ def registry(changed):
     add("heap_poison", "heap/* borders/heap")
     add("parallel_marking", "heap/* borders/heap runtime/HelperThreadPool")
     add("runtime/megamorphic", "runtime/MegamorphicCache borders/inline_cache")
+    add("runtime/JSCJSValue", "runtime/JSCJSValue runtime/JSCell runtime/ClassTable runtime/classes runtime/Structure borders/value borders/doors")
     add("class_table", "runtime/ClassID runtime/ClassTable runtime/JSCell runtime/classes runtime/InternalFunction heap/MarkedSpace borders/value borders/layout borders/heap")
     add("vm_layout", "runtime/VM runtime/VMAccessors llint/LowLevelInterpreter borders/frame borders/heap")
     add("vm_trap_tiers", "runtime/VMTraps runtime/VMTrapsSignals")
@@ -259,12 +260,7 @@ def select(paths):
     return {name: suites[name][1] for name in sorted(selected)}
 
 
-def main(paths):
-    selected = select(paths)
-    if not os.environ.get("OUT"):
-        raise ValueError("set a unique OUT directory")
-    out = Path(os.environ["OUT"]).resolve()
-    out.mkdir(parents=True, exist_ok=True)
+def test_environment(out):
     env = dict(os.environ, OUT=str(out), TMPDIR=str(out))
     for key in (
         "MODES", "BORDERS", "WTF", "WTF_SOURCES", "GRAPH_SOURCES", "AIR_SOURCES", "JIT_SOURCES",
@@ -272,6 +268,16 @@ def main(paths):
         "NO_VALIDATION", "QUICKJS", "PARTS", "FLAGS", "MARKS_OUT",
     ):
         env.pop(key, None)
+    return env
+
+
+def main(paths):
+    selected = select(paths)
+    if not os.environ.get("OUT"):
+        raise ValueError("set a unique OUT directory")
+    out = Path(os.environ["OUT"]).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    env = test_environment(out)
     failed = 0
     for name, command in selected.items():
         log = out / (name.replace("/", "-") + ".log")

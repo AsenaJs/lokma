@@ -1,6 +1,8 @@
 /* bigint support */
 
+#ifndef LOKMA_CORE
 #include "../doors_operators_today.h"
+#endif
 
 #define ADDC(res, carry_out, op1, op2, carry_in)        \
 do {                                                    \
