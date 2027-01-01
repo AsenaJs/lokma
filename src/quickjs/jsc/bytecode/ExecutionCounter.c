@@ -3,16 +3,11 @@
 #include <math.h>
 
 /// Without the JIT executable allocator linked, memory pressure multiplier is neutral.
-__attribute__((weak)) double ExecutableAllocator_memoryPressureMultiplier(VM *vm, size_t addedMemoryUsage)
-{
-    (void)vm;
-    (void)addedMemoryUsage;
-    return 1.0;
-}
+__attribute__((weak)) double ExecutableAllocator_memoryPressureMultiplier(VM *vm, size_t addedMemoryUsage);
 
 static double applyMemoryUsageHeuristics(int32_t value, CodeBlock *code)
 {
-    double multiplier = code ? ExecutableAllocator_memoryPressureMultiplier(code->vm, CodeBlock_predictedMachineCodeSize(CodeBlock_baselineAlternative(code))) : 1.0;
+    double multiplier = code && ExecutableAllocator_memoryPressureMultiplier ? ExecutableAllocator_memoryPressureMultiplier(code->vm, CodeBlock_predictedMachineCodeSize(CodeBlock_baselineAlternative(code))) : 1.0;
     ASSERT(multiplier >= 1.0);
     return multiplier * value;
 }

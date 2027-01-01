@@ -222,13 +222,15 @@ void SentinelLinkedList_takeFrom(SentinelNode *list, SentinelNode *other)
 
 WatchpointState InlineWatchpointSet_state(const InlineWatchpointSet *set)
 {
-    return (WatchpointState)atomic_load_explicit(&set->data, memory_order_acquire);
+    uintptr_t word = atomic_load_explicit(&set->data, memory_order_acquire);
+    assert(word & 1);
+    return (WatchpointState)(word >> 1);
 }
 void InlineWatchpointSet_destroy(InlineWatchpointSet *set) { (void)set; }
 void InlineWatchpointSet_invalidate(VM *vm, InlineWatchpointSet *set, const FireDetail *detail)
 {
     (void)vm; (void)detail;
-    atomic_store_explicit(&set->data, IsInvalidated, memory_order_release);
+    atomic_store_explicit(&set->data, InlineWatchpointSet_encodeState(IsInvalidated), memory_order_release);
 }
 void InferredValue_destroy(InferredValue *v) { (void)v; }
 
@@ -585,6 +587,7 @@ void ArrayProfile_computeUpdatedPrediction(ArrayProfile *profile, CodeBlock *cod
 void UnlinkedArrayProfile_update(UnlinkedArrayProfile *unlinked, ArrayProfile *profile) { (void)unlinked; (void)profile; }
 
 static void *lastBaselineRaw;
+static BaselineJITData *lastBaselineData;
 
 BaselineJITData *BaselineJITData_create(CodeBlock *codeBlock, uint32_t propertyCacheCount, uint32_t constantCount)
 {
@@ -597,15 +600,17 @@ BaselineJITData *BaselineJITData_create(CodeBlock *codeBlock, uint32_t propertyC
     data->propertyCacheCount = propertyCacheCount;
     data->constantCount = constantCount;
     lastBaselineRaw = raw;
+    lastBaselineData = data;
     jitDataCreated++;
     return data;
 }
 
 void BaselineJITData_destroy(BaselineJITData *data)
 {
-    assert(data && lastBaselineRaw);
+    assert(data && data == lastBaselineData && lastBaselineRaw);
     free(lastBaselineRaw);
     lastBaselineRaw = NULL;
+    lastBaselineData = NULL;
     jitDataDestroyed++;
 }
 
@@ -1104,7 +1109,7 @@ static void testCodeBlockAndLifecycle(void)
     assert(!CodeBlock_checkIfJITThresholdReached(cb));
     CodeBlock_jitSoon(cb);
     CodeBlock_didInstallDFGCode(cb);
-    assert(u->quickDFGTierUp == TriState_True);
+    assert(u->quickDFGTierUp == TriState_True && u->metadata->didOptimize == TriState_True);
     CodeBlock_didInstallFTLCode(cb);
     assert(u->quickFTLTierUp == 1);
 

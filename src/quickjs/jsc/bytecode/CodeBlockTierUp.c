@@ -145,6 +145,8 @@ bool CodeBlock_shouldReoptimizeFromLoopNow(CodeBlock *code) { return code->osrEx
 /// On a Mac each new code of DFG gives the text its short wait back; elsewhere a text that lost it once has lost it.
 void CodeBlock_didInstallDFGCode(CodeBlock *code)
 {
+    if (code->unlinkedCode->metadata)
+        code->unlinkedCode->metadata->didOptimize = TriState_True;
 #ifndef __APPLE__
     if (code->unlinkedCode->quickDFGTierUp != TriState_Indeterminate)
         return;
