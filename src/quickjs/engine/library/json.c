@@ -52,12 +52,13 @@ static void json_parse_record_init_primitive(JSContext *ctx, JSONParseRecord *pr
     pr->u.primitive.source_len = source_len;
 }
 
-static inline uint32_t json_parse_record_hash(JSContext *ctx, JSAtom atom, uint32_t mask)
+static inline uint32_t json_parse_record_hash(JSContext *ctx, JSAtom atom, uint32_t hash_size)
 {
 #ifndef LOKMA_CORE
-    return hash_atom(atom, mask, ctx->rt->prop_hash_seed);
+    return hash_atom(atom, hash_size - 1, ctx->rt->prop_hash_seed);
 #else
-    return (uint32_t)((hash_uintptr(atom ^ (uint32_t)ctx->rt->hash_key[0]) >> 7) & mask);
+    int shift = 1 + (int)clz_uintptr((uintptr_t)hash_size);
+    return (uint32_t)(hash_uintptr((uintptr_t)atom ^ (uintptr_t)ctx->rt->hash_key[0]) >> shift);
 #endif
 }
 
@@ -78,7 +79,7 @@ static int json_parse_record_resize_hash(JSContext *ctx, JSONParseRecordObject *
     }
     for(i = 0; i < po->count; i++) {
         e = &po->entries[i];
-        h = json_parse_record_hash(ctx, e->atom, po->hash_size - 1);
+        h = json_parse_record_hash(ctx, e->atom, po->hash_size);
         e->hash_next = po->hash_table[h];
         po->hash_table[h] = i;
     }
@@ -108,7 +109,7 @@ static JSONParseRecord *json_parse_record_add(JSContext *ctx, JSONParseRecord *p
     pr1 = &e->parse_record;
     pr1->value = JS_UNDEFINED;
     if (po->hash_size != 0) {
-        h = json_parse_record_hash(ctx, key, po->hash_size - 1);
+        h = json_parse_record_hash(ctx, key, po->hash_size);
         e->hash_next = po->hash_table[h];
         po->hash_table[h] = po->count - 1;
     }
@@ -127,7 +128,7 @@ static JSONParseRecord *json_parse_record_find(JSContext *ctx, JSONParseRecord *
                 return &po->entries[i].parse_record;
         }
     } else {
-        h = json_parse_record_hash(ctx, key, po->hash_size - 1);
+        h = json_parse_record_hash(ctx, key, po->hash_size);
         i = po->hash_table[h];
         while (i != -1) {
             e = &po->entries[i];
