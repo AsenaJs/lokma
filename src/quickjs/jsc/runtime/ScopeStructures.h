@@ -14,7 +14,7 @@ typedef struct RealmScopeStructures {
     /// Array.prototype.values, and the accessor of `callee` that throws.
     JSObject *arrayProtoValuesFunction;
     GetterSetter *throwTypeErrorArgumentsCalleeGetterSetter;
-    Structure *boundFunction, *generator, *asyncGenerator, *asyncFunctionGenerator;
+    Structure *boundFunction, *generator, *asyncGenerator, *asyncFunctionGenerator, *iteratorResult;
 } RealmScopeStructures;
 RealmScopeStructures *JSGlobalObject_scopeStructures(JSGlobalObject *ctx);
 /// `functionPrototypes`: one for each kind. The two last fields are written by the caller.

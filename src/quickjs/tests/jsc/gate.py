@@ -119,6 +119,7 @@ def registry(changed):
     add("runtime/property_name_enumerator", "runtime/JSPropertyNameEnumerator runtime/Structure runtime/PropertyTable runtime/JSObjectProperties borders/layout")
     add("runtime/JSCJSValue", "runtime/JSCJSValue runtime/JSCell runtime/ClassTable runtime/classes runtime/Structure borders/value borders/doors")
     add("runtime/api_properties", "runtime/JSAPIProperties runtime/JSValueProperties runtime/JSObjectProperties runtime/JSObjectIndexedProperties runtime/PropertySlot runtime/PropertyMethods runtime/Structure runtime/StructureInternals runtime/PropertyTable runtime/ClassTable runtime/JSHostObject")
+    add("runtime/bound_and_coroutine", "runtime/JSBoundFunction runtime/JSGenerator runtime/JSCoroutine runtime/ScopeStructures")
     add("class_table", "runtime/ClassID runtime/ClassTable runtime/JSCell runtime/classes runtime/InternalFunction heap/MarkedSpace borders/value borders/layout borders/heap")
     add("llint/protocol", "llint/LLIntStubs llint/LowLevelInterpreter llint/LLIntWidths borders/frame borders/thunks borders/call_link "
         "tests/jsc/llint/arm64_run.c tests/jsc/llint/instructions.c tests/jsc/llint/registers.sh", "llint/run.sh")
