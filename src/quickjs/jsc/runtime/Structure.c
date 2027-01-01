@@ -156,13 +156,20 @@ static void checkTableAgainstOffset(const Structure *s, const PropertyTable *tab
 #endif
 }
 
-static void checkOffsetConsistency(const Structure *s)
+static void checkOffsetConsistencyLocked(const Structure *s)
 {
     const PropertyTable *table = propertyTableOrNull(s);
     if (table)
         checkTableAgainstOffset(s, table);
     else
         ASSERT(!Structure_hasAnyOfBitFieldFlags(s, Structure_isPinnedPropertyTable));
+}
+
+static void checkOffsetConsistency(Structure *s)
+{
+    Lock_lock(&s->lock);
+    checkOffsetConsistencyLocked(s);
+    Lock_unlock(&s->lock);
 }
 
 /// StructureTransitionTable. A map belongs to one structure, holds its structures weakly, and hangs in the list of the heap.
@@ -182,7 +189,7 @@ static inline uint64_t createKey(uint64_t pointer, uint32_t attributes, Transiti
 static uint64_t createKeyFromStructure(const Structure *s)
 {
     TransitionKind kind = Structure_transitionKind(s);
-    uint64_t pointer = kind != ChangePrototype ? s->transitionPropertyName : s->prototype == ValueNull ? 0 : s->prototype;
+    uint64_t pointer = kind != ChangePrototype ? __atomic_load_n(&s->transitionPropertyName, __ATOMIC_ACQUIRE) : s->prototype == ValueNull ? 0 : s->prototype;
     return createKey(pointer, s->transitionPropertyAttributes, kind);
 }
 
@@ -197,17 +204,24 @@ static Structure *trySingleTransition(const Structure *s)
     return s->transitionTable & usingSingleSlotFlag ? (Structure *)(s->transitionTable & ~(uintptr_t)usingSingleSlotFlag) : NULL;
 }
 
+static bool isValidTransitionFrom(const Structure *parent, const Structure *child)
+{
+    return child && Structure_previousID(child) == parent && Structure_transitionKind(child) != Transition_Unknown;
+}
+
 static Structure *getTransition(const Structure *s, uint64_t pointer, uint32_t attributes, TransitionKind kind)
 {
     uint64_t key = createKey(pointer, attributes, kind);
     if (s->transitionTable & usingSingleSlotFlag) {
         Structure *transition = trySingleTransition(s);
-        return transition && createKeyFromStructure(transition) == key ? transition : NULL;
+        return isValidTransitionFrom(s, transition) && createKeyFromStructure(transition) == key ? transition : NULL;
     }
     const TransitionMap *map = (const TransitionMap *)s->transitionTable;
     for (uint32_t i = hashOfKey(key) & map->mask;; i = (i + 1) & map->mask) {
-        if (map->places[i].key == key)
-            return map->places[i].structure;
+        if (map->places[i].key == key) {
+            Structure *transition = map->places[i].structure;
+            return isValidTransitionFrom(s, transition) ? transition : NULL;
+        }
         if (!map->places[i].key)
             return NULL;
     }
@@ -254,7 +268,7 @@ static void addTransition(VM *vm, Structure *s, Structure *transition)
 {
     if (s->transitionTable & usingSingleSlotFlag) {
         Structure *existing = trySingleTransition(s);
-        if (!existing) {
+        if (!isValidTransitionFrom(s, existing)) {
             s->transitionTable = (uintptr_t)transition | usingSingleSlotFlag;
             Heap_writeBarrier(vm, &s->cell, JSValue_fromCell(transition));
             return;
@@ -540,41 +554,51 @@ static PropertyTable *materializePropertyTable(VM *vm, Structure *s, bool setTab
     return table;
 }
 
+static PropertyTable *propertyTableLocked(Structure *s)
+{
+    Lock_lock(&s->lock);
+    PropertyTable *table = propertyTableOrNull(s);
+    Lock_unlock(&s->lock);
+    return table;
+}
+
 static PropertyTable *ensurePropertyTable(VM *vm, Structure *s)
 {
-    PropertyTable *table = propertyTableOrNull(s);
+    PropertyTable *table = propertyTableLocked(s);
     return table ? table : materializePropertyTable(vm, s, true);
 }
 
 static PropertyTable *ensurePropertyTableIfNotEmpty(VM *vm, Structure *s)
 {
-    PropertyTable *table = propertyTableOrNull(s);
+    PropertyTable *table = propertyTableLocked(s);
     return table || !Structure_previousID(s) ? table : materializePropertyTable(vm, s, true);
 }
 
 static PropertyTable *takePropertyTableOrCloneIfPinned(VM *vm, Structure *s)
 {
+    Lock_lock(&s->lock);
     PropertyTable *table = propertyTableOrNull(s);
+    bool pinned = Structure_hasAnyOfBitFieldFlags(s, Structure_isPinnedPropertyTable);
+    if (table && !pinned)
+        setPropertyTable(vm, s, NULL);
+    Lock_unlock(&s->lock);
     if (!table)
         return materializePropertyTable(vm, s, false);
-    if (Structure_hasAnyOfBitFieldFlags(s, Structure_isPinnedPropertyTable))
+    if (pinned)
         return PropertyTable_copy(vm, table, PropertyTable_size(table) + 1);
-    Lock_lock(&s->lock);
-    setPropertyTable(vm, s, NULL);
-    Lock_unlock(&s->lock);
     return table;
 }
 
 static PropertyTable *copyPropertyTableForPinning(VM *vm, Structure *s)
 {
-    PropertyTable *table = propertyTableOrNull(s);
+    PropertyTable *table = propertyTableLocked(s);
     return table ? PropertyTable_clone(vm, table) : materializePropertyTable(vm, s, false);
 }
 
 static void setTransitionPropertyName(VM *vm, Structure *s, JSAtom name)
 {
     JSAtom old = s->transitionPropertyName;
-    s->transitionPropertyName = name ? JS_DupAtomRT(vm, name) : 0;
+    __atomic_store_n(&s->transitionPropertyName, name ? JS_DupAtomRT(vm, name) : 0, __ATOMIC_RELEASE);
     if (old)
         JS_FreeAtomRT(vm, old);
 }
@@ -588,8 +612,11 @@ static void pinForCaching(VM *vm, Structure *s, PropertyTable *table)
 
 static void pin(VM *vm, Structure *s, PropertyTable *table)
 {
-    pinForCaching(vm, s, table);
+    setBits(s, Structure_isPinnedPropertyTable, true);
+    setPropertyTable(vm, s, table);
+    setTransitionKind(s, Transition_Unknown);
     clearPreviousID(s);
+    setTransitionPropertyName(vm, s, 0);
 }
 
 static void pinLocked(VM *vm, Structure *s, PropertyTable *table)
@@ -637,34 +664,38 @@ PropertyOffset Structure_get(VM *vm, Structure *s, JSAtom name, uint32_t *attrib
     PropertyOffset offset = PropertyTable_get(table, name, &found);
     if (offset != invalidOffset && attributes)
         *attributes = found;
+    opaque((uintptr_t)table);
     return offset;
 }
 
 PropertyOffset Structure_getConcurrently(Structure *s, JSAtom name, uint32_t *attributes)
 {
-    TransitionSnapshots transitions;
-    PropertyTable *table = NULL;
-    Structure *tableStructure = findStructuresAndMapForMaterialization(s, &transitions, &table);
     PropertyOffset result = invalidOffset;
     uint8_t found = 0;
-    bool decided = false;
-    for (uint32_t i = 0; i < transitions.size && !decided; i++) {
-        const TransitionSnapshot *t = &transitions.data[i];
-        if (t->propertyName != name || t->kind == SetBrand)
-            continue;
-        ASSERT(t->kind == PropertyAddition || t->kind == PropertyAttributeChange || t->kind == PropertyDeletion);
-        decided = true;
-        if (t->kind != PropertyDeletion) {
-            result = t->offset;
-            found = t->attributes;
-        }
-    }
-    if (tableStructure) {
-        if (!decided)
+    while (s) {
+        Lock_lock(&s->lock);
+        PropertyTable *table = propertyTableOrNull(s);
+        if (table) {
             result = PropertyTable_get(table, name, &found);
-        Lock_unlock(&tableStructure->lock);
+            Lock_unlock(&s->lock);
+            break;
+        }
+        if (s->transitionPropertyName == name) {
+            TransitionKind kind = Structure_transitionKind(s);
+            if (kind != SetBrand) {
+                ASSERT(kind == PropertyAddition || kind == PropertyAttributeChange || kind == PropertyDeletion);
+                if (kind != PropertyDeletion) {
+                    result = Structure_transitionOffset(s);
+                    found = s->transitionPropertyAttributes;
+                }
+                Lock_unlock(&s->lock);
+                break;
+            }
+        }
+        Structure *previous = Structure_previousID(s);
+        Lock_unlock(&s->lock);
+        s = previous;
     }
-    endSnapshots(&transitions);
     if (result != invalidOffset && attributes)
         *attributes = found;
     return result;
@@ -808,7 +839,7 @@ static PropertyTable *beginChange(VM *vm, Structure *s, bool shouldPin)
         pin(vm, s, table);
     else
         setPropertyTable(vm, s, table);
-    checkOffsetConsistency(s);
+    checkOffsetConsistencyLocked(s);
     return table;
 }
 
@@ -819,7 +850,7 @@ static void endChange(VM *vm, Structure *s, PropertyOffset offset, PropertyOffse
     else
         Structure_setMaxOffset(vm, s, newMaxOffset);
     ASSERT(Structure_maxOffset(s) == newMaxOffset);
-    checkOffsetConsistency(s);
+    checkOffsetConsistencyLocked(s);
     unlockForMutation(vm, s);
 }
 
@@ -1259,7 +1290,7 @@ Structure *Structure_flattenDictionaryStructure(VM *vm, Structure *s, JSObject *
     ASSERT(Structure_isDictionary(s) && JSCell_structure(&object->cell) == s);
     checkOffsetConsistency(s);
     Heap_incrementDeferralDepth(vm);
-    PropertyTable *table = propertyTableOrNull(s);
+    PropertyTable *table = propertyTableLocked(s);
     uint32_t before = Structure_outOfLineCapacity(Structure_maxOffset(s)), after = before, count = 0;
     bool uncacheable = Structure_isUncacheableDictionary(s);
     PropertyOffset maxOffset = Structure_maxOffset(s);
@@ -1291,7 +1322,7 @@ Structure *Structure_flattenDictionaryStructure(VM *vm, Structure *s, JSObject *
             JSObject_shiftButterflyAfterFlattening(vm, object, s, before, after);
     }
     Structure_setMaxOffset(vm, s, maxOffset);
-    checkOffsetConsistency(s);
+    checkOffsetConsistencyLocked(s);
     storeStoreFence();
     setBitField(s, 0, Structure_dictionaryKindMask, NoneDictionaryKind);
     if (Structure_hasAnyOfBitFieldFlags(s, Structure_hasBeenFlattenedBefore) && Structure_prototypeReflattenCount(s) < 3)
@@ -1506,7 +1537,7 @@ static bool haveSameLayout(const Structure *a, const Structure *b)
     if (a == b)
         return true;
     if (a->propertyHash != b->propertyHash || a->typeInfoBlob != b->typeInfoBlob || a->outOfLineTypeFlags != b->outOfLineTypeFlags
-        || a->inlineCapacity != b->inlineCapacity || a->classInfo != b->classInfo
+        || a->inlineCapacity != b->inlineCapacity || Structure_maxOffset(a) != Structure_maxOffset(b) || a->classInfo != b->classInfo
         || Structure_dictionaryKind(a) != Structure_dictionaryKind(b) || Structure_isStructureExtensible(a) != Structure_isStructureExtensible(b)
         || Structure_hasPolyProto(a) != Structure_hasPolyProto(b) || !haveSameBrands(a, b))
         return false;
@@ -1572,8 +1603,9 @@ StructureChain *Structure_prototypeChain(VM *vm, Structure *s, JSObject *base)
     for (JSObject *o = storedPrototypeObject(s, base); o; o = storedPrototypeObject(JSCell_structure(&o->cell), o))
         vector[i++] = o->cell.structureID;
     Heap_writeBarrierOwner(vm, &chain->cell);
+    JSCell_finishCreation(vm, chain);
     setCell(vm, &s->cachedPrototypeChain, &s->cell, chain);
-    return JSCell_finishCreation(vm, chain);
+    return chain;
 }
 
 static void visitStructure(JSCell *cell, SlotVisitor *v)

@@ -33,7 +33,7 @@ static void *StructureID_tryReserveUncommittedAligned(size_t size, uintptr_t for
     return VirtualAlloc((void *)start, size, MEM_RESERVE, PAGE_READWRITE);
 }
 static bool StructureID_commitBlock(void *block) { return VirtualAlloc(block, blockSize, MEM_COMMIT, PAGE_READWRITE) != NULL; }
-static void StructureID_decommitBlock(void *block) { VirtualFree(block, blockSize, MEM_DECOMMIT); }
+static void StructureID_decommitBlock(void *block) { RELEASE_ASSERT(VirtualFree(block, blockSize, MEM_DECOMMIT)); }
 #else
 #if !defined(MAP_NORESERVE)
 #define MAP_NORESERVE 0

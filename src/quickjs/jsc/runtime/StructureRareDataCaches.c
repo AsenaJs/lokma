@@ -158,7 +158,7 @@ void Structure_cacheSpecialProperty(VM *vm, JSGlobalObject *ctx, Structure *own,
     if (before && before->specialPropertyCache && before->specialPropertyCache->cache[key].value == StructureRareDataCaches_gaveUp)
         return;
     const bool isValue = slot->propertyType == PropertySlot_Value, isUnset = PropertySlot_isCacheableUnset(slot);
-    if (isValue ? !slot->isCacheable || !slot->slotBase || JSCell_structure((const JSCell *)slot->slotBase) == own : !isUnset || slot->isTaintedByOpaqueObject)
+    if (slot->isTaintedByOpaqueObject || (isValue ? !slot->isCacheable || !slot->slotBase || JSCell_structure((const JSCell *)slot->slotBase) == own : !isUnset))
         return;
     const JSAtom uid = StructureRareDataCaches_nameOfKey(vm, key);
     JSObject *base = isValue ? (JSObject *)slot->slotBase : NULL;

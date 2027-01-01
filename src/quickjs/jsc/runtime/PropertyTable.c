@@ -90,13 +90,13 @@ static PropertyTable *allocateTable(VM *vm)
     memset(t, 0, sizeof *t);
     uint64_t head = StructureID_encode(structure) | (uint64_t)structure->typeInfoBlob << 32;
     memcpy(&t->cell, &head, sizeof head);
-    return JSCell_finishCreation(vm, t);
+    return t;
 }
 
 static PropertyTable *finishCreation(VM *vm, PropertyTable *t)
 {
     Heap_reportExtraMemoryAllocated(vm, &t->cell, dataSize(PropertyTable_isCompact(t), t->indexSize));
-    return t;
+    return JSCell_finishCreation(vm, t);
 }
 
 PropertyTable *PropertyTable_create(VM *vm, uint32_t initialCapacity)
