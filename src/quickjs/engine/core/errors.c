@@ -358,7 +358,7 @@ static bool can_store_error_stack(JSValueConst obj)
     p = JS_VALUE_GET_OBJ(obj);
     if (p->class_id != JS_CLASS_ERROR)
         return false;
-    if (!JS_IsUndefined(p->u.object_data))
+    if (!JS_IsUndefined(WriteBarrier_get(&p->u.object_data)))
         return false;
     if (find_own_property1(p, JS_ATOM_stack))
         return false;
@@ -706,8 +706,7 @@ static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
     } else if (!has_filter_func && can_store_error_stack(error_obj)) {
         /* genuine Error instance: store as the [[ErrorData]] stack value */
         p = JS_VALUE_GET_OBJ(error_obj);
-        JS_FreeValue(ctx, p->u.object_data);
-        p->u.object_data = stack;
+        WriteBarrier_setOwned(ctx->rt, &p->u.object_data, p, stack);
     } else if (!is_lost && can_add_backtrace(error_obj)) {
         /* DOMException and the like keep an own "stack" data property */
         JS_DefinePropertyValue(ctx, error_obj, JS_ATOM_stack, stack,

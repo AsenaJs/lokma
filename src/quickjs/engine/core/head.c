@@ -1044,8 +1044,9 @@ typedef struct JSMapRecord {
     struct JSMapState *map;
     struct list_head link;
     struct JSMapRecord *hash_next; // in the bucket of the hash table
-    JSValue key;
-    JSValue value;
+    /// In a weak map the key is held by nobody, see js_weak_key_set().
+    WriteBarrier key;
+    WriteBarrier value;
 } JSMapRecord;
 
 /// The record of a weak map or set.
@@ -1919,7 +1920,7 @@ struct JSObject {
             uint32_t count; /* <= 2^31-1. 0 for a detached typed array */
         } array;    /* 12/20 bytes */
         JSRegExp regexp;    /* JS_CLASS_REGEXP: 8/16 bytes */
-        JSValue object_data;    /* for JS_SetObjectData(): 8/16/16 bytes */
+        WriteBarrier object_data;
     } u;
     /* byte sizes: 40/48/72 */
 };

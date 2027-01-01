@@ -743,7 +743,7 @@ bool bindgen_to_double(JSContext *ctx, LkValue v, const BindgenContext *context,
     if (bindgen_is_number(v)) {
         *result = bindgen_number(v);
     } else if ((mode & BINDGEN_ALLOW_DATE) && bindgen_is_date(v)) {
-        *result = bindgen_number(lk_peek(bindgen_object(v)->u.object_data));
+        *result = bindgen_number(lk_peek(WriteBarrier_get(&bindgen_object(v)->u.object_data)));
     } else if ((mode & BINDGEN_ALLOW_BIGINT) && bindgen_is_bigint(v)) {
         JSValue number = lk_decode(v);
         *result = JS_VALUE_GET_TAG(number) == JS_TAG_SHORT_BIG_INT ? JS_VALUE_GET_SHORT_BIG_INT(number) : js_bigint_to_float64(ctx, JS_VALUE_GET_PTR(number));

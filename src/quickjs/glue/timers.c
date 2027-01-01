@@ -504,7 +504,7 @@ LkValue Bun__FakeTimers__originalOf(LkValue originals, LkValue value)
     if (!JS_IsObject(lk_decode(value)))
         return LK_EMPTY;
     JSMapRecord *record = map_find_record(list_entry(rt->context_list.next, JSContext, link), JS_GetOpaque(lk_decode(originals), JS_CLASS_WEAKMAP), lk_decode(value));
-    return record ? lk_own_runtime(lk_thread_runtime, js_dup(record->value)) : LK_EMPTY;
+    return record ? lk_own_runtime(lk_thread_runtime, js_dup(WriteBarrier_get(&record->value))) : LK_EMPTY;
 }
 
 static JSAtom timers_atom(JSContext *ctx, const BunString *name)

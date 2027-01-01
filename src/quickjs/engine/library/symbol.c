@@ -28,8 +28,8 @@ static JSValue js_thisSymbolValue(JSContext *ctx, JSValueConst this_val,
     if (JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT) {
         JSObject *p = JS_VALUE_GET_OBJ(this_val);
         if (js_class_of(p) == JS_CLASS_SYMBOL) {
-            if (JS_VALUE_GET_TAG(js_fields(p, object_data)) == JS_TAG_SYMBOL)
-                return js_dup(js_fields(p, object_data));
+            if (JS_VALUE_GET_TAG(WriteBarrier_get(&js_fields(p, object_data))) == JS_TAG_SYMBOL)
+                return js_dup(WriteBarrier_get(&js_fields(p, object_data)));
         }
     }
     return JS_ThrowTypeError(ctx, "Symbol.prototype.%s requires that |this| be a symbol or a symbol object", name);

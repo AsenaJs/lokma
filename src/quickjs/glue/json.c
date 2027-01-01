@@ -2356,7 +2356,7 @@ static bool json_put_object(JsonWriter *w, JSValueConst v, const JsonParent *par
         return json_put_unwrapped(w, JS_ToNumber(ctx, v));
     case JS_CLASS_BOOLEAN:
     case JS_CLASS_BIG_INT:
-        return json_put_unwrapped(w, js_dup(js_fields(p, object_data)));
+        return json_put_unwrapped(w, js_dup(WriteBarrier_get(&js_fields(p, object_data))));
     case JS_CLASS_RAWJSON: {
         JSValue text = JS_GetProperty(ctx, v, JS_ATOM_rawJSON);
         return !JS_IsException(text) && string_buffer_concat_value_free(&w->buffer, text) == 0;

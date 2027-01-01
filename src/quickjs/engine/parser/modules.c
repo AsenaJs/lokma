@@ -2870,10 +2870,10 @@ static JSValue js_deferred_dependency_evaluated(JSContext *ctx, JSValueConst thi
                                                 int argc, JSValueConst *argv, int magic,
                                                 JSValueConst *func_data)
 {
-    JSValue *slot = &js_fields(JS_VALUE_GET_OBJ(func_data[1]), object_data);
-    int left = JS_VALUE_GET_INT(*slot) - 1;
+    JSObject *counter = JS_VALUE_GET_OBJ(func_data[1]);
+    int left = JS_VALUE_GET_INT(WriteBarrier_get(&js_fields(counter, object_data))) - 1;
 
-    *slot = js_int32(left);
+    WriteBarrier_setOwned(ctx->rt, &js_fields(counter, object_data), counter, js_int32(left));
     if (left)
         return JS_UNDEFINED;
     return JS_Call(ctx, func_data[0], JS_UNDEFINED, 0, NULL);
@@ -2906,7 +2906,7 @@ JSValue JS_EvaluateModuleOfPhase(JSContext *ctx, JSModuleDef *m, JSImportPhase p
     evaluated = JS_UNDEFINED;
     if (JS_IsException(left))
         goto fail;
-    js_fields(JS_VALUE_GET_OBJ(left), object_data) = js_int32(list.count);
+    WriteBarrier_initialize(&js_fields(JS_VALUE_GET_OBJ(left), object_data), js_int32(list.count));
     data[0] = functions[0];
     data[1] = left;
     evaluated = JS_NewCFunctionData(ctx, js_deferred_dependency_evaluated, 1, 0, 2, data);

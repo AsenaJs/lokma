@@ -76,6 +76,69 @@ try {
   succeeds("join", "joined.c");
   assert.equal(readFileSync(join(root, "joined.c"), "utf8"), spaced);
   succeeds("check");
+  const addPiece = "--- a/cut.tsv\n+++ b/cut.tsv\n@@ -2,2 +2,3 @@\n core/a.c\tcore\t1\n+core/new.c\tcore\t2\n shared/b.c\tshared\t4\n";
+  writeFileSync(change, addPiece.replace(" shared/b.c\tshared\t4", "-shared/b.c\tshared\t4\n+shared/b.c\tshared\t3"));
+  assert.match(run("patch", change).stderr.toString(), /does not match/);
+  assert.equal(get("quickjs.c"), driver);
+  put("occupied", "not a folder");
+  writeFileSync(change, addPiece.replace("core/new.c", "occupied/new.c"));
+  const original = get("core/a.c");
+  assert.match(run("patch", change).stderr.toString(), /invalid piece directory/);
+  writeFileSync(change, addPiece.replace("+2,3", "+2,4").replace(" shared/b.c", "+core/New.c\tcore\t3\n shared/b.c"));
+  assert.match(run("patch", change).stderr.toString(), /duplicate piece/);
+  writeFileSync(change, "--- a/cut.tsv\n+++ b/cut.tsv\n@@ -3 +3,2 @@\n shared/b.c\tshared\t4\n+shared/new.c\tshared\t5\n");
+  assert.match(run("patch", change).stderr.toString(), /continued line/);
+  assert.equal(get("core/a.c"), original);
+  assert.equal(get("quickjs.c"), driver);
+  writeFileSync(change, addPiece);
+  succeeds("patch", change);
+  succeeds("check");
+  assert.equal(get("core/a.c"), '  # include "../quickjs.h"\n');
+  assert.equal(get("core/new.c"), '\t#\tinclude"../local.h"\n#include "/absolute.h"\n');
+  succeeds("join", "joined.c");
+  assert.equal(readFileSync(join(root, "joined.c"), "utf8"), spaced);
+  const guarded = "#if'A' == 65\nint feature;\n#endif\n";
+  put("shared/b.c", guarded);
+  succeeds("check");
+  writeFileSync(change, "--- a/cut.tsv\n+++ b/cut.tsv\n@@ -4 +4,2 @@\n shared/b.c\tshared\t4\n+shared/more.c\tshared\t5\n");
+  assert.match(run("patch", change).stderr.toString(), /unterminated conditional/);
+  assert.equal(get("shared/b.c"), guarded);
+  const repeated = "int a;\n\nint b;\n\nint a;\n";
+  put("shared/b.c", repeated);
+  const shifted = "--- a/cut.tsv\n+++ b/cut.tsv\n@@ -4 +4,2 @@\n-shared/b.c\tshared\t4\n+shared/b.c\tshared\t6\n+shared/more.c\tshared\t8\n";
+  writeFileSync(change, shifted);
+  assert.match(run("patch", change).stderr.toString(), /does not match/);
+  const unrelated = '--- a/quickjs.c\n+++ b/quickjs.c\n@@ -1 +1 @@\n-  # include "quickjs.h"\n+int changed;\n';
+  writeFileSync(change, unrelated + shifted);
+  assert.match(run("patch", change).stderr.toString(), /does not match/);
+  assert.equal(get("shared/b.c"), repeated);
+  const moved = "int first(void) {\n    return 1;\n}";
+  const kept = "int second(void) { return 2; }";
+  put("shared/b.c", `${moved}\n\n${kept}\n`);
+  succeeds("check");
+  const extract = `--- a/quickjs.c
++++ b/quickjs.c
+@@ -4,5 +4,5 @@
++${kept}
++
+ int first(void) {
+     return 1;
+ }
+-
+-${kept}
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -4 +4,2 @@
+ shared/b.c\tshared\t4
++shared/first.c\tshared\t6
+`;
+  writeFileSync(change, extract.replace(`+${kept}`, "+int other;"));
+  assert.match(run("patch", change).stderr.toString(), /does not match/);
+  writeFileSync(change, extract);
+  succeeds("patch", change);
+  succeeds("check");
+  assert.equal(get("shared/b.c"), `${kept}\n\n`);
+  assert.equal(get("shared/first.c"), `${moved}\n`);
 } finally {
   rmSync(root, { recursive: true });
 }

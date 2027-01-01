@@ -925,14 +925,14 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
                 break;
             case JS_CLASS_DATE:
                 bc_put_u8(s, BC_TAG_DATE);
-                ret = JS_WriteObjectRec(s, js_fields(p, object_data));
+                ret = JS_WriteObjectRec(s, WriteBarrier_get(&js_fields(p, object_data)));
                 break;
             case JS_CLASS_NUMBER:
             case JS_CLASS_STRING:
             case JS_CLASS_BOOLEAN:
             case JS_CLASS_BIG_INT:
                 bc_put_u8(s, BC_TAG_OBJECT_VALUE);
-                ret = JS_WriteObjectRec(s, js_fields(p, object_data));
+                ret = JS_WriteObjectRec(s, WriteBarrier_get(&js_fields(p, object_data)));
                 break;
             case JS_CLASS_MAP:
                 bc_put_u8(s, BC_TAG_MAP);

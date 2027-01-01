@@ -196,7 +196,7 @@ LkValue Bun__JSValue__boxedPrimitiveValue(LkValue value)
     case JS_CLASS_BOOLEAN:
     case JS_CLASS_BIG_INT:
     case JS_CLASS_SYMBOL:
-        return lk_own_runtime(lk_thread_runtime, js_dup(js_fields(object, object_data)));
+        return lk_own_runtime(lk_thread_runtime, js_dup(WriteBarrier_get(&js_fields(object, object_data))));
     default:
         return LK_EMPTY;
     }

@@ -6,7 +6,7 @@
 ///     engine-join.ts check               is every piece named, included once and in order, and does cutting the joined file give the same pieces?
 ///
 /// Whoever reads the engine as text calls `engineText()`, and `pieceOf()` for the place of a line in it.
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -35,8 +35,8 @@ export function pieces(engine = engineFolder): Piece[] {
   return rows.map(row => {
     const [file, half, firstLine, extra] = row.split("\t");
     if (!/^[\w-]+\/[\w-]+\.c$/.test(file) || extra !== undefined) throw new Error(`cut.tsv: invalid row: ${row}`);
-    if (seen.has(file)) throw new Error(`cut.tsv: duplicate piece: ${file}`);
-    seen.add(file);
+    if (seen.has(file.toLowerCase())) throw new Error(`cut.tsv: duplicate piece: ${file}`);
+    seen.add(file.toLowerCase());
     const start = Number(firstLine);
     if (!Number.isSafeInteger(start) || start <= previous || (!previous && start !== 1)) throw new Error(`cut.tsv: invalid first line for ${file}`);
     previous = start;
@@ -75,16 +75,41 @@ export function pieceOf(line: number, engine = engineFolder): { file: string; li
   return { file: "quickjs.c", line: line - before + all.length + 1 };
 }
 
+function checkCut(source: string, file: string) {
+  const code = source.replace(/\\[ \t]*\r?\n/g, "").replace(
+    /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
+    token => {
+      if (token.startsWith("/*") && (token.length < 4 || !token.endsWith("*/"))) throw new Error("unterminated comment in " + file);
+      return token.startsWith("/") ? " " : ".";
+    },
+  );
+  let depth = 0;
+  for (const [, directive] of code.matchAll(/^[^\S\n]*(?:#|%:)[^\S\n]*(if|ifdef|ifndef|else|elif|endif)\b/gm)) {
+    if (directive.startsWith("if")) depth++;
+    else if (!depth) throw new Error("unmatched conditional in " + file);
+    else if (directive === "endif") depth--;
+  }
+  if (depth) throw new Error("unterminated conditional in " + file);
+}
+
 /// `borders`: the first line of each piece, and of what stays in `quickjs.c`, in `text`.
 function writePieces(text: string, all: Piece[], borders: number[], engine: string) {
   const lines = text.split("\n");
   if (lines.indexOf("#undef malloc") + 1 !== borders.at(-1)) throw new Error("the cut would move the tail marker");
   if (borders.length !== all.length + 1 || borders.at(-1)! > lines.length || borders.some((line, i) => i > 0 && line <= borders[i - 1]))
     throw new Error("the cut would leave an empty or missing piece");
+  for (const start of borders.slice(1)) {
+    if (/\\[ \t]*\r?$/.test(lines[start - 2])) throw new Error("the cut would split a continued line");
+  }
+  const bodies = all.map((piece, at) => {
+    const body = lines.slice(borders[at] - 1, borders[at + 1] - 1).join("\n") + "\n";
+    checkCut(body, piece.file);
+    return toPiece(body);
+  });
   all.forEach((piece, at) => {
     const path = join(engine, piece.file);
     mkdirSync(dirname(path), { recursive: true });
-    const now = toPiece(lines.slice(borders[at] - 1, borders[at + 1] - 1).join("\n") + "\n");
+    const now = bodies[at];
     if (!existsSync(path) || readFileSync(path, "utf8") !== now) writeFileSync(path, now);
   });
   const main = `${all.map(piece => `#include "${piece.file}"\n`).join("")}\n${lines.slice(borders[all.length] - 1).join("\n")}`;
@@ -99,6 +124,18 @@ function bordersOf(engine: string, all: Piece[]) {
   const borders = [1];
   for (const piece of all) borders.push(borders.at(-1)! + readFileSync(join(engine, piece.file), "utf8").split("\n").length - 1);
   return borders;
+}
+
+/// An extracted leading function can take the inferred border with it. Verify both parts of the split against the original piece.
+function extractedStart(original: string, retained: string, extracted: string, patched: string) {
+  const firstBlock = (source: string) => source.replace(/^\n+/, "").split("\n\n", 1)[0].trimEnd();
+  const moved = firstBlock(original), kept = firstBlock(retained);
+  function unique(source: string, block: string) {
+    const body = "\n" + source + "\n", needle = "\n" + block + "\n";
+    return body.includes(needle) && body.indexOf(needle) === body.lastIndexOf(needle);
+  }
+  return !!moved && !!kept && moved !== kept && unique(original, moved) && unique(original, kept)
+    && unique(extracted, moved) && unique(retained, kept) && unique(patched, moved) && unique(patched, kept);
 }
 
 /// Moves each border by the lines that changes before it added or took away. What is added exactly at a border goes to the piece before it.
@@ -137,12 +174,37 @@ function patch(files: string[]) {
     const before = join(folder, "before.txt");
     writeFileSync(before, text);
     const borders = moveBorders(bordersOf(engineFolder, all), before, join(folder, "quickjs.c"));
+    let layout = all;
     if (lf(readFileSync(join(folder, "cut.tsv"), "utf8")) !== lf(readFileSync(join(engineFolder, "cut.tsv"), "utf8"))) {
       const updated = pieces(folder);
-      if (updated.length !== all.length || updated.some(({ file, half, firstLine }, i) => file !== all[i].file || half !== all[i].half || firstLine !== borders[i]))
-        throw new Error("cut.tsv in the patch does not match the patched source");
+      const patched = readFileSync(join(folder, "quickjs.c"), "utf8");
+      let lines: string[] | undefined;
+      function slice(i: number) {
+        lines ??= patched.split("\n");
+        return lines.slice(updated[i].firstLine - 1, (updated[i + 1]?.firstLine ?? borders.at(-1)!) - 1).join("\n");
+      }
+      const known = new Set(all.map(piece => piece.file));
+      let at = 0;
+      for (const [i, piece] of updated.entries()) {
+        if (piece.file !== all[at]?.file) {
+          const path = join(engineFolder, piece.file);
+          const parent = lstatSync(dirname(path), { throwIfNoEntry: false });
+          if (parent && !parent.isDirectory()) throw new Error("invalid piece directory for " + piece.file);
+          if (lstatSync(path, { throwIfNoEntry: false })) throw new Error("cut.tsv would overwrite " + piece.file);
+          continue;
+        }
+        const next = updated[i + 1];
+        const matches = piece.firstLine === borders[at] || (patched !== text && next && !known.has(next.file) &&
+          extractedStart(toWhole(readFileSync(join(engineFolder, piece.file), "utf8")), slice(i), slice(i + 1), patched));
+        if (piece.half !== all[at].half || !matches)
+          throw new Error("cut.tsv in the patch does not match the patched source");
+        at++;
+      }
+      if (at !== all.length) throw new Error("cut.tsv in the patch dropped a piece");
+      layout = updated;
     }
-    writePieces(readFileSync(join(folder, "quickjs.c"), "utf8"), all, borders, engineFolder);
+    const starts = layout === all ? borders : [...layout.map(piece => piece.firstLine), borders.at(-1)!];
+    writePieces(readFileSync(join(folder, "quickjs.c"), "utf8"), layout, starts, engineFolder);
     for (const name of readdirSync(folder).filter(name => /\.[ch]$/.test(name) && name !== "quickjs.c")) {
       const now = readFileSync(join(folder, name)), path = join(engineFolder, name);
       if (!existsSync(path) || !now.equals(readFileSync(path))) writeFileSync(path, now);

@@ -1355,7 +1355,7 @@ double JSC__JSValue__getUnixTimestamp(LkValue value)
     JSObject *date = value_object_of_class(value, JS_CLASS_DATE);
     if (!date)
         return NAN;
-    JSValueConst time = js_fields(date, object_data);
+    JSValueConst time = WriteBarrier_get(&js_fields(date, object_data));
     return JS_VALUE_GET_TAG(time) == JS_TAG_INT ? JS_VALUE_GET_INT(time) : JS_VALUE_GET_FLOAT64(time);
 }
 
@@ -1601,7 +1601,7 @@ LkValue JSC__JSValue__unwrapBoxedPrimitive(JSContext *ctx, LkValue value)
         return lk_own(ctx, JS_ToString(ctx, lk_decode(value)));
     case JS_CLASS_BOOLEAN:
     case JS_CLASS_BIG_INT:
-        return lk_own(ctx, js_dup(js_fields(p, object_data)));
+        return lk_own(ctx, js_dup(WriteBarrier_get(&js_fields(p, object_data))));
     default:
         return lk_own(ctx, lk_dup(value));
     }
@@ -1609,7 +1609,7 @@ LkValue JSC__JSValue__unwrapBoxedPrimitive(JSContext *ctx, LkValue value)
 
 LkValue JSC__JSWrapperObject__internalValue(LkValue object)
 {
-    return lk_own_runtime(lk_thread_runtime, js_dup(value_object(object)->u.object_data));
+    return lk_own_runtime(lk_thread_runtime, js_dup(WriteBarrier_get(&value_object(object)->u.object_data)));
 }
 
 bool JSC__JSWrapperObject__isInstance(LkValue value)

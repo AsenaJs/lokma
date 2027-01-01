@@ -608,7 +608,7 @@ static JSValue builtins_getInternalField(JSContext *ctx, JSValueConst this_value
         int32_t field;
         if (JS_ToInt32(ctx, &field, argv[1]))
             return JS_EXCEPTION;
-        return field == 1 ? js_dup(iterator->obj) : field == 3 ? js_int32(iterator->kind) : JS_UNDEFINED;
+        return field == 1 ? js_dup(WriteBarrier_get(&iterator->obj)) : field == 3 ? js_int32(iterator->kind) : JS_UNDEFINED;
     }
     LkInstance *instance;
     uint32_t field;
