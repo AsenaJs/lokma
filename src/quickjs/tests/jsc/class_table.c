@@ -8,6 +8,17 @@
 #define HEIR(id, ...) _Static_assert((id) > 0 && (id) < JS_CLASS_INIT_COUNT, #id);
 #include "classes.def"
 
+enum { classCount = 0
+#define CLASS(...) + 1
+#include "classes.def"
+};
+enum { heirCount = 0
+#define HEIR(...) + 1
+#include "classes.def"
+};
+_Static_assert(classCount == 101, "runtime classes");
+_Static_assert(heirCount == 11, "quickjs-ng heirs");
+
 #define EXPECT(name, bits) _Static_assert(expected_##name == (bits), #name)
 #define NAMED (OverridesGetOwnPropertySlot | OverridesGetOwnSpecialPropertyNames | OverridesPut)
 #define CALLABLE (ImplementsHasInstance | ImplementsDefaultHasInstance | OverridesGetCallData)
