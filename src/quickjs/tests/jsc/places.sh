@@ -6,17 +6,24 @@ out=${OUT:-$TMPDIR/jsc-both}
 cd "$top"
 include=$(clang -print-resource-dir)/include
 export CPATH="$include"
-"$LOKMA/tools/limited" free python3 tools/doors-left.py --quick --count > "$out/places.txt" || true
-grep -qE '^ *[0-9]+|[0-9]+$' "$out/places.txt" || { echo "error: no list of places"; tail -5 "$out/places.txt"; exit 1; }
-python3 - "$out/places.txt" "$here/places.tsv" "${1:-}" <<'END'
+status=0
+"$LOKMA/tools/limited" free python3 tools/doors-left.py --quick --count > "$out/places.txt" || status=$?
+[ "$status" -le 1 ] || { echo "error: access scan failed ($status)" >&2; exit "$status"; }
+python3 - "$out/places.txt" "$here/places.tsv" "${1:-}" "$status" <<'END'
 import re, sys
 
+lines = open(sys.argv[1]).read().splitlines()
+summary = lines and re.fullmatch(r"(\d+) places are left in (\d+) files, \d+ fields of classes go through js_fields\(\)", lines[-1])
+if not summary:
+    sys.exit("error: incomplete access scan")
 now = {}
-for line in open(sys.argv[1]):
-    found = re.search(r"((?:engine|glue|wasm)/\S+\.[ch]|core\.c)", line)
-    number = re.search(r"(?<![\w./])(\d+)(?![\w./])", line)
-    if found and number:
-        now[found[1]] = int(number[1])
+for line in lines[:-1]:
+    row = re.fullmatch(r" *([1-9]\d*) ((?:engine|glue|wasm)/\S+\.[ch]|core\.c)", line)
+    if not row or row[2] in now:
+        sys.exit(f"error: invalid access count: {line}")
+    now[row[2]] = int(row[1])
+if (sum(now.values()), len(now)) != tuple(map(int, summary.groups())) or int(sys.argv[4]) != int(bool(now)):
+    sys.exit("error: inconsistent access scan")
 if sys.argv[3] == "--write":
     open(sys.argv[2], "w").write("file\tplaces\n" + "".join(f"{name}\t{count}\n" for name, count in sorted(now.items())))
 allowed = dict(line.rstrip("\n").split("\t") for line in open(sys.argv[2]).readlines()[1:])
