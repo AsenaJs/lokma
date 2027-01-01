@@ -21,6 +21,8 @@ static void markingTestVisit(JSCell *cell, SlotVisitor *v)
     if (!v->verifier) {
         atomic_fetch_add(&markingTestVisits[node->index], 1);
         ParallelMarkers *m = &v->heap->markers;
+        if (!node->index)
+            RELEASE_ASSERT(HelperThreadPool_statistics().classes[HelperThreadClass_GC].demand == m->visitorCount);
         if (m->visitorCount && !atomic_load(&markingTestHelperVisited)) {
             Lock_lock(&m->markingMutex);
             if (v != &v->heap->visitor) {
