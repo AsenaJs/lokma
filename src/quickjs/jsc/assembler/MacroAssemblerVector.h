@@ -16,7 +16,6 @@ void vectorEqual32x4_fff(MacroAssembler *jit, FPRReg left, FPRReg right, FPRReg 
 /// dest[i] = a[control[i]]. x64: 0 if bit 7 of control[i] is set, otherwise its low four bits count; arm64: 0 from 16 on.
 void vectorSwizzle_fff(MacroAssembler *jit, FPRReg a, FPRReg control, FPRReg dest);
 #if defined(__x86_64__) || defined(_M_X64)
-void loadVector_mf(MacroAssembler *jit, Address a, FPRReg dest), loadVector_xf(MacroAssembler *jit, BaseIndex a, FPRReg dest), moveVector_ff(MacroAssembler *jit, FPRReg src, FPRReg dest);
 void vectorUshr16x8_fif(MacroAssembler *jit, FPRReg src, Imm shift, FPRReg dest);
 /// Bit i of dest is the highest bit of byte i.
 void vectorBitmask8x16_fr(MacroAssembler *jit, FPRReg src, GPRReg dest);

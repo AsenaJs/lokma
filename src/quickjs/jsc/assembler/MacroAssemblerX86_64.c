@@ -493,6 +493,7 @@ Call MacroAssembler_threadSafePatchableNearCall(MacroAssembler *jit)
 
 Call MacroAssembler_threadSafePatchableNearTailCall(MacroAssembler *jit)
 {
+    X86Assembler_label(jit);
     emitNops(jit, (0u - (jit->buffer.size + 1)) & 3);
     return X86Assembler_jmp(jit);
 }
@@ -578,13 +579,13 @@ static void test32MemoryFlags(MacroAssembler *jit, ResultCondition cond, Address
         X86Assembler_cmpl_im(jit, 0, memory(a));
     else if (!(mask & ~byteMask))
         X86Assembler_testb_im(jit, mask, memory(a));
-    else if (!((uint32_t)mask & ~((uint32_t)byteMask << 8))) {
+    else if (!((uint32_t)mask & ~((uint32_t)byteMask << 8)) && a.offset <= INT32_MAX - 1) {
         at.offset += 1;
         X86Assembler_testb_im(jit, mask >> 8, memory(at));
-    } else if (!((uint32_t)mask & ~((uint32_t)byteMask << 16))) {
+    } else if (!((uint32_t)mask & ~((uint32_t)byteMask << 16)) && a.offset <= INT32_MAX - 2) {
         at.offset += 2;
         X86Assembler_testb_im(jit, mask >> 16, memory(at));
-    } else if (!((uint32_t)mask & ~0xff000000u)) {
+    } else if (!((uint32_t)mask & ~0xff000000u) && a.offset <= INT32_MAX - 3) {
         at.offset += 3;
         X86Assembler_testb_im(jit, mask >> 24, memory(at));
     } else
@@ -796,7 +797,12 @@ Jump branchTest64_cmi(MacroAssembler *jit, ResultCondition cond, Address a, Imm 
 
 Jump branchTest64_cxi(MacroAssembler *jit, ResultCondition cond, BaseIndex a, Imm mask)
 {
-    assert(fitsInInt32(mask.value));
+    if (!fitsInInt32(mask.value)) {
+        uint32_t temp = scratch(jit);
+        move_ir(jit, mask, (GPRReg)temp);
+        X86_instruction(jit, X86_W, 0x85, temp, indexed(a));
+        return branch(jit, result(cond));
+    }
     test64MemoryFlags(jit, indexed(a), (int32_t)mask.value);
     return branch(jit, result(cond));
 }
@@ -804,6 +810,14 @@ Jump branchTest64_cxi(MacroAssembler *jit, ResultCondition cond, BaseIndex a, Im
 Jump branchTest64_cai(MacroAssembler *jit, ResultCondition cond, AbsoluteAddress a, Imm mask)
 {
     uint32_t temp = scratch(jit);
+    if (!fitsInInt32(mask.value)) {
+        X86Assembler_push_r(jit, X86_eax);
+        X86Assembler_movq_mEAX(jit, a.ptr);
+        move_ir(jit, mask, (GPRReg)temp);
+        X86Assembler_testq_rr(jit, X86_eax, temp);
+        X86Assembler_pop_r(jit, X86_eax);
+        return branch(jit, result(cond));
+    }
     load64_ar(jit, a, (GPRReg)temp);
     return branchTest64_cri(jit, cond, (GPRReg)temp, mask);
 }
@@ -1389,10 +1403,37 @@ void x86Lea64_xr(MacroAssembler *jit, BaseIndex a, GPRReg dest)
 }
 
 void getEffectiveAddress_xr(MacroAssembler *jit, BaseIndex a, GPRReg dest) { x86Lea64_xr(jit, a, dest); }
-void add32_rrr(MacroAssembler *jit, GPRReg a, GPRReg b, GPRReg dest) { x86Lea32_xr(jit, (BaseIndex){ .base = a, .index = b }, dest); }
+void add32_rrr(MacroAssembler *jit, GPRReg a, GPRReg b, GPRReg dest)
+{
+    if (a == X86_esp && b == X86_esp) {
+        if (dest != X86_esp)
+            zeroExtend32ToWord_rr(jit, a, dest);
+        add32_rr(jit, dest, dest);
+        return;
+    }
+    if (b == X86_esp) {
+        GPRReg swap = a;
+        a = b;
+        b = swap;
+    }
+    x86Lea32_xr(jit, (BaseIndex){ .base = a, .index = b }, dest);
+}
 void lea32_mr(MacroAssembler *jit, Address a, GPRReg dest) { add32_irr(jit, TrustedImm(a.offset), a.base, dest); }
 void lea64_mr(MacroAssembler *jit, Address a, GPRReg dest) { add64_irr(jit, TrustedImm(a.offset), a.base, dest); }
-void add64_rrr(MacroAssembler *jit, GPRReg a, GPRReg b, GPRReg dest) { x86Lea64_xr(jit, (BaseIndex){ .base = a, .index = b }, dest); }
+void add64_rrr(MacroAssembler *jit, GPRReg a, GPRReg b, GPRReg dest)
+{
+    if (a == X86_esp && b == X86_esp) {
+        move_rr(jit, a, dest);
+        add64_rr(jit, dest, dest);
+        return;
+    }
+    if (b == X86_esp) {
+        GPRReg swap = a;
+        a = b;
+        b = swap;
+    }
+    x86Lea64_xr(jit, (BaseIndex){ .base = a, .index = b }, dest);
+}
 
 void sub32_rir(MacroAssembler *jit, GPRReg src, Imm imm, GPRReg dest)
 {
@@ -3041,7 +3082,8 @@ static void compareAndSwap(MacroAssembler *jit, uint32_t width, GPRReg expectedA
         GPRReg temp = (GPRReg)scratch(jit);
         move_rr(jit, newValue, temp);
         newValue = temp;
-    }
+    } else
+        newValue = withSwappedRegister(newValue, X86_eax, expectedAndResult);
     address.base = withSwappedRegister(address.base, X86_eax, expectedAndResult);
     if (address.kind == X86Operand_BaseIndex)
         address.index = withSwappedRegister(address.index, X86_eax, expectedAndResult);
@@ -3477,10 +3519,13 @@ void moveDoubleConditionallyTest32_crrfff(MacroAssembler *jit, ResultCondition c
         Jump falseCase = branchTest32_crr(jit, invertResult(cond), value, mask);
         moveDouble_ff(jit, thenCase, dest);
         Jump_link(jit, falseCase);
-    } else if (thenCase == dest) {
+        return;
+    }
+    if (thenCase == dest) {
         Jump trueCase = branchTest32_crr(jit, cond, value, mask);
         moveDouble_ff(jit, elseCase, dest);
         Jump_link(jit, trueCase);
+        return;
     }
     Jump trueCase = branchTest32_crr(jit, cond, value, mask);
     moveDouble_ff(jit, elseCase, dest);
@@ -3496,10 +3541,13 @@ void moveDoubleConditionallyTest32_crifff(MacroAssembler *jit, ResultCondition c
         Jump falseCase = branchTest32_cri(jit, invertResult(cond), value, mask);
         moveDouble_ff(jit, thenCase, dest);
         Jump_link(jit, falseCase);
-    } else if (thenCase == dest) {
+        return;
+    }
+    if (thenCase == dest) {
         Jump trueCase = branchTest32_cri(jit, cond, value, mask);
         moveDouble_ff(jit, elseCase, dest);
         Jump_link(jit, trueCase);
+        return;
     }
     Jump trueCase = branchTest32_cri(jit, cond, value, mask);
     moveDouble_ff(jit, elseCase, dest);
@@ -3515,10 +3563,13 @@ void moveDoubleConditionallyTest32_cmifff(MacroAssembler *jit, ResultCondition c
         Jump falseCase = branchTest32_cmi(jit, invertResult(cond), value, mask);
         moveDouble_ff(jit, thenCase, dest);
         Jump_link(jit, falseCase);
-    } else if (thenCase == dest) {
+        return;
+    }
+    if (thenCase == dest) {
         Jump trueCase = branchTest32_cmi(jit, cond, value, mask);
         moveDouble_ff(jit, elseCase, dest);
         Jump_link(jit, trueCase);
+        return;
     }
     Jump trueCase = branchTest32_cmi(jit, cond, value, mask);
     moveDouble_ff(jit, elseCase, dest);
@@ -3534,10 +3585,13 @@ void moveDoubleConditionallyTest32_cxifff(MacroAssembler *jit, ResultCondition c
         Jump falseCase = branchTest32_cxi(jit, invertResult(cond), value, mask);
         moveDouble_ff(jit, thenCase, dest);
         Jump_link(jit, falseCase);
-    } else if (thenCase == dest) {
+        return;
+    }
+    if (thenCase == dest) {
         Jump trueCase = branchTest32_cxi(jit, cond, value, mask);
         moveDouble_ff(jit, elseCase, dest);
         Jump_link(jit, trueCase);
+        return;
     }
     Jump trueCase = branchTest32_cxi(jit, cond, value, mask);
     moveDouble_ff(jit, elseCase, dest);
@@ -3553,10 +3607,13 @@ void moveDoubleConditionallyTest64_crrfff(MacroAssembler *jit, ResultCondition c
         Jump falseCase = branchTest64_crr(jit, invertResult(cond), value, mask);
         moveDouble_ff(jit, thenCase, dest);
         Jump_link(jit, falseCase);
-    } else if (thenCase == dest) {
+        return;
+    }
+    if (thenCase == dest) {
         Jump trueCase = branchTest64_crr(jit, cond, value, mask);
         moveDouble_ff(jit, elseCase, dest);
         Jump_link(jit, trueCase);
+        return;
     }
     Jump trueCase = branchTest64_crr(jit, cond, value, mask);
     moveDouble_ff(jit, elseCase, dest);
@@ -3572,10 +3629,13 @@ void moveDoubleConditionallyTest64_crifff(MacroAssembler *jit, ResultCondition c
         Jump falseCase = branchTest64_cri(jit, invertResult(cond), value, mask);
         moveDouble_ff(jit, thenCase, dest);
         Jump_link(jit, falseCase);
-    } else if (thenCase == dest) {
+        return;
+    }
+    if (thenCase == dest) {
         Jump trueCase = branchTest64_cri(jit, cond, value, mask);
         moveDouble_ff(jit, elseCase, dest);
         Jump_link(jit, trueCase);
+        return;
     }
     Jump trueCase = branchTest64_cri(jit, cond, value, mask);
     moveDouble_ff(jit, elseCase, dest);
@@ -3591,10 +3651,13 @@ void moveDoubleConditionallyTest64_cmifff(MacroAssembler *jit, ResultCondition c
         Jump falseCase = branchTest64_cmi(jit, invertResult(cond), value, mask);
         moveDouble_ff(jit, thenCase, dest);
         Jump_link(jit, falseCase);
-    } else if (thenCase == dest) {
+        return;
+    }
+    if (thenCase == dest) {
         Jump trueCase = branchTest64_cmi(jit, cond, value, mask);
         moveDouble_ff(jit, elseCase, dest);
         Jump_link(jit, trueCase);
+        return;
     }
     Jump trueCase = branchTest64_cmi(jit, cond, value, mask);
     moveDouble_ff(jit, elseCase, dest);
@@ -3610,10 +3673,13 @@ void moveDoubleConditionallyTest64_cmrfff(MacroAssembler *jit, ResultCondition c
         Jump falseCase = branchTest64_cmr(jit, invertResult(cond), value, mask);
         moveDouble_ff(jit, thenCase, dest);
         Jump_link(jit, falseCase);
-    } else if (thenCase == dest) {
+        return;
+    }
+    if (thenCase == dest) {
         Jump trueCase = branchTest64_cmr(jit, cond, value, mask);
         moveDouble_ff(jit, elseCase, dest);
         Jump_link(jit, trueCase);
+        return;
     }
     Jump trueCase = branchTest64_cmr(jit, cond, value, mask);
     moveDouble_ff(jit, elseCase, dest);
@@ -3629,10 +3695,13 @@ void moveDoubleConditionallyTest64_cxifff(MacroAssembler *jit, ResultCondition c
         Jump falseCase = branchTest64_cxi(jit, invertResult(cond), value, mask);
         moveDouble_ff(jit, thenCase, dest);
         Jump_link(jit, falseCase);
-    } else if (thenCase == dest) {
+        return;
+    }
+    if (thenCase == dest) {
         Jump trueCase = branchTest64_cxi(jit, cond, value, mask);
         moveDouble_ff(jit, elseCase, dest);
         Jump_link(jit, trueCase);
+        return;
     }
     Jump trueCase = branchTest64_cxi(jit, cond, value, mask);
     moveDouble_ff(jit, elseCase, dest);
@@ -4324,7 +4393,31 @@ void abortWithReason(MacroAssembler *jit, uint32_t reason)
     move32_ir(jit, TrustedImm(reason), X86_r11);
     breakpoint(jit);
 }
-#endif
+
+static void moveUnaligned128(MacroAssembler *jit, uint32_t opcode, FPRReg reg, X86Operand mem)
+{
+    if (supportsAVX())
+        X86_vex(jit, X86_PF3, 1, false, opcode, xmm(reg), 0, mem);
+    else
+        X86_instruction(jit, X86_PF3, 0x0f00 | opcode, xmm(reg), mem);
+}
+
+void loadVector_mf(MacroAssembler *jit, Address a, FPRReg dest) { moveUnaligned128(jit, 0x6f, dest, memory(a)); }
+void loadVector_xf(MacroAssembler *jit, BaseIndex a, FPRReg dest) { moveUnaligned128(jit, 0x6f, dest, indexed(a)); }
+void loadVector_af(MacroAssembler *jit, AbsoluteAddress a, FPRReg dest) { loadVector_mf(jit, materialize(jit, a), dest); }
+void storeVector_fm(MacroAssembler *jit, FPRReg src, Address a) { moveUnaligned128(jit, 0x7f, src, memory(a)); }
+void storeVector_fx(MacroAssembler *jit, FPRReg src, BaseIndex a) { moveUnaligned128(jit, 0x7f, src, indexed(a)); }
+void storeVector_fa(MacroAssembler *jit, FPRReg src, AbsoluteAddress a) { storeVector_fm(jit, src, materialize(jit, a)); }
+void moveVector_ff(MacroAssembler *jit, FPRReg src, FPRReg dest)
+{
+    if (src != dest)
+        X86Assembler_movaps_rr(jit, supportsAVX(), xmm(src), xmm(dest));
+}
+void moveVector_mmf(MacroAssembler *jit, Address src, Address dest, FPRReg temp)
+{
+    loadVector_mf(jit, src, temp);
+    storeVector_fm(jit, temp, dest);
+}
 
 bool MacroAssembler_supportsFloat16(void) { return (CPUFeatures_supported() & (CPU_AVX | CPU_F16C)) == (CPU_AVX | CPU_F16C); }
 void moveZeroToFloat16_f(MacroAssembler *jit, FPRReg dest) { moveZeroToFloat_f(jit, dest); }
@@ -4375,3 +4468,4 @@ void convertDoubleToFloat16_ff(MacroAssembler *jit, FPRReg src, FPRReg dest)
     Jump_link(jit, notMidpoint);
     X86Assembler_vcvtps2ph_rr(jit, temp, xmm(dest));
 }
+#endif

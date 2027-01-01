@@ -66,6 +66,8 @@ static void opcodeBytes(MacroAssembler *jit, uint32_t opcode)
 void X86_instruction(MacroAssembler *jit, uint32_t flags, uint32_t opcode, uint32_t reg, X86Operand rm)
 {
     AssemblerBuffer_ensureSpace(jit, 24);
+    if (rm.kind == X86Operand_Address && rm.offset < 0)
+        AssemblerBuffer_putByte(jit, 0x67);
     prefixes(jit, flags);
     bool byteRegister = (flags & X86_BYTE_REG && reg >= X86_esp) || (flags & X86_BYTE_RM && rm.kind == X86Operand_Register && rm.base >= X86_esp);
     rex(jit, flags & X86_W, reg, rm.kind == X86Operand_BaseIndex ? rm.index : 0, rm.kind == X86Operand_Address ? 0 : rm.base, byteRegister);
@@ -92,6 +94,8 @@ void X86_opcodeOnly(MacroAssembler *jit, uint32_t flags, uint32_t opcode)
 void X86_vex(MacroAssembler *jit, uint32_t pp, uint32_t map, bool w, uint32_t opcode, uint32_t reg, uint32_t vvvv, X86Operand rm)
 {
     AssemblerBuffer_ensureSpace(jit, 24);
+    if (rm.kind == X86Operand_Address && rm.offset < 0)
+        AssemblerBuffer_putByte(jit, 0x67);
     uint32_t simd = pp == X86_P66 ? 1 : pp == X86_PF3 ? 2 : pp == X86_PF2 ? 3 : 0;
     uint32_t r = reg >> 3 & 1;
     uint32_t x = rm.kind == X86Operand_BaseIndex ? rm.index >> 3 & 1u : 0;
@@ -209,6 +213,14 @@ void X86Assembler_group1_mr(MacroAssembler *jit, X86Group1 op, uint32_t width, X
 /// The short form of one byte, the form of the accumulator (`and` has none, as in JavaScriptCore), or the general one.
 void X86Assembler_group1_ir(MacroAssembler *jit, X86Group1 op, uint32_t width, int32_t imm, uint32_t dst)
 {
+    if (width == 8) {
+        if (dst == X86_eax && op != GROUP1_OP_AND)
+            X86_opcodeOnly(jit, 0, op << 3 | 4);
+        else
+            X86_instruction(jit, X86_BYTE_RM, 0x80, op, X86_r(dst));
+        X86_immediate8(jit, imm);
+        return;
+    }
     uint32_t flags = widthFlags(width);
     if (fitsInByte(imm)) {
         X86_instruction(jit, flags, 0x83, op, X86_r(dst));
@@ -219,13 +231,16 @@ void X86Assembler_group1_ir(MacroAssembler *jit, X86Group1 op, uint32_t width, i
         X86_opcodeOnly(jit, flags, op << 3 | 5);
     else
         X86_instruction(jit, flags, 0x81, op, X86_r(dst));
-    X86_immediate32(jit, imm);
+    if (width == 16)
+        X86_immediate16(jit, imm);
+    else
+        X86_immediate32(jit, imm);
 }
 
 void X86Assembler_group1_im(MacroAssembler *jit, X86Group1 op, uint32_t width, int32_t imm, X86Operand dst)
 {
     bool isShort = width == 8 || fitsInByte(imm);
-    X86_instruction(jit, widthFlags(width), width == 8 ? 0x80 : isShort ? 0x83 : 0x81, op, dst);
+    X86_instruction(jit, widthFlags(width) | byteFlag(width, X86_BYTE_RM), width == 8 ? 0x80 : isShort ? 0x83 : 0x81, op, dst);
     if (isShort)
         X86_immediate8(jit, imm);
     else if (width == 16)
@@ -236,15 +251,17 @@ void X86Assembler_group1_im(MacroAssembler *jit, X86Group1 op, uint32_t width, i
 
 void X86Assembler_shift_i8r(MacroAssembler *jit, X86Group2 op, uint32_t width, int32_t imm, uint32_t dst)
 {
-    X86_instruction(jit, widthFlags(width), imm == 1 ? 0xd1 : 0xc1, op, X86_r(dst));
+    uint32_t flags = widthFlags(width) | byteFlag(width, X86_BYTE_RM);
+    uint32_t opcode = width == 8 ? (imm == 1 ? 0xd0 : 0xc0) : (imm == 1 ? 0xd1 : 0xc1);
+    X86_instruction(jit, flags, opcode, op, X86_r(dst));
     if (imm != 1)
-        X86_immediate8(jit, imm & (width == 64 ? 63 : width - 1));
+        X86_immediate8(jit, imm & (width == 64 ? 63 : 31));
 }
 
-void X86Assembler_shift_CLr(MacroAssembler *jit, X86Group2 op, uint32_t width, uint32_t dst) { X86_instruction(jit, widthFlags(width), 0xd3, op, X86_r(dst)); }
+void X86Assembler_shift_CLr(MacroAssembler *jit, X86Group2 op, uint32_t width, uint32_t dst) { X86_instruction(jit, widthFlags(width) | byteFlag(width, X86_BYTE_RM), width == 8 ? 0xd2 : 0xd3, op, X86_r(dst)); }
 void X86Assembler_group3(MacroAssembler *jit, X86Group3 op, uint32_t width, X86Operand rm) { X86_instruction(jit, widthFlags(width) | byteFlag(width, X86_BYTE_RM), width == 8 ? 0xf6 : 0xf7, op, rm); }
-void X86Assembler_inc(MacroAssembler *jit, uint32_t width, X86Operand rm) { X86_instruction(jit, widthFlags(width), 0xff, 0, rm); }
-void X86Assembler_dec(MacroAssembler *jit, uint32_t width, X86Operand rm) { X86_instruction(jit, widthFlags(width), 0xff, 1, rm); }
+void X86Assembler_inc(MacroAssembler *jit, uint32_t width, X86Operand rm) { X86_instruction(jit, widthFlags(width) | byteFlag(width, X86_BYTE_RM), width == 8 ? 0xfe : 0xff, 0, rm); }
+void X86Assembler_dec(MacroAssembler *jit, uint32_t width, X86Operand rm) { X86_instruction(jit, widthFlags(width) | byteFlag(width, X86_BYTE_RM), width == 8 ? 0xfe : 0xff, 1, rm); }
 void X86Assembler_imul_rmr(MacroAssembler *jit, uint32_t width, X86Operand src, uint32_t dst) { X86_instruction(jit, widthFlags(width), 0x0faf, dst, src); }
 
 void X86Assembler_imull_i32r(MacroAssembler *jit, uint32_t src, int32_t imm, uint32_t dst)
@@ -455,11 +472,7 @@ void X86Assembler_vpextrw(MacroAssembler *jit, uint32_t src, X86Operand dst)
         X86_vex(jit, X86_P66, 3, false, 0x15, src, 0, dst);
     X86_immediate8(jit, 0);
 }
-void X86Assembler_sbbl_ir(MacroAssembler *jit, int32_t imm, uint32_t dst)
-{
-    X86_instruction(jit, 0, 0x83, 3, X86_r(dst));
-    X86_immediate8(jit, imm);
-}
+void X86Assembler_sbbl_ir(MacroAssembler *jit, int32_t imm, uint32_t dst) { X86Assembler_group1_ir(jit, GROUP1_OP_SBB, 32, imm, dst); }
 
 void X86Assembler_shiftVector(MacroAssembler *jit, bool vex, bool is64, bool left, uint32_t amount, uint32_t src, uint32_t dst)
 {
@@ -505,9 +518,10 @@ AssemblerLabel X86Assembler_labelForWatchpoint(MacroAssembler *jit)
 
 AssemblerLabel X86Assembler_align(MacroAssembler *jit, uint32_t alignment)
 {
+    X86Assembler_label(jit);
     while (jit->buffer.size & (alignment - 1))
         X86_opcodeOnly(jit, 0, 0xf4);
-    return X86Assembler_label(jit);
+    return here(jit);
 }
 
 static void setRel32(uint8_t *from, const void *to)

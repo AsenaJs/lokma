@@ -6,7 +6,7 @@
 #if defined(__x86_64__) || defined(_M_X64)
 #include "X86Assembler.h"
 enum {
-    OP2_MOVDQU_load = 0x6f, OP2_PUNPCKLQDQ = 0x6c, OP2_PSRLW_group = 0x71, OP2_PCMPEQB = 0x74, OP2_PCMPEQD_vector = 0x76, OP2_PMOVMSKB = 0xd7, OP2_PAND = 0xdb, OP2_POR = 0xeb,
+    OP2_PUNPCKLQDQ = 0x6c, OP2_PSRLW_group = 0x71, OP2_PCMPEQB = 0x74, OP2_PCMPEQD_vector = 0x76, OP2_PMOVMSKB = 0xd7, OP2_PAND = 0xdb, OP2_POR = 0xeb,
     OP38_PSHUFB = 0x00, OP38_PTEST = 0x17, OP3A_PINSRQ = 0x22, group12_SRL = 2, map0F = 1, map0F38 = 2, map0F3A = 3
 };
 static uint32_t xmm(FPRReg reg)
@@ -23,12 +23,6 @@ static void commutative(MacroAssembler *jit, uint32_t opcode, FPRReg left, FPRRe
 }
 
 bool MacroAssembler_supportsVectorSearch(void) { return CPUFeatures_supported() & CPU_AVX; }
-void loadVector_mf(MacroAssembler *jit, Address a, FPRReg dest) { X86_vex(jit, X86_PF3, map0F, false, OP2_MOVDQU_load, xmm(dest), 0, X86_m(a.base, a.offset)); }
-void loadVector_xf(MacroAssembler *jit, BaseIndex a, FPRReg dest) { X86_vex(jit, X86_PF3, map0F, false, OP2_MOVDQU_load, xmm(dest), 0, X86_x(a.base, a.index, a.scale, a.offset)); }
-void moveVector_ff(MacroAssembler *jit, FPRReg src, FPRReg dest)
-{
-    if (src != dest) X86Assembler_movaps_rr(jit, MacroAssembler_supportsVectorSearch(), xmm(src), xmm(dest));
-}
 void move128ToVector_if(MacroAssembler *jit, V128 value, FPRReg dest)
 {
     move_ir(jit, TrustedImm((int64_t)value.u64x2[0]), scratchRegister);

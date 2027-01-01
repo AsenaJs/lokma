@@ -3,14 +3,25 @@
 
 void AssemblerBuffer_grow(MacroAssembler *jit, uint32_t space)
 {
-    uint32_t capacity = jit->buffer.capacity ? jit->buffer.capacity : 128;
-    while (capacity - jit->buffer.size < space)
+    uint64_t needed = (uint64_t)jit->buffer.size + space;
+    if (needed > INT32_MAX)
+        crashBecauseMemoryIsExhausted("assembler buffer");
+    uint64_t capacity = jit->buffer.capacity ? jit->buffer.capacity : 128;
+    while (capacity < needed)
         capacity *= 2;
-    uint8_t *data = Arena_allocate(jit->arena, capacity);
+    if (capacity > INT32_MAX)
+        capacity = INT32_MAX;
+    if (jit->buffer.data && Arena_extend(jit->arena, jit->buffer.data, jit->buffer.capacity, (size_t)capacity)) {
+        jit->buffer.capacity = (uint32_t)capacity;
+        return;
+    }
+    uint8_t *data = Arena_allocate(jit->arena, (size_t)capacity);
     if (jit->buffer.size)
         memcpy(data, jit->buffer.data, jit->buffer.size);
+    if (jit->buffer.data)
+        Arena_giveBack(jit->arena, jit->buffer.data, jit->buffer.capacity);
     jit->buffer.data = data;
-    jit->buffer.capacity = capacity;
+    jit->buffer.capacity = (uint32_t)capacity;
 }
 
 MacroAssembler *MacroAssembler_new(Arena *arena)
