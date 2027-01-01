@@ -719,20 +719,34 @@ static int JS_PRINTF_FORMAT_ATTR(3, 4) JS_ThrowTypeErrorOrFalse(JSContext *ctx, 
     }
 }
 
+#ifdef LOKMA_CORE
+#include "../doors.h"
+#endif
+
 /// For the text of an error. Running out of memory stays pending, and JS_ThrowError2() keeps it.
 static void js_copy_function_name(JSContext *ctx, JSValueConst func, char *buf, size_t size)
 {
-    JSProperty *pr;
-    JSShapeProperty *prs;
     const char *str;
 
     buf[0] = '\0';
     if (!JS_IsObject(func))
         return;
-    prs = find_own_property(&pr, JS_VALUE_GET_OBJ(func), JS_ATOM_name);
+#ifdef LOKMA_CORE
+    JSObject *object = JS_VALUE_GET_OBJ(func);
+    JSPlace place;
+    if (!js_find_own(ctx, object, JS_ATOM_name, &place) || (place.attributes & JS_PROP_TMASK))
+        return;
+    JSValue name = js_place_get(object, place);
+    if (!JS_IsString(name))
+        return;
+    str = JS_ToCString(ctx, name);
+#else
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, JS_VALUE_GET_OBJ(func), JS_ATOM_name);
     if (!prs || (prs->flags & JS_PROP_TMASK) || !JS_IsString(pr->u.value))
         return;
     str = JS_ToCString(ctx, pr->u.value);
+#endif
     if (!str)
         return;
     js__pstrcpy(buf, size, strncmp(str, "get ", 4) ? str : str + 4);
