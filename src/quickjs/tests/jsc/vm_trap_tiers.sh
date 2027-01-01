@@ -12,10 +12,17 @@ for mode in interpreter baseline tests; do
         baseline) flags=-DLOKMA_JIT ;;
         tests) flags=-DLOKMA_JIT_TESTS ;;
     esac
+    limited free clang "$@" $flags -fsanitize=address,undefined -fno-sanitize-recover=all \
+        -c jsc/runtime/VMTrapsSignals.c -o "$out/$mode.o"
+    llvm-nm -u "$out/$mode.o" > "$out/references"
+    if grep -E '[[:space:]]_?(MacroAssembler_replaceWithVMHalt|JITCode_dfgCommon|Thread_initializeSuspension|activateAccessFaultHandler)$' "$out/references"; then
+        echo "unexpected signal dependency in $mode" >&2
+        exit 1
+    fi
     limited free clang "$@" $flags -ffunction-sections -fdata-sections -fuse-ld=lld -Wl,--gc-sections \
         -fsanitize=address,undefined -fno-sanitize-recover=all tests/jsc/vm_trap_tiers.c \
         jsc/runtime/VMAccessors.c jsc/runtime/OptionsDefaults.c jsc/runtime/VMTraps.c \
-        jsc/runtime/VMTrapsSignals.c jsc/wtf/Lock.c jsc/wtf/Arena.c jsc/heap/MarkedBlock.c -pthread -lm -o "$out/$mode"
+        "$out/$mode.o" jsc/wtf/Lock.c jsc/wtf/Arena.c jsc/heap/MarkedBlock.c -pthread -lm -o "$out/$mode"
     limited run "$out/$mode"
     echo "ok    $mode polling"
 done
