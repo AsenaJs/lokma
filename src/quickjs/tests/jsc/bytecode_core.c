@@ -1,4 +1,5 @@
 /// Unit tests for BytecodeIntrinsicRegistry, SymbolTable, UnlinkedCodeBlock, CodeBlock, ExecutionCounter, CodeBlockTierUp, CodeBlockSetup and CodeBlockJettison.
+#include "assembler.h"
 #include "baseline.h"
 #include "bytecode.h"
 #include "call_link.h"
@@ -1095,10 +1096,10 @@ static void testCodeBlockAndLifecycle(void)
     assert(catchMachineOffset < sizeof fakeCodeBytes);
     BytecodeIndex mapIndices[1] = { BytecodeIndex_make(catchOffset, 0) };
     uint32_t mapCodeOffsets[1] = { catchMachineOffset };
-    struct ExecutableMemoryHandle { uint8_t *start; } fakeMem = { fakeCodeBytes };
+    ExecutableMemoryHandle fakeMem = { .start = fakeCodeBytes, .size = sizeof fakeCodeBytes, .refCount = 1 };
     BaselineUnlinkedPropertyInlineCache unlinkedIC = { .slowOperation = (const void *)0x1234 };
     BaselineJITCode baselineJIT = {
-        .base = { .vtable = &fakeBaselineMethods, .refCount = 1, .jitType = JITType_BaselineJIT, .code = (void *)&fakeMem },
+        .base = { .vtable = &fakeBaselineMethods, .refCount = 1, .jitType = JITType_BaselineJIT, .code = &fakeMem },
         .jitCodeMap = { .size = 1, .bytecodeIndices = mapIndices, .codeOffsets = mapCodeOffsets },
         .unlinkedPropertyInlineCaches = &unlinkedIC,
         .unlinkedPropertyInlineCacheCount = 1,
