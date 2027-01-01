@@ -1,6 +1,7 @@
 /// JavaScriptCore: b3/B3EliminateDeadCode.cpp (BSD, two clauses). Takes out what nobody needs, written anew in C.
 #include "B3Phases.h"
 
+typedef struct Incoming { B3Value *upsilon; struct Incoming *next; } Incoming;
 typedef struct Worklist { Arena *arena; BitVector seen; Vector(B3Value *) stack; } Worklist;
 
 static void push(Worklist *w, B3Value *v)
@@ -28,7 +29,7 @@ bool B3_eliminateDeadCodeImpl(B3Procedure *p)
     Arena_begin(&scratch);
     Worklist worklist = { .arena = &scratch };
     BitVector_ensure(&scratch, &worklist.seen, p->values.size);
-    Vector(B3UpsilonValue *) upsilons = { 0 };
+    Incoming **incoming = NULL;
     Vector_for(&p->blocks, b) {
         B3BasicBlock *block = p->blocks.data[b];
         if (!block)
@@ -36,7 +37,12 @@ bool B3_eliminateDeadCodeImpl(B3Procedure *p)
         Vector_for(&block->values, i) {
             B3Value *v = block->values.data[i];
             if (v->kind.opcode == B3_Upsilon) {
-                Vector_append(&scratch, &upsilons, (B3UpsilonValue *)v);
+                if (!incoming)
+                    incoming = Arena_allocate(&scratch, p->values.size * sizeof *incoming);
+                uint32_t target = ((B3UpsilonValue *)v)->phi->index;
+                Incoming *edge = Arena_allocate(&scratch, sizeof *edge);
+                *edge = (Incoming){ v, incoming[target] };
+                incoming[target] = edge;
                 continue;
             }
             if (v->kind.opcode == B3_Phi)
@@ -46,26 +52,14 @@ bool B3_eliminateDeadCodeImpl(B3Procedure *p)
                 push(&worklist, v);
         }
     }
-    for (;;) {
-        while (worklist.stack.size) {
-            B3Value *v = Vector_takeLast(&worklist.stack);
-            for (uint32_t i = 0; i < B3Value_numChildren(v); i++)
-                push(&worklist, B3Value_children(v)[i]);
+    while (worklist.stack.size) {
+        B3Value *v = Vector_takeLast(&worklist.stack);
+        for (uint32_t i = 0; i < B3Value_numChildren(v); i++)
+            push(&worklist, B3Value_children(v)[i]);
+        if (v->kind.opcode == B3_Phi && incoming) {
+            for (Incoming *edge = incoming[v->index]; edge; edge = edge->next)
+                push(&worklist, edge->upsilon);
         }
-        bool didPush = false;
-        for (uint32_t i = 0; i < upsilons.size;) {
-            B3UpsilonValue *upsilon = upsilons.data[i];
-            if (!BitVector_get(&worklist.seen, upsilon->phi->index)) {
-                i++;
-                continue;
-            }
-            push(&worklist, &upsilon->base);
-            upsilons.data[i] = Vector_last(&upsilons);
-            Vector_removeLast(&upsilons);
-            didPush = true;
-        }
-        if (!didPush)
-            break;
     }
 
     bool changed = false;

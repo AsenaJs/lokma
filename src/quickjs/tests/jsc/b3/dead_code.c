@@ -68,6 +68,27 @@ static void fixedPoint(void)
     Arena_end(&arena);
 }
 
+static void liveChain(void)
+{
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    B3BasicBlock *block = B3Procedure_addBlock(p, 1);
+    B3Value *value = B3Procedure_addInt32Constant(p, NULL, 7);
+    B3BasicBlock_append(p, block, value);
+    for (unsigned i = 0; i < 10000; i++) {
+        B3Value *upsilon = B3Procedure_add(p, B3Kind_make(B3_Upsilon), B3_Void, NULL, 1, &value);
+        value = B3Procedure_add(p, B3Kind_make(B3_Phi), B3_Int32, NULL, 0, NULL);
+        ((B3UpsilonValue *)upsilon)->phi = value;
+        B3BasicBlock_append(p, block, upsilon);
+        B3BasicBlock_append(p, block, value);
+    }
+    B3BasicBlock_append(p, block, B3Procedure_add(p, B3Kind_make(B3_Return), B3_Void, NULL, 1, &value));
+    B3_validate(p, NULL);
+    B3_check(!B3_eliminateDeadCode(p) && block->values.size == 20002, "live Phi chain");
+    Arena_end(&arena);
+}
+
 static void replay(const char *path)
 {
     FILE *input = fopen(path, "rb");
@@ -114,6 +135,7 @@ static void replay(const char *path)
 int main(int argc, char **argv)
 {
     fixedPoint();
+    liveChain();
     for (int i = 1; i < argc; i++)
         replay(argv[i]);
     return 0;
