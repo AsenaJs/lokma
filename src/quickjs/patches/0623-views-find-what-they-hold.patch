@@ -1,0 +1,55 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -73378,18 +73378,11 @@
+         inc = 1;
+     }
+
+-    /* if the array was detached, no need to go further (but no
+-       exception is raised) */
+-    if (typed_array_is_oob(p) || len > js_elements_length(p)) {
+-        /* "includes" scans all the properties, so "undefined" can match */
+-        if (special == special_includes) {
+-            if (JS_IsUndefined(argv[0]))
+-                if (k < typed_array_length(p))
+-                    res = 0;
+-            goto done;
+-        }
+-        // lastIndexOf scans downward; a shrunk buffer only means fewer matches
+-        if (special != special_lastIndexOf || typed_array_is_oob(p))
++    bool out_of_bounds = typed_array_is_oob(p);
++    if (out_of_bounds || len > js_elements_length(p)) {
++        if (special == special_includes && JS_IsUndefined(argv[0]))
++            return js_bool(k < len);
++        if (out_of_bounds)
+             goto done;
+     }
+
+@@ -73460,7 +73453,7 @@
+     case JS_CLASS_UINT8_ARRAY:
+         if (is_int && (uint8_t)v64 == v64) {
+             const uint8_t *pv, *pp;
+-            uint16_t v;
++            uint8_t v;
+         scan8:
+             pv = ((uint8_t *)js_view_memory(p));
+             v = v64;
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -50,10 +50,10 @@
+ library/bigint_object.c	shared	70998
+ library/base_objects.c	shared	71259
+ library/typed_array.c	shared	71657
+-library/atomics.c	shared	75034
+-library/performance.c	shared	75588
+-library/weak.c	shared	75738
+-library/callsite.c	shared	76473
+-library/domexception.c	shared	76669
+-library/base64.c	shared	76901
+-library/end.c	shared	77958
++library/atomics.c	shared	75027
++library/performance.c	shared	75581
++library/weak.c	shared	75731
++library/callsite.c	shared	76466
++library/domexception.c	shared	76662
++library/base64.c	shared	76894
++library/end.c	shared	77951

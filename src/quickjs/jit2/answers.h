@@ -90,7 +90,7 @@ static B2_CALLED no_inline JSValue j2_answer_map(JSContext *ctx, const JSObject 
     if (b_tag == JS_TAG_STRING_ROPE)
         return J2_NOT_NOW;
     const JSMapRecord *found = map_find_record(ctx, p->u.map_state, map_normalize_key_const(ctx, key));
-    return !gets ? js_bool(found != NULL) : found ? js_dup(found->value) : JS_UNDEFINED;
+    return !gets ? js_bool(found != NULL) : found ? js_dup(WriteBarrier_get(&found->value)) : JS_UNDEFINED;
 }
 
 static B2_CALLED no_inline JSValue j2_answer_has_own(JSContext *ctx, const JSObject *f, uint64_t a, int64_t a_tag, uint64_t b, int64_t b_tag)

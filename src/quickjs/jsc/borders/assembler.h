@@ -115,8 +115,8 @@ uint32_t CPUFeatures_supported(void);
 extern uint32_t CPUFeatures_mask;
 
 /// One operand of an Air instruction once its registers are known (Air::Arg, Tmp gone). `value` is the number, the condition, or the Extend of an Arg_Index. BitImm and scalar FPImm are Arg_Imm (an FPImm
-/// with its bits), ZeroReg is the register `zeroRegister`.
-typedef enum ArgKind { Arg_Invalid, Arg_Reg, Arg_Imm, Arg_BigImm, Arg_Addr, Arg_Index, Arg_PreIndex, Arg_PostIndex, Arg_RelCond, Arg_ResCond, Arg_DoubleCond, Arg_StatusCond, Arg_Width, Arg_SIMDInfo } ArgKind;
+/// with its bits). Arg_ZeroReg is ZeroReg, arm64 alone, with `reg` zeroRegister: a kind of its own, because that number is also the one of v31.
+typedef enum ArgKind { Arg_Invalid, Arg_Reg, Arg_Imm, Arg_BigImm, Arg_Addr, Arg_Index, Arg_PreIndex, Arg_PostIndex, Arg_RelCond, Arg_ResCond, Arg_DoubleCond, Arg_StatusCond, Arg_Width, Arg_SIMDInfo, Arg_ZeroReg } ArgKind;
 typedef struct EmitArg { uint8_t kind; Reg reg; Reg index; uint8_t scale; int32_t offset; int64_t value; } EmitArg;
 /// `opcodes.def` has a row AIR_OPCODE(name, attributes) for each opcode and rows AIR_FORM for what it takes. Made after AirOpcode.opcodes.
 typedef enum AirOpcode {
@@ -142,6 +142,22 @@ void JumpList_link(MacroAssembler *jit, JumpList *list), JumpList_linkTo(MacroAs
 Call MacroAssembler_nearCall(MacroAssembler *jit), MacroAssembler_nearTailCall(MacroAssembler *jit), MacroAssembler_threadSafePatchableNearCall(MacroAssembler *jit);
 void MacroAssembler_callOperation(MacroAssembler *jit, const void *operation);
 DataLabelPtr MacroAssembler_moveWithPatch(MacroAssembler *jit, uint64_t initial, GPRReg dest);
+/// Jumps that somebody turns later with MacroAssembler_repatchJump(): never shortened on arm64. replaceWithNops() and replaceWithJump() overwrite finished code; patchableJumpSize() is what a jump takes.
+Jump MacroAssembler_patchableJump(MacroAssembler *jit);
+Call MacroAssembler_threadSafePatchableNearTailCall(MacroAssembler *jit);
+DataLabelPtr storePtrWithPatch_im(MacroAssembler *jit, uint64_t initial, Address a);
+Jump patchableBranch32_cri(MacroAssembler *jit, RelationalCondition cond, GPRReg left, Imm right);
+Jump patchableBranch64_cri(MacroAssembler *jit, RelationalCondition cond, GPRReg left, Imm right);
+Jump patchableBranch64_crr(MacroAssembler *jit, RelationalCondition cond, GPRReg left, GPRReg right);
+Jump patchableBranch8_cmi(MacroAssembler *jit, RelationalCondition cond, Address left, Imm right);
+Jump patchableBranch32_cmi(MacroAssembler *jit, RelationalCondition cond, Address left, Imm right);
+Jump patchableBranch64_cmi(MacroAssembler *jit, RelationalCondition cond, Address left, Imm right);
+Jump patchableBranchTest32_cri(MacroAssembler *jit, ResultCondition cond, GPRReg reg, Imm mask);
+uint32_t MacroAssembler_patchableJumpSize(void), MacroAssembler_maxJumpReplacementSize(void);
+void MacroAssembler_replaceWithNops(void *label, uint32_t size);
+/// A call in the place of finished code, callReplacementSize() bytes long. A place of FTL calls its stub with it (the stubs of the FTL).
+void MacroAssembler_replaceWithCall(void *label, const void *target);
+uint32_t MacroAssembler_callReplacementSize(void);
 
 /// The forms, the same names for both processors. One form takes numbers of 32 and of 64 bits and is as short as the number allows; `move32_ir` is move(TrustedImm32), `move_ir` move(TrustedImm64)
 /// and move(TrustedImmPtr), `signExtend32To64_ir` signExtend32ToPtr. A form that a processor has no use for does not exist there: which it has says `opcodes.def`.
@@ -777,6 +793,9 @@ void subDouble_fxf(MacroAssembler *jit, FPRReg op1, BaseIndex op2, FPRReg dest);
 void divDouble_fff(MacroAssembler *jit, FPRReg op1, FPRReg op2, FPRReg dest);
 void divDouble_ff(MacroAssembler *jit, FPRReg src, FPRReg dest);
 void divDouble_mf(MacroAssembler *jit, Address src, FPRReg dest);
+/// Whole numbers of 64 bits in registers for floating point (paddq, psubq; add and sub of d registers): DFG and FTL box and unbox doubles with them. dest = left + right, left - right.
+void add64_fff(MacroAssembler *jit, FPRReg left, FPRReg right, FPRReg dest);
+void sub64_fff(MacroAssembler *jit, FPRReg left, FPRReg right, FPRReg dest);
 void andDouble_fff(MacroAssembler *jit, FPRReg src1, FPRReg src2, FPRReg dest);
 void andDouble_ff(MacroAssembler *jit, FPRReg src, FPRReg dest);
 void orDouble_fff(MacroAssembler *jit, FPRReg src1, FPRReg src2, FPRReg dest);
@@ -907,6 +926,19 @@ void storeVector_fm(MacroAssembler *jit, FPRReg src, Address a);
 void storeVector_fx(MacroAssembler *jit, FPRReg src, BaseIndex a);
 void moveVector_mmf(MacroAssembler *jit, Address src, Address dest, FPRReg temp);
 void moveVector_ff(MacroAssembler *jit, FPRReg src, FPRReg dest);
+/// Numbers of 16 bits. Without them (x64 without F16C, arm64 without FP16) nobody may ask for the rest: the caller stays with C, as JavaScriptCore's Repatch, parser and Fixup do.
+/// convertDoubleToFloat16_ff rounds once; on x64 it uses the scratch register and fpTempRegister, and `src` is neither fpTempRegister nor, unless they are one register, changed.
+bool MacroAssembler_supportsFloat16(void);
+void convertDoubleToFloat16_ff(MacroAssembler *jit, FPRReg src, FPRReg dest);
+void convertFloat16ToDouble_ff(MacroAssembler *jit, FPRReg src, FPRReg dest);
+void loadFloat16_mf(MacroAssembler *jit, Address a, FPRReg dest);
+void loadFloat16_xf(MacroAssembler *jit, BaseIndex a, FPRReg dest);
+void loadFloat16_af(MacroAssembler *jit, AbsoluteAddress a, FPRReg dest);
+void storeFloat16_fm(MacroAssembler *jit, FPRReg src, Address a);
+void storeFloat16_fx(MacroAssembler *jit, FPRReg src, BaseIndex a);
+void moveZeroToFloat16_f(MacroAssembler *jit, FPRReg dest);
+void move16ToFloat16_rf(MacroAssembler *jit, GPRReg src, FPRReg dest);
+void moveFloat16To16_fr(MacroAssembler *jit, FPRReg src, GPRReg dest);
 
 #if defined(__x86_64__) || defined(_M_X64)
 void x86Lea32_mr(MacroAssembler *jit, Address a, GPRReg dest);
@@ -1064,10 +1096,7 @@ void xorNotUnsignedRightShift64_rrir(MacroAssembler *jit, GPRReg n, GPRReg m, Im
 void clearBitsWithMaskLeftShift64_rrir(MacroAssembler *jit, GPRReg n, GPRReg m, Imm amount, GPRReg dest);
 void clearBitsWithMaskRightShift64_rrir(MacroAssembler *jit, GPRReg n, GPRReg m, Imm amount, GPRReg dest);
 void clearBitsWithMaskUnsignedRightShift64_rrir(MacroAssembler *jit, GPRReg n, GPRReg m, Imm amount, GPRReg dest);
-Jump MacroAssembler_patchableJump(MacroAssembler *jit);
 void farJump_a(MacroAssembler *jit, AbsoluteAddress a);
-Call MacroAssembler_threadSafePatchableNearTailCall(MacroAssembler *jit);
-DataLabelPtr storePtrWithPatch_im(MacroAssembler *jit, uint64_t initial, Address a);
 Jump branch64LeftShift_crri(MacroAssembler *jit, RelationalCondition cond, GPRReg left, GPRReg right, Imm amount);
 Jump branch32_cai(MacroAssembler *jit, RelationalCondition cond, AbsoluteAddress left, Imm right);
 void compareOnFlags32_rr(MacroAssembler *jit, GPRReg left, GPRReg right);
@@ -1108,8 +1137,6 @@ void doubleMax_fff(MacroAssembler *jit, FPRReg op1, FPRReg op2, FPRReg dest);
 void doubleMin_fff(MacroAssembler *jit, FPRReg op1, FPRReg op2, FPRReg dest);
 void floatMax_fff(MacroAssembler *jit, FPRReg op1, FPRReg op2, FPRReg dest);
 void floatMin_fff(MacroAssembler *jit, FPRReg op1, FPRReg op2, FPRReg dest);
-void convertDoubleToFloat16_ff(MacroAssembler *jit, FPRReg src, FPRReg dest);
-void convertFloat16ToDouble_ff(MacroAssembler *jit, FPRReg src, FPRReg dest);
 void convertInt32ToDouble_af(MacroAssembler *jit, AbsoluteAddress a, FPRReg dest);
 void convertDoubleToInt32UsingJavaScriptSemantics_fr(MacroAssembler *jit, FPRReg src, GPRReg dest);
 void atomicRelaxedStrongCAS8_crrmr(MacroAssembler *jit, StatusCondition cond, GPRReg expectedAndResult, GPRReg newValue, Address a, GPRReg dest);
@@ -1214,22 +1241,7 @@ Jump branchSub32_cr(MacroAssembler *jit, ResultCondition cond, GPRReg dest);
 void transfer64_qq(MacroAssembler *jit, PostIndexAddress src, PostIndexAddress dest);
 void transferPair64_qq(MacroAssembler *jit, PostIndexAddress src, PostIndexAddress dest);
 void pushToSaveImmediateWithoutTouchingRegisters_i(MacroAssembler *jit, Imm imm);
-Jump patchableBranch32_cri(MacroAssembler *jit, RelationalCondition cond, GPRReg left, Imm right);
-Jump patchableBranch64_cri(MacroAssembler *jit, RelationalCondition cond, GPRReg left, Imm right);
-Jump patchableBranch64_crr(MacroAssembler *jit, RelationalCondition cond, GPRReg left, GPRReg right);
-Jump patchableBranch8_cmi(MacroAssembler *jit, RelationalCondition cond, Address left, Imm right);
-Jump patchableBranch32_cmi(MacroAssembler *jit, RelationalCondition cond, Address left, Imm right);
-Jump patchableBranch64_cmi(MacroAssembler *jit, RelationalCondition cond, Address left, Imm right);
-Jump patchableBranchTest32_cri(MacroAssembler *jit, ResultCondition cond, GPRReg reg, Imm mask);
-void loadFloat16_mf(MacroAssembler *jit, Address a, FPRReg dest);
-void loadFloat16_xf(MacroAssembler *jit, BaseIndex a, FPRReg dest);
-void loadFloat16_af(MacroAssembler *jit, AbsoluteAddress a, FPRReg dest);
-void storeFloat16_fm(MacroAssembler *jit, FPRReg src, Address a);
-void storeFloat16_fx(MacroAssembler *jit, FPRReg src, BaseIndex a);
 void storeFloat16_fa(MacroAssembler *jit, FPRReg src, AbsoluteAddress a);
-void moveZeroToFloat16_f(MacroAssembler *jit, FPRReg dest);
-void move16ToFloat16_rf(MacroAssembler *jit, GPRReg src, FPRReg dest);
-void moveFloat16To16_fr(MacroAssembler *jit, FPRReg src, GPRReg dest);
 void load16SignedExtendTo64_ar(MacroAssembler *jit, AbsoluteAddress a, GPRReg dest);
 void load8SignedExtendTo64_ar(MacroAssembler *jit, AbsoluteAddress a, GPRReg dest);
 void load32SignedExtendTo64_ar(MacroAssembler *jit, AbsoluteAddress a, GPRReg dest);
@@ -1352,8 +1364,8 @@ void copyCalleeSavesToEntryFrameCalleeSavesBuffer(MacroAssembler *jit, GPRReg to
 /// setupArguments: a parallel move into the registers of C, then the call. `prepareCallOperation` stores the frame as VM.topCallFrame.
 void setupArguments(MacroAssembler *jit, uint32_t count, const EmitArg *args);
 void prepareCallOperation(MacroAssembler *jit, VM *vm);
-/// Behind an operation: a jump if `exceptionReg` is not 0. That is returnValueGPR2 for one with a value and returnValueGPR for one without; InvalidReg loads VM.exception.
-Jump emitExceptionCheck(MacroAssembler *jit, GPRReg exceptionReg);
+/// Behind an operation: a jump if `exceptionReg` is not 0. That is returnValueGPR2 for one with a value and returnValueGPR for one without; InvalidReg asks VM.exception, else `vm` is not looked at.
+Jump emitExceptionCheck(MacroAssembler *jit, VM *vm, GPRReg exceptionReg);
 Jump branchIfNotCell(MacroAssembler *jit, GPRReg v), branchIfCell(MacroAssembler *jit, GPRReg v), branchIfNotInt32(MacroAssembler *jit, GPRReg v), branchIfInt32(MacroAssembler *jit, GPRReg v);
 Jump branchIfNotNumber(MacroAssembler *jit, GPRReg v), branchIfNotOther(MacroAssembler *jit, GPRReg v, GPRReg temp), branchIfNotBoolean(MacroAssembler *jit, GPRReg v, GPRReg temp);
 Jump branchIfType(MacroAssembler *jit, GPRReg cell, uint8_t first, uint8_t last), branchIfNotType(MacroAssembler *jit, GPRReg cell, uint8_t first, uint8_t last);
@@ -1365,8 +1377,7 @@ void emitLoadStructure(MacroAssembler *jit, GPRReg cell, GPRReg dest);
 Jump barrierBranch(MacroAssembler *jit, VM *vm, GPRReg cell, GPRReg scratch);
 void mutatorFence(MacroAssembler *jit, VM *vm);
 void nukeStructureAndStoreButterfly(MacroAssembler *jit, VM *vm, GPRReg butterfly, GPRReg object);
-/// emitAllocateJSCell: the free list of a LocalAllocator that is known. `slow` gets the jump when the list is empty.
-void emitAllocateWithNonNullAllocator(MacroAssembler *jit, struct LocalAllocator *allocator, GPRReg result, GPRReg scratch, JumpList *slow);
+/// The free list of a LocalAllocator: emitAllocate() and emitAllocateJSCell() of jsc/jit/AssemblyHelpers.h. `slow` gets the jump when the list is empty.
 void emitAllocateVariableSized(MacroAssembler *jit, struct LocalAllocator *const *table, GPRReg size, GPRReg result, GPRReg scratch1, GPRReg scratch2, JumpList *slow);
 
 /// BinarySwitch: a tree of comparisons for a set of keys, for `switch`, polymorphic caches and calls. Int32 or pointer keys, signed or not; runs of neighbours become `below`. `advance` writes the next
@@ -1397,7 +1408,8 @@ void *LinkBuffer_locationOf(LinkBuffer *l, Label label);
 ExecutableMemoryHandle *LinkBuffer_finalizeCode(LinkBuffer *l, const char *simpleName);
 void ExecutableMemoryHandle_deref(VM *vm, ExecutableMemoryHandle *h);
 /// On the thread of the runtime, in code that may run.
-void MacroAssembler_repatchNearCall(void *call, const void *target), MacroAssembler_repatchPointer(void *label, uint64_t value), MacroAssembler_replaceWithJump(void *label, const void *target);
+void MacroAssembler_repatchNearCall(void *call, const void *target), MacroAssembler_repatchPointer(void *label, uint64_t value), MacroAssembler_replaceWithJump(void *label, const void *target), MacroAssembler_replaceWithVMHalt(void *label),
+    MacroAssembler_repatchJump(void *jump, const void *target);
 double ExecutableAllocator_memoryPressureMultiplier(VM *vm, size_t addedMemoryUsage);
 bool ExecutableAllocator_underMemoryPressure(VM *vm);
 #endif
