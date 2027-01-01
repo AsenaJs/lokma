@@ -213,8 +213,11 @@ bool ObjectPropertyCondition_validityRequiresImpurePropertyWatchpoint(const Obje
     case PropertyCondition_Absence:
     case PropertyCondition_Equivalence:
     case PropertyCondition_HasStaticProperty: {
-        uint32_t both = GetOwnPropertySlotIsImpure | NewImpurePropertyFiresWatchpoints;
-        return Structure_propertyAccessesAreCacheable(s) && (Structure_typeInfo(s).flags & both) == both;
+        uint32_t flags = Structure_typeInfo(s).flags;
+        uint32_t impurity = GetOwnPropertySlotIsImpure;
+        if (c->kind == PropertyCondition_Absence)
+            impurity |= GetOwnPropertySlotIsImpureForPropertyAbsence;
+        return Structure_propertyAccessesAreCacheable(s) && (flags & NewImpurePropertyFiresWatchpoints) && (flags & impurity);
     }
     case PropertyCondition_AbsenceOfSetEffect:
     case PropertyCondition_AbsenceOfIndexedProperties:
@@ -332,6 +335,8 @@ bool PropertyCondition_isValidValueForAttributes(JSValue value, uint32_t attribu
 
 ObjectPropertyCondition ObjectPropertyCondition_attemptToMakeEquivalenceWithoutBarrier(const ObjectPropertyCondition *c)
 {
+    if (!ObjectPropertyCondition_isSet(c))
+        return (ObjectPropertyCondition){ 0 };
     ASSERT(c->kind == PropertyCondition_Presence || c->kind == PropertyCondition_Replacement);
     JSCell_lock(&c->object->cell);
     uint32_t attributes = 0;
@@ -670,8 +675,8 @@ static ObjectPropertyConditionSet *generateConditions(Walk *w, Structure *s, JSO
     for (;;) {
         if (isProxy(s) || Structure_hasPolyProto(s))
             return Conditions_end(&w->conditions, false);
-        if (!end && isTypedArrayType(Structure_type(s)) && w->uid && JSAtom_isCanonicalNumericIndexString(w->vm, w->uid))
-            break;
+        if (isTypedArrayType(Structure_type(s)) && w->uid && JSAtom_isCanonicalNumericIndexString(w->vm, w->uid))
+            return Conditions_end(&w->conditions, !end);
         JSValue value = prototypeForLookup(s, w->ctx, NULL);
         if (value == ValueNull) {
             if (!end)
@@ -799,7 +804,6 @@ ObjectPropertyCondition generateConditionForSelfEquivalence(VM *vm, JSCell *owne
 
 static bool prepareChain(VM *vm, JSGlobalObject *ctx, JSCell *current, Structure *s, JSAtom uid, JSObject *target, PrototypeChainCachingStatus *result)
 {
-    bool found = false;
     *result = (PrototypeChainCachingStatus){ 0 };
     for (;;) {
         if (Structure_isDictionary(s)) {
@@ -809,18 +813,17 @@ static bool prepareChain(VM *vm, JSGlobalObject *ctx, JSCell *current, Structure
             if (!Structure_canFlattenForCaching(s)) {
                 if (Structure_isUncacheableDictionary(s) || !Structure_propertyAccessesAreCacheable(s) || isProxy(s) || current != (JSCell *)target)
                     return false;
-                found = true;
-                break;
+                return true;
             }
             Structure_flattenDictionaryStructure(vm, s, (JSObject *)(void *)current);
             result->flattenedDictionary = true;
         }
         if (!Structure_propertyAccessesAreCacheable(s) || isProxy(s))
             return false;
-        if ((current && current == (JSCell *)target) || (!target && uid && isTypedArrayType(Structure_type(s)) && JSAtom_isCanonicalNumericIndexString(vm, uid))) {
-            found = true;
-            break;
-        }
+        if (current && current == (JSCell *)target)
+            return true;
+        if (uid && isTypedArrayType(Structure_type(s)) && JSAtom_isCanonicalNumericIndexString(vm, uid))
+            return !target;
         if (Structure_hasPolyProto(s)) {
             if (!current)
                 return false;
@@ -832,7 +835,7 @@ static bool prepareChain(VM *vm, JSGlobalObject *ctx, JSCell *current, Structure
         current = JSValue_asCell(prototype);
         s = JSCell_structure(current);
     }
-    return found || !target;
+    return !target;
 }
 
 bool prepareChainForCaching(VM *vm, JSGlobalObject *ctx, JSCell *base, JSAtom uid, JSObject *target, PrototypeChainCachingStatus *result)

@@ -161,7 +161,6 @@ void DeferredWatchpointFire_takeWatchpointsToFire(DeferredWatchpointFire *d, Wat
     SentinelLinkedList_takeFrom(&to->set, &from->set);
     atomic_store_explicit(&to->setIsNotEmpty, WatchpointSet_isBeingWatched(from), memory_order_relaxed);
     atomic_store_explicit(&to->state, WatchpointSet_state(from), memory_order_relaxed);
-    atomic_store_explicit(&from->setIsNotEmpty, false, memory_order_relaxed);
     storeStateWithStoreFence(from, IsInvalidated);
 }
 
