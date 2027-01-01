@@ -21,9 +21,10 @@ export interface Piece {
 
 export const engineFolder = resolve(import.meta.dirname, "../engine");
 const gap = String.raw`(?:[ \t]|\\\r?\n|/\*(?:[^*]|\*(?!/))*\*/)*`;
-const included = new RegExp(`^${gap}#${gap}include${gap}(?:"([^"]+)"|<([^>]+)>)`, "gm");
-const toPiecePattern = new RegExp(`^(${gap}#${gap}include${gap}")(?!/)`, "gm");
-const toWholePattern = new RegExp(`^(${gap}#${gap}include${gap}")\\.\\./`, "gm");
+const lineStart = String.raw`(?:^|(?<=\n))`;
+const included = new RegExp(`${lineStart}${gap}#${gap}include${gap}(?:"([^"\\n]+)"|<([^>\\n]+)>)`, "g");
+const toPiecePattern = new RegExp(`${lineStart}(${gap}#${gap}include${gap}")(?!/)`, "g");
+const toWholePattern = new RegExp(`${lineStart}(${gap}#${gap}include${gap}")\\.\\./`, "g");
 const lf = (text: string) => text.replaceAll("\r\n", "\n");
 
 export function pieces(engine = engineFolder): Piece[] {
@@ -75,9 +76,12 @@ export function pieceOf(line: number, engine = engineFolder): { file: string; li
   return { file: "quickjs.c", line: line - before + all.length + 1 };
 }
 
+const quotedOrComment = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/;
+const directiveTokens = new RegExp(`#${gap}include${gap}<[^>\\n]+>|${quotedOrComment.source}`, "g");
+
 function directiveSource(source: string, file: string) {
   return source.replace(/\\[ \t]*\r?\n/g, "").replace(
-    /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
+    directiveTokens,
     token => {
       if (token.startsWith("/*") && (token.length < 4 || !token.endsWith("*/"))) throw new Error("unterminated comment in " + file);
       return token.startsWith("/") ? " " : token;
@@ -97,7 +101,7 @@ function checkIncludes(named: Set<string>, folder: string, source: string) {
 function checkCut(source: string, file: string) {
   const code = directiveSource(source, file);
   let depth = 0;
-  for (const [, directive] of code.matchAll(/^[^\S\n]*(?:#|%:)[^\S\n]*(if|ifdef|ifndef|else|elif|endif)\b/gm)) {
+  for (const [, directive] of code.matchAll(/(?:^|\n)[^\S\n]*(?:#|%:)[^\S\n]*(if|ifdef|ifndef|else|elif|endif)\b/g)) {
     if (directive.startsWith("if")) depth++;
     else if (!depth) throw new Error("unmatched conditional in " + file);
     else if (directive === "endif") depth--;

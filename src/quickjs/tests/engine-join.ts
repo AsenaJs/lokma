@@ -93,23 +93,25 @@ try {
   const duplicate = '--- a/quickjs.c\n+++ b/quickjs.c\n@@ -1 +1 @@\n-  # include "quickjs.h"\n+#include "core/new.c"\n';
   const duplicateTail = '--- a/quickjs.c\n+++ b/quickjs.c\n@@ -6 +6,2 @@\n #undef malloc\n+#include "core/new.c"\n';
   const spliced = duplicateTail.replace("+6,2", "+6,3").replace("#include", "#inc\\\n+lude");
-  for (const patch of [duplicate, duplicateTail, spliced]) {
+  const angle = duplicateTail.replace('"core/new.c"', '<core//new.c>');
+  for (const patch of [duplicate, duplicateTail, spliced, angle]) {
     writeFileSync(change, patch + addPiece);
     assert.match(run("patch", change).stderr.toString(), /included twice/);
     assert.equal(get("core/a.c"), original);
     assert.equal(get("quickjs.c"), driver);
   }
   const example = spaced.match(/\/\*.*?\*\//)![0].replace("JIT", '\n#include "core/new.c"\n') + "\n";
-  put("quickjs.c", driver + example);
+  const literal = 'const char *s = "\u2028#endif\u2029#include <core/new.c>";\n';
+  put("quickjs.c", driver + example + literal);
   writeFileSync(change, addPiece);
   succeeds("patch", change);
   succeeds("check");
   assert.equal(get("core/a.c"), '  # include "../quickjs.h"\n');
   assert.equal(get("core/new.c"), '\t#\tinclude"../local.h"\n#include "/absolute.h"\n');
   succeeds("join", "joined.c");
-  assert.equal(readFileSync(join(root, "joined.c"), "utf8"), spaced + example);
-  put("quickjs.c", get("quickjs.c").slice(0, -example.length));
-  const guarded = "#if'A' == 65\nint feature;\n#endif\n";
+  assert.equal(readFileSync(join(root, "joined.c"), "utf8"), spaced + example + literal);
+  put("quickjs.c", get("quickjs.c").slice(0, -example.length - literal.length));
+  const guarded = "#if'A' == 65\nint feature;\n#endif\n" + literal;
   put("shared/b.c", guarded);
   succeeds("check");
   writeFileSync(change, "--- a/cut.tsv\n+++ b/cut.tsv\n@@ -4 +4,2 @@\n shared/b.c\tshared\t4\n+shared/more.c\tshared\t5\n");
