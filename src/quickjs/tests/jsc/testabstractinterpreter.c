@@ -88,8 +88,8 @@ static uint32_t dice(uint32_t sides)
 
 typedef enum Form { Boxed, Fraction, Whole, Integers, Objects, Texts, FORMS } Form;
 typedef enum What { Primitive, Object, Text, Big } What;
-typedef struct Real { uint8_t form, what; JSValue value; double fraction; int64_t whole; uint32_t object; } Real;
-typedef struct Run { DFGGraph g; Arena arena; DFGVariableAccessData *variables[VARIABLES]; uint32_t objectStructure[OBJECTS], frozenStructure[OBJECTS]; bool invalidated; Real *nodes; Real now[VARIABLES]; } Run;
+typedef struct Real { uint8_t form, what; bool rope; JSValue value; double fraction; int64_t whole; uint32_t object; } Real;
+typedef struct Run { DFGGraph g; Arena arena; DFGVariableAccessData *variables[VARIABLES]; uint32_t objectStructure[OBJECTS], frozenStructure[OBJECTS]; bool invalidated; uint32_t initializedAt; Real *nodes; Real now[VARIABLES]; } Run;
 
 static JSValue boxed(double d) { return d == (double)(int32_t)d && !(d == 0 && signbit(d)) ? JSValue_fromInt32((int32_t)d) : JSValue_fromDouble(purifyNaN(d)); }
 static JSValue boxNumber(double d) { return d >= -2147483648.0 && d <= 2147483647.0 ? boxed(d) : JSValue_fromDouble(purifyNaN(d)); }
@@ -123,6 +123,8 @@ static SpeculatedType kindOf(const Real *r)
         return r->whole == (int32_t)r->whole ? SpecInt32AsInt52 : SpecNonInt32AsInt52;
     if (r->what == Primitive)
         return speculationFromValue(r->value);
+    if (r->rope)
+        return SpecStringUnresolvedVar;
     return r->what == Object ? SpecFinalObject : r->what == Big ? SpecHeapBigInt : JSString_tryGetAtomConcurrently((const JSString *)JSValue_asCell(r->value)) ? SpecStringIdent : SpecStringResolvedVar;
 }
 static bool lies(const Run *run, const Real *r, const DFGAbstractValue *v)
@@ -430,6 +432,7 @@ static DFGNode **firstBlock(Run *run)
         else
             b->variablesAtTail[v] = add(run, b, DFG_SetLocal, info, constant(run, b, ValueUndefined), UntypedUse, NULL, 0);
     }
+    run->initializedAt = b->nodes.size;
     return arguments;
 }
 /// The phis at the head of a later block.
@@ -476,6 +479,8 @@ static void makeGraph(Run *run)
                 b->variablesAtTail[v] = add(run, b, DFG_SetLocal, info, start, UntypedUse, NULL, 0);
             }
         }
+        if (!i)
+            run->initializedAt = b->nodes.size;
         if (!pool.counts[Boxed])
             put(&pool, Boxed, constant(run, b, JSValue_fromInt32(1)));
         for (uint32_t k = dice(14); k--;)
@@ -544,7 +549,7 @@ static Real genericResult(Run *run, uint16_t op, const Real *a, const Real *b)
 }
 
 /// `CheckFails`: an edge does not let the value through, or the node does nothing but ask. `Exits`: the node itself can not give a result, or throws.
-typedef enum Outcome { GoesOn, CheckFails, Exits } Outcome;
+typedef enum Outcome { GoesOn, CheckFails, Exits, Unmodeled } Outcome;
 static DFGUseKind use1(const DFGNode *n) { return DFGEdge_useKind(n->children.child[0]); }
 static double plain(const Real *r) { return r->form == Fraction ? r->fraction : r->form == Whole ? (double)r->whole : toNumber(r); }
 /// ToNumeric: false if it throws, or if a big number came out and `big` is not there to take it.
@@ -664,6 +669,19 @@ static Answer compares(Run *run, uint16_t op, const Real *a, const Real *b)
     numeric(run, a, &x, NULL), numeric(run, b, &y, NULL);
     return op == DFG_CompareLess ? x < y : op == DFG_CompareLessEq ? x <= y : op == DFG_CompareGreater ? x > y : op == DFG_CompareGreaterEq ? x >= y : x == y;
 }
+static Real madeText(Run *run, const char *data, uint32_t length, bool atom)
+{
+    StringImpl *impl = Arena_allocate(&run->arena, sizeof *impl);
+    *impl = (StringImpl){ .refCount = 2, .length = length, .data = data, .hashAndFlags = StringImpl_flagIs8Bit | (atom ? StringImpl_flagIsAtom : 0) };
+    JSString *string = Arena_allocate(&run->arena, sizeof *string);
+    string->cell.type = StringType;
+    string->cell.flags = atom ? TypeInfoPerCellBit : 0;
+    string->fiber = (uintptr_t)impl;
+    return (Real){ .form = Boxed, .what = Text, .value = cellValue(&string->cell) };
+}
+
+static bool space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+
 static Outcome stepOfRow(Run *run, DFGNode *n, const Real *a, const Real *b, Real *to)
 {
     double x = 0, y = 0;
@@ -681,26 +699,34 @@ static Outcome stepOfRow(Run *run, DFGNode *n, const Real *a, const Real *b, Rea
         *to = number(zeros);
         return GoesOn;
     }
-    case DFG_MakeAtomString: {
+    case DFG_MakeRope: case DFG_MakeAtomString: {
         uint32_t left = textLength(a->value), right = textLength(b->value);
+        if (n->op == DFG_MakeRope && (!left || !right)) {
+            *to = left ? *a : *b;
+            return GoesOn;
+        }
         CHECK(left <= UINT32_MAX - right);
         char *data = Arena_allocate(&run->arena, (size_t)left + right + 1);
         memcpy(data, textLetters(a->value), left);
         memcpy(data + left, textLetters(b->value), right);
-        StringImpl *impl = Arena_allocate(&run->arena, sizeof *impl);
-        *impl = (StringImpl){ .refCount = 2, .length = left + right, .data = data, .hashAndFlags = StringImpl_flagIs8Bit | StringImpl_flagIsAtom };
-        JSString *atom = Arena_allocate(&run->arena, sizeof *atom);
-        atom->cell.type = StringType;
-        atom->cell.flags = TypeInfoPerCellBit;
-        atom->fiber = (uintptr_t)impl;
-        *to = (Real){ .form = Boxed, .what = Text, .value = cellValue(&atom->cell) };
+        *to = madeText(run, data, left + right, n->op == DFG_MakeAtomString);
+        to->rope = n->op == DFG_MakeRope;
         return GoesOn;
     }
-    case DFG_MakeRope: case DFG_StringTrim: *to = randomText(); return GoesOn;
+    case DFG_StringTrim: {
+        const char *data = textLetters(a->value);
+        uint32_t start = 0, end = textLength(a->value);
+        while (start < end && space(data[start]))
+            start++;
+        while (end > start && space(data[end - 1]))
+            end--;
+        *to = !start && end == textLength(a->value) ? *a : madeText(run, data + start, end - start, false);
+        return GoesOn;
+    }
     case DFG_StringValueOf:
-        if (a->what == Object)
-            scriptRuns(run);
-        *to = randomText();
+        if (a->what != Text)
+            return Exits;
+        *to = *a;
         return GoesOn;
     case DFG_ArithSub: case DFG_ArithMul: case DFG_ArithDiv: case DFG_ArithMod: case DFG_ValueMul: case DFG_ValueDiv: case DFG_ValueMod: case DFG_ValuePow: case DFG_ArithPow: case DFG_ArithMin: case DFG_ArithMax: {
         const DFGUseKind use = DFGEdge_useKind(DFGGraph_children(&run->g, n, &(uint32_t){ 0 })[0]);
@@ -749,16 +775,15 @@ static Outcome stepOfRow(Run *run, DFGNode *n, const Real *a, const Real *b, Rea
     }
     case DFG_NormalizeMapKey: *to = isNumber ? number(plain(a) + 0) : *a; return GoesOn;
     case DFG_ToLowerCase: case DFG_ToUpperCase: {
-        const uint32_t which = (uint32_t)((JSString *)JSValue_asCell(a->value) - texts);
+        const uint32_t length = textLength(a->value);
+        const char *source = textLetters(a->value);
+        char *data = Arena_allocate(&run->arena, (size_t)length + 1);
         const bool lower = n->op == DFG_ToLowerCase;
-        if (which < TYPEOF_TEXTS)
-            *to = lower ? *a : text(10);
-        else if (which < TEXTS)
-            *to = which == 8 ? *a : which == 12 ? text(TEXTS + (lower ? 'a' : 'A')) : which == 11 ? text(lower ? 9 : 10) : text(lower ? 9 : 10);
-        else {
-            const uint32_t unit = which - TEXTS;
-            *to = text(TEXTS + (lower && unit >= 'A' && unit <= 'Z' ? unit + 32 : !lower && unit >= 'a' && unit <= 'z' ? unit - 32 : unit));
+        for (uint32_t i = 0; i < length; i++) {
+            const char c = source[i];
+            data[i] = lower && c >= 'A' && c <= 'Z' ? c + 32 : !lower && c >= 'a' && c <= 'z' ? c - 32 : c;
         }
+        *to = memcmp(data, source, length) ? madeText(run, data, length, false) : *a;
         return GoesOn;
     }
     case DFG_IsEmpty: case DFG_TypeOfIsFunction: case DFG_IsCallable: case DFG_IsConstructor: case DFG_ArrayIsArray: answer = false; break;
@@ -796,15 +821,43 @@ static Outcome stepOfRow(Run *run, DFGNode *n, const Real *a, const Real *b, Rea
     }
     case DFG_CompareStrictEq: case DFG_SameValue: answer = strictlyEqual(a, b, n->op == DFG_SameValue); break;
     case DFG_CompareEqPtr: answer = isObject && cellValue(&cells[a->object].cell) == DFGNode_cellOperand(n)->value; break;
-    case DFG_StringIndexOf: case DFG_StringLocaleCompare: *to = number((double)dice(3) - 1); return GoesOn;
-    case DFG_StringStartsWith: case DFG_StringEndsWith: answer = dice(2); break;
+    case DFG_StringLocaleCompare:
+        if (compareTexts(a->value, b->value))
+            return Unmodeled;
+        *to = number(0);
+        return GoesOn;
+    case DFG_StringStartsWith: case DFG_StringEndsWith: case DFG_StringIndexOf: {
+        const uint32_t length = textLength(a->value), count = textLength(b->value);
+        const char *source = textLetters(a->value), *needle = textLetters(b->value);
+        if (n->op == DFG_StringIndexOf) {
+            *to = number(-1);
+            for (uint32_t i = 0; count <= length && i <= length - count; i++) {
+                if (!memcmp(source + i, needle, count)) {
+                    *to = number(i);
+                    break;
+                }
+            }
+            return GoesOn;
+        }
+        answer = count <= length && !memcmp(source + (n->op == DFG_StringEndsWith ? length - count : 0), needle, count);
+        break;
+    }
     case DFG_StringFromCharCode: case DFG_StringFromCodePoint:
         if (!numeric(run, a, &x, NULL))
             return Exits;
-        *to = x >= 0 && x < 256 && x == trunc(x) ? text(TEXTS + (uint32_t)x) : randomText();
+        if (n->op == DFG_StringFromCharCode)
+            x = (uint16_t)toWhole(x);
+        else if (!(x >= 0 && x <= 0x10ffff && x == trunc(x)))
+            return Exits;
+        if (x >= 128)
+            return Unmodeled;
+        *to = text(TEXTS + (uint32_t)x);
         return GoesOn;
     case DFG_StringAt: case DFG_StringCharAt: case DFG_StringCharCodeAt: case DFG_StringCodePointAt: {
-        const double length = textLength(a->value), at = plain(b);
+        const double length = textLength(a->value);
+        double at = plain(b);
+        if (n->op == DFG_StringAt && at < 0)
+            at += length;
         if (at < 0 || at >= length) {
             if (n->op != DFG_StringAt || DFGNode_arrayMode(n).speculation != Array_OutOfBounds)
                 return Exits;
@@ -983,7 +1036,7 @@ static void runOnce(Run *run)
                 break;
             CHECK(goesOn);
             steps++;
-            if (b != g->blocks.data[0] || i >= ARGUMENTS + 2 * LOCALS + ARGUMENTS)
+            if (b != g->blocks.data[0] || i >= run->initializedAt)
                 look(run, &state, b, i);
             if (n->op == DFG_Jump)
                 next = DFGNode_targetBlock(n);
@@ -1191,16 +1244,23 @@ static void ssaPhi(void *u, void *w)
     startGraph(&run, 3);
     DFGGraph *g = &run.g;
     g->form = DFG_SSA;
+    g->operands = (DFGOperandCounts){ 0 };
     Vector_for(&g->blocks, i) {
         DFGBasicBlock *b = g->blocks.data[i];
         b->ssa = Arena_allocate(&run.arena, sizeof *b->ssa);
     }
     DFGBasicBlock *entry = g->blocks.data[0], *join = g->blocks.data[1], *exitBlock = g->blocks.data[2];
-    JSValue expected = JSValue_fromInt32(42);
+    run.frozenStructure[0] = 0;
+    JSValue expected = cellValue(&cells[0].cell);
     DFGNode *input = constant(&run, entry, expected);
     DFGNode *phi = add(&run, join, DFG_Phi, 0, NULL, 0, NULL, 0);
     DFGNode_setResult(phi, NodeResultJS);
     add(&run, entry, DFG_Upsilon, (uintptr_t)phi, input, UntypedUse, NULL, 0);
+    DFGNode *string = constant(&run, entry, cellValue(&texts[9].cell));
+    DFGNode *index = constant(&run, entry, JSValue_fromInt32(0));
+    DFGNode *tuple = add(&run, entry, DFG_StringIteratorNext, 0, string, StringUse, index, Int32Use);
+    DFGNode *extracted = add(&run, join, DFG_ExtractFromTuple, 1, tuple, UntypedUse, NULL, 0);
+    DFGNode_setResult(extracted, NodeResultInt32);
     add(&run, entry, DFG_Jump, (uintptr_t)join, NULL, 0, NULL, 0);
     connect(&run, entry, join);
     add(&run, join, DFG_Jump, (uintptr_t)exitBlock, NULL, 0, NULL, 0);
@@ -1211,22 +1271,75 @@ static void ssaPhi(void *u, void *w)
     Vector_append(&run.arena, &join->ssa->liveAtHead, shadow);
     Vector_append(&run.arena, &join->ssa->liveAtTail, result);
     Vector_append(&run.arena, &exitBlock->ssa->liveAtHead, result);
+    Vector_append(&run.arena, &entry->ssa->liveAtTail, DFGNodeFlowProjection_of(tuple));
+    Vector_append(&run.arena, &join->ssa->liveAtHead, DFGNodeFlowProjection_of(tuple));
+    Vector_append(&run.arena, &join->ssa->liveAtTail, DFGNodeFlowProjection_of(extracted));
     endGraph(&run, NULL);
     CHECK(DFG_performCFA(g));
     CHECK(exitBlock->cfaHasVisited);
     CHECK(join->ssa->valuesAtHead[0].value.value == expected);
     CHECK(exitBlock->ssa->valuesAtHead[0].value.value == expected);
     DFGInPlaceAbstractState state;
+    DFGInPlaceAbstractState_init(&state, g);
+    DFGInPlaceAbstractState_beginBasicBlock(&state, entry);
+    CHECK(DFGInPlaceAbstractState_hasClearedAbstractState(&state, result));
+    CHECK(DFGAbstractInterpreter_execute(&state, 0));
+    CHECK(DFGAbstractInterpreter_execute(&state, 1));
+    CHECK(!DFGInPlaceAbstractState_hasClearedAbstractState(&state, result));
+    DFGAbstractValue *v = DFGInPlaceAbstractState_forNode(&state, shadow);
+    CHECK(DFGStructureAbstractValue_onlyStructure(&v->structure) == &structures[0]);
+    DFGAbstractInterpreter_observeTransitions(&state, 1, &(DFGTransition){ &structures[0], &structures[1] }, 1);
+    CHECK(DFGStructureAbstractValue_contains(&v->structure, &structures[1]));
+    DFGInPlaceAbstractState_reset(&state);
+    DFGInPlaceAbstractState_beginBasicBlock(&state, join);
+    CHECK(DFGInPlaceAbstractState_forTupleNode(&state, tuple, 1)->type == SpecInt32Only);
+    DFGInPlaceAbstractState_reset(&state);
+    DFGInPlaceAbstractState_end(&state);
     DFGAtTailAbstractState_init(&state, g);
     DFGAtTailAbstractState_initializeTo(&state, entry);
     CHECK(DFGInPlaceAbstractState_forNode(&state, shadow)->value == expected);
+    CHECK(DFGInPlaceAbstractState_forTupleNode(&state, tuple, 0)->type == SpecString);
+    CHECK(DFGInPlaceAbstractState_forTupleNode(&state, tuple, 1)->type == SpecInt32Only);
     DFGAtTailAbstractState_initializeTo(&state, join);
+    CHECK(DFGInPlaceAbstractState_forNode(&state, DFGNodeFlowProjection_of(extracted))->type == SpecInt32Only);
     CHECK(DFGInPlaceAbstractState_forNode(&state, result)->value == expected);
+    Arena_end(&run.arena);
+}
+
+static void stringResults(void *u, void *w)
+{
+    (void)u, (void)w;
+    Run run;
+    seed = 9;
+    startGraph(&run, 1);
+    Real a = text(9), b = text(11), empty = text(8), minusOne = number(-1), result, rope, atom;
+    DFGNode node = { .op = DFG_MakeRope };
+    CHECK(stepOfRow(&run, &node, &a, &b, &rope) == GoesOn);
+    CHECK(kindOf(&rope) == SpecStringUnresolvedVar);
+    CHECK(textLength(rope.value) == 5 && !memcmp(textLetters(rope.value), "abaB1", 5));
+    CHECK(stepOfRow(&run, &node, &empty, &a, &result) == GoesOn && result.value == a.value);
+    node.op = DFG_MakeAtomString;
+    CHECK(stepOfRow(&run, &node, &a, &b, &atom) == GoesOn && kindOf(&atom) == SpecStringIdent);
+    node.op = DFG_ToUpperCase;
+    CHECK(stepOfRow(&run, &node, &atom, NULL, &result) == GoesOn);
+    CHECK(textLength(result.value) == 5 && !memcmp(textLetters(result.value), "ABAB1", 5));
+    node.op = DFG_StringAt;
+    CHECK(stepOfRow(&run, &node, &rope, &minusOne, &result) == GoesOn && result.value == text(TEXTS + '1').value);
+    node.op = DFG_StringValueOf;
+    CHECK(stepOfRow(&run, &node, &rope, NULL, &result) == GoesOn && result.value == rope.value);
+    CHECK(stepOfRow(&run, &node, &minusOne, NULL, &result) == Exits);
+    node.op = DFG_StringFromCodePoint;
+    CHECK(stepOfRow(&run, &node, &minusOne, NULL, &result) == Exits);
+    Real invalid = number(0x110000);
+    CHECK(stepOfRow(&run, &node, &invalid, NULL, &result) == Exits);
+    Real valid = number(65);
+    CHECK(stepOfRow(&run, &node, &valid, NULL, &result) == GoesOn && result.value == text(TEXTS + 'A').value);
     Arena_end(&run.arena);
 }
 
 static void addAll(void)
 {
+    Test_add("concrete string results", stringResults, NULL, NULL);
     Test_add("SSA phi at block boundaries", ssaPhi, NULL, NULL);
     Test_add("real values", realValues, NULL, NULL);
     Test_add("every constant", everyConstant, NULL, NULL);
