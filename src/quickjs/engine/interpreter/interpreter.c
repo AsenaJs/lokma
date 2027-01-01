@@ -260,10 +260,10 @@ static JSValue js_call_bound_function(JSContext *ctx, JSValueConst func_obj,
     if (js_check_stack_overflow(ctx->rt, sizeof(JSValue) * arg_count))
         return JS_ThrowStackOverflow(ctx);
     if (bf->argc == 0 && !(flags & JS_CALL_FLAG_CONSTRUCTOR))
-        return JS_Call(ctx, bf->func_obj, bf->this_val, argc, argv);
+        return JS_Call(ctx, WriteBarrier_get(&bf->func_obj), WriteBarrier_get(&bf->this_val), argc, argv);
     arg_buf = alloca(sizeof(JSValue) * arg_count);
     for(i = 0; i < bf->argc; i++) {
-        arg_buf[i] = bf->argv[i];
+        arg_buf[i] = WriteBarrier_get(&bf->argv[i]);
     }
     for(i = 0; i < argc; i++) {
         arg_buf[bf->argc + i] = argv[i];
@@ -271,11 +271,11 @@ static JSValue js_call_bound_function(JSContext *ctx, JSValueConst func_obj,
     if (flags & JS_CALL_FLAG_CONSTRUCTOR) {
         new_target = this_obj;
         if (js_same_value(ctx, func_obj, new_target))
-            new_target = bf->func_obj;
-        return JS_CallConstructor2(ctx, bf->func_obj, new_target,
+            new_target = WriteBarrier_get(&bf->func_obj);
+        return JS_CallConstructor2(ctx, WriteBarrier_get(&bf->func_obj), new_target,
                                    arg_count, arg_buf);
     } else {
-        return JS_Call(ctx, bf->func_obj, bf->this_val,
+        return JS_Call(ctx, WriteBarrier_get(&bf->func_obj), WriteBarrier_get(&bf->this_val),
                        arg_count, arg_buf);
     }
 }
@@ -303,11 +303,6 @@ static void dump_single_byte_code(JSContext *ctx, const uint8_t *pc,
                                   JSFunctionBytecode *b, int start_pos);
 static void print_func_name(JSFunctionBytecode *b);
 #endif
-
-static bool needs_backtrace(JSValue exc)
-{
-    return can_store_error_stack(exc) || can_add_backtrace(exc);
-}
 
 #define js_poll_jump(ctx, sf, pc) \
     (unlikely(--(ctx)->interrupt_counter <= 0) && ((sf)->cur_pc = (uint8_t *)(pc) + 1, js_counter_is_out(ctx)))
@@ -386,7 +381,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         return JS_EXCEPTION;
     if (unlikely(JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)) {
         if (T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) {
-            sf = JS_VALUE_GET_PTR(func_obj);
+            sf = JS_VALUE_GET_FRAME(func_obj);
             func_obj = sf->cur_func;
             p = JS_VALUE_GET_OBJ(func_obj);
             b = js_code_of(sf);
@@ -404,7 +399,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             goto restart;
         }
         if (flags & JS_CALL_FLAG_GENERATOR) {
-            JSAsyncFunctionState *s = JS_VALUE_GET_PTR(func_obj);
+            JSAsyncFunctionState *s = JS_VALUE_GET_FRAME(func_obj);
             /* func_obj get contains a pointer to JSFuncAsyncState */
             /* the stack frame is already allocated */
             sf = &s->frame;
@@ -1660,7 +1655,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 op1 = sp[-1];
                 pc += 4;
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
-                    res = JS_VALUE_GET_INT(op1);
+                    res = JS_VALUE_GET_INT_LIKE(op1);
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
@@ -1683,7 +1678,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 op1 = sp[-1];
                 pc += 4;
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
-                    res = JS_VALUE_GET_INT(op1);
+                    res = JS_VALUE_GET_INT_LIKE(op1);
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
@@ -1706,7 +1701,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 op1 = sp[-1];
                 pc += 1;
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
-                    res = JS_VALUE_GET_INT(op1);
+                    res = JS_VALUE_GET_INT_LIKE(op1);
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
@@ -1729,7 +1724,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 op1 = sp[-1];
                 pc += 1;
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
-                    res = JS_VALUE_GET_INT(op1);
+                    res = JS_VALUE_GET_INT_LIKE(op1);
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
@@ -1855,7 +1850,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 /* catch_offset ... ret_val -> ret_eval */
                 ret_val = *--sp;
                 while (sp > stack_buf &&
-                       JS_VALUE_GET_TAG(sp[-1]) != JS_TAG_CATCH_OFFSET) {
+                       !JS_VALUE_IS_CATCH_OFFSET(sp[-1])) {
                     JS_FreeValue(ctx, *--sp);
                 }
                 if (unlikely(sp == stack_buf)) {
@@ -2051,7 +2046,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 
                 op1 = sp[-1];
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
-                    res = JS_VALUE_GET_INT(op1) != 0;
+                    res = JS_VALUE_GET_INT_LIKE(op1) != 0;
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
@@ -2468,6 +2463,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 JSValue val;
                 JSAtom atom;
                 sf->cur_pc = pc;
+                if (unlikely(JS_IsNull(sp[-2]))) {
+                    js_throw_not_an_object(ctx, sp[-2], JS_ATOM_NULL);
+                    goto exception;
+                }
                 atom = JS_ValueToAtom(ctx, sp[-1]);
                 if (unlikely(atom == JS_ATOM_NULL))
                     goto exception;
@@ -2578,13 +2577,14 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 int ret;
                 JSAtom atom;
                 sf->cur_pc = pc;
-                if (JS_VALUE_GET_TAG(sp[-3]) != JS_TAG_OBJECT) {
-                    JS_ThrowTypeErrorNotAnObject(ctx);
-                    goto exception;
-                }
                 atom = JS_ValueToAtom(ctx, sp[-2]);
                 if (unlikely(atom == JS_ATOM_NULL))
                     goto exception;
+                if (JS_VALUE_GET_TAG(sp[-3]) != JS_TAG_OBJECT) {
+                    JS_FreeAtom(ctx, atom);
+                    JS_ThrowTypeErrorNotAnObject(ctx);
+                    goto exception;
+                }
                 ret = JS_SetPropertyInternal2(ctx,
                                               sp[-3], atom,
                                               sp[-1], sp[-4],
@@ -3480,8 +3480,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         while (sp > stack_buf) {
             JSValue val = *--sp;
             JS_FreeValue(ctx, val);
-            if (JS_VALUE_GET_TAG(val) == JS_TAG_CATCH_OFFSET) {
-                int pos = JS_VALUE_GET_INT(val);
+            if (JS_VALUE_IS_CATCH_OFFSET(val)) {
+                int pos = JS_VALUE_GET_PAYLOAD(val);
                 if (pos == 0) {
                     if (unlikely(b->parts != NULL))
                         sf->cur_pc = js_pc_at_depth(b, pc, sp - stack_buf);

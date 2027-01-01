@@ -335,7 +335,7 @@ static LkValue plugins_add_hook(JSContext *ctx, LkCallFrame *frame, const char *
         return LK_EMPTY;
     }
     PluginsState *state = plugins_state(ctx);
-    JSString *program = JS_VALUE_GET_OBJ(lk_decode(filter))->u.regexp.bytecode;
+    JSString *program = js_fields(JS_VALUE_GET_OBJ(lk_decode(filter)), regexp).bytecode;
     plugins_register(is_load ? &state->on_load : &state->on_resolve, &namespace, program, callback);
     return frame->this_value;
 }
@@ -659,9 +659,9 @@ static JSValue plugins_settled(JSContext *ctx, JSValueConst this_value, int argc
     if (magic == PLUGINS_VIRTUAL_FULFILLED) {
         answer = JS_IsObject(argv[0]) ? js_dup(argv[0]) : JS_ThrowPlainError(ctx, "Expected module mock to return an object");
     } else {
-        const JSValue *parts = JS_VALUE_GET_OBJ(data[1])->u.array.u.values;
+        const JSValue *parts = js_elements_as_values(JS_VALUE_GET_OBJ(data[1]));
         const JSObject *left = JS_VALUE_GET_OBJ(parts[PLUGINS_WAIT_LEFT]);
-        PluginsQuestion question = { parts[PLUGINS_WAIT_PATH], left->u.array.count, vc(left->u.array.u.values), data[0] };
+        PluginsQuestion question = { parts[PLUGINS_WAIT_PATH], js_elements_length(left), vc(left->u.array.u.values), data[0] };
         answer = plugins_ask(ctx, js_dup(argv[0]), question, true);
     }
     if (JS_IsException(answer)) {
@@ -694,7 +694,7 @@ void lk_plugin_hurry(JSContext *ctx, JSValueConst answer)
             JS_FreeValue(ctx, wait);
             return;
         }
-        const JSValue *parts = JS_VALUE_GET_OBJ(wait)->u.array.u.values;
+        const JSValue *parts = js_elements_as_values(JS_VALUE_GET_OBJ(wait));
         JSPromiseStateEnum outcome = JS_PromiseState(ctx, parts[PLUGINS_WAIT_PROMISE]);
         if (outcome == JS_PROMISE_PENDING) {
             JS_FreeValue(ctx, wait);
