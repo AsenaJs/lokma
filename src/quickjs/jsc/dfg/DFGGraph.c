@@ -101,6 +101,14 @@ DFGNode *DFGGraph_cloneAndAdd(DFGGraph *g, const DFGNode *node)
     DFGNode *clone = Arena_allocate(g->arena, sizeof *clone);
     *clone = *node;
     addToNodes(g, clone);
+    if (clone->flags & NodeHasVarArgs) {
+        uint32_t source = node->children.list.first, count = (uint32_t)node->children.list.count, first = g->varArgChildren.size;
+        for (uint32_t i = 0; i < count; i++) {
+            DFGEdge edge = g->varArgChildren.data[source + i];
+            Vector_append(g->arena, &g->varArgChildren, edge);
+        }
+        clone->children.list.first = first;
+    }
     if (DFGNode_isTuple(clone))
         allocateTupleSlots(g, clone, node);
     return clone;
@@ -155,7 +163,7 @@ DFGEdge *DFGGraph_children(DFGGraph *g, DFGNode *node, uint32_t *count)
 {
     if (node->flags & NodeHasVarArgs) {
         *count = (uint32_t)node->children.list.count;
-        return g->varArgChildren.data + node->children.list.first;
+        return *count ? g->varArgChildren.data + node->children.list.first : NULL;
     }
     *count = 3;
     return node->children.child;
@@ -192,6 +200,8 @@ DFGBasicBlock *DFGBasicBlock_new(DFGGraph *g, BytecodeIndex bytecodeBegin, float
     block->variablesAtTail = Arena_allocate(g->arena, operands * sizeof *block->variablesAtTail);
     block->valuesAtHead = Arena_allocate(g->arena, operands * sizeof *block->valuesAtHead);
     block->valuesAtTail = Arena_allocate(g->arena, operands * sizeof *block->valuesAtTail);
+    if (g->form == DFG_SSA)
+        block->ssa = Arena_allocate(g->arena, sizeof *block->ssa);
     return block;
 }
 
@@ -656,6 +666,7 @@ void DFGGraph_computeRefCounts(DFGGraph *g)
         if (g->form == DFG_SSA)
             RefCountCalculator_countUpsilonsOfLivePhis(&c);
     }
+    g->refCountState = DFG_ExactRefCount;
 }
 
 static bool isInSSA(const DFGGraph *g) { return g->form == DFG_SSA || g->isInSSAConversion; }
@@ -945,7 +956,8 @@ void DFGVariableAccessData_unify(DFGVariableAccessData *a, DFGVariableAccessData
 
 bool DFGVariableAccessData_predict(DFGVariableAccessData *v, SpeculatedType more)
 {
-    bool changed = mergeSpeculation(&DFGVariableAccessData_find(v)->prediction, more);
+    v = DFGVariableAccessData_find(v);
+    bool changed = mergeSpeculation(&v->prediction, more);
     if (changed)
         mergeSpeculation(&v->argumentAwarePrediction, v->prediction);
     return changed;

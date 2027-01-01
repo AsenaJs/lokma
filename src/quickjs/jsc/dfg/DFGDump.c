@@ -308,13 +308,25 @@ static void printVariableAccessData(const DFGGraph *g, DFGVariableAccessData *v,
     fprintf(out, "/%s", flushFormatName(DFGVariableAccessData_flushFormat(v)));
 }
 
+static void printCount(float value, FILE *out)
+{
+    char text[64];
+    int length = snprintf(text, sizeof text, "%f", (double)value);
+    if (length > 0 && (size_t)length < sizeof text && strtof(text, NULL) == value)
+        fputs(text, out);
+    else
+        fprintf(out, "%.9g", (double)value);
+}
+
 static void printBranchTarget(const DFGBranchTarget *t, FILE *out)
 {
     if (!t->block)
         return;
     fprintf(out, "#%u", t->block->index);
-    if (!isnan(t->count))
-        fprintf(out, "/w:%f", (double)t->count);
+    if (!isnan(t->count)) {
+        fputs("/w:", out);
+        printCount(t->count, out);
+    }
 }
 
 static const char *promotedLocationName(DFGPromotedLocationKind kind)
@@ -783,8 +795,11 @@ static void dumpBlockHeader(DFGGraph *g, DFGBasicBlock *b, FILE *out)
     if (b->nodes.size)
         printCodeOrigin(b->nodes.data[0]->origin.semantic, out);
     fprintf(out, "):%s%s%s\n", b->isReachable ? "" : " (skipped)", b->isOSRTarget ? " (OSR target)" : "", b->isCatchEntrypoint ? " (Catch Entrypoint)" : "");
-    if (!isnan(b->executionCount))
-        fprintf(out, "  Execution count: %f\n", (double)b->executionCount);
+    if (!isnan(b->executionCount)) {
+        fputs("  Execution count: ", out);
+        printCount(b->executionCount, out);
+        fputc('\n', out);
+    }
     fputs("  Predecessors:", out);
     Vector_for(&b->predecessors, i)
         fprintf(out, " #%u", b->predecessors.data[i]->index);

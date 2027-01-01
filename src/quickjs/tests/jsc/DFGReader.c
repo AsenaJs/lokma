@@ -8,7 +8,9 @@
 /// - Holes among the children close up. The abstract values of CFA are not read: run CFA again.
 /// - Not in the text at all: ECMAMode, attributes of accessors, GetPutInfo, inline capacity, tmpOffset and calleeRecovery of a frame, identifiers, profiles, wishes of the plan, availability.
 #include "dfg_phases.h"
+#include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,16 +52,44 @@ static void need(Reader *r, const char *what)
 }
 static uint64_t readNumber(Reader *r, int base)
 {
+    if ((base == 10 && (*r->p < '0' || *r->p > '9')) || (base == 16 && !((*r->p >= '0' && *r->p <= '9') || (*r->p >= 'a' && *r->p <= 'f') || (*r->p >= 'A' && *r->p <= 'F')))) {
+        fail(r, "a number");
+        return 0;
+    }
     char *end;
+    errno = 0;
     uint64_t result = strtoull(r->p, &end, base);
-    if (end == r->p)
+    if (end == r->p || errno == ERANGE)
         fail(r, "a number");
     else
         r->p = end;
     return result;
 }
-static uint32_t readUnsigned(Reader *r) { return (uint32_t)readNumber(r, 10); }
-static int32_t readSigned(Reader *r) { return (int32_t)readNumber(r, 10); }
+static uint32_t readUnsigned(Reader *r)
+{
+    uint64_t result = readNumber(r, 10);
+    if (result > UINT32_MAX) {
+        fail(r, "a 32-bit number");
+        return 0;
+    }
+    return (uint32_t)result;
+}
+static int32_t readSigned(Reader *r)
+{
+    const char *p = *r->p == '-' ? r->p + 1 : r->p;
+    if (*p < '0' || *p > '9') {
+        fail(r, "a number");
+        return 0;
+    }
+    char *end;
+    errno = 0;
+    long long result = strtoll(r->p, &end, 10);
+    if (end == r->p || errno == ERANGE || result < INT32_MIN || result > INT32_MAX)
+        fail(r, "a 32-bit signed number");
+    else
+        r->p = end;
+    return (int32_t)result;
+}
 static void *readPointer(Reader *r)
 {
     need(r, "0x");
@@ -630,7 +660,7 @@ static void readNames(Reader *r, DFGNode *node)
     if (DFGNode_hasGetByIdData(node)) {
         DFGGetByIdData *data = ALLOCATE(r, DFGGetByIdData);
         needItem(r, "");
-        *data = (DFGGetByIdData){ identifier, (uint8_t)READ_NAME(r, cacheTypes) };
+        *data = (DFGGetByIdData){ identifier, (uint8_t)READ_NAME(r, cacheTypes), false };
         node->opInfo = bitsOf(data);
     } else if (node->op == DFG_CallCustomAccessorGetter || node->op == DFG_CallCustomAccessorSetter) {
         DFGCallCustomAccessorData *data = ALLOCATE(r, DFGCallCustomAccessorData);
@@ -825,6 +855,10 @@ static void readVarargsAndConstants(Reader *r, DFGNode *node)
         needItem(r, "");
         node->opInfo = bitsOf(readFrozenValue(r, false));
     }
+    if (node->op == DFG_EnumeratorNextUpdateIndexAndMode || node->op == DFG_EnumeratorNextUpdatePropertyName || node->op == DFG_EnumeratorHasOwnProperty || node->op == DFG_EnumeratorInByVal) {
+        needItem(r, "enumeratorModes = ");
+        node->opInfo2 = readUnsigned(r);
+    }
     if (node->op == DFG_ExtractFromTuple) {
         needItem(r, "<<");
         node->opInfo = readUnsigned(r);
@@ -1014,13 +1048,32 @@ static void giveVariablesToPhis(Reader *r)
     }
 }
 
+static bool operandInRange(DFGOperandCounts counts, DFGOperand o)
+{
+    if (o.value < 0)
+        return false;
+    uint32_t value = (uint32_t)o.value;
+    if (o.kind == DFG_OPERAND_ARGUMENT)
+        return value < counts.arguments;
+    if (o.kind == DFG_OPERAND_LOCAL)
+        return value < counts.locals;
+    return o.kind == DFG_OPERAND_TMP && value < counts.tmps;
+}
+
 static void readVarLinks(Reader *r, DFGNode **variables)
 {
     while (!r->failed && !eat(r, "\n")) {
         eat(r, " ");
         DFGOperand o = readOperand(r);
         need(r, ":");
-        variables[DFGOperandCounts_operandIndex(r->g->operands, o)] = nodeOf(r);
+        DFGNode *node = nodeOf(r);
+        if (r->failed)
+            return;
+        if (!operandInRange(r->g->operands, o)) {
+            fail(r, "an operand in range");
+            return;
+        }
+        variables[DFGOperandCounts_operandIndex(r->g->operands, o)] = node;
     }
 }
 
@@ -1062,7 +1115,12 @@ static bool eatAnalysis(Reader *r)
     return false;
 }
 
-static void readBlockHead(Reader *r, DFGBasicBlock *block)
+typedef struct SuccessorList {
+    bool hasTerminal;
+    Vector(DFGBasicBlock *) blocks;
+} SuccessorList;
+
+static void readBlockHead(Reader *r, DFGBasicBlock *block, SuccessorList *successors)
 {
     need(r, " (");
     if (!isNext(r, ")")) {
@@ -1085,11 +1143,19 @@ static void readBlockHead(Reader *r, DFGBasicBlock *block)
         need(r, "\n");
     }
     need(r, "  Predecessors:");
-    while (eat(r, " "))
+    while (!r->failed && eat(r, " "))
         Vector_append(r->g->arena, &block->predecessors, blockOf(r));
     need(r, "\n");
     need(r, "  Successors:");
-    nextLine(r);
+    if (eat(r, " <invalid>")) {
+        successors->hasTerminal = false;
+        need(r, "\n");
+    } else {
+        successors->hasTerminal = true;
+        while (!r->failed && eat(r, " "))
+            Vector_append(r->g->arena, &successors->blocks, blockOf(r));
+        need(r, "\n");
+    }
     while (eatAnalysis(r))
         ;
     if (eat(r, "  Phi Nodes:"))
@@ -1102,6 +1168,30 @@ static void skipLine(Reader *r, const char *title)
     nextLine(r);
 }
 
+static void checkSuccessors(Reader *r, DFGBasicBlock *block, const SuccessorList *expected)
+{
+    if (r->failed)
+        return;
+    bool actualHasTerminal = DFGBasicBlock_terminal(block, NULL) != NULL;
+    if (actualHasTerminal != expected->hasTerminal) {
+        fail(r, "successors matching the block terminal");
+        return;
+    }
+    if (!actualHasTerminal)
+        return;
+    uint32_t count = DFGBasicBlock_numSuccessors(block);
+    if (count != expected->blocks.size) {
+        fail(r, "successors matching the block terminal");
+        return;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (*DFGBasicBlock_successor(block, i) != expected->blocks.data[i]) {
+            fail(r, "successors matching the block terminal");
+            return;
+        }
+    }
+}
+
 static void readBlock(Reader *r)
 {
     static const char *const directions[] = { "InvalidBranchDirection", "TakeTrue", "TakeFalse", "TakeBoth" };
@@ -1110,7 +1200,8 @@ static void readBlock(Reader *r)
     if (!block)
         return;
     bool ssa = r->g->form == DFG_SSA;
-    readBlockHead(r, block);
+    SuccessorList successors = { 0 };
+    readBlockHead(r, block, &successors);
     need(r, "  States: ");
     block->cfaStructureClobberStateAtHead = readClobberState(r);
     block->cfaHasVisited = !eat(r, ", CurrentlyCFAUnreachable");
@@ -1136,6 +1227,7 @@ static void readBlock(Reader *r)
         } else
             readNode(r, block);
     }
+    checkSuccessors(r, block, &successors);
     block->cfaBranchDirection = (uint8_t)READ_NAME(r, directions);
     need(r, ", ");
     block->cfaStructureClobberStateAtTail = readClobberState(r);
@@ -1165,10 +1257,16 @@ static uint32_t opOfName(Reader *r)
 
 static void makeNode(Reader *r, uint32_t index, uint32_t op)
 {
+    if (r->failed)
+        return;
+    if (index == UINT32_MAX) {
+        fail(r, "a node number in range");
+        return;
+    }
     DFGGraph *g = r->g;
     if (g->nodes.size <= index)
         Vector_resize(g->arena, &g->nodes, index + 1);
-    if (r->failed || g->nodes.data[index]) {
+    if (g->nodes.data[index]) {
         fail(r, "a number that no other node has");
         return;
     }
@@ -1191,7 +1289,11 @@ static void countOperands(DFGGraph *g, const char *line, const char *end)
         for (uint32_t kind = 0; kind < 3; kind++) {
             if (memcmp(c, names[kind], 3) || c[3] < '0' || c[3] > '9' || !strchr(" (<", c[-1]) || endsWith(line, c, "machineStart = ") || endsWith(line, c, "machineCount = "))
                 continue;
-            uint32_t count = (uint32_t)strtoul(c + 3, NULL, 10) + 1;
+            errno = 0;
+            unsigned long parsed = strtoul(c + 3, NULL, 10);
+            if (errno == ERANGE || parsed >= UINT32_MAX)
+                continue;
+            uint32_t count = (uint32_t)parsed + 1;
             if (*counts[kind] < count)
                 *counts[kind] = count;
         }
@@ -1206,7 +1308,21 @@ static void makeNodesAndBlocks(Reader *r)
     for (; *r->p && !r->failed; nextLine(r)) {
         const char *line = r->p, *end = line + strcspn(line, "\n");
         if (eat(r, "Block #")) {
-            Vector_append(g->arena, &blocks, readUnsigned(r));
+            uint32_t index = readUnsigned(r);
+            if (r->failed)
+                continue;
+            if (index == UINT32_MAX) {
+                fail(r, "a block number in range");
+                continue;
+            }
+            Vector_for(&blocks, i) {
+                if (blocks.data[i] == index) {
+                    fail(r, "a number that no other block has");
+                    break;
+                }
+            }
+            if (!r->failed)
+                Vector_append(g->arena, &blocks, index);
             continue;
         }
         r->p += strspn(r->p, " ");
@@ -1239,8 +1355,6 @@ static void makeNodesAndBlocks(Reader *r)
             Vector_resize(g->arena, &g->blocks, index + 1);
         DFGBasicBlock *block = DFGBasicBlock_new(g, invalidBytecodeIndex, NAN);
         block->index = index;
-        if (g->form == DFG_SSA)
-            block->ssa = ALLOCATE(r, __typeof__(*block->ssa));
         g->blocks.data[index] = block;
     }
 }
@@ -1275,9 +1389,10 @@ static void readArguments(Reader *r)
             eat(r, ", ");
             Vector_append(g->arena, &formats, readFlushFormat(r));
         }
-        Vector_append(g->arena, &g->argumentFormats, formats.data);
-        if (g->operands.arguments < formats.size)
+        if (formats.size != g->operands.arguments)
             fail(r, "as many formats as arguments");
+        else
+            Vector_append(g->arena, &g->argumentFormats, formats.data);
     }
     while (eat(r, "  Arguments for block")) {
         DFGBasicBlock *root = blockOf(r);
@@ -1287,7 +1402,10 @@ static void readArguments(Reader *r)
             eat(r, ", ");
             Vector_append(g->arena, &arguments, nodeOf(r));
         }
-        Vector_append(g->arena, &g->rootToArguments, (__typeof__(*g->rootToArguments.data)){ root, arguments.data });
+        if (arguments.size != g->operands.arguments)
+            fail(r, "as many arguments as declared");
+        else
+            Vector_append(g->arena, &g->rootToArguments, (__typeof__(*g->rootToArguments.data)){ root, arguments.data });
     }
     need(r, "\n");
 }

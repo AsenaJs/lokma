@@ -1,6 +1,7 @@
 jsc/dfg/DFGNode.c
 jsc/dfg/DFGGraph.c
 jsc/dfg/DFGDump.c
+tests/jsc/DFGReader.c
 tests/jsc/dfg_standins.c
 jsc/wtf/Arena.c
 jsc/wtf/Vector.c

@@ -1,6 +1,7 @@
 /// The graph: nodes, each conversion, insertion, blocks, variables, the dump. What is expected was typed after DFGNode.h, DFGNode.cpp, DFGNodeType.h and DFGGraph.cpp of JavaScriptCore, not taken from our tables.
 #include "testing.h"
 #include "dfg_abstract.h"
+#include "dfg_phases.h"
 #include <math.h>
 #include <stdio.h>
 
@@ -490,7 +491,7 @@ static void variables(void *x, void *y)
     DFGVariableAccessData_unify(v[0], v[1]);
     DFGVariableAccessData_unify(v[2], v[0]);
     CHECK_EQ(DFGVariableAccessData_find(v[2]), v[1]); CHECK_EQ(v[1]->parent, NULL);
-    CHECK(DFGVariableAccessData_predict(v[0], SpecInt32Only)); CHECK(!DFGVariableAccessData_predict(v[2], SpecInt32Only)); CHECK_EQ(v[1]->prediction, SpecInt32Only); CHECK_EQ(v[1]->argumentAwarePrediction, 0u);
+    CHECK(DFGVariableAccessData_predict(v[0], SpecInt32Only)); CHECK(!DFGVariableAccessData_predict(v[2], SpecInt32Only)); CHECK_EQ(v[1]->prediction, SpecInt32Only); CHECK_EQ(v[1]->argumentAwarePrediction, SpecInt32Only);
     DFGVariableAccessData *r = v[1];
     r->isProfitableToUnbox = true;
     const struct { SpeculatedType type; DFGFlushFormat format; } rows[] = {
@@ -651,10 +652,294 @@ static void dumpsEveryKind(void *x, void *y)
     Arena_end(&w.arena);
 }
 
+static void regressions(void *x, void *y)
+{
+    (void)x, (void)y;
+    World w;
+    begin(&w);
+    uint32_t emptyCount = 99;
+    DFGNode *emptyVarArgs = DFGGraph_addVarArgNode(&w.g, DFG_NewArray, origin7, 0, 0, 0, 0);
+    CHECK(DFGGraph_children(&w.g, emptyVarArgs, &emptyCount) == NULL);
+    CHECK_EQ(emptyCount, 0u);
+
+    DFGEdge origEdges[] = { edge(w.a, UntypedUse), edge(w.b, UntypedUse) };
+    DFGNode *orig = addMany(&w, DFG_NewArray, 0, 2, origEdges);
+    DFGNode *clone = DFGGraph_cloneAndAdd(&w.g, orig);
+    CHECK(clone->children.list.first != orig->children.list.first);
+    w.a->replacement = w.c;
+    DFGBasicBlock *blk = DFGBasicBlock_new(&w.g, 0, 1);
+    blk->index = 0;
+    Vector_append(&w.arena, &w.g.blocks, blk);
+    Vector_append(&w.arena, &w.g.roots, blk);
+    DFGBasicBlock_append(&w.g, blk, clone);
+    DFGGraph_performSubstitution(&w.g, clone);
+    CHECK(DFGEdge_node(*DFGGraph_varArgChild(&w.g, clone, 0)) == w.c);
+    CHECK(DFGEdge_node(*DFGGraph_varArgChild(&w.g, orig, 0)) == w.a);
+    w.a->replacement = NULL;
+
+    DFGFrozenValue frozenFive = { JSValue_fromInt32(5), NULL, false };
+    DFGNode *deadPure = DFGBasicBlock_appendNode(&w.g, blk, DFG_JSConstant, origin7, P(&frozenFive), 0, DFG_NO_EDGE, DFG_NO_EDGE, DFG_NO_EDGE);
+    CHECK_EQ(w.g.refCountState, DFG_EverythingIsLive);
+    DFGGraph_computeRefCounts(&w.g);
+    CHECK_EQ(deadPure->refCount, 0u);
+    CHECK_EQ(w.g.refCountState, DFG_ExactRefCount);
+    CHECK(strstr(DFGGraph_toText(&w.g, "f"), "Ref count state: ExactRefCount") != NULL);
+
+    DFGVariableAccessData *va = DFGGraph_addVariableAccessData(&w.g, (DFGOperand){ DFG_OPERAND_LOCAL, 0 });
+    DFGVariableAccessData *vb = DFGGraph_addVariableAccessData(&w.g, (DFGOperand){ DFG_OPERAND_LOCAL, 1 });
+    vb->prediction = SpecInt32Only;
+    vb->argumentAwarePrediction = SpecInt32Only;
+    DFGVariableAccessData_unify(va, vb);
+    CHECK(DFGVariableAccessData_predict(va, SpecFinalObject));
+    CHECK_EQ(DFGVariableAccessData_find(vb)->prediction, SpecInt32Only | SpecFinalObject);
+    CHECK_EQ(DFGVariableAccessData_find(vb)->argumentAwarePrediction, SpecInt32Only | SpecFinalObject);
+    CHECK_EQ(DFGVariableAccessData_flushFormat(vb), FlushedJSValue);
+
+    DFGEdge three[] = { edge(w.a, UntypedUse), edge(w.b, UntypedUse), edge(w.c, UntypedUse) };
+    DFGEdge four[] = { edge(w.a, UntypedUse), edge(w.b, UntypedUse), edge(w.c, UntypedUse), edge(w.d, UntypedUse) };
+    CHECK_EQ(DFGNode_storageChildIndex(addMany(&w, DFG_ArrayJoin, 0, 3, three)), 2u);
+    CHECK_EQ(DFGNode_storageChildIndex(addMany(&w, DFG_ArrayIncludes, 0, 3, three)), 2u);
+    CHECK_EQ(DFGNode_storageChildIndex(addMany(&w, DFG_ArrayIncludes, 0, 4, four)), 3u);
+    CHECK_EQ(DFGNode_storageChildIndex(addMany(&w, DFG_ArrayIndexOf, 0, 3, three)), 2u);
+    CHECK_EQ(DFGNode_storageChildIndex(addMany(&w, DFG_ArrayIndexOf, 0, 4, four)), 3u);
+
+    DFGFrozenValue frozenGlobal = { (uintptr_t)0x1110, NULL, false };
+    DFGFrozenValue frozenRegExp = { (uintptr_t)0x2220, NULL, false };
+    DFGNode *re = add(&w, DFG_RegExpTest, 0, SpecBoolean, edge(w.a, UntypedUse), edge(w.b, UntypedUse), edge(w.c, UntypedUse));
+    DFGNode_convertToRegExpTestInline(re, &frozenGlobal, &frozenRegExp);
+    CHECK(!DFGNode_hasHeapPrediction(re));
+    CHECK(strstr(DFGGraph_nodeToText(&w.g, re), "  predicting ") == NULL);
+
+    DFGNode *gv = addMany(&w, DFG_GetByVal, 0, 3, three);
+    StringImpl lazyStr = { .refCount = 2, .hashAndFlags = 0x14 };
+    DFGNode_convertToLazyJSConstant(&w.g, gv, (DFGLazyJSValue){ .kind = DFG_KnownStringImpl, .letters = &lazyStr });
+    CHECK(!(gv->flags & NodeHasVarArgs));
+    CHECK(strstr(DFGGraph_nodeToText(&w.g, gv), "VarArgs") == NULL);
+
+    DFGNode *phantomArgs = add(&w, DFG_PhantomDirectArguments, 0, 0, DFG_NO_EDGE, DFG_NO_EDGE, DFG_NO_EDGE);
+    const DFGFrozenValue *emptyVal = DFGNode_constant(phantomArgs);
+    CHECK_EQ(emptyVal->value, ValueEmpty);
+    CHECK(emptyVal->structure == NULL);
+    CHECK(!emptyVal->isStrong);
+
+    Arena_end(&w.arena);
+
+    Arena ssaArena;
+    Arena_begin(&ssaArena);
+    DFGGraph ssa;
+    DFGGraph_init(&ssa, &ssaArena);
+    ssa.form = DFG_SSA;
+    DFGBasicBlock *b0 = DFGBasicBlock_new(&ssa, 0, 1);
+    CHECK(b0->ssa != NULL);
+    b0->index = 0;
+    Vector_append(&ssaArena, &ssa.blocks, b0);
+    Vector_append(&ssaArena, &ssa.roots, b0);
+    DFGBlockInsertionSet ins = { .graph = &ssa };
+    DFGBasicBlock *b1 = DFGBlockInsertionSet_insertBefore(&ins, 1, 1);
+    CHECK(b1->ssa != NULL);
+    CHECK(DFGBlockInsertionSet_execute(&ins));
+    DFGGraph_invalidateNodeLiveness(&ssa);
+    CHECK(strstr(DFGGraph_toText(&ssa, "ssa"), "Block #1") != NULL);
+    Arena_end(&ssaArena);
+}
+
+static void readerRegressions(void *x, void *y)
+{
+    (void)x, (void)y;
+    Arena arena;
+    Arena_begin(&arena);
+    DFGGraph g;
+    DFGGraph_init(&g, &arena);
+    g.operands = (DFGOperandCounts){ 1, 0, 0 };
+    DFGBasicBlock *b0 = DFGBasicBlock_new(&g, 7 << 2, 1e-7f);
+    DFGBasicBlock *b1 = DFGBasicBlock_new(&g, 9 << 2, 1.0f);
+    b0->index = 0;
+    b1->index = 1;
+    b0->isReachable = true;
+    b1->isReachable = true;
+    Vector_append(&arena, &g.blocks, b0);
+    Vector_append(&arena, &g.blocks, b1);
+    Vector_append(&arena, &g.roots, b0);
+    Vector_append(&arena, &b1->predecessors, b0);
+    DFGFrozenValue one = { JSValue_fromInt32(1), NULL, false };
+    DFGNode *c1 = DFGBasicBlock_appendNode(&g, b0, DFG_JSConstant, origin7, P(&one), 0, DFG_NO_EDGE, DFG_NO_EDGE, DFG_NO_EDGE);
+    DFGEdge enumEdges[] = { edge(c1, UntypedUse), edge(c1, UntypedUse), edge(c1, UntypedUse), edge(c1, UntypedUse), edge(c1, UntypedUse) };
+    uint32_t first = g.varArgChildren.size;
+    for (uint32_t i = 0; i < 5; i++)
+        Vector_append(&arena, &g.varArgChildren, enumEdges[i]);
+    DFGNode *en = DFGGraph_addVarArgNode(&g, DFG_EnumeratorHasOwnProperty, origin7, 0, 3, first, 5);
+    DFGBasicBlock_append(&g, b0, en);
+    DFGBranchData brData = { .taken = { { b1 }, 1e-7f }, .notTaken = { { b1 }, 2.0f } };
+    DFGBasicBlock_appendNode(&g, b0, DFG_Branch, origin7, P(&brData), 0, edge(c1, UntypedUse), DFG_NO_EDGE, DFG_NO_EDGE);
+    DFGBasicBlock_appendNode(&g, b1, DFG_Return, origin7, 0, 0, edge(c1, UntypedUse), DFG_NO_EDGE, DFG_NO_EDGE);
+    const char *dumped = DFGGraph_toText(&g, "rt");
+    char err[256];
+    DFGGraph *parsed = DFG_readGraph(&arena, dumped, err, sizeof err);
+    CHECK(parsed != NULL);
+    CHECK(parsed->blocks.data[0]->executionCount == 1e-7f);
+    CHECK_EQ(parsed->blocks.data[0]->nodes.data[1]->opInfo2, 3u);
+    CHECK(DFGNode_branchData(parsed->blocks.data[0]->nodes.data[2])->taken.count == 1e-7f);
+    sameText(DFGGraph_toText(parsed, "rt"), dumped);
+
+    const char *badSuccessors =
+        "\nDFG for bad:\n"
+        "  Fixpoint state: BeforeFixpoint; Form: LoadStore; Unification state: LocallyUnified; Ref count state: EverythingIsLive\n"
+        "\n"
+        "Block #0 (bc#7):\n"
+        "  Execution count: 1.000000\n"
+        "  Predecessors:\n"
+        "  Successors: #99\n"
+        "  States: StructuresAreWatched, CurrentlyCFAUnreachable\n"
+        "  Vars Before: <empty>\n"
+        "  Intersected Vars Before: <empty>\n"
+        "  Var Links: \n"
+        "   D@0:<!0:->\tJump(MustGen, T:#0, Effects:?, bc#7, ExitValid)\n"
+        "  States: InvalidBranchDirection, StructuresAreWatched\n"
+        "  Vars After: <empty>\n"
+        "  Var Links: \n"
+        "\n"
+        "GC Values:\n";
+    CHECK(DFG_readGraph(&arena, badSuccessors, err, sizeof err) == NULL);
+
+    const char *mismatchedSuccessors =
+        "\nDFG for bad:\n"
+        "  Fixpoint state: BeforeFixpoint; Form: LoadStore; Unification state: LocallyUnified; Ref count state: EverythingIsLive\n"
+        "\n"
+        "Block #0 (bc#7):\n"
+        "  Execution count: 1.000000\n"
+        "  Predecessors:\n"
+        "  Successors: #0\n"
+        "  States: StructuresAreWatched, CurrentlyCFAUnreachable\n"
+        "  Vars Before: <empty>\n"
+        "  Intersected Vars Before: <empty>\n"
+        "  Var Links: \n"
+        "   D@0:<!0:->\tJump(MustGen, T:#1, Effects:?, bc#7, ExitValid)\n"
+        "  States: InvalidBranchDirection, StructuresAreWatched\n"
+        "  Vars After: <empty>\n"
+        "  Var Links: \n"
+        "\n"
+        "Block #1 (bc#7):\n"
+        "  Execution count: 1.000000\n"
+        "  Predecessors: #0\n"
+        "  Successors: <invalid>\n"
+        "  States: StructuresAreWatched, CurrentlyCFAUnreachable\n"
+        "  Vars Before: <empty>\n"
+        "  Intersected Vars Before: <empty>\n"
+        "  Var Links: \n"
+        "  States: InvalidBranchDirection, StructuresAreWatched\n"
+        "  Vars After: <empty>\n"
+        "  Var Links: \n"
+        "\n"
+        "GC Values:\n";
+    CHECK(DFG_readGraph(&arena, mismatchedSuccessors, err, sizeof err) == NULL);
+
+    const char *shortArgFormats =
+        "\nDFG for bad:\n"
+        "  Fixpoint state: BeforeFixpoint; Form: LoadStore; Unification state: LocallyUnified; Ref count state: EverythingIsLive\n"
+        "  Argument formats for entrypoint index: 0 : FlushedJSValue, FlushedInt32\n"
+        "  Argument formats for entrypoint index: 1 : \n"
+        "\n"
+        "GC Values:\n";
+    CHECK(DFG_readGraph(&arena, shortArgFormats, err, sizeof err) == NULL);
+
+    const char *shortRootArgs =
+        "\nDFG for bad:\n"
+        "  Fixpoint state: BeforeFixpoint; Form: LoadStore; Unification state: LocallyUnified; Ref count state: EverythingIsLive\n"
+        "  Argument formats for entrypoint index: 0 : FlushedJSValue, FlushedInt32\n"
+        "  Arguments for block#0: D@0\n"
+        "\n"
+        "Block #0 (bc#7):\n"
+        "  Predecessors:\n"
+        "  Successors: <invalid>\n"
+        "  States: StructuresAreWatched, CurrentlyCFAUnreachable\n"
+        "  Vars Before: <empty>\n"
+        "  Intersected Vars Before: <empty>\n"
+        "  Var Links: \n"
+        "   D@0:< 1:->\tJSConstant(JS|PureInt, Int32: 1, Effects:?, bc#7, ExitValid)\n"
+        "  States: InvalidBranchDirection, StructuresAreWatched\n"
+        "  Vars After: <empty>\n"
+        "  Var Links: \n"
+        "\n"
+        "GC Values:\n";
+    CHECK(DFG_readGraph(&arena, shortRootArgs, err, sizeof err) == NULL);
+
+    const char *badVarLink =
+        "\nDFG for bad:\n"
+        "  Fixpoint state: BeforeFixpoint; Form: LoadStore; Unification state: LocallyUnified; Ref count state: EverythingIsLive\n"
+        "\n"
+        "Block #0 (bc#7):\n"
+        "  Predecessors:\n"
+        "  Successors: <invalid>\n"
+        "  States: StructuresAreWatched, CurrentlyCFAUnreachable\n"
+        "  Vars Before: <empty>\n"
+        "  Intersected Vars Before: <empty>\n"
+        "  Var Links: arg-1:D@0\n"
+        "   D@0:< 1:->\tJSConstant(JS|PureInt, Int32: 1, Effects:?, bc#7, ExitValid)\n"
+        "  States: InvalidBranchDirection, StructuresAreWatched\n"
+        "  Vars After: <empty>\n"
+        "  Var Links: \n"
+        "\n"
+        "GC Values:\n";
+    CHECK(DFG_readGraph(&arena, badVarLink, err, sizeof err) == NULL);
+
+    const char *maxNodeId =
+        "\nDFG for bad:\n"
+        "  Fixpoint state: BeforeFixpoint; Form: LoadStore; Unification state: LocallyUnified; Ref count state: EverythingIsLive\n"
+        "\n"
+        "Block #0 (bc#7):\n"
+        "   D@4294967295:< 1:->\tJSConstant(JS|PureInt, Int32: 1, Effects:?, bc#7, ExitValid)\n"
+        "\n"
+        "GC Values:\n";
+    CHECK(DFG_readGraph(&arena, maxNodeId, err, sizeof err) == NULL);
+
+    const char *maxBlockId =
+        "\nDFG for bad:\n"
+        "  Fixpoint state: BeforeFixpoint; Form: LoadStore; Unification state: LocallyUnified; Ref count state: EverythingIsLive\n"
+        "\n"
+        "Block #4294967295 (bc#7):\n"
+        "\n"
+        "GC Values:\n";
+    CHECK(DFG_readGraph(&arena, maxBlockId, err, sizeof err) == NULL);
+
+    const char *dupBlock =
+        "\nDFG for bad:\n"
+        "  Fixpoint state: BeforeFixpoint; Form: LoadStore; Unification state: LocallyUnified; Ref count state: EverythingIsLive\n"
+        "\n"
+        "Block #0 (bc#7):\n"
+        "  Predecessors:\n"
+        "  Successors: <invalid>\n"
+        "  States: StructuresAreWatched, CurrentlyCFAUnreachable\n"
+        "  Vars Before: <empty>\n"
+        "  Intersected Vars Before: <empty>\n"
+        "  Var Links: \n"
+        "   D@0:< 1:->\tJSConstant(JS|PureInt, Int32: 1, Effects:?, bc#7, ExitValid)\n"
+        "  States: InvalidBranchDirection, StructuresAreWatched\n"
+        "  Vars After: <empty>\n"
+        "  Var Links: \n"
+        "\n"
+        "Block #0 (bc#9):\n"
+        "  Predecessors:\n"
+        "  Successors: <invalid>\n"
+        "  States: StructuresAreWatched, CurrentlyCFAUnreachable\n"
+        "  Vars Before: <empty>\n"
+        "  Intersected Vars Before: <empty>\n"
+        "  Var Links: \n"
+        "   D@1:< 1:->\tJSConstant(JS|PureInt, Int32: 2, Effects:?, bc#9, ExitValid)\n"
+        "  States: InvalidBranchDirection, StructuresAreWatched\n"
+        "  Vars After: <empty>\n"
+        "  Var Links: \n"
+        "\n"
+        "GC Values:\n";
+    CHECK(DFG_readGraph(&arena, dupBlock, err, sizeof err) == NULL);
+    CHECK(strstr(err, "line 17:") != NULL);
+
+    Arena_end(&arena);
+}
+
 static void addAll(void)
 {
 #define ONE(name) Test_add(#name, name, NULL, NULL);
-    ONE(sizesAndTables) ONE(convertsInPlace) ONE(convertsMany) ONE(identities) ONE(removes) ONE(indicesAndTuples) ONE(insertion) ONE(insertedConstantsAndChecks) ONE(blocks) ONE(variables) ONE(dumps) ONE(dumpsEveryKind)
+    ONE(sizesAndTables) ONE(convertsInPlace) ONE(convertsMany) ONE(identities) ONE(removes) ONE(indicesAndTuples) ONE(insertion) ONE(insertedConstantsAndChecks) ONE(blocks) ONE(variables) ONE(dumps) ONE(dumpsEveryKind) ONE(regressions) ONE(readerRegressions)
 }
 
 int main(int argc, char **argv) { return Test_main(argc, argv, addAll); }

@@ -216,7 +216,7 @@ bool DFGNode_hasHeapPrediction(const DFGNode *n)
     case DFG_TailCallForwardVarargsInlinedCaller: case DFG_CallCustomAccessorGetter:
     case DFG_GetByOffset: case DFG_MultiGetByOffset: case DFG_GetClosureVar: case DFG_GetInternalField: case DFG_GetFromArguments: case DFG_GetArgument:
     case DFG_ArrayPop: case DFG_ArrayPush: case DFG_ArrayShift: case DFG_ArrayUnshift: case DFG_ArraySplice: case DFG_RegExpExec:
-    case DFG_RegExpExecNonGlobalOrSticky: case DFG_RegExpExecSticky: case DFG_RegExpTest: case DFG_RegExpTestInline: case DFG_RegExpMatchFast:
+    case DFG_RegExpExecNonGlobalOrSticky: case DFG_RegExpExecSticky: case DFG_RegExpTest: case DFG_RegExpMatchFast:
     case DFG_RegExpMatchFastGlobal: case DFG_RegExpSearch: case DFG_RegExpSplitFast: case DFG_RegExpStringIteratorNext: case DFG_GetGlobalVar:
     case DFG_GetGlobalLexicalVariable: case DFG_StringReplace: case DFG_StringReplaceAll: case DFG_StringReplaceRegExp: case DFG_StringReplaceString:
     case DFG_ToObject: case DFG_CallNumberConstructor: case DFG_CallObjectConstructor: case DFG_MapGet: case DFG_LoadMapValue: case DFG_MapIteratorKey:
@@ -446,12 +446,12 @@ bool DFGNode_isPhantomFunctionAllocation(const DFGNode *n)
     return false;
 }
 
-DFGFrozenValue *DFGNode_constant(const DFGNode *n)
+const DFGFrozenValue *DFGNode_constant(const DFGNode *n)
 {
-    static DFGFrozenValue empty = { ValueEmpty, NULL, false };
+    static const DFGFrozenValue empty = { ValueEmpty, NULL, false };
     if (n->op == DFG_PhantomDirectArguments || n->op == DFG_PhantomClonedArguments)
         return &empty;
-    return (DFGFrozenValue *)(uintptr_t)n->opInfo;
+    return (const DFGFrozenValue *)(uintptr_t)n->opInfo;
 }
 
 DFGArrayMode DFGNode_arrayMode(const DFGNode *n)
@@ -539,8 +539,10 @@ uint32_t DFGNode_storageChildIndex(const DFGNode *n)
     case DFG_ArrayPush: case DFG_ArrayUnshift:
         return 0;
     case DFG_EnumeratorGetByVal: case DFG_GetByVal: case DFG_GetByValMegamorphic: case DFG_ArrayPop: case DFG_ArrayShift: case DFG_GetArrayLength:
-    case DFG_GetUndetachedTypeArrayLength: case DFG_GetTypedArrayLengthAsInt52: case DFG_HasIndexedProperty: case DFG_AtomicsLoad:
+    case DFG_GetUndetachedTypeArrayLength: case DFG_GetTypedArrayLengthAsInt52: case DFG_HasIndexedProperty: case DFG_AtomicsLoad: case DFG_ArrayJoin:
         return 2;
+    case DFG_ArrayIncludes: case DFG_ArrayIndexOf:
+        return n->children.list.count == 4 ? 3 : 2;
     case DFG_EnumeratorPutByVal: case DFG_PutByValDirect: case DFG_PutByVal: case DFG_PutByValDirectResolved: case DFG_PutByValMegamorphic:
     case DFG_AtomicsAdd: case DFG_AtomicsAnd: case DFG_AtomicsExchange: case DFG_AtomicsOr: case DFG_AtomicsStore: case DFG_AtomicsSub: case DFG_AtomicsXor:
         return 3;
@@ -768,7 +770,7 @@ void DFGNode_convertToLazyJSConstant(DFGGraph *g, DFGNode *node, DFGLazyJSValue 
     DFGLazyJSValue *kept = Arena_allocate(g->arena, sizeof *kept);
     *kept = value;
     node->op = DFG_LazyJSConstant;
-    node->flags &= ~(DFGNodeFlags)NodeMustGenerate;
+    node->flags &= ~(DFGNodeFlags)(NodeMustGenerate | NodeHasVarArgs);
     node->opInfo = pointerInfo(kept);
     resetChildren(node);
     node->prediction = DFG_speculatedTypeOfLazyJSValue(kept);
@@ -1273,7 +1275,7 @@ void DFGNode_convertToGetByIdMaybeMegamorphic(DFGGraph *g, DFGNode *node, Cachea
     resetChildren(node);
     node->children.child[0] = edgeTo(DFGEdge_node(base), CellUse);
     DFGGetByIdData *data = Arena_allocate(g->arena, sizeof *data);
-    *data = (DFGGetByIdData){ identifier, CacheType_GetByIdSelf };
+    *data = (DFGGetByIdData){ identifier, CacheType_GetByIdSelf, false };
     node->opInfo = pointerInfo(data);
 }
 

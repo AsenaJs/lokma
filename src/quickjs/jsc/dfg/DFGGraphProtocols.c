@@ -95,7 +95,7 @@ JSArrayBufferView *DFGGraph_tryGetFoldableView(DFGGraph *g, JSValue value)
     if (isUnlinked(g) || value == ValueEmpty || !JSValue_isCell(value) || JSValue_asCell(value)->type < FirstTypedArrayType || JSValue_asCell(value)->type > LastTypedArrayType)
         return NULL;
     JSArrayBufferView *view = (JSArrayBufferView *)(void *)JSValue_asCell(value);
-    if (!__atomic_load_n(&view->length, __ATOMIC_ACQUIRE))
+    if (!canUseArrayBufferViewRawFieldsDirectly(view->mode) || !__atomic_load_n(&view->length, __ATOMIC_ACQUIRE))
         return NULL;
     DFGGraph_freeze(g, value);
     DesiredWatchpoints_addLazilyView(g->arena, &planOf(g)->watchpoints, view);
