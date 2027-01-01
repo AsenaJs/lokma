@@ -5,7 +5,7 @@ import io, json, os, pathlib, re, shlex, subprocess, sys, tokenize
 from bisect import bisect_right
 
 top = pathlib.Path(__file__).resolve().parents[2]
-C = re.compile(r"(?:\d|\.\d)(?:[eEpP][+-]|[\w.]|'[\w])*|" r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*', re.S)
+C = re.compile(r"(?:\b\d|\.\d)(?:[eEpP][+-]|[\w.]|'[\w])*|" r'"(?:\\.|[^"\\\n])*"|(?:u8|[uUL])?\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*', re.S)
 HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:[^ \t;&|()<>'"\\]|\\.|'[^']*'|"(?:\\.|[^"\\])*")+)""")
 
 
@@ -81,6 +81,14 @@ def shell_comments(text):
                 elif char == ")":
                     stack.pop()
                     boundary = False
+            elif context in (")", "case") and boundary and line.startswith("case", i) and re.match(r"case\s", line[i:]) and re.search(r"(?:^|[();&|]|\bthen|\bdo|\belse)\s*$", line[:i]):
+                stack.append("case")
+                i += 3
+                boundary = False
+            elif context == "case" and boundary and line.startswith("esac", i) and re.match(r"esac(?:$|[\s);&|])", line[i:]):
+                stack.pop()
+                i += 3
+                boundary = False
             elif char == "(":
                 stack.append("group")
                 boundary = True
@@ -102,7 +110,7 @@ def shell_comments(text):
             i += 1
         if not continued:
             boundary = True
-            if pending and (not stack or stack[-1] in (")", "`", "group")):
+            if pending and (not stack or stack[-1] in ("case", ")", "`", "group")):
                 bodies, pending = pending, []
 
 

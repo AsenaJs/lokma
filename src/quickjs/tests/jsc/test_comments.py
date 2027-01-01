@@ -82,6 +82,15 @@ class ShellComments(unittest.TestCase):
         self.check_script("int x; /\\\n/ note\nint y; /\\\n* block *\\\n/\n// last", [(1, "// note"), (3, "/* block */"), (6, "// last")], ".c")
         self.check_script('const char *s = "/\\\n/ text";\n// note', [(3, "// note")], ".h")
 
+    def test_c_prefixed_literals(self):
+        self.check_script("int a = u8'a'; /* note */ int b = u8'b';", [(1, "/* note */")], ".c")
+        self.check_script("int a = u8'/'; int x = 0b11'00;", suffix=".c")
+
+    def test_case_inside_substitution(self):
+        self.check_script('echo "$(case x in x) echo ok # note\n;; esac)" # after', [(1, "# note"), (2, "# after")])
+        self.check_script('echo "$(case "$v" in (x|y) echo "# text";; *) echo other;; esac) # text"')
+        self.check_script('echo "$(echo case) # text"')
+
     def test_digit_separators(self):
         self.check_script("int a = 0b1'000; /* note */ int b = 0B1'001;", [(1, "/* note */")], ".c")
         self.check_script("double a = 0x1.A'Bp2; /* note */ double b = 1e1'2;", [(1, "/* note */")], ".c")
