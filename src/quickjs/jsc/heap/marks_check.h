@@ -10,15 +10,16 @@
 #include "HeapInternals.h"
 #include <sanitizer/asan_interface.h>
 #include <fcntl.h>
+#include <errno.h>
 #include <sanitizer/allocator_interface.h>
 #include <unistd.h>
 
-typedef struct MarksRow { const char *holder, *held; uint32_t place[3], count; uint8_t depth; bool dead; } MarksRow;
+typedef struct MarksRow { const char *holder, *held; size_t place[3], count; uint8_t depth; bool dead; } MarksRow;
 static MarksRow *marksRows;
 static uint32_t marksRowCount, marksRowCapacity;
 static uint64_t marksCells, marksWords;
-static AddressMap marksNamed;
-typedef struct MarksLook { Heap *heap; AddressMap *named, precise, ours; const char *holder; uint32_t place[3]; } MarksLook;
+
+typedef struct MarksLook { Heap *heap; AddressMap *named, ours; const char *holder; size_t place[3]; } MarksLook;
 
 /// The beginning of the cell that an address leads into, or NULL: a living one, or one that this marking found dead and nobody has destroyed yet.
 static void *marksCellAt(MarksLook *l, uintptr_t word)
@@ -33,20 +34,40 @@ static void *marksCellAt(MarksLook *l, uintptr_t word)
         void *cell = MarkedBlockHandle_cellAlign(block->handle, (void *)word);
         return __asan_address_is_poisoned(cell) ? NULL : cell;
     }
-    return AddressMap_find(&l->precise, word) ? (void *)word : NULL;
+    uint32_t lo = 0, hi = s->preciseAllocationCount;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        PreciseAllocation *p = s->preciseAllocations[mid];
+        uintptr_t start = (uintptr_t)PreciseAllocation_cell(p);
+        if (word < start)
+            hi = mid;
+        else if (word - start >= p->cellSize)
+            lo = mid + 1;
+        else
+            return p->hasValidCell ? (void *)start : NULL;
+    }
+    return NULL;
+}
+
+static const char *marksClass(const ClassInfo *info)
+{
+#define CLASS(name, ...) extern const ClassInfo name##_info __attribute__((weak)); if (info == &name##_info) return #name;
+#define HEIR(name, parent, text, ...) if (info->parentClass && info->parentClass == &parent##_info && !strcmp(info->className, text)) return #parent;
+#include "../runtime/classes.def"
+    return info->className;
 }
 
 static const char *marksName(void *cell)
 {
     if (!isJSCellKind(HeapCell_subspace(cell)->heapCellType->cellKind))
         return "storage";
-    return !*(uint32_t *)cell || *(uint32_t *)cell == 0xbadbeef0 ? "unfinished" : JSCell_classInfo(cell)->className;
+    return !*(uint32_t *)cell || *(uint32_t *)cell == 0xbadbeef0 ? "unfinished" : marksClass(JSCell_classInfo(cell));
 }
 
 static void marksRow(MarksLook *l, uint32_t depth, void *held)
 {
-    const char *name = marksName(held);
-    bool dead = !Heap_isMarked(held);
+    const char *name = held ? marksName(held) : "*";
+    bool dead = held && !Heap_isMarked(held);
     for (uint32_t i = 0; i < marksRowCount; i++) {
         MarksRow *r = &marksRows[i];
         if (r->depth == depth && r->dead == dead && !memcmp(r->place, l->place, sizeof r->place) && !strcmp(r->holder, l->holder) && !strcmp(r->held, name)) {
@@ -56,6 +77,8 @@ static void marksRow(MarksLook *l, uint32_t depth, void *held)
     }
     if (marksRowCount == marksRowCapacity)
         marksRows = realloc(marksRows, (marksRowCapacity = marksRowCapacity ? marksRowCapacity * 2 : 256) * sizeof *marksRows);
+    if (!marksRows)
+        crashBecauseMemoryIsExhausted("mark rows");
     MarksRow *r = &marksRows[marksRowCount++];
     *r = (MarksRow){ .holder = l->holder, .held = name, .count = 1, .depth = (uint8_t)depth, .dead = dead };
     memcpy(r->place, l->place, sizeof r->place);
@@ -63,10 +86,9 @@ static void marksRow(MarksLook *l, uint32_t depth, void *held)
 
 __attribute__((no_sanitize("address"))) static void marksScan(MarksLook *l, uint32_t depth, const uint64_t *words, size_t bytes)
 {
-    enum { mostBytes = 4096 };
-    for (size_t i = 0; i < (bytes < mostBytes ? bytes : mostBytes) / 8; i++) {
+    for (size_t i = 0; i < bytes / 8; i++) {
         uint64_t word = words[i];
-        l->place[depth] = (uint32_t)(i * 8);
+        l->place[depth] = i * 8;
         for (uint32_t d = depth + 1; d < 3; d++)
             l->place[d] = 0;
         marksWords++;
@@ -75,7 +97,7 @@ __attribute__((no_sanitize("address"))) static void marksScan(MarksLook *l, uint
             if (!AddressMap_find(l->named, (uintptr_t)cell))
                 marksRow(l, depth, cell);
             else if (!depth)
-                AddressMap_add(&marksNamed, (uintptr_t)l->holder << 12 | (i * 8 & 4095))->count++;
+                marksRow(l, depth, NULL);
         } else if (depth < 2 && word > 4096 && !(word >> 47) && !(word % 8)) {
             const uint64_t *begin = !depth && !MarkedBlockSet_contains(&l->heap->objectSpace.blocks, (void *)(word & ~(uintptr_t)(blockSize - 1))) ? __sanitizer_get_allocated_begin((void *)word)
                 : __sanitizer_get_ownership((void *)word) ? (const uint64_t *)word : NULL;
@@ -94,7 +116,7 @@ static void marksInspect(MarksLook *l, void *cell)
     info->methodTable.visitChildren(cell, &v);
     AddressMap_add(&named, (uintptr_t)cell)->count = 1;
     l->named = &named;
-    l->holder = info->className;
+    l->holder = marksClass(info);
     marksCells++;
     marksScan(l, 0, cell, HeapCell_cellSize(cell));
     AddressMap_clear(&named);
@@ -107,9 +129,6 @@ static void marksCheck(Heap *h)
 {
     MarkedSpace *s = &h->objectSpace;
     MarksLook l = { .heap = h };
-    for (uint32_t i = 0; i < s->preciseAllocationCount; i++)
-        if (s->preciseAllocations[i]->hasValidCell)
-            AddressMap_add(&l.precise, (uintptr_t)PreciseAllocation_cell(s->preciseAllocations[i]))->count = 1;
     const void *known[] = { h, h->vm, __sanitizer_get_allocated_begin(h->vm) };
     for (uint32_t i = 0; i < sizeof known / sizeof *known; i++)
         if (known[i])
@@ -137,7 +156,6 @@ static void marksCheck(Heap *h)
         if (p->hasValidCell && isJSCellKind(p->subspace->heapCellType->cellKind) && Heap_isMarked(PreciseAllocation_cell(p)))
             marksInspect(&l, PreciseAllocation_cell(p));
     }
-    AddressMap_clear(&l.precise);
     AddressMap_clear(&l.ours);
 }
 
@@ -150,22 +168,23 @@ static void marksSay(const char *path)
         crashBecauseMemoryIsExhausted("mark report");
     for (uint32_t i = 0; i < marksRowCount; i++) {
         MarksRow *r = &marksRows[i];
-        fprintf(f, "%s\t%u", r->holder, r->place[0]);
+        fprintf(f, "%s\t%zu", r->holder, r->place[0]);
         for (uint32_t d = 1; d <= r->depth; d++)
-            fprintf(f, ">%u", r->place[d]);
-        fprintf(f, "\t%s\t%s\t%u\n", r->held, r->dead ? "nobody" : "somebody", r->count);
+            fprintf(f, ">%zu", r->place[d]);
+        fprintf(f, "\t%s\t%s\t%zu\n", r->held, r->dead ? "nobody" : !strcmp(r->held, "*") ? "named" : "somebody", r->count);
     }
-    for (uint32_t i = 0; i < marksNamed.capacity; i++)
-        if (marksNamed.table[i].key)
-            fprintf(f, "%s\t%u\t*\tnamed\t%u\n", (const char *)(marksNamed.table[i].key >> 12), (uint32_t)(marksNamed.table[i].key & 4095), marksNamed.table[i].count);
-    AddressMap_clear(&marksNamed);
     fprintf(f, "#\t%lu cells\t%lu words\n", (unsigned long)marksCells, (unsigned long)marksWords);
-    fclose(f);
+    RELEASE_ASSERT(!ferror(f) && !fclose(f));
     int to = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (to < 0 || write(to, text, size) != (ssize_t)size)
-        perror(path);
-    if (to >= 0)
-        close(to);
+    RELEASE_ASSERT(to >= 0);
+    for (size_t offset = 0; offset < size;) {
+        ssize_t n = write(to, text + offset, size - offset);
+        if (n < 0 && errno == EINTR)
+            continue;
+        RELEASE_ASSERT(n > 0);
+        offset += (size_t)n;
+    }
+    RELEASE_ASSERT(!close(to));
     free(text);
     marksRowCount = 0;
     marksCells = marksWords = 0;

@@ -26,7 +26,7 @@ const cases = {
   "parent of a slice": () => { const o = { a: (long(round) + "!" + long(2)).repeat(60) }; o.a = o.a.split("?")[0].substring(1, 40000); births(); return o.a.charCodeAt(0) === long(round).charCodeAt(1) && o.a.length === 39999 && o.a.endsWith((long(round) + "!" + long(2)).repeat(60).substring(39000, 40000)); },
   "slice of a slice": () => { const o = { a: (long(round) + "?" + long(2)).repeat(60) }; o.a = o.a.substring(1, 40000); births(); o.b = o.a.substring(1, 30000); delete o.a; births(); return o.b.charCodeAt(0) === long(round).charCodeAt(2) && o.b.length === 29999; },
   "global variable": () => { globalThis.eval("var late" + round % 5 + " = { is: " + round + " }"); births(); return globalThis["late" + round % 5].is === round; },
-  "variable of a script": () => { const run = globalThis.$262?.evalScript ?? globalThis.std?.evalScript; if (!run) return true; run("let lexical" + round + " = { is: " + round + " }"); births(); run("(() => lexical" + round + ".is)()"); births(); births(); return run("lexical" + round).is === round; },
+  "variable of a script": () => { const run = globalThis.$262?.evalScript ?? globalThis.std?.evalScript; if (!run) { const read = globalThis.eval("{ let lexical = { is: " + round + " }; () => lexical.is; }"); births(); return read() === round; } run("let lexical" + round + " = { is: " + round + " }"); births(); run("(() => lexical" + round + ".is)()"); births(); births(); return run("lexical" + round).is === round; },
   "value of a weak map": () => { const m = new WeakMap(), k = {}; m.set(k, { is: round }); births(); return m.get(k).is === round; },
   "text of a name that is gone": () => { let o = { [(long(round) + "?").repeat(5).substring(1, 1900)]: 1 }; const l = Object.keys(o); o = null; births(); return l[0].length === 1899 && l[0].charCodeAt(0) === long(round).charCodeAt(1); },
   "layout of a prototype that is gone": () => { let sum = 0; for (let i = 0; i < 20; i++) { const o = Object.create({ up: i, name: "u" + i }); o.a = 1; sum += o.up; births(); if (o.name !== "u" + i) return "wrong " + i; } return sum === 190; },
@@ -34,14 +34,14 @@ const cases = {
   "name of a property": () => { const o = {}; o["name " + round] = 1; births(); return Object.keys(o)[0] === "name " + round && ("name " + round) in o; },
   "text that became a name": () => { const n = "became " + round, o = { n }; ({})[n] = 1; births(); return o.n === "became " + round; },
   "value through a map": () => { const m = new Map([[{ k: 1 }, { is: round }]]); births(); return [...m.values()][0].is === round; },
-  "value of a promise": () => { const r = round, p = Promise.resolve({ is: r }); births(); p.then(v => { if (v.is !== r) throw new Error("promise"); }); return true; },
+  "value of a promise": () => { const r = round, p = Promise.resolve({ is: r }); births(); return p.then(v => v.is === r); },
   "popped and shifted": () => { const l = [{ is: 1 }, { is: 2 }, "p" + round]; const a = l.pop(), b = l.shift(); births(); return a === "p" + round && b.is === 1 && l[0].is === 2; },
   "bound function": () => { const f = function (a) { return this.is + a.is; }.bind({ is: round }, { is: 1 }); births(); return f() === round + 1; },
   "error whose function is gone": () => { let e = new Function("return new Error('e" + round + "')")(); births(); births(); return e.message === "e" + round && String(e.stack).length > 0; },
   "error that nobody asks": () => { const l = []; for (let i = 0; i < 5; i++) l.push(new Function("return (() => new TypeError('t" + i + "'))()")()); births(); births(); return l.every((e, i) => e.message === "t" + i); },
   "target of a WeakRef": () => { const o = { is: round }, w = new WeakRef(o); births(); return w.deref().is === round && o.is === round; },
   "WeakRef whose target is gone": () => { const w = (() => new WeakRef({ is: round }))(); births(); births(); const t = w.deref(); return t === undefined || t.is === round; },
-  "registry and what it holds": () => { const f = new FinalizationRegistry(() => {}); for (let i = 0; i < 9; i++) f.register({}, { held: i }, f); births(); f.unregister(f); births(); return true; },
+  "registry and what it holds": () => { const f = new FinalizationRegistry(() => {}); f.register(f, { held: 0 }, f); for (let i = 1; i < 9; i++) f.register({}, { held: i }, f); births(); return f.unregister(f) && !f.unregister(f); },
   "keys of a WeakSet that are gone": () => { const s = new WeakSet(), k = { k: 1 }; s.add(k); for (let i = 0; i < 40; i++) s.add({ i }); births(); births(); for (let i = 0; i < 40; i++) s.add({ i }); return s.has(k); },
   "key of a weak map from its value": () => { const m = new WeakMap(), a = {}; { const b = {}, c = {}; m.set(a, b); m.set(b, c); m.set(c, { is: round }); } births(); return m.get(m.get(m.get(a))).is === round; },
   "map that an iterator holds": () => { const i = new Map([["a" + round, { is: round }], ["b", 2]]).entries(); births(); const v = i.next().value; births(); return v[0] === "a" + round && v[1].is === round && i.next().value[0] === "b"; },
@@ -54,7 +54,7 @@ const cases = {
   "strings of a template": () => { const t = new Function("f", "return () => f`x${1}y" + round + "`")(s => s); const a = t(); births(); return a === t() && a[1] === "y" + round && a.raw[1] === "y" + round; },
   "sparse array": () => { const l = []; l[100000] = { is: round }; Object.defineProperty(l, 5, { get: () => round, configurable: true }); births(); return l[100000].is === round && l[5] === round; },
   "list that was a literal": () => { const f = () => ["l" + round, "m", { is: 1 }], g = () => [1, 2, 3]; const a = f(), b = g(); births(); b.push({ is: round }); births(); return a[0] === "l" + round && b[3].is === round && g().length === 3; },
-  "function that waits": () => { let go; const w = new Promise(r => { go = r; }), v = { is: round }; (async x => { const y = { is: x.is }; await w; if (y.is !== x.is) throw new Error("await"); })(v); births(); go(); return true; },
+  "function that waits": () => { let go; const w = new Promise(r => { go = r; }), v = { is: round }; const result = (async x => { const y = { is: x.is }; await w; return y.is === x.is; })(v); births(); go(); return result; },
   "generator inside a generator": () => { const g = (function* () { const o = { is: round }; yield* (function* () { yield o; births(); yield o; })(); })(); g.next(); births(); return g.next().value.is === round; },
   "variables of eval and with": () => { const f = new Function("r", "with ({ w: { is: r } }) { return eval('var e = { is: w.is }; () => e.is + w.is') }")(round); births(); return f() === 2 * round; },
   "derived class": () => { class A { constructor() { this.t = new.target; } } class B extends A { static s = { is: round }; #m() { return B.s.is; } m() { return this.#m(); } } const b = new B(); births(); return b.t === B && b.m() === round; },
@@ -67,7 +67,20 @@ const cases = {
   "symbols that die as names": () => { const o = {}; for (let i = 0; i < 20; i++) { o[Symbol("d" + i)] = i; } births(); const n = Object.getOwnPropertySymbols(o).length; for (const k of Object.getOwnPropertySymbols(o)) delete o[k]; births(); births(); return n === 20; },
 };
 const rounds = Number((globalThis.scriptArgs ?? [])[1]) || 12, wrong = [];
-for (; round < rounds; round++) { for (const name in cases) { let is; try { is = cases[name](); } catch (e) { is = e.message; } if (is !== true && !wrong.includes(name)) wrong.push(name + ": " + is); } }
-const said = wrong.length ? "WRONG " + wrong.join("; ") : "right: " + Object.keys(cases).length + " kinds of edges";
-(globalThis.print ?? globalThis.console?.log)?.(said);
-said;
+async function runEdges() {
+  for (; round < rounds; round++) {
+    for (const [name, test] of Object.entries(cases)) {
+      try {
+        const result = test();
+        if ((result instanceof Promise ? await result : result) !== true) wrong.push(name);
+      } catch (e) {
+        wrong.push(name + ": " + e);
+      }
+    }
+  }
+  const said = wrong.length ? "WRONG " + wrong.join("; ") : "right: " + Object.keys(cases).length + " kinds of edges";
+  (globalThis.print ?? globalThis.console?.log)?.(said);
+  if (wrong.length) throw new Error(said);
+  return said;
+}
+runEdges();

@@ -8,7 +8,7 @@ import { join, relative } from "node:path";
 const [top, borders, layoutFile, out, ...found] = process.argv.slice(2);
 const read = (f: string) => readFileSync(f, "utf8");
 const walk = (d: string): string[] => existsSync(d) ? readdirSync(d).flatMap(n => { const f = join(d, n); return statSync(f).isDirectory() ? walk(f) : [f]; }) : [];
-const sources = [...walk(join(top, "jsc")), ...walk(join(top, "engine")), ...walk(join(top, "glue"))].filter(f => f.endsWith(".c") && !f.includes("standin") && !f.includes("/tests/"));
+const sources = [join(top, "core.c"), ...walk(join(top, "jsc")), ...walk(join(top, "engine")), ...walk(join(top, "glue"))].filter(f => f.endsWith(".c") && !f.includes("standin") && !f.includes("/tests/"));
 const headers = [...walk(borders), ...walk(join(top, "jsc"))].filter(f => f.endsWith(".h"));
 
 type Body = { file: string; line: number; text: string };
@@ -108,7 +108,7 @@ for (const k of kinds) {
     const kind = kindOfField(f.type);
     if (!kind || f.offset < 8 || /classInfo/.test(f.name)) continue;
     held++;
-    const holder = k.text.replaceAll('"', ""), wasNamed = namedAt.has(holder + "\t" + f.offset);
+    const holder = k.name, wasNamed = namedAt.has(holder + "\t" + f.offset);
     if (found.length && !wasNamed && ["value", "cell", "storage"].includes(kind) && !/\*\)|\*$/.test(f.type.replace(cellTypes, ""))) neverFull.push([k.name, f.path, f.offset, f.type].join("\t"));
     const has = (t: string) => new RegExp(`(->|\\.)${f.name}\\b`).test(t), v = has(visit), d = has(destroy);
     const right = ["value", "values", "structure", "storage", "cell"].includes(kind) ? v : kind === "name" ? d : kind === "word" ? v || d : d || v;
@@ -142,7 +142,7 @@ save("finalizers.tsv", "finalizer\twhose\twhere\tkinds of touching\twhat", final
 
 function places(r: RegExp) {
   const rows: string[] = [];
-  for (const f of [...sources, ...headers, join(top, "core.c")]) if (existsSync(f)) read(f).split("\n").forEach((l, i) => { if (!/^\s*(\/\/|\*|\/\*)/.test(l) && r.test(l)) rows.push([f.startsWith(top) ? relative(top, f) : "borders/" + relative(borders, f), i + 1, l.trim().slice(0, 170)].join("\t")); });
+  for (const f of [...sources, ...headers]) if (existsSync(f)) read(f).split("\n").forEach((l, i) => { if (!/^\s*(\/\/|\*|\/\*)/.test(l) && r.test(l)) rows.push([f.startsWith(top) ? relative(top, f) : "borders/" + relative(borders, f), i + 1, l.trim().slice(0, 170)].join("\t")); });
   return rows;
 }
 const counts = places(/\b(ref_?count|refCount|header\.ref_count)\b[^=;]*(==|!=|>|<=|>=|<)\s*[012]\b|\b(js_refcount|js_is_shared|js_is_unique|hasOneRef|WriteBarrier_shared|js_is_exclusive\w*)\(/i);
@@ -154,8 +154,8 @@ const seen = new Map<string, { n: number; example: string }>();
 for (const file of found) for (const l of read(file).split("\n")) {
   const [holder, place, held, by, n] = l.split("\t");
   if (l.startsWith("#") || !by || by === "named") continue;
-  const kind = kinds.find(k => k.text.replaceAll('"', "") === holder);
-  const steps = place.split(">"), record = holder === "Object" && +steps[0] > 100 ? "JSContext" : alias[kind?.struct ?? ""] ?? kind?.struct ?? holder;
+  const kind = kinds.find(k => k.name === holder);
+  const steps = place.split(">"), record = alias[kind?.struct ?? ""] ?? kind?.struct ?? holder;
   const field = records.get(record)?.filter(f => f.offset === +steps[0] && f.type && !/^(struct|union) \w+$/.test(f.type)).pop()?.path ?? (/^JSWeak(Map|Set)$/.test(record) && +steps[0] >= 40 ? "inlineStorage" : "+" + steps[0]);
   const key = [record, field + (steps.length > 1 ? " ->" : ""), held, by].join("\t"), old = seen.get(key);
   seen.set(key, { n: (old?.n ?? 0) + +n, example: old?.example ?? place });
