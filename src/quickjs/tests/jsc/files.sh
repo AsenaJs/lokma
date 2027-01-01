@@ -69,6 +69,12 @@ for each in program only; do
       for (f in found) if (!(f in expected)) exit 1
     }' "$each.objects" "$each.nm" > "$each.symbols" ||
     { echo "error: incomplete llvm-nm inspection of $each" >&2; exit 1; }
+  xargs -r llvm-readelf --wide --symbols < "$each.objects" > "$each.elf"
+  awk '$1 ~ /^[0-9]+:$/ && $5 != "LOCAL" { print $8 }' "$each.elf" > "$each.expected"
+  cut -d ' ' -f 2- "$each.symbols" > "$each.actual"
+  for names in "$each.expected" "$each.actual"; do sort -o "$names" "$names"; done
+  cmp -s "$each.expected" "$each.actual" ||
+    { echo "error: incomplete llvm-nm inspection of $each" >&2; exit 1; }
 done
 xargs llvm-size -t < program.objects > size
 bytes=$(awk '$NF == "(TOTALS)" { sum += $1 + $2; totals++ } END { if (!totals) exit 1; print sum }' size)

@@ -55,6 +55,10 @@ cat <<< '# here string'
             [(1, "# after expansion"), (2, "# after shift"), (3, "# visible")],
         )
 
+    def test_adjacent_posix_subshells(self):
+        self.check_script("#!/bin/sh\n((echo ok\n# hidden\n))\n", [(3, "# hidden")])
+        self.check_script("#!/bin/sh\necho $((1 << 3))\n")
+
     def test_heredocs(self):
         self.check_script(
             "cat <<'END' # opener\n# data\necho # data\nEND\n"

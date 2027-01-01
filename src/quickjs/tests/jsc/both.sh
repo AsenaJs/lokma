@@ -58,11 +58,12 @@ for part in $what; do
       add form-places 60 'sh tests/jsc/places.sh'
       ;;
     headers)
-      ziglib=$(zig env | sed -n 's/.*lib_dir[^"]*"\([^"]*\)".*/\1/p')/libc/include
-      [ -d "$ziglib/generic-glibc" ] || { echo "error: missing Zig libc headers" >&2; exit 1; }
-      export ziglib
       cat > "$work/header.sh" <<'END'
 set -eu
+env_zig=$(zig env)
+lib=$(printf '%s\n' "$env_zig" | sed -n 's/.*lib_dir[^"]*"\([^"]*\)".*/\1/p')
+ziglib=$lib/libc/include
+[ -n "$lib" ] && [ -d "$ziglib/generic-glibc" ] || { echo "error: missing Zig libc headers" >&2; exit 1; }
 for arch in x86_64 aarch64; do
   case $arch in x86_64) cpu=x86 ;; aarch64) cpu=aarch64 ;; esac
   "$limited" free clang --target="$arch-unknown-linux-gnu" -nostdlibinc \

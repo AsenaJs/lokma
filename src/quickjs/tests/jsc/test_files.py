@@ -97,6 +97,12 @@ class Files(unittest.TestCase):
         self.tool("llvm-nm", f'exec "{nm}" -g --format=sysv jsc_Example.c.o')
         self.check(error="incomplete llvm-nm inspection of program")
 
+    def test_truncated_symbol_rows(self):
+        (self.jsc / "Other.c").write_text("int example(void) { return 23; }\n")
+        nm = shutil.which("llvm-nm")
+        self.tool("llvm-nm", f"\"{nm}\" \"$@\" | awk '/^Symbols from / {{ seen++ }} seen < 2 || !/\\|/'")
+        self.check(error="incomplete llvm-nm inspection of program")
+
     def test_test_only_reference(self):
         self.source.write_text("extern int dump(void); int example(void) { return dump(); }\n")
         (self.jsc / "ExampleDump.c").write_text("int dump(void) { return 42; }\n")

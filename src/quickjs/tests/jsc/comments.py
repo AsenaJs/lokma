@@ -10,6 +10,7 @@ HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:[^ \t;&|()<>'"\\]|\\.|'[^']*'|"(?:\\.|[
 
 def shell_comments(text):
     """A hash starts a comment only at the beginning of an unquoted shell word."""
+    posix = re.match(r"^#![^\n]*\b(?:sh|dash)(?:\s|$)", text)
     stack = []
     pending = []
     bodies = []
@@ -42,7 +43,7 @@ def shell_comments(text):
             elif context != '"' and line.startswith("$'", i):
                 stack.append("ansi")
                 i += 1
-            elif line.startswith("$((", i) or (context not in ('"', "}") and line.startswith("((", i)):
+            elif line.startswith("$((", i) or (not posix and context not in ('"', "}") and line.startswith("((", i)):
                 stack.extend(["arithmetic", "arithmetic"])
                 i += 2 if char == "$" else 1
             elif line.startswith("$(", i):
