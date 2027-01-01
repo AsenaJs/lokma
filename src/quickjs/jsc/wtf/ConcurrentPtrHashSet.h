@@ -4,8 +4,8 @@
 #include "wtf.h"
 
 /// `size` is a power of two. A table that became too small stays until clear() or deleteOldTables(): somebody may be reading it.
-typedef struct ConcurrentPtrTable { struct ConcurrentPtrTable *older; uint32_t size, mask; _Atomic uint32_t load; void *_Atomic entries[]; } ConcurrentPtrTable;
-typedef struct ConcurrentPtrHashSet { ConcurrentPtrTable *_Atomic table; ConcurrentPtrTable *newest; Lock lock; } ConcurrentPtrHashSet;
+typedef struct ConcurrentPtrTable { struct ConcurrentPtrTable *older; uint32_t size, mask; uint32_t load; void *_Atomic entries[]; } ConcurrentPtrTable;
+typedef struct ConcurrentPtrHashSet { ConcurrentPtrTable *_Atomic table; Lock lock; } ConcurrentPtrHashSet;
 
 /// True: it was not there. NULL is not allowed.
 bool ConcurrentPtrHashSet_add(ConcurrentPtrHashSet *s, void *ptr);
