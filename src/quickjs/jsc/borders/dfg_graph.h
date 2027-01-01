@@ -299,7 +299,7 @@ static inline uint64_t DFGOperand_asBits(DFGOperand o) { return (uint64_t)o.kind
 static inline DFGOperand DFGOperand_fromBits(uint64_t bits) { return (DFGOperand){ (uint8_t)(bits >> 32), (int32_t)bits }; }
 static inline DFGOperand DFGNode_unlinkedOperand(const DFGNode *n) { return DFGOperand_fromBits(n->opInfo); }
 /// The empty value for PhantomDirectArguments and PhantomClonedArguments.
-DFGFrozenValue *DFGNode_constant(const DFGNode *node);
+const DFGFrozenValue *DFGNode_constant(const DFGNode *node);
 /// Where the array mode lies depends on the node.
 DFGArrayMode DFGNode_arrayMode(const DFGNode *node);
 bool DFGNode_setArrayMode(DFGNode *node, DFGArrayMode mode);
