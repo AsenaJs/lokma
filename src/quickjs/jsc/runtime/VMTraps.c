@@ -313,6 +313,7 @@ static TerminationReason clearTerminationRequest(VM *vm)
     VMTraps *traps = VM_traps(vm);
     if (VM_hasPendingTerminationException(vm))
         VM_clearException(vm);
+    setTerminationValue(vm, ValueUndefined);
     traps->hasTerminationRequest = traps->suspendedTerminationException = false;
     Lock_lock(&traps->lock);
     TerminationReason reason = atomic_exchange_explicit(&traps->terminationReason, Termination_None, memory_order_relaxed);
@@ -390,7 +391,6 @@ JSValue VM_takeExceptionForHost(JSGlobalObject *ctx)
     if (!termination)
         return value;
     TerminationReason reason = clearTerminationRequest(vm);
-    setTerminationValue(vm, ValueUndefined);
     if (value == ValueUndefined)
         value = VM_makeTerminationValue(ctx);
     if (!VM_isEntered(vm)) {
