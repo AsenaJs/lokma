@@ -274,13 +274,16 @@ bool Structure_canFlattenForCaching(const Structure *s);
 Structure *Structure_flattenDictionaryStructure(VM *vm, Structure *s, JSObject *object);
 
 /// Watching a value: for every offset at most one set, made here, fired by didReplaceProperty. NULL for invalidOffset.
+/// `fire` ensures an invalidated set exists at `offset` (precluding later watches, as when caching replacements or checking Replacement conditions);
+/// `didReplaceProperty` fires only an existing watched set without allocating on unwatched offsets.
 WatchpointSet *Structure_ensurePropertyReplacementWatchpointSet(VM *vm, Structure *s, PropertyOffset offset);
 WatchpointSet *Structure_propertyReplacementWatchpointSet(Structure *s, PropertyOffset offset);
 WatchpointSet *Structure_firePropertyReplacementWatchpointSet(VM *vm, Structure *s, PropertyOffset offset, const char *reason);
+void Structure_didReplacePropertySlow(VM *vm, Structure *s, PropertyOffset offset);
 static inline void Structure_didReplaceProperty(VM *vm, Structure *s, PropertyOffset offset)
 {
     if (Structure_hasAnyOfBitFieldFlags(s, Structure_isWatchingReplacement))
-        Structure_firePropertyReplacementWatchpointSet(vm, s, offset, "Property did get replaced");
+        Structure_didReplacePropertySlow(vm, s, offset);
 }
 /// `toString` and `valueOf`, for whoever keeps what they lead to.
 void Structure_startWatchingInternalPropertiesIfNecessary(VM *vm, Structure *s);

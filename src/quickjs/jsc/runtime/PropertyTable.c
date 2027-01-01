@@ -160,7 +160,8 @@ PropertyTable *PropertyTable_copy(VM *vm, const PropertyTable *other, uint32_t n
 
 static void PropertyTable_rehash(VM *vm, PropertyTable *t, uint32_t newCapacity, bool compact)
 {
-    PropertyTable old = *t, fresh = { 0 };
+    PropertyTable old = { .indexSize = t->indexSize, .indexMask = t->indexMask, .indexVector = t->indexVector, .keyCount = t->keyCount, .deletedCount = t->deletedCount };
+    PropertyTable fresh = { 0 };
     PropertyTable_allocateIndexVector(&fresh, compact, newCapacity);
     PropertyTableEntry entry;
     for (uint32_t cursor = 0; PropertyTable_next(&old, &cursor, &entry);)

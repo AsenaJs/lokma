@@ -282,6 +282,21 @@ static void Structure_reconcileMap(VM *vm, WeakGCHashTable *table)
             map->size--;
         }
     }
+    uint32_t oldSize = map->mask + 1;
+    if (oldSize > 8 && map->size * 4 < oldSize) {
+        uint32_t newSize = 8;
+        while (newSize < map->size * 4)
+            newSize *= 2;
+        struct TransitionMapPlace *old = map->places;
+        map->places = fastZeroedMalloc(newSize * sizeof *map->places);
+        map->mask = newSize - 1;
+        map->size = map->used = 0;
+        for (uint32_t i = 0; i < oldSize; i++) {
+            if (old[i].structure)
+                Structure_setInMap(map, old[i].key, old[i].structure);
+        }
+        free(old);
+    }
 }
 
 static void Structure_clearTransitionTable(VM *vm, Structure *s)
@@ -522,14 +537,17 @@ static Structure *Structure_findStructuresAndMapForMaterialization(Structure *s,
     transitions->data = transitions->inlineData;
     transitions->size = 0;
     transitions->capacity = 8;
-    while (s) {
+    if (s)
         Lock_lock(&s->lock);
+    while (s) {
         *table = Structure_propertyTableOrNull(s);
         if (*table)
             return s;
         if (s->transitionPropertyName)
             Structure_appendSnapshot(transitions, (TransitionSnapshot){ s, s->transitionPropertyName, Structure_transitionOffset(s), s->transitionPropertyAttributes, (uint8_t)Structure_transitionKind(s) });
         Structure *previous = Structure_previousID(s);
+        if (previous)
+            Lock_lock(&previous->lock);
         Lock_unlock(&s->lock);
         s = previous;
     }
@@ -725,8 +743,9 @@ PropertyOffset Structure_getConcurrently(Structure *s, JSAtom name, uint32_t *at
 {
     PropertyOffset result = invalidOffset;
     uint8_t found = 0;
-    while (s) {
+    if (s)
         Lock_lock(&s->lock);
+    while (s) {
         PropertyTable *table = Structure_propertyTableOrNull(s);
         if (table) {
             result = PropertyTable_get(table, name, &found);
@@ -746,6 +765,8 @@ PropertyOffset Structure_getConcurrently(Structure *s, JSAtom name, uint32_t *at
             }
         }
         Structure *previous = Structure_previousID(s);
+        if (previous)
+            Lock_lock(&previous->lock);
         Lock_unlock(&s->lock);
         s = previous;
     }
@@ -888,9 +909,10 @@ static void Structure_detachChildForParentMutation(VM *vm, Structure *child)
 {
     PropertyTable *childTable = Structure_maxOffset(child) == invalidOffset ? NULL : Structure_ensurePropertyTable(vm, child);
     Structure_lockForMutation(vm, child);
-    Structure_setBits(child, Structure_isPinnedPropertyTable, true);
-    if (childTable)
+    if (childTable) {
+        Structure_setBits(child, Structure_isPinnedPropertyTable, true);
         Structure_setPropertyTable(vm, child, childTable);
+    }
     Structure_setTransitionKind(child, Transition_Unknown);
     Structure_clearPreviousID(child);
     Structure_setTransitionPropertyName(vm, child, 0);
@@ -1103,13 +1125,31 @@ static Structure *Structure_beginPropertyTransition(VM *vm, Structure *s, JSAtom
     return transition;
 }
 
+static void Structure_detachNewTransitionFromDictionary(VM *vm, Structure *transition)
+{
+    PropertyTable *table = Structure_maxOffset(transition) == invalidOffset ? NULL : Structure_ensurePropertyTable(vm, transition);
+    if (table) {
+        Structure_pinLocked(vm, transition, table);
+        return;
+    }
+    Structure_lockForMutation(vm, transition);
+    Structure_setTransitionKind(transition, Transition_Unknown);
+    Structure_clearPreviousID(transition);
+    Structure_setTransitionPropertyName(vm, transition, 0);
+    Structure_unlockForMutation(vm, transition);
+}
+
 static void Structure_endPropertyTransition(VM *vm, Structure *s, Structure *transition, PropertyOffset offset)
 {
     Structure_setTransitionOffset(vm, transition, offset);
     storeStoreFence();
-    Structure_setBits(transition, Structure_protectPropertyTableWhileTransitioning, false);
-    if (!Structure_hasAnyOfBitFieldFlags(s, Structure_hasBeenDictionary))
+    if (Structure_hasAnyOfBitFieldFlags(s, Structure_hasBeenDictionary)) {
+        Structure_detachNewTransitionFromDictionary(vm, transition);
+        Structure_setBits(transition, Structure_protectPropertyTableWhileTransitioning, false);
+    } else {
+        Structure_setBits(transition, Structure_protectPropertyTableWhileTransitioning, false);
         Structure_addTransitionLocked(vm, s, transition);
+    }
     Structure_checkOffsetConsistency(transition);
     Structure_checkOffsetConsistency(s);
 }
@@ -1300,9 +1340,9 @@ Structure *Structure_nonPropertyTransition(VM *vm, Structure *s, TransitionKind 
         Structure_setPropertyTable(vm, transition, Structure_takePropertyTableOrCloneIfPinned(vm, s));
         Structure_setMaxOffset(vm, transition, Structure_maxOffset(s));
     }
-    if (Structure_isDictionary(s))
-        Structure_pinLocked(vm, transition, Structure_ensurePropertyTable(vm, transition));
-    else if (!Structure_hasAnyOfBitFieldFlags(s, Structure_hasBeenDictionary))
+    if (Structure_hasAnyOfBitFieldFlags(s, Structure_hasBeenDictionary))
+        Structure_detachNewTransitionFromDictionary(vm, transition);
+    else
         Structure_addTransitionLocked(vm, s, transition);
     storeStoreFence();
     Structure_checkOffsetConsistency(transition);
@@ -1353,9 +1393,9 @@ Structure *Structure_setBrandTransition(VM *vm, Structure *s, JSAtom brand, Defe
     Structure_setTransitionPropertyName(vm, transition, brand);
     Structure_setPropertyTable(vm, transition, Structure_takePropertyTableOrCloneIfPinned(vm, s));
     Structure_setMaxOffset(vm, transition, Structure_maxOffset(s));
-    if (Structure_isDictionary(s))
-        Structure_pinLocked(vm, transition, Structure_ensurePropertyTable(vm, transition));
-    else if (!Structure_hasAnyOfBitFieldFlags(s, Structure_hasBeenDictionary))
+    if (Structure_hasAnyOfBitFieldFlags(s, Structure_hasBeenDictionary))
+        Structure_detachNewTransitionFromDictionary(vm, transition);
+    else
         Structure_addTransitionLocked(vm, s, transition);
     storeStoreFence();
     Structure_checkOffsetConsistency(transition);
@@ -1476,7 +1516,7 @@ WatchpointSet *Structure_propertyReplacementWatchpointSet(Structure *s, Property
     return result;
 }
 
-WatchpointSet *Structure_ensurePropertyReplacementWatchpointSet(VM *vm, Structure *s, PropertyOffset offset)
+static WatchpointSet *Structure_ensureReplacementSet(VM *vm, Structure *s, PropertyOffset offset, WatchpointState initialState)
 {
     ASSERT(!Structure_isUncacheableDictionary(s));
     if (offset == invalidOffset)
@@ -1497,25 +1537,45 @@ WatchpointSet *Structure_ensurePropertyReplacementWatchpointSet(VM *vm, Structur
             free(sets);
             rareData->replacementWatchpointSets = sets = grown;
         }
-        set = WatchpointSet_create(IsWatched);
+        set = WatchpointSet_create(initialState);
         Structure_addReplacementSet(sets, offset, set);
-        rareData->activeReplacementWatchpointSet++;
-        Structure_setBits(s, Structure_isWatchingReplacement, true);
+        if (initialState == IsWatched) {
+            rareData->activeReplacementWatchpointSet++;
+            Structure_setBits(s, Structure_isWatchingReplacement, true);
+        }
     }
     Lock_unlock(&s->lock);
     return set;
 }
 
+WatchpointSet *Structure_ensurePropertyReplacementWatchpointSet(VM *vm, Structure *s, PropertyOffset offset)
+{
+    return Structure_ensureReplacementSet(vm, s, offset, IsWatched);
+}
+
+static void Structure_fireExistingReplacementSet(VM *vm, Structure *s, WatchpointSet *set, const char *reason)
+{
+    if (!set || WatchpointSet_state(set) != IsWatched)
+        return;
+    WatchpointSet_fireAll(vm, set, &(FireDetail){ reason, s, false, NULL });
+    Lock_lock(&s->lock);
+    StructureRareData *rareData = Structure_tryRareData(s);
+    if (rareData && rareData->activeReplacementWatchpointSet && !--rareData->activeReplacementWatchpointSet)
+        Structure_setBits(s, Structure_isWatchingReplacement, false);
+    Lock_unlock(&s->lock);
+}
+
 WatchpointSet *Structure_firePropertyReplacementWatchpointSet(VM *vm, Structure *s, PropertyOffset offset, const char *reason)
 {
-    WatchpointSet *set = Structure_propertyReplacementWatchpointSet(s, offset);
-    if (set && WatchpointSet_state(set) == IsWatched) {
-        StructureRareData *rareData = Structure_tryRareData(s);
-        WatchpointSet_fireAll(vm, set, &(FireDetail){ reason, s, false, NULL });
-        if (!--rareData->activeReplacementWatchpointSet)
-            Structure_setBits(s, Structure_isWatchingReplacement, false);
-    }
+    WatchpointSet *set = Structure_ensureReplacementSet(vm, s, offset, IsInvalidated);
+    Structure_fireExistingReplacementSet(vm, s, set, reason);
     return set;
+}
+
+void Structure_didReplacePropertySlow(VM *vm, Structure *s, PropertyOffset offset)
+{
+    WatchpointSet *set = Structure_propertyReplacementWatchpointSet(s, offset);
+    Structure_fireExistingReplacementSet(vm, s, set, "Property did get replaced");
 }
 
 void Structure_startWatchingInternalPropertiesIfNecessary(VM *vm, Structure *s)

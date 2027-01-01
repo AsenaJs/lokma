@@ -169,7 +169,7 @@ void Structure_cacheSpecialProperty(VM *vm, JSGlobalObject *ctx, Structure *own,
     JSObject *base = isValue ? (JSObject *)slot->slotBase : NULL;
     StructureRareData *r = Structure_ensureRareData(vm, own);
     PrototypeChainCachingStatus status;
-    if (!Structure_propertyAccessesAreCacheable(own) || (Structure_typeInfo(own).flags & GetOwnPropertySlotIsImpure) || Structure_type(own) == ProxyObjectType || (isUnset && !Structure_propertyAccessesAreCacheableForAbsence(own))
+    if (!Structure_propertyAccessesAreCacheable(own) || (Structure_typeInfo(own).flags & GetOwnPropertySlotIsImpure) || Structure_type(own) == ProxyObjectType || !Structure_propertyAccessesAreCacheableForAbsence(own)
         || !prepareChainForCachingWithStructure(vm, ctx, own, uid, base, &status)) {
         StructureRareDataCaches_giveUp(r, key);
         return;
@@ -274,14 +274,14 @@ void JSObject_noteOwnPropertyNames(VM *vm, JSObject *o, CachedPropertyNamesKind 
     StructureRareData *r = Structure_ensureRareData(vm, s);
     JSCellButterfly *existing = __atomic_load_n(&r->cachedPropertyNames[kind], __ATOMIC_ACQUIRE);
     if (!existing) {
-        __atomic_store_n(&r->cachedPropertyNames[kind], StructureRareDataCaches_askedOnce, __ATOMIC_RELEASE);
-        return;
+        if (__atomic_compare_exchange_n(&r->cachedPropertyNames[kind], &existing, StructureRareDataCaches_askedOnce, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+            return;
     }
     if (existing != StructureRareDataCaches_askedOnce)
         return;
     JSCellButterfly *kept = JSCellButterfly_tryCreate(vm, names, count);
     if (!kept)
         return;
-    __atomic_store_n(&r->cachedPropertyNames[kind], kept, __ATOMIC_RELEASE);
-    Heap_writeBarrierOwner(vm, &r->cell);
+    if (__atomic_compare_exchange_n(&r->cachedPropertyNames[kind], &existing, kept, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+        Heap_writeBarrierOwner(vm, &r->cell);
 }
