@@ -71,7 +71,7 @@ void WatchpointSet_init(WatchpointSet *s, WatchpointState state)
 {
     atomic_init(&s->refCount, 1);
     atomic_init(&s->state, state);
-    s->setIsNotEmpty = false;
+    atomic_init(&s->setIsNotEmpty, false);
     SentinelNode_init(&s->set);
 }
 
@@ -106,7 +106,7 @@ void WatchpointSet_add(WatchpointSet *s, Watchpoint *w)
     if (!w)
         return;
     SentinelLinkedList_push(&s->set, &w->node);
-    s->setIsNotEmpty = true;
+    atomic_store_explicit(&s->setIsNotEmpty, true, memory_order_relaxed);
     atomic_store_explicit(&s->state, IsWatched, memory_order_relaxed);
 }
 
@@ -159,9 +159,9 @@ void DeferredWatchpointFire_takeWatchpointsToFire(DeferredWatchpointFire *d, Wat
     ASSERT(WatchpointSet_state(to) == ClearWatchpoint);
     ASSERT(WatchpointSet_state(from) == IsWatched);
     SentinelLinkedList_takeFrom(&to->set, &from->set);
-    to->setIsNotEmpty = from->setIsNotEmpty;
+    atomic_store_explicit(&to->setIsNotEmpty, WatchpointSet_isBeingWatched(from), memory_order_relaxed);
     atomic_store_explicit(&to->state, WatchpointSet_state(from), memory_order_relaxed);
-    from->setIsNotEmpty = false;
+    atomic_store_explicit(&from->setIsNotEmpty, false, memory_order_relaxed);
     storeStateWithStoreFence(from, IsInvalidated);
 }
 
@@ -211,7 +211,7 @@ WatchpointSet *InlineWatchpointSet_inflatedSetConcurrently(const InlineWatchpoin
 
 bool InlineWatchpointSet_isBeingWatched(const InlineWatchpointSet *s)
 {
-    uintptr_t data = loadData(s);
+    uintptr_t data = atomic_load_explicit(&s->data, memory_order_acquire);
     return !isThin(data) && WatchpointSet_isBeingWatched(fat(data));
 }
 
@@ -308,7 +308,7 @@ void *InferredValue_inferredValue(const InferredValue *v)
 
 bool InferredValue_isBeingWatched(const InferredValue *v)
 {
-    uintptr_t data = atomic_load_explicit(&v->data, memory_order_relaxed);
+    uintptr_t data = atomic_load_explicit(&v->data, memory_order_acquire);
     return !isThin(data) && WatchpointSet_isBeingWatched(&fatValue(data)->base);
 }
 
@@ -340,7 +340,10 @@ void InferredValue_invalidate(VM *vm, InferredValue *v, const FireDetail *detail
 void InferredValue_notifyWrite(VM *vm, JSCell *owner, InferredValue *v, void *value, const FireDetail *detail)
 {
     uintptr_t data = atomic_load_explicit(&v->data, memory_order_relaxed);
-    switch (InferredValue_state(v)) {
+    WatchpointState state = InferredValue_state(v);
+    if (state == IsWatched && !isThin(data) && !InferredValue_inferredValue(v))
+        state = ClearWatchpoint;
+    switch (state) {
     case IsInvalidated:
         return;
     case ClearWatchpoint:

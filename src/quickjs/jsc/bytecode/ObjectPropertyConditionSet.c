@@ -155,8 +155,12 @@ static bool isWatchableWhenValid(VM *vm, const ObjectPropertyCondition *c, Struc
     case PropertyCondition_Replacement: {
         PropertyOffset offset = getOffset(vm, where, s, c->uid, NULL);
         RELEASE_ASSERT(offset != invalidOffset);
-        const WatchpointSet *set = effort == PropertyCondition_EnsureWatchability ? Structure_firePropertyReplacementWatchpointSet(vm, s, offset, "Firing replacement to ensure validity")
-                                                                                   : Structure_propertyReplacementWatchpointSet(s, offset);
+        if (effort == PropertyCondition_EnsureWatchability) {
+            if (!Structure_ensurePropertyReplacementWatchpointSet(vm, s, offset))
+                return false;
+            Structure_firePropertyReplacementWatchpointSet(vm, s, offset, "Firing replacement to ensure validity");
+        }
+        const WatchpointSet *set = Structure_propertyReplacementWatchpointSet(s, offset);
         return set && WatchpointSet_hasBeenInvalidated(set);
     }
     case PropertyCondition_Equivalence: {
@@ -220,20 +224,32 @@ bool ObjectPropertyCondition_validityRequiresImpurePropertyWatchpoint(const Obje
     abort();
 }
 
-bool ObjectPropertyCondition_isWatchableAssumingImpurePropertyWatchpoint(VM *vm, const ObjectPropertyCondition *c, Structure *structure, WatchabilityEffort effort, Concurrency where)
+static bool conditionIsWatchable(VM *vm, const ObjectPropertyCondition *c, Structure *structure, WatchabilityEffort effort, Concurrency where, bool assumeImpureWatchpoint)
 {
     if (!ObjectPropertyCondition_isSet(c))
         return false;
     Structure *s = orItsOwn(c, structure);
-    return conditionIsStillValidAssumingImpure(vm, c, where, s, c->object) && isWatchableWhenValid(vm, c, s, effort, where);
+    ObjectPropertyCondition presence;
+    const ObjectPropertyCondition *check = c;
+    if (c->kind == PropertyCondition_Replacement && effort == PropertyCondition_EnsureWatchability) {
+        if (c->attributes & ReadOnly || where != Concurrency_MainThread)
+            return false;
+        presence = *c;
+        presence.kind = PropertyCondition_Presence;
+        check = &presence;
+    }
+    bool valid = assumeImpureWatchpoint ? conditionIsStillValidAssumingImpure(vm, check, where, s, c->object) : conditionIsStillValid(vm, check, where, s, c->object);
+    return valid && isWatchableWhenValid(vm, c, s, effort, where);
+}
+
+bool ObjectPropertyCondition_isWatchableAssumingImpurePropertyWatchpoint(VM *vm, const ObjectPropertyCondition *c, Structure *structure, WatchabilityEffort effort, Concurrency where)
+{
+    return conditionIsWatchable(vm, c, structure, effort, where, true);
 }
 
 bool ObjectPropertyCondition_isWatchable(VM *vm, const ObjectPropertyCondition *c, Structure *structure, WatchabilityEffort effort, Concurrency where)
 {
-    if (!ObjectPropertyCondition_isSet(c))
-        return false;
-    Structure *s = orItsOwn(c, structure);
-    return conditionIsStillValid(vm, c, where, s, c->object) && isWatchableWhenValid(vm, c, s, effort, where);
+    return conditionIsWatchable(vm, c, structure, effort, where, false);
 }
 
 bool ObjectPropertyCondition_equals(const ObjectPropertyCondition *a, const ObjectPropertyCondition *b)
@@ -318,7 +334,9 @@ ObjectPropertyCondition ObjectPropertyCondition_attemptToMakeEquivalenceWithoutB
 {
     ASSERT(c->kind == PropertyCondition_Presence || c->kind == PropertyCondition_Replacement);
     JSCell_lock(&c->object->cell);
-    JSValue value = getDirect(c->object, c->offset);
+    uint32_t attributes = 0;
+    PropertyOffset offset = Structure_getConcurrently(structureOf(c->object), c->uid, &attributes);
+    JSValue value = offset != invalidOffset && offset == c->offset && attributes == c->attributes ? getDirect(c->object, offset) : ValueEmpty;
     JSCell_unlock(&c->object->cell);
     if (!PropertyCondition_isValidValueForAttributes(value, c->attributes))
         return (ObjectPropertyCondition){ 0 };
@@ -369,7 +387,9 @@ void ObjectPropertyConditionSet_deref(ObjectPropertyConditionSet *s)
 
 bool ObjectPropertyConditionSet_equals(const ObjectPropertyConditionSet *a, const ObjectPropertyConditionSet *b)
 {
-    if (ObjectPropertyConditionSet_size(a) != ObjectPropertyConditionSet_size(b))
+    if (!a || !b)
+        return a == b;
+    if (a->size != b->size)
         return false;
     for (uint32_t i = 0; i < ObjectPropertyConditionSet_size(a); i++) {
         if (!ObjectPropertyCondition_equals(&a->conditions[i], &b->conditions[i]))
@@ -477,18 +497,21 @@ ObjectPropertyConditionSet *ObjectPropertyConditionSet_mergedWith(const ObjectPr
         return ObjectPropertyConditionSet_invalid();
     Conditions result;
     Conditions_begin(&result);
-    FOR_EACH_CONDITION (a, c)
-        Conditions_append(&result, c);
-    FOR_EACH_CONDITION (b, newCondition) {
-        bool foundMatch = false;
-        FOR_EACH_CONDITION (a, existing) {
-            if (ObjectPropertyCondition_equals(newCondition, existing))
-                foundMatch = true;
-            else if (!ObjectPropertyCondition_isCompatibleWith(newCondition, existing))
-                return Conditions_end(&result, false);
+    const ObjectPropertyConditionSet *inputs[] = { a, b };
+    for (unsigned input = 0; input < 2; ++input) {
+        FOR_EACH_CONDITION (inputs[input], next) {
+            uint32_t i = 0;
+            for (; i < result.size; ++i) {
+                const ObjectPropertyCondition *existing = &result.data[i];
+                if (existing->object != next->object || existing->uid != next->uid)
+                    continue;
+                if (!ObjectPropertyCondition_equals(existing, next))
+                    return Conditions_end(&result, false);
+                break;
+            }
+            if (i == result.size)
+                Conditions_append(&result, next);
         }
-        if (!foundMatch)
-            Conditions_append(&result, newCondition);
     }
     return Conditions_end(&result, true);
 }
@@ -627,6 +650,8 @@ static bool appendByPlace(Walk *w, JSObject *object, Structure *s) { return appe
 /// `end`: where the walk stops, NULL for the end of the chain.
 static ObjectPropertyConditionSet *generateConditions(Walk *w, Structure *s, JSObject *end, WalkFunctor *functor)
 {
+    if (w->onTheWay == PropertyCondition_Absence && Structure_getConcurrently(s, w->uid, NULL) != invalidOffset)
+        return ObjectPropertyConditionSet_invalid();
     Conditions_begin(&w->conditions);
     for (;;) {
         if (isProxy(s) || Structure_hasPolyProto(s))
@@ -651,8 +676,6 @@ static ObjectPropertyConditionSet *generateConditions(Walk *w, Structure *s, JSO
 
 ObjectPropertyConditionSet *generateConditionsForPropertyMiss(VM *vm, JSCell *owner, JSGlobalObject *ctx, Structure *headStructure, JSAtom uid)
 {
-    if (Structure_getConcurrently(headStructure, uid, NULL) != invalidOffset)
-        return ObjectPropertyConditionSet_invalid();
     return generateConditions(&(Walk){ .vm = vm, .owner = owner, .ctx = ctx, .uid = uid, .where = Concurrency_MainThread, .onTheWay = PropertyCondition_Absence }, headStructure, NULL, appendByPlace);
 }
 
@@ -677,8 +700,6 @@ static ObjectPropertyConditionSet *conditionsForPrototype(VM *vm, JSCell *owner,
 
 ObjectPropertyConditionSet *generateConditionsForPrototypePropertyHit(VM *vm, JSCell *owner, JSGlobalObject *ctx, Structure *headStructure, JSObject *prototype, JSAtom uid)
 {
-    if (Structure_getConcurrently(headStructure, uid, NULL) != invalidOffset)
-        return ObjectPropertyConditionSet_invalid();
     return conditionsForPrototype(vm, owner, ctx, headStructure, prototype, uid, PropertyCondition_Presence, Concurrency_MainThread);
 }
 
@@ -722,9 +743,7 @@ static bool appendCustom(Walk *w, JSObject *object, Structure *s)
 
 ObjectPropertyConditionSet *generateConditionsForPrototypePropertyHitCustom(VM *vm, JSCell *owner, JSGlobalObject *ctx, Structure *headStructure, JSObject *prototype, JSAtom uid, uint32_t attributes)
 {
-    if (Structure_getConcurrently(headStructure, uid, NULL) != invalidOffset)
-        return ObjectPropertyConditionSet_invalid();
-    return generateConditions(&(Walk){ .vm = vm, .owner = owner, .ctx = ctx, .prototype = prototype, .uid = uid, .where = Concurrency_MainThread, .attributes = attributes }, headStructure, prototype,
+    return generateConditions(&(Walk){ .vm = vm, .owner = owner, .ctx = ctx, .prototype = prototype, .uid = uid, .where = Concurrency_MainThread, .onTheWay = PropertyCondition_Absence, .attributes = attributes }, headStructure, prototype,
         appendCustom);
 }
 

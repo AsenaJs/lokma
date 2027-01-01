@@ -31,7 +31,7 @@ static inline void Watchpoint_init(Watchpoint *w, WatchpointType type) { *w = (W
 static inline bool Watchpoint_isOnList(const Watchpoint *w) { return SentinelNode_isOnList(&w->node); }
 /// ~Watchpoint: takes it out of its set, if it is in one. Whoever gives back the memory of a watchpoint calls this first.
 void Watchpoint_destroy(Watchpoint *w);
-struct WatchpointSet { _Atomic uint32_t refCount; _Atomic uint8_t state; uint8_t setIsNotEmpty; SentinelNode set; };
+struct WatchpointSet { _Atomic uint32_t refCount; _Atomic uint8_t state; _Atomic uint8_t setIsNotEmpty; SentinelNode set; };
 
 /// isStillValid, hasBeenInvalidated and state may be asked on any thread. Everything else on the thread of the runtime, and before the change that breaks the set.
 WatchpointSet *WatchpointSet_create(WatchpointState state);
@@ -42,7 +42,7 @@ static inline WatchpointState WatchpointSet_state(const WatchpointSet *s) { retu
 bool WatchpointSet_isStillValid(const WatchpointSet *s);
 static inline bool WatchpointSet_hasBeenInvalidated(const WatchpointSet *s) { return WatchpointSet_state(s) == IsInvalidated; }
 /// Something hangs or hung in it. Never the condition for a fireAll(): a compiler thread may rely on a set that nobody hangs in yet.
-static inline bool WatchpointSet_isBeingWatched(const WatchpointSet *s) { return s->setIsNotEmpty; }
+static inline bool WatchpointSet_isBeingWatched(const WatchpointSet *s) { return atomic_load_explicit(&s->setIsNotEmpty, memory_order_relaxed); }
 /// The set becomes watched. The last one that was added is fired first. NULL is ignored. Never on an invalidated set.
 void WatchpointSet_add(WatchpointSet *s, Watchpoint *w);
 void WatchpointSet_startWatching(WatchpointSet *s);
