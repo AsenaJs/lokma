@@ -451,6 +451,7 @@ fail:
     return ret;
 }
 
+#ifndef LOKMA_CORE
 /* xorshift* random number generator by Marsaglia */
 static uint64_t xorshift64star(uint64_t *pstate)
 {
@@ -463,9 +464,11 @@ static uint64_t xorshift64star(uint64_t *pstate)
     return x * 0x2545F4914F6CDD1D;
 }
 
+#endif
 static JSValue js_math_random(JSContext *ctx, JSValueConst this_val,
                               int argc, JSValueConst *argv)
 {
+#ifndef LOKMA_CORE
     JSFloat64Union u;
     uint64_t v;
 
@@ -473,6 +476,9 @@ static JSValue js_math_random(JSContext *ctx, JSValueConst this_val,
     /* 1.0 <= u.d < 2 */
     u.u64 = ((uint64_t)0x3ff << 52) | (v >> 12);
     return js_float64(u.d - 1.0);
+#else
+    return js_float64(js_random_number(ctx));
+#endif
 }
 
 /* use local wrappers for math functions to
