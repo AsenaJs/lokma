@@ -3,11 +3,16 @@
 /// Numbers of threads: 0 means "by the machine". Baseline at most 6, DFG 3 less 1, FTL 8 less 1, the smallest number of threads 3, each at least 2 and at most the cores less 1.
 /// Options_initialize() then writes over some, before the environment is read. On arm64 of Apple: Baseline, DFG and FTL 6 threads each at most, minNumberOfWorklistThreads 1,
 /// worklistLoadFactor 20, load weights 2, 5 and 20.
+/// numberOfGCMarkers: at most 8 and at most the cores, on arm64 of Apple 4, 6 or 7 by its cores. With fewer than 4 cores the collector gets other numbers (maximumMutatorUtilization 0.6,
+/// concurrentGCMaxHeadroom 1.4, minimumGCPauseMS 1, no stochastic scheduler, gcIncrementScale 1 with one core); arm64 of Linux with 4 cores or fewer waits four times as long for FTL, a Mac with 2
+/// fast ones twice for DFG and one and a half times for FTL. usePollingTraps is set there too: we have no signals. All of this asks for the cores, never for the memory.
+/// reoptimizationRetryCounterMax is worked out from thresholdForOptimizeAfterLongWarmUp, 21 for its default; JavaScriptCore's list says 0, which nobody ever sees.
 /// jitEnabledByDefault() is `true` in a build with LOKMA_JIT. Options that JavaScriptCore switches on with its assertions are on in our debug build.
 /// X(type, name, default)
 #ifndef LOKMA_OPTIONS_H
 #define LOKMA_OPTIONS_H
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #if defined(__APPLE__)
 #define DEFAULT_QUICK_DFG_FACTOR 0.15
@@ -18,6 +23,12 @@
 #define DEFAULT_QUICK_DFG_COVERAGE 1.0
 #define DEFAULT_QUICK_FTL_FACTOR 1.0
 #endif
+/// [!]<low>[:<high>], both ends belong to it. Nothing set: every number is in it.
+typedef enum OptionRangeState { OptionRange_Uninitialized, OptionRange_InitError, OptionRange_Normal, OptionRange_Inverted } OptionRangeState;
+typedef struct OptionRange { OptionRangeState state; uint32_t lowLimit, highLimit; } OptionRange;
+bool OptionRange_isInRange(const OptionRange *range, uint32_t count);
+/// NULL when it is not set or empty.
+typedef const char *OptionString;
 #define FOR_EACH_JSC_OPTION(X) \
     X(bool, useGenerationalGC, true) X(bool, useConcurrentGC, true) X(bool, verifyHeap, false) X(uint32_t, slowPathAllocsBetweenGCs, 0) X(bool, useZombieMode, false) \
     X(bool, sweepSynchronously, false) X(bool, forceCodeBlockLiveness, false) X(uint32_t, thresholdForGlobalLexicalBindingEpoch, UINT32_MAX) \
@@ -88,15 +99,43 @@
     X(bool, airGreedyRegAllocSplitAroundLoops, false) X(double, airGreedyRegAllocLoopSplitMaxLoopFraction, 0.75) \
     X(bool, airGreedyRegAllocSpillsEverything, false) X(bool, airValidateGreedRegAlloc, false) X(bool, airRandomizeRegs, false) \
     X(uint32_t, airRandomizeRegsSeed, 0) X(bool, b3AlwaysFailsBeforeCompile, false) X(bool, b3AlwaysFailsBeforeLink, false) \
-    X(bool, dumpB3GraphAtEachPhase, false) X(bool, dumpAirGraphAtEachPhase, false) X(bool, dumpFTLDisassembly, false) X(bool, logPhaseTimes, false)
+    X(bool, dumpB3GraphAtEachPhase, false) X(bool, dumpAirGraphAtEachPhase, false) X(bool, dumpFTLDisassembly, false) X(bool, logPhaseTimes, false) \
+    X(bool, validateOptions, false) X(uint32_t, dumpOptions, 0) \
+    X(bool, forceMiniVMMode, false) X(bool, useUnlinkedCodeBlockJettisoning, false) X(uint32_t, reoptimizationRetryCounterMax, 21) X(bool, testTheFTL, false) \
+    X(OptionRange, bytecodeRangeToJITCompile, { 0 }) X(OptionRange, bytecodeRangeToDFGCompile, { 0 }) X(OptionRange, bytecodeRangeToFTLCompile, { 0 }) \
+    X(OptionString, jitAllowlist, NULL) X(OptionString, dfgAllowlist, NULL) X(OptionString, ftlAllowlist, NULL) X(OptionString, loopUnrollingAllowlist, NULL) \
+    X(bool, returnEarlyFromInfiniteLoopsForFuzzing, false) X(size_t, earlyReturnFromInfiniteLoopsLimit, 1300000000) X(bool, forcePolyProto, false) \
+    X(double, dfgThresholdScaleForFewPerformanceCores, 2.0) X(double, ftlThresholdScaleForFewPerformanceCores, 1.5) X(double, ftlThresholdScaleForFewCores, 4.0) \
+    X(int32_t, numberOfSuperAndPerformanceCoresOverride, 0) X(uint32_t, numberOfGCMarkers, 0) X(double, maximumMutatorUtilization, 0.7) X(double, concurrentGCMaxHeadroom, 1.5) \
+    X(double, minimumGCPauseMS, 0.3) X(bool, useStochasticMutatorScheduler, true) X(double, gcIncrementScale, 0) X(bool, verboseVerifyGC, false) \
+    X(bool, useRegExpJIT, true) X(bool, useJITAsserts, false) X(bool, needDisassemblySupport, false) X(bool, dumpBaselineDisassembly, false) X(bool, dumpDFGDisassembly, false) \
+    X(bool, dumpGraphAtEachPhase, false) X(bool, dumpDFGFTLGraphAtEachPhase, false) X(bool, verboseValidationFailure, false) X(bool, verboseCallLink, false) \
+    X(bool, verboseCompilationQueue, false) X(bool, reportCompileTimes, false) X(bool, reportBaselineCompileTimes, false) X(bool, reportDFGCompileTimes, false) \
+    X(bool, reportFTLCompileTimes, false) X(bool, reportTotalCompileTimes, false)
+/// Other names of an option. X(name, option, inverted)
+#define FOR_EACH_JSC_ALIASED_OPTION(X) \
+    X(enableTailCalls, useTailCalls, false) X(showDisassembly, dumpDisassembly, false) X(showDFGDisassembly, dumpDFGDisassembly, false) X(showFTLDisassembly, dumpFTLDisassembly, false) \
+    X(dumpGraphAtEachDFGFTLPhase, dumpDFGFTLGraphAtEachPhase, false) X(dumpGraphAtEachDFGPhase, dumpDFGGraphAtEachPhase, false) X(dumpGraphAtEachB3Phase, dumpB3GraphAtEachPhase, false) \
+    X(dumpGraphAtEachAirPhase, dumpAirGraphAtEachPhase, false) X(alwaysDoFullCollection, useGenerationalGC, true) X(enableOSREntryToDFG, useOSREntryToDFG, false) \
+    X(enableOSREntryToFTL, useOSREntryToFTL, false) X(enableAccessInlining, useAccessInlining, false) X(enablePolyvariantDevirtualization, usePolyvariantDevirtualization, false) \
+    X(enablePolymorphicAccessInlining, usePolymorphicAccessInlining, false) X(enablePolymorphicCallInlining, usePolymorphicCallInlining, false) \
+    X(enableObjectAllocationSinking, useObjectAllocationSinking, false) X(enableConcurrentJIT, useConcurrentJIT, false) X(enableOSRExitFuzz, useOSRExitFuzz, false) \
+    X(maximumOptimizationCandidateInstructionCount, maximumOptimizationCandidateBytecodeCost, false) X(maximumFTLCandidateInstructionCount, maximumFTLCandidateBytecodeCost, false) \
+    X(maximumInliningCallerSize, maximumInliningCallerBytecodeCost, false) X(validateBCE, validateBoundsCheckElimination, false)
 typedef struct OptionsStorage {
 #define LOKMA_ONE(type, name, value) type name;
     FOR_EACH_JSC_OPTION(LOKMA_ONE)
 #undef LOKMA_ONE
 } OptionsStorage;
 extern OptionsStorage Options;
+/// Once for the process, before the first runtime; later calls do nothing. The defaults, then the machine, then the environment, then what follows from other options. A variable LOKMA_ with a small
+/// letter behind it that is no option, or has no value for it, is told on stderr, and stops the program with validateOptions; one with a capital letter may belong to our tools and is passed over.
 void Options_initialize(void);
 /// Every option with its value in force, for the record of a test run. False for a name that is not in the list: a test may not go on with an option that nobody knows.
 void Options_dump(void (*line)(void *opaque, const char *name, const char *value), void *opaque);
+/// Upper and lower case are the same, as in JavaScriptCore. Works out the dependent options again. Not beside a running compiler or collector. False: no such option, or no value for it.
 bool Options_setOption(const char *name, const char *value);
+/// VM::isInMiniMode and useUnlinkedCodeBlockJettisoning: without the JIT the text of code that nobody runs goes as well.
+static inline bool VM_isInMiniMode(void) { return !Options.useJIT || Options.forceMiniVMMode; }
+static inline bool VM_useUnlinkedCodeBlockJettisoning(void) { return Options.useUnlinkedCodeBlockJettisoning || VM_isInMiniMode(); }
 #endif

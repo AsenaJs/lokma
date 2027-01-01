@@ -1,0 +1,7 @@
+file	places
+engine/image/image.c	179
+engine/library/callsite.c	5
+engine/library/regexp.c	70
+engine/parser/code.c	112
+engine/parser/modules.c	35
+engine/parser/parser.c	24

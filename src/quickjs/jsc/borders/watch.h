@@ -31,7 +31,7 @@ static inline void Watchpoint_init(Watchpoint *w, WatchpointType type) { *w = (W
 static inline bool Watchpoint_isOnList(const Watchpoint *w) { return SentinelNode_isOnList(&w->node); }
 /// ~Watchpoint: takes it out of its set, if it is in one. Whoever gives back the memory of a watchpoint calls this first.
 void Watchpoint_destroy(Watchpoint *w);
-struct WatchpointSet { _Atomic uint32_t refCount; _Atomic uint8_t state; uint8_t setIsNotEmpty; SentinelNode set; };
+struct WatchpointSet { _Atomic uint32_t refCount; _Atomic uint8_t state; _Atomic uint8_t setIsNotEmpty; SentinelNode set; };
 
 /// isStillValid, hasBeenInvalidated and state may be asked on any thread. Everything else on the thread of the runtime, and before the change that breaks the set.
 WatchpointSet *WatchpointSet_create(WatchpointState state);
@@ -42,7 +42,7 @@ static inline WatchpointState WatchpointSet_state(const WatchpointSet *s) { retu
 bool WatchpointSet_isStillValid(const WatchpointSet *s);
 static inline bool WatchpointSet_hasBeenInvalidated(const WatchpointSet *s) { return WatchpointSet_state(s) == IsInvalidated; }
 /// Something hangs or hung in it. Never the condition for a fireAll(): a compiler thread may rely on a set that nobody hangs in yet.
-static inline bool WatchpointSet_isBeingWatched(const WatchpointSet *s) { return s->setIsNotEmpty; }
+static inline bool WatchpointSet_isBeingWatched(const WatchpointSet *s) { return atomic_load_explicit(&s->setIsNotEmpty, memory_order_relaxed); }
 /// The set becomes watched. The last one that was added is fired first. NULL is ignored. Never on an invalidated set.
 void WatchpointSet_add(WatchpointSet *s, Watchpoint *w);
 void WatchpointSet_startWatching(WatchpointSet *s);
@@ -100,6 +100,7 @@ void *InferredValue_inferredValue(const InferredValue *v);
     V(setIteratorProtocolWatchpointSet, "the same of Set") \
     V(stringIteratorProtocolWatchpointSet, "the same of String") \
     V(arraySpeciesWatchpointSet, "Array.prototype.constructor, Array[Symbol.species]") \
+    V(arrayIsConcatSpreadableWatchpointSet, "Symbol.isConcatSpreadable on Array.prototype or Object.prototype") \
     V(arrayJoinWatchpointSet, "Array.prototype.join") \
     V(arrayPrototypeChainIsSaneWatchpointSet, "a number among the names of Array.prototype or Object.prototype") \
     V(objectPrototypeChainIsSaneWatchpointSet, "the same of Object.prototype") \
@@ -110,6 +111,8 @@ void *InferredValue_inferredValue(const InferredValue *v);
     V(promiseSpeciesWatchpointSet, "Promise.prototype.constructor, Promise[Symbol.species]") \
     V(regExpPrimordialPropertiesWatchpointSet, "exec, flags and their getters of RegExp.prototype") \
     V(regExpSpeciesWatchpointSet, "RegExp.prototype.constructor, RegExp[Symbol.species]") \
+    V(regExpRecompiledWatchpointSet, "RegExp.prototype.compile was called") \
+    V(regExpLastIndexWritableWatchpointSet, "lastIndex of an expression became read-only") \
     V(stringSymbolReplaceWatchpointSet, "Symbol.replace on String.prototype or Object.prototype") \
     V(stringSymbolMatchWatchpointSet, "Symbol.match") \
     V(stringSymbolSearchWatchpointSet, "Symbol.search") \
@@ -285,12 +288,15 @@ LOKMA_ONE(StructureChainInvalidationWatchpoint) LOKMA_ONE(StructureTransitionPro
 struct DFGCommonData; struct FunctionExecutable; struct CodeBlock;
 typedef struct DesiredCondition { ObjectPropertyCondition key; uint32_t next; } DesiredCondition;
 typedef struct DesiredGlobalProperty { JSGlobalObject *globalObject; JSAtom identifier; } DesiredGlobalProperty;
+/// A property that a compile took for a constant, read beside the running program: read once more before the code is installed.
+typedef struct DesiredLoadedProperty { struct JSObject *object; struct Structure *structure; JSValue value; PropertyOffset offset; } DesiredLoadedProperty;
 typedef struct DesiredWatchpoints {
     /// Addresses.
     HashSet sets, inlineSets, symbolTables, functionExecutables, bufferViews;
     /// `first`: from the hash of a condition to its number in the list, from 1 on; `next` goes on.
     struct { Vector(DesiredCondition) list; HashMap first; } adaptiveStructureSets;
     Vector(DesiredGlobalProperty) globalProperties;
+    Vector(DesiredLoadedProperty) loadedProperties;
     bool reallyAdded;
 } DesiredWatchpoints;
 void DesiredWatchpoints_addLazilySet(Arena *a, DesiredWatchpoints *d, WatchpointSet *set);
@@ -300,6 +306,8 @@ void DesiredWatchpoints_addLazilyExecutable(Arena *a, DesiredWatchpoints *d, str
 void DesiredWatchpoints_addLazilyView(Arena *a, DesiredWatchpoints *d, JSArrayBufferView *view);
 void DesiredWatchpoints_addLazilyCondition(Arena *a, DesiredWatchpoints *d, const ObjectPropertyCondition *key);
 void DesiredWatchpoints_addLazilyGlobalProperty(Arena *a, DesiredWatchpoints *d, JSGlobalObject *ctx, JSAtom identifier);
+/// The caller keeps the object alive.
+void DesiredWatchpoints_addLoadedProperty(Arena *a, DesiredWatchpoints *d, struct JSObject *object, struct Structure *structure, PropertyOffset offset, JSValue value);
 /// isWatched: the wish is there.
 static inline bool DesiredWatchpoints_isWatchedSet(const DesiredWatchpoints *d, const WatchpointSet *set) { return HashSet_contains(&d->sets, (uintptr_t)set); }
 static inline bool DesiredWatchpoints_isWatchedInlineSet(const DesiredWatchpoints *d, const InlineWatchpointSet *set) { return HashSet_contains(&d->inlineSets, (uintptr_t)set); }

@@ -15,7 +15,7 @@ static const int services_lre_flags[] = {
 
 static JSRegExp *services_regexp(LkValue cell)
 {
-    return &JS_VALUE_GET_OBJ(lk_decode(cell))->u.regexp;
+    return &js_fields(JS_VALUE_GET_OBJ(lk_decode(cell)), regexp);
 }
 
 static JSValue services_linear(JSContext *ctx, LkValue string)
@@ -123,9 +123,9 @@ const int32_t *JSC__RegExp__exec(LkValue cell, JSContext *ctx, const EncodedSlic
 BunString JSC__RegExpObject__pattern(LkValue object)
 {
     JSString *pattern = services_regexp(object)->pattern;
-    if (!pattern->len)
+    if (!js_text_length(pattern))
         return (BunString){ .tag = LK_BUN_STRING_EMPTY };
-    LkStringImpl *impl = lk_impl_create(strv(pattern), pattern->len, pattern->is_wide_char);
+    LkStringImpl *impl = lk_impl_create(strv(pattern), js_text_length(pattern), js_text_is_wide(pattern));
     if (!impl)
         return (BunString){ .tag = LK_BUN_STRING_OUT_OF_MEMORY };
     return (BunString){ .tag = LK_BUN_STRING_IMPL, .impl.wtf = impl };
