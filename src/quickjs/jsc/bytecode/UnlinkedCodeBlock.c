@@ -66,6 +66,7 @@ static void freeTables(UnlinkedCodeBlock *u)
 }
 
 /// UnlinkedCode.c.
+void UnlinkedCodeBlock_retainSource(VM *vm, UnlinkedCodeBlock *u);
 void UnlinkedCodeBlock_releaseSource(VM *vm, UnlinkedCodeBlock *u);
 static void refName(VM *vm, JSAtom name) { JS_DupAtomRT(vm, name); }
 static void countNames(VM *vm, const UnlinkedCodeBlock *u, bool isRef)
@@ -97,6 +98,7 @@ static size_t sizeInBytes(const UnlinkedCodeBlock *u)
     size += ((size_t)u->functionDeclCount + u->functionExprCount) * sizeof *u->functionDecls + (size_t)u->exceptionHandlerCount * sizeof *u->exceptionHandlers;
     size += (size_t)u->switchJumpTableCount * sizeof *u->unlinkedSwitchJumpTables + (size_t)u->stringSwitchJumpTableCount * sizeof *u->unlinkedStringSwitchJumpTables;
     size += (size_t)u->declarationCount * sizeof *u->declarations;
+    size += (size_t)u->opProfileControlFlowBytecodeOffsetCount * sizeof *u->opProfileControlFlowBytecodeOffsets + (size_t)u->loopHintCount * sizeof *u->loopHints;
     return size + (size_t)u->bitVectorCount * sizeof *u->bitVectors + (size_t)u->outOfLineJumpTargetCount * sizeof *u->outOfLineJumpTargets;
 }
 
@@ -122,6 +124,7 @@ UnlinkedCodeBlock *UnlinkedCodeBlock_create(VM *vm, const UnlinkedCodeBlock *fro
     COPY(unlinkedStringSwitchJumpTables, stringSwitchJumpTableCount);
     COPY(outOfLineJumpTargets, outOfLineJumpTargetCount);
     COPY(bitVectors, bitVectorCount);
+    COPY(opProfileControlFlowBytecodeOffsets, opProfileControlFlowBytecodeOffsetCount);
     COPY(loopHints, loopHintCount);
     COPY(declarations, declarationCount);
     COPY(constantIdentifierSets, constantIdentifierSetCount);
@@ -130,7 +133,6 @@ UnlinkedCodeBlock *UnlinkedCodeBlock_create(VM *vm, const UnlinkedCodeBlock *fro
     copy.arrayProfiles = NULL;
 #undef COPY
     copy.valueProfiles = NULL;
-    copy.opProfileControlFlowBytecodeOffsets = NULL;
     copy.exitProfile = NULL;
     copy.exitProfileCount = 0;
     copy.unlinkedBaselineCode = NULL;
@@ -162,6 +164,8 @@ UnlinkedCodeBlock *UnlinkedCodeBlock_create(VM *vm, const UnlinkedCodeBlock *fro
         return NULL;
     }
     countNames(vm, &copy, true);
+    if (copy.sourceURL || copy.sourceText)
+        UnlinkedCodeBlock_retainSource(vm, &copy);
     Structure *structure = VM_structureForCellType(vm, cellTypeOf(from->codeType));
     UnlinkedCodeBlock *u = VM_allocateCellFor(vm, structure);
     memcpy((char *)u + sizeof u->cell, (char *)&copy + sizeof u->cell, sizeof *u - sizeof u->cell);

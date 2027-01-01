@@ -5,6 +5,7 @@
 #include <string.h>
 #include "value.h"
 #include "layout.h"
+#include "jsc/runtime/JSPromise.h"
 
 #define NAME_OF(name) #name,
 static const char *const functionNames[] = { FOR_EACH_BYTECODE_INTRINSIC_FUNCTION(NAME_OF) };
@@ -112,6 +113,12 @@ BytecodeIntrinsicValue BytecodeIntrinsicConstant_value(BytecodeIntrinsicConstant
     case BytecodeIntrinsicConstant_arrayIteratorFieldKind: return number(JSArrayIterator_Kind);
     case BytecodeIntrinsicConstant_wrapForValidIteratorFieldIteratedIterator: return number(JSWrapForValidIterator_IteratedIterator);
     case BytecodeIntrinsicConstant_wrapForValidIteratorFieldIteratedNextMethod: return number(JSWrapForValidIterator_IteratedNextMethod);
+    case BytecodeIntrinsicConstant_disposableStackFieldState:
+    case BytecodeIntrinsicConstant_asyncDisposableStackFieldState: return number(JSDisposableStack_State);
+    case BytecodeIntrinsicConstant_disposableStackFieldCapability:
+    case BytecodeIntrinsicConstant_asyncDisposableStackFieldCapability: return number(JSDisposableStack_Capability);
+    case BytecodeIntrinsicConstant_InternalMicrotaskAsyncFromSyncIteratorContinue: return number(InternalMicrotask_AsyncFromSyncIteratorContinue);
+    case BytecodeIntrinsicConstant_InternalMicrotaskAsyncFromSyncIteratorDone: return number(InternalMicrotask_AsyncFromSyncIteratorDone);
     case BytecodeIntrinsicConstant_orderedHashTableSentinel: return (BytecodeIntrinsicValue){ BytecodeIntrinsicValue_OrderedHashTableSentinel, 0 };
     case BytecodeIntrinsicConstant_ModuleFetch:
     case BytecodeIntrinsicConstant_ModuleTranslate:
@@ -119,16 +126,10 @@ BytecodeIntrinsicValue BytecodeIntrinsicConstant_value(BytecodeIntrinsicConstant
     case BytecodeIntrinsicConstant_ModuleSatisfy:
     case BytecodeIntrinsicConstant_ModuleLink:
     case BytecodeIntrinsicConstant_ModuleReady:
-    case BytecodeIntrinsicConstant_disposableStackFieldState:
-    case BytecodeIntrinsicConstant_disposableStackFieldCapability:
     case BytecodeIntrinsicConstant_DisposableStackStatePending:
     case BytecodeIntrinsicConstant_DisposableStackStateDisposed:
-    case BytecodeIntrinsicConstant_asyncDisposableStackFieldState:
-    case BytecodeIntrinsicConstant_asyncDisposableStackFieldCapability:
     case BytecodeIntrinsicConstant_AsyncDisposableStackStatePending:
     case BytecodeIntrinsicConstant_AsyncDisposableStackStateDisposed:
-    case BytecodeIntrinsicConstant_InternalMicrotaskAsyncFromSyncIteratorContinue:
-    case BytecodeIntrinsicConstant_InternalMicrotaskAsyncFromSyncIteratorDone:
         return (BytecodeIntrinsicValue){ BytecodeIntrinsicValue_NotLaidOut, 0 };
     case numberOfBytecodeIntrinsicConstants: break;
     }

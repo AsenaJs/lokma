@@ -290,7 +290,11 @@ CodeBlock *CodeBlock_create(JSGlobalObject *ctx, FunctionExecutable *owner, Unli
     JSModuleEnvironment *moduleEnvironment = NULL;
     if (u->codeType == ModuleCode) {
         moduleEnvironment = (JSModuleEnvironment *)scope;
-        code->constantRegisters[VirtualRegister_toConstantIndex((VirtualRegister)u->moduleEnvironmentSymbolTableConstant)] = JSValue_fromCell(owner->moduleEnvironmentSymbolTable);
+        uint32_t index = u->moduleEnvironmentSymbolTableConstant;
+        if (index >= (uint32_t)FirstConstantRegisterIndex && index <= (uint32_t)INT32_MAX)
+            index = VirtualRegister_toConstantIndex((VirtualRegister)index);
+        if (index < u->constantRegisterCount)
+            code->constantRegisters[index] = JSValue_fromCell(owner->moduleEnvironmentSymbolTable);
     }
 
     code->functionDecls = allocated(u->functionDeclCount, sizeof *code->functionDecls);

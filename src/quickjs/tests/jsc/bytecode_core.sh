@@ -18,6 +18,7 @@ for flags in "-O2" "-O1 -fsanitize=address,undefined -fno-sanitize-recover=all";
         "$src/jsc/bytecode/CodeBlockSetup.c" \
         "$src/jsc/bytecode/CodeBlockJettison.c" \
         "$src/jsc/bytecode/InstructionStream.c" \
+        "$src/jsc/bytecode/BytecodeRewriter.c" \
         "$src/jsc/bytecode/MetadataTable.c" \
         "$src/jsc/bytecode/Opcode.c" \
         "$src/jsc/bytecode/BytecodeLivenessAnalysis.c" \

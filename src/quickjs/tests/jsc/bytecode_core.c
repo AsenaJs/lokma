@@ -16,6 +16,7 @@
 #include "jsc/bytecode/CodeBlockWanted.h"
 #include "jsc/bytecode/CodeLife.h"
 #include "jsc/runtime/JSCell.h"
+#include "jsc/runtime/JSPromise.h"
 #include "jsc/runtime/ScopeStructures.h"
 #include "jsc/runtime/StringImpl.h"
 #include "jsc/runtime/SymbolTable.h"
@@ -57,6 +58,8 @@ static const void *visitedCells[maxVisitedCells];
 static size_t visitedCellCount;
 static size_t reportedExtraAlloc, reportedExtraVisited;
 static int protectDepth, deferralDepth, writeBarrierCount;
+static const JSCell *writeBarrierCells[maxVisitedCells];
+static size_t writeBarrierCellCount;
 static bool failScopedArgsCreate;
 static bool failTemplateCreate;
 static uint32_t templateCreateCalls;
@@ -66,7 +69,7 @@ static JSObject templateResultObject;
 static JSCell templateDescriptorCell;
 static uint32_t templateDescriptorEndOffset = 4242;
 static int codeBlockSetAdded, codeBlockSetRemoved, codeBlockSetVisited;
-static int unlinkedSourceReleased;
+static int unlinkedSourceRetained, unlinkedSourceReleased;
 static int callLinkInitCount, callLinkUnlinkCount, callLinkDestroyCount;
 static int jitDataCreated, jitDataDestroyed, dfgDataDestroyed;
 static int icInitCount, icVisitedCount, icDerefCount;
@@ -113,6 +116,7 @@ static void resetCounters(void)
     reportedExtraAlloc = 0;
     reportedExtraVisited = 0;
     writeBarrierCount = 0;
+    writeBarrierCellCount = 0;
     templateCreateCalls = 0;
     lastTemplateStartOffset = 0;
     lastTemplateEndOffset = 0;
@@ -122,6 +126,7 @@ static void resetCounters(void)
     codeBlockSetAdded = 0;
     codeBlockSetRemoved = 0;
     codeBlockSetVisited = 0;
+    unlinkedSourceRetained = 0;
     unlinkedSourceReleased = 0;
     callLinkInitCount = 0;
     callLinkUnlinkCount = 0;
@@ -305,7 +310,21 @@ void Heap_protectCell(VM *vm, JSCell *cell) { (void)vm; (void)cell; protectDepth
 void Heap_unprotectCell(VM *vm, JSCell *cell) { (void)vm; (void)cell; assert(protectDepth > 0); protectDepth--; }
 void Heap_incrementDeferralDepth(VM *vm) { (void)vm; deferralDepth++; }
 void Heap_decrementDeferralDepth(VM *vm) { (void)vm; assert(deferralDepth > 0); deferralDepth--; }
-void Heap_writeBarrierSlowPath(VM *vm, const JSCell *from) { (void)vm; (void)from; writeBarrierCount++; }
+void Heap_writeBarrierSlowPath(VM *vm, const JSCell *from)
+{
+    (void)vm;
+    writeBarrierCount++;
+    if (writeBarrierCellCount < maxVisitedCells)
+        writeBarrierCells[writeBarrierCellCount++] = from;
+}
+static bool sawWriteBarrierFor(const void *cell)
+{
+    for (size_t i = 0; i < writeBarrierCellCount; i++) {
+        if (writeBarrierCells[i] == cell)
+            return true;
+    }
+    return false;
+}
 void Heap_reportExtraMemoryAllocated(VM *vm, const JSCell *cell, size_t bytes) { (void)vm; (void)cell; reportedExtraAlloc += bytes; }
 bool Heap_isMarked(const void *cell) { return ((const JSCell *)cell)->cellState != 0; }
 
@@ -425,7 +444,27 @@ int StringView_compare(StringView a, StringView b)
 }
 
 void StringImpl_destroy(VM *vm, StringImpl *s) { (void)vm; s->refCount = 0; }
-void UnlinkedCodeBlock_releaseSource(VM *vm, UnlinkedCodeBlock *u) { (void)vm; u->sourceURL = 0; u->sourceText = NULL; unlinkedSourceReleased++; }
+void UnlinkedCodeBlock_retainSource(VM *vm, UnlinkedCodeBlock *u)
+{
+    if (u->sourceURL)
+        JS_DupAtomRT(vm, u->sourceURL);
+    if (u->sourceText)
+        (*(int *)u->sourceText)++;
+    unlinkedSourceRetained++;
+}
+void UnlinkedCodeBlock_releaseSource(VM *vm, UnlinkedCodeBlock *u)
+{
+    if (u->sourceURL)
+        JS_FreeAtomRT(vm, u->sourceURL);
+    if (u->sourceText) {
+        int *refs = (int *)u->sourceText;
+        assert(*refs > 0);
+        (*refs)--;
+    }
+    u->sourceURL = 0;
+    u->sourceText = NULL;
+    unlinkedSourceReleased++;
+}
 
 void CodeBlockSet_add(CodeLife *life, CodeBlock *code) { (void)life; (void)code; codeBlockSetAdded++; }
 void CodeBlockSet_remove(CodeLife *life, CodeBlock *code) { (void)life; (void)code; codeBlockSetRemoved++; }
@@ -638,8 +677,20 @@ static void testBytecodeIntrinsicRegistry(void)
     assert(v.kind == BytecodeIntrinsicValue_OrderedHashTableSentinel);
     v = BytecodeIntrinsicConstant_value(BytecodeIntrinsicConstant_ModuleFetch);
     assert(v.kind == BytecodeIntrinsicValue_NotLaidOut);
-    v = BytecodeIntrinsicConstant_value(BytecodeIntrinsicConstant_disposableStackFieldState);
+    v = BytecodeIntrinsicConstant_value(BytecodeIntrinsicConstant_DisposableStackStatePending);
     assert(v.kind == BytecodeIntrinsicValue_NotLaidOut);
+    v = BytecodeIntrinsicConstant_value(BytecodeIntrinsicConstant_disposableStackFieldState);
+    assert(v.kind == BytecodeIntrinsicValue_Number && v.number == JSDisposableStack_State);
+    v = BytecodeIntrinsicConstant_value(BytecodeIntrinsicConstant_disposableStackFieldCapability);
+    assert(v.kind == BytecodeIntrinsicValue_Number && v.number == JSDisposableStack_Capability);
+    v = BytecodeIntrinsicConstant_value(BytecodeIntrinsicConstant_asyncDisposableStackFieldState);
+    assert(v.kind == BytecodeIntrinsicValue_Number && v.number == JSDisposableStack_State);
+    v = BytecodeIntrinsicConstant_value(BytecodeIntrinsicConstant_asyncDisposableStackFieldCapability);
+    assert(v.kind == BytecodeIntrinsicValue_Number && v.number == JSDisposableStack_Capability);
+    v = BytecodeIntrinsicConstant_value(BytecodeIntrinsicConstant_InternalMicrotaskAsyncFromSyncIteratorContinue);
+    assert(v.kind == BytecodeIntrinsicValue_Number && v.number == InternalMicrotask_AsyncFromSyncIteratorContinue);
+    v = BytecodeIntrinsicConstant_value(BytecodeIntrinsicConstant_InternalMicrotaskAsyncFromSyncIteratorDone);
+    assert(v.kind == BytecodeIntrinsicValue_Number && v.number == InternalMicrotask_AsyncFromSyncIteratorDone);
 }
 
 static void testSymbolTable(void)
@@ -722,7 +773,6 @@ static void testUnlinkedCodeBlock(void)
     StringImpl strA = { .refCount = StringImpl_refCountIncrement, .length = 1, .data = (void *)"a", .hashAndFlags = StringImpl_flagIs8Bit };
     StringImpl strM = { .refCount = StringImpl_refCountIncrement, .length = 1, .data = (void *)"m", .hashAndFlags = StringImpl_flagIs8Bit };
 
-    uint8_t rawInst[4] = { op_enter, op_ret, 0, 0 };
     JSValue rawConsts[2] = { JSValue_fromInt32(77), JSValue_fromInt32(LinkTimeConstant_Array) };
     uint8_t rawRepr[2] = { SourceCodeRepresentation_Integer, SourceCodeRepresentation_LinkTimeConstant };
     JSAtom rawIdents[2] = { 20, 21 };
@@ -736,19 +786,16 @@ static void testUnlinkedCodeBlock(void)
     UnlinkedStringJumpTable rawStrSwitch[1] = { { .defaultOffset = 40, .size = 3, .minLength = 1, .maxLength = 1, .offsetTable = strCases } };
     uint64_t bvWord = 0x5u;
     BitVector rawBV[1] = { { .bits = 4, .words = &bvWord } };
+    int fakeSourceTextRefs = 1;
+    JS_DupAtomRT(&testVM, 30);
 
-    UnlinkedMetadataTable *meta = UnlinkedMetadataTable_create();
-    assert(meta);
-    UnlinkedMetadataTable_addEntry(meta, op_get_by_val);
-    UnlinkedMetadataTable_addValueProfile(meta);
-
+    Arena genArena;
+    Arena_begin(&genArena);
     UnlinkedCodeBlock proto = {
-        .codeType = FunctionCode,
+        .codeType = GlobalCode,
         .numParameters = 2,
         .numVars = 3,
         .numCalleeLocals = 4,
-        .instructions = rawInst,
-        .instructionsSize = 2,
         .constantRegisters = rawConsts,
         .constantsSourceCodeRepresentation = rawRepr,
         .constantRegisterCount = 2,
@@ -758,25 +805,49 @@ static void testUnlinkedCodeBlock(void)
         .declarationCount = 1,
         .constantIdentifierSets = rawIdentSets,
         .constantIdentifierSetCount = 1,
-        .unlinkedSwitchJumpTables = rawSwitch,
-        .switchJumpTableCount = 1,
-        .unlinkedStringSwitchJumpTables = rawStrSwitch,
-        .stringSwitchJumpTableCount = 1,
-        .bitVectors = rawBV,
-        .bitVectorCount = 1,
         .sourceURL = 30,
-        .metadata = meta,
+        .sourceText = &fakeSourceTextRefs,
+        .metadata = NULL,
     };
+    UnlinkedCodeBlockGenerator gen = { .arena = &genArena, .codeBlock = &proto };
+    JSInstructionStreamWriter_begin(&gen.writer, &genArena);
+    JSInstructionStreamWriter_emit(&gen.writer, op_enter, 0, NULL);
+    int32_t ret0[] = { -1 };
+    JSInstructionStreamWriter_emit(&gen.writer, op_ret, 1, ret0);
+    Vector_append(&genArena, &gen.unlinkedSwitchJumpTables, rawSwitch[0]);
+    Vector_append(&genArena, &gen.unlinkedStringSwitchJumpTables, rawStrSwitch[0]);
+    Vector_append(&genArena, &gen.bitVectors, rawBV[0]);
+    Vector_append(&genArena, &gen.opProfileControlFlowBytecodeOffsets, BytecodeIndex_make(0, 0));
+    Vector_append(&genArena, &gen.opProfileControlFlowBytecodeOffsets, BytecodeIndex_make(1, 0));
+    UnlinkedCodeBlockGenerator_sync(&gen);
+    assert(proto.opProfileControlFlowBytecodeOffsetCount == 2);
+
+    UnlinkedMetadataTable *meta = UnlinkedMetadataTable_create();
+    assert(meta);
+    UnlinkedMetadataTable_addEntry(meta, op_get_by_val);
+    UnlinkedMetadataTable_addValueProfile(meta);
+    proto.codeType = FunctionCode;
+    proto.metadata = meta;
     assert(UnlinkedCodeBlock_allocateSharedProfiles(&proto, 2, 1));
     assert(proto.arrayProfileCount == 1 && proto.binaryArithProfileCount == 2 && proto.unaryArithProfileCount == 1);
     assert(UnlinkedMetadataTable_finalize(meta));
 
     UnlinkedCodeBlock *u = UnlinkedCodeBlock_create(&testVM, &proto);
+    gen.opProfileControlFlowBytecodeOffsets.data[0] = BytecodeIndex_make(99, 0);
+    gen.opProfileControlFlowBytecodeOffsets.data[1] = BytecodeIndex_make(88, 0);
     free(proto.arrayProfiles);
     free(proto.binaryArithProfiles);
     free(proto.unaryArithProfiles);
+    Arena_end(&genArena);
     assert(u && JSCell_structure(&u->cell) == unlinkedFnStructure);
     assert(u->quickDFGTierUp == TriState_Indeterminate);
+    assert(u->opProfileControlFlowBytecodeOffsetCount == 2 && u->opProfileControlFlowBytecodeOffsets);
+    assert(u->opProfileControlFlowBytecodeOffsets[0] == BytecodeIndex_make(0, 0));
+    assert(u->opProfileControlFlowBytecodeOffsets[1] == BytecodeIndex_make(1, 0));
+    assert(unlinkedSourceRetained == 1 && atomRefs[30] == 2 && fakeSourceTextRefs == 2);
+    JS_FreeAtomRT(&testVM, 30);
+    fakeSourceTextRefs--;
+    assert(atomRefs[30] == 1 && fakeSourceTextRefs == 1);
     assert(u->unlinkedStringSwitchJumpTables[0].offsetTable[0].key == &strA);
     assert(u->unlinkedStringSwitchJumpTables[0].offsetTable[1].key == &strM);
     assert(u->unlinkedStringSwitchJumpTables[0].offsetTable[2].key == &strZ);
@@ -800,7 +871,7 @@ static void testUnlinkedCodeBlock(void)
     assert(u->age == 7 && wasVisited(unlinkedFnStructure));
 
     UnlinkedCodeBlock_destroy(&testVM, &u->cell);
-    assert(unlinkedSourceReleased == 1);
+    assert(unlinkedSourceReleased == 1 && atomRefs[30] == 0 && fakeSourceTextRefs == 0);
     assert(atomRefs[20] == 0 && atomRefs[21] == 0 && atomRefs[22] == 0 && atomRefs[23] == 0 && atomRefs[24] == 0);
     assert(strA.refCount == StringImpl_refCountIncrement && strM.refCount == StringImpl_refCountIncrement && strZ.refCount == StringImpl_refCountIncrement);
 
@@ -947,9 +1018,14 @@ static void testCodeBlockAndLifecycle(void)
     free(instBytes);
     assert(u);
 
-    FunctionExecutable *owner = FunctionExecutable_create(&testGlobal, NULL, NULL);
-    owner->topLevelExecutable = owner;
+    FunctionExecutable *topLevel = FunctionExecutable_create(&testGlobal, NULL, NULL);
+    topLevel->topLevelExecutable = topLevel;
+    FunctionExecutable *owner = FunctionExecutable_create(&testGlobal, NULL, topLevel);
+    assert(owner != topLevel && owner->topLevelExecutable == topLevel);
 
+    testVM.barrier.barrierThreshold = UINT32_MAX;
+    writeBarrierCount = 0;
+    writeBarrierCellCount = 0;
     CodeBlock *cb = CodeBlock_create(&testGlobal, owner, u, (JSScope *)&testGlobal.globalLexicalEnv, CodeForCall);
     assert(cb && deferralDepth == 0);
     assert(codeBlockSetAdded == 1);
@@ -957,13 +1033,13 @@ static void testCodeBlockAndLifecycle(void)
     assert(JSValue_asCell(cb->constantRegisters[1]) == &cachedCloneSymTable->cell);
     assert(cb->constantRegisters[2] == cb->constantRegisters[1]);
     assert(cb->constantRegisters[3] == JSValue_fromCell(&templateResultObject));
-    assert(templateCreateCalls == 1 && lastTemplateExecutable == owner);
+    assert(templateCreateCalls == 1 && lastTemplateExecutable == topLevel);
     assert(lastTemplateStartOffset == templateDescriptorEndOffset && lastTemplateEndOffset == templateDescriptorEndOffset);
     assert(cb->constantRegisterCount == 5);
     assert(JSValue_asCell(cb->constantRegisters[4]) == &fakeModuleLexEnv.scope.object.cell);
     assert(cb->numberOfArgumentsToSkip == 2);
     assert(objectAllocProfileInitCount == 1 && arrayAllocProfileInitCount == 2 && lastArrayIndexingMode == (Int32Shape | IsArray));
-    assert(callLinkInitCount == 1 && writeBarrierCount >= 0);
+    assert(callLinkInitCount == 1 && writeBarrierCount > 0 && sawWriteBarrierFor(&cb->cell));
     assert(CodeBlock_bytecodeCost(cb) > 0);
     assert(InlineWatchpointSet_hasBeenInvalidated(&closureVarWatchpoint));
 
@@ -986,7 +1062,10 @@ static void testCodeBlockAndLifecycle(void)
     CodeBlock_ensureCatchLivenessIsComputedForBytecodeIndex(cb, BytecodeIndex_make(catchOffset, 0));
     OpCatch_Metadata *catchMeta = MetadataTable_get(cb->metadata, op_catch, catchId);
     ValueProfileAndVirtualRegisterBuffer *firstBuf = atomic_load(&catchMeta->buffer);
-    assert(firstBuf && firstBuf->size >= cb->numParameters);
+    assert(firstBuf && firstBuf->size == 3);
+    assert(firstBuf->data[0].operand == virtualRegisterForLocal(0));
+    assert(firstBuf->data[1].operand == virtualRegisterForArgumentIncludingThis(0));
+    assert(firstBuf->data[2].operand == virtualRegisterForArgumentIncludingThis(1));
     CodeBlock_ensureCatchLivenessIsComputedForBytecodeIndex(cb, BytecodeIndex_make(catchOffset, 0));
     assert(atomic_load(&catchMeta->buffer) == firstBuf);
 
@@ -1100,6 +1179,62 @@ static void testCodeBlockAndLifecycle(void)
     freeTrackedAllocs();
 }
 
+static void testModuleCodeBlockSymbolTableIndex(void)
+{
+    initWorld();
+    Arena arena;
+    Arena_begin(&arena);
+    JSInstructionStreamWriter writer;
+    JSInstructionStreamWriter_begin(&writer, &arena);
+    JSInstructionStreamWriter_emit(&writer, op_enter, 0, NULL);
+    int32_t retOps[] = { -1 };
+    JSInstructionStreamWriter_emit(&writer, op_ret, 1, retOps);
+    uint32_t instSize = 0;
+    uint8_t *instBytes = JSInstructionStreamWriter_finalize(&writer, &instSize);
+
+    SymbolTable *modEnvSymTable = SymbolTable_create(&testVM, SymbolTable_LexicalScope, false);
+    FunctionExecutable *modOwner = FunctionExecutable_create(&testGlobal, NULL, NULL);
+    modOwner->topLevelExecutable = modOwner;
+    modOwner->moduleEnvironmentSymbolTable = modEnvSymTable;
+
+    JSValue consts[2] = { JSValue_fromInt32(11), JSValue_fromInt32(22) };
+    UnlinkedCodeBlock proto0 = {
+        .codeType = ModuleCode,
+        .parseMode = SourceParseMode_ModuleEvaluateMode,
+        .numParameters = 6,
+        .numVars = 1,
+        .numCalleeLocals = 1,
+        .instructions = instBytes,
+        .instructionsSize = instSize,
+        .constantRegisters = consts,
+        .constantRegisterCount = 2,
+        .moduleEnvironmentSymbolTableConstant = 0,
+    };
+    UnlinkedCodeBlock *u0 = UnlinkedCodeBlock_create(&testVM, &proto0);
+    assert(u0);
+    CodeBlock *cb0 = CodeBlock_create(&testGlobal, modOwner, u0, (JSScope *)&fakeModuleLexEnv, CodeForCall);
+    assert(cb0 && cb0->constantRegisters[0] == JSValue_fromCell(modEnvSymTable));
+    assert(cb0->constantRegisters[1] == JSValue_fromInt32(22));
+
+    UnlinkedCodeBlock proto1 = proto0;
+    proto1.moduleEnvironmentSymbolTableConstant = (uint32_t)(FirstConstantRegisterIndex + 1);
+    UnlinkedCodeBlock *u1 = UnlinkedCodeBlock_create(&testVM, &proto1);
+    assert(u1);
+    CodeBlock *cb1 = CodeBlock_create(&testGlobal, modOwner, u1, (JSScope *)&fakeModuleLexEnv, CodeForCall);
+    assert(cb1 && cb1->constantRegisters[0] == JSValue_fromInt32(11));
+    assert(cb1->constantRegisters[1] == JSValue_fromCell(modEnvSymTable));
+
+    CodeBlock_destroy(&testVM, &cb1->cell);
+    CodeBlock_destroy(&testVM, &cb0->cell);
+    UnlinkedCodeBlock_destroy(&testVM, &u1->cell);
+    UnlinkedCodeBlock_destroy(&testVM, &u0->cell);
+    SymbolTable_release(&testVM, modEnvSymTable);
+    SymbolTable_destroy(&testVM, &modEnvSymTable->cell);
+    free(instBytes);
+    Arena_end(&arena);
+    freeTrackedAllocs();
+}
+
 static void testExecutionCounter(void)
 {
     ExecutionCounter c;
@@ -1124,6 +1259,7 @@ int main(void)
     testSymbolTable();
     testUnlinkedCodeBlock();
     testCodeBlockAndLifecycle();
+    testModuleCodeBlockSymbolTableIndex();
     testExecutionCounter();
     return 0;
 }
