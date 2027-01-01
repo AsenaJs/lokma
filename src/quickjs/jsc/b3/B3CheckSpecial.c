@@ -61,8 +61,11 @@ static void B3CheckSpecial_forEachArg(AirSpecial *base, AirInst *i, AirArgCallba
     AirInst hidden = B3CheckSpecial_hiddenBranch(s, i);
     B3CheckSpecial_HiddenArgs each = { f, data, AirInst_args(&hidden), AirInst_args(i), B3StackmapSpecial_none };
     AirInst_forEachArg(&hidden, B3CheckSpecial_visitHiddenArg, &each);
-    int firstRecoverableIndex = s->opcode == Air_BranchAdd32 || s->opcode == Air_BranchAdd64 ? 1 : B3StackmapSpecial_none;
-    B3StackmapSpecial_forEachArgImpl(B3CheckSpecial_ignoredArgs(s, i), i, (B3StackmapSpecialRoleMode)s->role, firstRecoverableIndex, f, data, each.defArgWidth);
+    int firstRecoverableIndex = s->opcode == Air_BranchAdd32 || s->opcode == Air_BranchAdd64 ? 2 : B3StackmapSpecial_none;
+    B3StackmapSpecialRoleMode mode = (B3StackmapSpecialRoleMode)s->role;
+    if (mode == RoleMode_ForceLateUseUnlessRecoverable && firstRecoverableIndex == B3StackmapSpecial_none)
+        mode = RoleMode_ForceLateUse;
+    B3StackmapSpecial_forEachArgImpl(B3CheckSpecial_ignoredArgs(s, i), i, mode, firstRecoverableIndex, f, data, each.defArgWidth);
 }
 
 static bool B3CheckSpecial_isValid(AirSpecial *base, AirInst *i)

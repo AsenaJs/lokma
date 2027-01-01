@@ -1,5 +1,7 @@
 #include "../../../jsc/b3/B3Internal.h"
 #include "../../../jsc/assembler/AssemblerBuffer.h"
+#include "X86Assembler.h"
+#include "AssemblyHelpers.h"
 #include <assert.h>
 
 static AirArg reg(Reg r) { return AirArg_tmp(AirTmp_fromReg(r)); }
@@ -9,6 +11,14 @@ static void exitGenerator(MacroAssembler *jit, const B3StackmapGenerationParams 
     assert(jit->buffer.size && params->numReps == 1);
     assert(params->reps[0].kind == B3ValueRep_Register && params->reps[0].reg == regT0);
     ++*(unsigned *)data;
+}
+
+static void saveLastRole(void *data, AirArg *arg, AirArgRole role, Bank bank, Width width)
+{
+    (void)arg;
+    (void)bank;
+    (void)width;
+    *(AirArgRole *)data = role;
 }
 
 static void testCheck(AirCode *code, AirOpcode opcode)
@@ -50,6 +60,26 @@ static void testCheck(AirCode *code, AirOpcode opcode)
     AirLatePath path = context.latePaths.data[0];
     path.run(jit, &context, path.data);
     assert(size && jit->buffer.size > size && exits == 1);
+    MacroAssembler *expected = MacroAssembler_new(code->arena);
+    Jump fail = type == B3_Int64 ? branchAdd64_crr(expected, Overflow, regT0, regT0) : branchAdd32_crr(expected, Overflow, regT0, regT0);
+    Jump_link(expected, fail);
+    GPRReg scratch = selectScratchGPR((RegisterSet){ RegisterSet_bit(regT0), 0 });
+    assert(scratch != regT0);
+    push_r(expected, scratch);
+    X86Assembler_setCC_r(expected, ConditionC, scratch);
+    X86Assembler_movzbl_rr(expected, scratch, scratch);
+    if (type == B3_Int64) {
+        lshift64_ir(expected, TrustedImm(63), scratch);
+        urshift64_ir(expected, TrustedImm(1), regT0);
+        or64_rr(expected, scratch, regT0);
+    } else {
+        lshift32_ir(expected, TrustedImm(31), scratch);
+        urshift32_ir(expected, TrustedImm(1), regT0);
+        or32_rr(expected, scratch, regT0);
+    }
+    pop_r(expected, scratch);
+    assert(jit->buffer.size == expected->buffer.size);
+    assert(!memcmp(jit->buffer.data, expected->buffer.data, jit->buffer.size));
 }
 
 static void testAddressRecovery(AirCode *code, AirOpcode opcode, bool fourArgs, GPRReg base)
@@ -70,6 +100,9 @@ static void testAddressRecovery(AirCode *code, AirOpcode opcode, bool fourArgs, 
     assert(s->type->isValid(s, &inst));
     MacroAssembler *jit = MacroAssembler_new(code->arena);
     AirGenerationContext context = { .code = code };
+    AirArgRole last = AirArg_Scratch;
+    s->type->forEachArg(s, &inst, saveLastRole, &last);
+    assert(last == (opcode == Air_BranchSub32 ? AirArg_LateColdUse : AirArg_Use));
     s->type->generate(s, &inst, jit, &context);
     assert(context.latePaths.size == 1);
     AirLatePath path = context.latePaths.data[0];
