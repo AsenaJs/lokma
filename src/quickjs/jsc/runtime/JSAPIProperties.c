@@ -226,6 +226,8 @@ JSValue JSGlobalObject_valueOfStaticEntry(JSGlobalObject *caller, JSObject *o, J
     case JS_DEF_ALIAS: {
         JSValueConst from = e->u.alias.base < 0 ? JSValue_fromCell(o) : e->u.alias.base ? ctx->class_proto[JS_CLASS_ARRAY] : ctx->global_obj;
         JSAtom other = VM_atomForStaticName(ctx->rt, e->u.alias.name);
+        if (other == JS_ATOM_NULL)
+            return ValueEmpty;
         JSValue value = JS_GetProperty(ctx, from, other);
         JS_FreeAtom(ctx, other);
         return js_own_of_c(ctx, value);
@@ -255,6 +257,10 @@ static int js_define_static_entry(JSContext *ctx, JSValueConst obj, JSObject *p,
     return JS_DefineProperty(ctx, obj, name, value, JS_UNDEFINED, JS_UNDEFINED,
                              def_flags | JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE | JS_PROP_HAS_CONFIGURABLE | JS_PROP_HAS_ENUMERABLE) < 0 ? -1 : 0;
 }
+static bool js_is_lazy_def_type(uint8_t def_type)
+{
+    return def_type == JS_DEF_CFUNC || def_type == JS_DEF_PROP_STRING || def_type == JS_DEF_OBJECT || def_type == JS_DEF_LATE || def_type == JS_DEF_LATE_BYTECODE;
+}
 int JS_SetPropertyFunctionList(JSContext *ctx, JSValueConst obj, const JSCFunctionListEntry *tab, int len)
 {
     if (!js_is_object(obj)) {
@@ -267,24 +273,53 @@ int JS_SetPropertyFunctionList(JSContext *ctx, JSValueConst obj, const JSCFuncti
     JSObject *p = js_cell_object(obj);
     Structure *s = JSCell_structure(&p->cell);
     int lazy_end = 0;
-    while (lazy_end < len && tab[lazy_end].def_type != JS_DEF_ALIAS)
+    while (lazy_end < len && js_is_lazy_def_type(tab[lazy_end].def_type))
         lazy_end++;
-    bool can_attach = lazy_end > 0 && Structure_isStructureExtensible(s) && !JSObject_propertyMethods(p)
+    bool can_attach = lazy_end > 0 && lazy_end < UINT16_MAX && Structure_isStructureExtensible(s) && !JSObject_propertyMethods(p)
         && Structure_maxOffset(s) == invalidOffset && !Structure_hasAnyOfBitFieldFlags(s, Structure_staticPropertiesReified);
     if (can_attach) {
         bool has_static = Structure_hasNonReifiedStaticProperties(s);
+        uint32_t cap = 4;
+        while (cap < (uint32_t)lazy_end * 2)
+            cap *= 2;
+        JSAtom stack_seen[128];
+        JSAtom *seen = cap <= countof(stack_seen) ? stack_seen : js_malloc(ctx, cap * sizeof *seen);
+        if (!seen)
+            return -1;
+        memset(seen, 0, cap * sizeof *seen);
+        uint32_t mask = cap - 1;
+        int fail = 0;
         for (int i = 0; i < lazy_end; i++) {
             uint32_t index;
             JSAtom name = VM_atomForStaticName(vm, tab[i].name);
-            if (name == JS_ATOM_NULL)
-                return -1;
+            if (name == JS_ATOM_NULL) {
+                fail = -1;
+                break;
+            }
             bool blocked = js_is_index(ctx, name, &index) || (has_static && Structure_findPropertyHashEntry(s, name, NULL));
-            JS_FreeAtom(ctx, name);
+            if (!blocked) {
+                uint32_t at = JSAtom_hash(name);
+                while (seen[at & mask] && seen[at & mask] != name)
+                    at++;
+                if (seen[at & mask] == name)
+                    blocked = true;
+                else
+                    seen[at & mask] = name;
+            }
             if (blocked) {
+                JS_FreeAtom(ctx, name);
                 can_attach = false;
                 break;
             }
         }
+        for (uint32_t j = 0; j < cap; j++) {
+            if (seen[j])
+                JS_FreeAtom(ctx, seen[j]);
+        }
+        if (seen != stack_seen)
+            js_free(ctx, seen);
+        if (fail < 0)
+            return -1;
     }
     int start = 0;
     if (can_attach) {
@@ -587,8 +622,11 @@ int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj)
     JSValue method = JS_GetProperty(ctx, obj, JS_ATOM_Symbol_hasInstance);
     if (js_is_exception(method))
         return -1;
-    bool is_ordinary = JSValue_isUndefinedOrNull(method) || (JS_IsCFunction(ctx, method, js_function_hasInstance, 0) && JSCell_structure(JSValue_asCell(method))->realm == ctx);
-    if (!is_ordinary) {
+    if (JS_IsCFunction(ctx, method, js_function_hasInstance, 0) && JSCell_structure(JSValue_asCell(method))->realm == ctx) {
+        JS_FreeValue(ctx, method);
+        return JS_OrdinaryIsInstanceOf(ctx, val, obj);
+    }
+    if (!JSValue_isUndefinedOrNull(method)) {
         if (!JS_IsFunction(ctx, method)) {
             JS_FreeValue(ctx, method);
             js_throw_invalid_right_side(ctx, obj, "instanceof", "[Symbol.hasInstance] is not a function, undefined, or null.");
@@ -653,9 +691,18 @@ static JSValue js_object_seal(JSContext *ctx, JSValueConst this_val, int argc, J
         }
         int flags = 0, asked = JS_PROP_THROW | JS_PROP_HAS_CONFIGURABLE;
         int found = freeze_flag ? JS_GetOwnPropertyInternal2(ctx, NULL, p, names[i].atom, &flags) : 0;
-        if (found > 0 && flags & JS_PROP_WRITABLE)
-            asked |= JS_PROP_HAS_WRITABLE;
-        if (found < 0 || JS_DefineProperty(ctx, obj, names[i].atom, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, asked) < 0) {
+        if (found < 0) {
+            JS_FreeValue(ctx, answer);
+            answer = JS_EXCEPTION;
+            break;
+        }
+        if (freeze_flag) {
+            if (!found)
+                continue;
+            if (!(flags & JS_PROP_GETSET))
+                asked |= JS_PROP_HAS_WRITABLE;
+        }
+        if (JS_DefineProperty(ctx, obj, names[i].atom, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, asked) < 0) {
             JS_FreeValue(ctx, answer);
             answer = JS_EXCEPTION;
             break;
@@ -683,7 +730,13 @@ int JS_SetOpaque(JSValueConst obj, void *opaque)
     return 0;
 }
 static void JS_SetOpaqueInternal(JSValueConst obj, void *opaque) { *js_opaque_of(js_cell_object(obj)) = opaque; }
-void *JS_GetOpaque(JSValueConst obj, JSClassID class_id) { return js_is_object(obj) && JSObject_classInfoAlsoInSweep(JSValue_asCell(obj))->classID == class_id ? *js_opaque_of(js_cell_object(obj)) : NULL; }
+void *JS_GetOpaque(JSValueConst obj, JSClassID class_id)
+{
+    if (!js_is_object(obj))
+        return NULL;
+    const ClassInfo *info = JSObject_classInfoAlsoInSweep(JSValue_asCell(obj));
+    return info->classID == class_id && HostClass_of(info) ? ((JSHostObject *)(void *)js_cell_object(obj))->opaque : NULL;
+}
 void *JS_GetOpaque2(JSContext *ctx, JSValueConst obj, JSClassID class_id)
 {
     void *p = JS_GetOpaque(obj, class_id);
