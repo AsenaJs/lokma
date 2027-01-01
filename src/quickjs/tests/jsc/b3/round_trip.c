@@ -125,6 +125,11 @@ static void forksPredecessors(B3Procedure *p)
 
 int main(int argc, char **argv)
 {
+    const char *share = getenv("SHARE");
+    if (share && (strlen(share) != 3 || share[1] != '/' || share[2] < '1' || share[2] > '9' || share[0] < '0' || share[0] >= share[2])) {
+        fprintf(stderr, "SHARE expects a zero-based index and count, such as 0/2\n");
+        return 2;
+    }
     uint32_t procedures = 0, values = 0, failed = 0, orders = 0, forkOrders = 0, seen = 0;
     size_t bytes = 0;
     for (int a = 1; a < argc; a++) {
@@ -135,7 +140,6 @@ int main(int argc, char **argv)
         }
         const char *at = file;
         while (B3Reader_nextPhase(&at, after, before, sizeof after)) {
-            const char *share = getenv("SHARE");
             if (share && seen++ % (uint32_t)(share[2] - '0') != (uint32_t)(share[0] - '0'))
                 continue;
             Arena arena;

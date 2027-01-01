@@ -11,7 +11,9 @@
 _Noreturn static inline void B3_unreachable(const char *what)
 {
     fprintf(stderr, "B3: %s\n", what);
+#if defined(LOKMA_DFG_GATE_INTERCEPT_ABORT) && defined(DFG_GATE_H)
     DFGGate_leave("B3", what, 0);
+#endif
     abort();
 }
 

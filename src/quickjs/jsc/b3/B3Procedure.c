@@ -1,5 +1,4 @@
 /// JavaScriptCore: b3/B3Procedure.cpp, B3SparseCollection.h, B3BasicBlockUtils.h (BSD, two clauses). The owner of blocks, values and variables, written anew in C.
-#include "dfg_graph.h"
 #include <stdio.h>
 #include "B3Internal.h"
 
@@ -309,8 +308,8 @@ void B3Procedure_deleteOrphans(B3Procedure *p)
         if (!BitVector_get(&inBlocks, v->index))
             Vector_append(p->arena, &toRemove, v);
         else if (v->kind.opcode == B3_Upsilon && !((B3UpsilonValue *)v)->phi) {
-            static char said[96];
-            snprintf(said, sizeof said, "an anchor that no phi takes, node %s", v->origin ? DFG_nodeNames[((const DFGNode *)v->origin)->op] : "?");
+            char said[96];
+            snprintf(said, sizeof said, "an anchor that no phi takes, value %u", v->index);
             B3_unreachable(said);
         } else if (v->kind.opcode == B3_Upsilon && !BitVector_get(&inBlocks, ((B3UpsilonValue *)v)->phi->index))
             B3Value_replaceWithNop(v);
