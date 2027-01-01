@@ -240,7 +240,7 @@ static JSValue string_buffer_end(StringBuffer *s)
     StringImpl *impl;
     if (s->error_status)
         return JS_EXCEPTION;
-    if ((s->len << s->is_wide_char) <= StringBuffer_mostBytesCopied) {
+    if (((size_t)s->len << s->is_wide_char) <= StringBuffer_mostBytesCopied) {
         impl = s->is_wide_char ? StringImpl_create16(s->letters, s->len) : StringImpl_create8(s->letters, s->len);
         string_buffer_free(s);
     } else {

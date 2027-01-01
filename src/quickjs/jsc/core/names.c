@@ -296,7 +296,7 @@ static bool JS_AtomIsArrayIndex(JSContext *ctx, uint32_t *pval, JSAtom atom)
         return true;
     }
     uint32_t number;
-    if (StringImpl_isSymbol(impl) || !js_view_is_num(StringImpl_view(impl), &number) || number == UINT32_MAX)
+    if (!impl || StringImpl_isSymbol(impl) || !js_view_is_num(StringImpl_view(impl), &number) || number == UINT32_MAX)
         return false;
     *pval = number;
     return true;
@@ -309,7 +309,7 @@ static JSValue JS_AtomIsNumericIndex1(JSContext *ctx, JSAtom atom)
     const StringImpl *impl = JSAtom_impl(ctx->rt, atom);
     if (__JS_AtomIsTaggedInt(atom))
         return js_int32(__JS_AtomToUInt32(atom));
-    if (StringImpl_isSymbol(impl) || !StringView_toCanonicalNumber(StringImpl_view(impl), &number))
+    if (!impl || StringImpl_isSymbol(impl) || !StringView_toCanonicalNumber(StringImpl_view(impl), &number))
         return JS_UNDEFINED;
     return js_number(number);
 }

@@ -786,15 +786,13 @@ bool VMTexts_initialize(VM *vm, VMTexts *t, const Structure *stringStructure, co
         t->symbolHead = (JSCell){ StructureID_encode(symbolStructure), 0, 0, 0, 0 };
     if (symbolStructure)
         memcpy((char *)&t->symbolHead + 4, &symbolStructure->typeInfoBlob, 4);
-    t->stringType = (HeapCellType){ MayNeedDestruction, HeapCell_JSCell, JSString_destroy, false };
-    t->symbolType = (HeapCellType){ NeedsDestruction, HeapCell_JSCell, Symbol_destroy, false };
+    t->stringType = (HeapCellType){ .destruction = MayNeedDestruction, .cellKind = HeapCell_JSCell, .destroy = JSString_destroy };
+    t->symbolType = (HeapCellType){ .destruction = NeedsDestruction, .cellKind = HeapCell_JSCell, .destroy = Symbol_destroy };
     MarkedSpace *space = Heap_objectSpace(vm);
     IsoSubspace_initialize(&t->stringSpace, space, "JSString", &t->stringType, sizeof(JSString), &space->defaultAllocator);
     IsoSubspace_initialize(&t->ropeStringSpace, space, "JSRopeString", &t->stringType, sizeof(JSRopeString), &space->defaultAllocator);
     IsoSubspace_initialize(&t->symbolSpace, space, "Symbol", &t->symbolType, sizeof(Symbol), &space->defaultAllocator);
-    static const MarkingConstraint constraint = { .abbreviatedName = "Tx", .name = "Texts", .execute = visitTexts, .volatility = GreyedByExecution };
-    MarkingConstraint own = constraint;
-    own.opaque_ = t;
+    MarkingConstraint own = { .abbreviatedName = "Tx", .name = "Texts", .execute = visitTexts, .volatility = GreyedByExecution, .opaque_ = t };
     Heap_addMarkingConstraint(vm, &own);
     Heap_registerEndOfCollectionPass(End_vm, finalizeTexts);
     Heap_registerEndOfCollectionPass(End_destroyRetainedStrings, destroyRetainedStrings);

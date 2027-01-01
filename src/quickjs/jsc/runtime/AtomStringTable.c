@@ -125,6 +125,8 @@ static void freeAtoms(StringImpl **atoms)
 }
 void AtomStringTable_freeAtomsOfBefore(AtomStringTable *t)
 {
+    if (!t->atoms)
+        return;
     freeAtoms((StringImpl **)(void *)t->atoms[-1]);
     t->atoms[-1] = NULL;
 }
@@ -185,8 +187,7 @@ bool AtomStringTable_initialize(AtomStringTable *t)
     t->table = calloc(size, sizeof *t->table);
     t->atoms = allocateAtoms(t->atomCapacity, NULL);
     if (!t->table || !t->atoms) {
-        free(t->table);
-        freeAtoms(t->atoms);
+        AtomStringTable_end(t);
         return false;
     }
     t->tableMask = size - 1;
@@ -343,7 +344,7 @@ StringImpl *JSAtom_string(VM *vm, JSAtom name)
         return StringImpl_create8((const Latin1Character *)digits, (uint32_t)length);
     }
     StringImpl *s = JSAtom_impl(vm, name);
-    if (StringImpl_isSymbol(s))
+    if (s && StringImpl_isSymbol(s))
         s = s->owner;
     return s ? StringImpl_ref(s) : NULL;
 }

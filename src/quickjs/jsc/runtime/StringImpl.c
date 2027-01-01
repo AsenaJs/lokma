@@ -132,7 +132,7 @@ uint32_t StringView_hash(StringView v)
 
 uint32_t StringImpl_hash(StringImpl *s)
 {
-    uint32_t h = s->hashAndFlags >> StringImpl_flagCount;
+    uint32_t h = __atomic_load_n(&s->hashAndFlags, __ATOMIC_RELAXED) >> StringImpl_flagCount;
     if (h)
         return h;
     h = StringView_hash(StringImpl_view(s));
@@ -248,7 +248,7 @@ StringImpl *StringImpl_createSubstringSharingImpl(StringImpl *s, uint32_t offset
     StringView v = StringView_substring(StringImpl_view(s), offset, length);
     if (((size_t)length << !v.is8Bit) <= StringImpl_mostBytesCopiedOfSubstring)
         return v.is8Bit ? StringImpl_create8(v.data, length) : StringImpl_create16(v.data, length);
-    StringImpl *owner = (s->hashAndFlags & StringImpl_bufferOwnershipMask) == StringImpl_BufferSubstring ? s->owner : s;
+    StringImpl *owner = (__atomic_load_n(&s->hashAndFlags, __ATOMIC_RELAXED) & StringImpl_bufferOwnershipMask) == StringImpl_BufferSubstring ? s->owner : s;
     StringImpl *piece = newImpl(0, v.data, length, v.is8Bit, StringImpl_BufferSubstring, owner);
     if (piece)
         StringImpl_ref(owner);
@@ -259,7 +259,7 @@ void StringImpl_destroy(VM *vm, StringImpl *s)
 {
     if (s->hashAndFlags & (StringImpl_flagIsAtom | StringImpl_flagIsSymbol))
         AtomStringTable_remove(VM_atomStringTable(vm), s);
-    switch (s->hashAndFlags & StringImpl_bufferOwnershipMask) {
+    switch (__atomic_load_n(&s->hashAndFlags, __ATOMIC_RELAXED) & StringImpl_bufferOwnershipMask) {
     case StringImpl_BufferInternal:
         break;
     case StringImpl_BufferOwned:
@@ -282,11 +282,10 @@ void StringImpl_destroy(VM *vm, StringImpl *s)
 
 size_t StringImpl_cost(StringImpl *s)
 {
-    while ((s->hashAndFlags & StringImpl_bufferOwnershipMask) == StringImpl_BufferSubstring && s->owner)
+    while ((__atomic_load_n(&s->hashAndFlags, __ATOMIC_RELAXED) & StringImpl_bufferOwnershipMask) == StringImpl_BufferSubstring && s->owner)
         s = s->owner;
-    if (StringImpl_isStatic(s) || s->hashAndFlags & StringImpl_flagDidReportCost)
+    if (StringImpl_isStatic(s) || (__atomic_fetch_or(&s->hashAndFlags, StringImpl_flagDidReportCost, __ATOMIC_RELAXED) & StringImpl_flagDidReportCost))
         return 0;
-    __atomic_fetch_or(&s->hashAndFlags, StringImpl_flagDidReportCost, __ATOMIC_RELAXED);
     return (size_t)s->length << !StringImpl_is8Bit(s);
 }
 
@@ -294,7 +293,7 @@ size_t StringImpl_costDuringGC(const StringImpl *s)
 {
     if (StringImpl_isStatic(s))
         return 0;
-    if ((s->hashAndFlags & StringImpl_bufferOwnershipMask) == StringImpl_BufferSubstring)
+    if ((__atomic_load_n(&s->hashAndFlags, __ATOMIC_RELAXED) & StringImpl_bufferOwnershipMask) == StringImpl_BufferSubstring)
         return s->owner ? StringImpl_costDuringGC(s->owner) : 0;
     size_t bytes = (size_t)s->length << !StringImpl_is8Bit(s), holders = s->refCount / StringImpl_refCountIncrement;
     return (bytes + holders - 1) / holders;

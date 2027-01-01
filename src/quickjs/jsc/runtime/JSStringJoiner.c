@@ -140,7 +140,7 @@ static int64_t joinedLength(JSGlobalObject *ctx, StringView separator, uint64_t 
 {
     if (!count)
         return 0;
-    if (count - 1 <= JSString_MaxLength || !separator.length) {
+    if (accumulated <= JSString_MaxLength && (count - 1 <= JSString_MaxLength || !separator.length)) {
         const uint64_t length = separator.length * (count - 1) + accumulated;
         if (length <= JSString_MaxLength)
             return (int64_t)length;
