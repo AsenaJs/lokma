@@ -5,11 +5,17 @@ typedef struct Override {
     B3BasicBlock *block;
     bool hasValue, isNonZero;
     int64_t value;
-    B3Value *valueNode;
+    B3Value *source, *valueNode;
+    struct Override *previous;
 } Override;
-typedef Vector(Override) Overrides;
 
-typedef struct PathConstants { B3Procedure *proc; Arena arena; const Dominators *dominators; HashMap overrides; B3InsertionSet insertionSet; } PathConstants;
+typedef struct PathConstants {
+    B3Procedure *proc;
+    Arena arena;
+    Override *byBlock, **active;
+    uint32_t valueCount;
+    B3InsertionSet insertionSet;
+} PathConstants;
 
 static Override constantAt(B3BasicBlock *block, int64_t value)
 {
@@ -18,12 +24,10 @@ static Override constantAt(B3BasicBlock *block, int64_t value)
 
 static void addOverride(PathConstants *c, B3Value *v, Override override)
 {
-    if (override.block->predecessors.size != 1)
+    if (!override.block->index || override.block->predecessors.size != 1)
         return;
-    uint64_t *entry = HashMap_add(&c->arena, &c->overrides, (uintptr_t)v, 0, NULL);
-    if (!*entry)
-        *entry = (uintptr_t)Arena_allocate(&c->arena, sizeof(Overrides));
-    Vector_append(&c->arena, (Overrides *)*entry, override);
+    override.source = v;
+    c->byBlock[override.block->index] = override;
 }
 
 static void collectOverrides(PathConstants *c)
@@ -59,34 +63,10 @@ static B3Value *insertIntConstant(PathConstants *c, uint32_t index, const B3Valu
     return B3InsertionSet_insertValue(&c->insertionSet, index, B3Procedure_addIntConstant(c->proc, like->origin, like->type, value));
 }
 
-static void installConstants(PathConstants *c)
+static Override getOverride(const PathConstants *c, const B3Value *v)
 {
-    for (uint32_t e = 0; e < c->overrides.size; e++) {
-        Overrides *forValue = (Overrides *)c->overrides.entries[e].value;
-        Vector_for(forValue, i) {
-            Override *override = &forValue->data[i];
-            if (!override->hasValue)
-                continue;
-            override->valueNode = insertIntConstant(c, 0, (const B3Value *)c->overrides.entries[e].key, override->value);
-            B3InsertionSet_execute(&c->insertionSet, override->block);
-        }
-    }
-}
-
-static Override getOverride(const PathConstants *c, const B3BasicBlock *block, const B3Value *v)
-{
-    Override result = { 0 };
-    const uint64_t *entry = HashMap_find(&c->overrides, (uintptr_t)v);
-    if (!entry)
-        return result;
-    const Overrides *forValue = (const Overrides *)*entry;
-    Vector_for(forValue, i) {
-        const Override *override = &forValue->data[i];
-        if (Dominators_dominates(c->dominators, override->block->index, block->index)
-            && ((override->hasValue && !result.hasValue) || (override->isNonZero && !result.isNonZero)))
-            result = *override;
-    }
-    return result;
+    const Override *active = v->index < c->valueCount ? c->active[v->index] : NULL;
+    return active ? *active : (Override){ 0 };
 }
 
 static bool isIntZero(const B3Value *v)
@@ -97,22 +77,37 @@ static bool isIntZero(const B3Value *v)
 static bool applyOverrides(PathConstants *c)
 {
     bool changed = false;
-    Vector_for(&c->proc->blocks, b) {
+    GraphVisitList order = { 0 };
+    Dominators_blocksInDominatorTreePreOrder(&c->arena, B3Procedure_dominators(c->proc), DominatorTreeChildOrder_Any, &order);
+    Vector_for(&order, step) {
+        uint32_t b = order.data[step].node;
         B3BasicBlock *block = c->proc->blocks.data[b];
-        if (!block)
+        Override *fact = &c->byBlock[b];
+        if (order.data[step].order == GraphVisitOrder_Post) {
+            if (fact->source)
+                c->active[fact->source->index] = fact->previous;
             continue;
+        }
+        if (fact->source) {
+            fact->previous = c->active[fact->source->index];
+            if (fact->hasValue)
+                fact->valueNode = insertIntConstant(c, 0, fact->source, fact->value);
+            else if (fact->previous)
+                fact->valueNode = fact->previous->valueNode;
+            c->active[fact->source->index] = fact;
+        }
         Vector_for(&block->values, i) {
             B3Value *v = block->values.data[i];
             B3Opcode opcode = v->kind.opcode;
             if (opcode == B3_Branch) {
-                if (getOverride(c, block, v->child[0]).isNonZero) {
+                if (getOverride(c, v->child[0]).isNonZero) {
                     B3BasicBlock_replaceTerminalWithJump(block, v, block->successors.data[0]);
                     changed = true;
                 }
-            } else if ((opcode == B3_Equal || opcode == B3_NotEqual) && isIntZero(v->child[1]) && getOverride(c, block, v->child[0]).isNonZero)
+            } else if ((opcode == B3_Equal || opcode == B3_NotEqual) && isIntZero(v->child[1]) && getOverride(c, v->child[0]).isNonZero)
                 B3Value_replaceWithIdentity(v, insertIntConstant(c, i, v, opcode == B3_NotEqual));
             for (uint32_t child = 0; child < B3Value_numChildren(v); child++) {
-                Override override = getOverride(c, block, B3Value_children(v)[child]);
+                Override override = getOverride(c, B3Value_children(v)[child]);
                 if (override.valueNode)
                     B3Value_children(v)[child] = override.valueNode;
             }
@@ -125,11 +120,12 @@ static bool applyOverrides(PathConstants *c)
 void B3_foldPathConstants(B3Procedure *p)
 {
     B3PhaseScope_begin(p, "foldPathConstants");
-    PathConstants c = { .proc = p, .dominators = B3Procedure_dominators(p) };
+    PathConstants c = { .proc = p, .valueCount = p->values.size };
     Arena_begin(&c.arena);
     B3InsertionSet_init(&c.insertionSet, p);
+    c.byBlock = Arena_allocate(&c.arena, p->blocks.size * sizeof *c.byBlock);
+    c.active = Arena_allocate(&c.arena, c.valueCount * sizeof *c.active);
     collectOverrides(&c);
-    installConstants(&c);
     if (applyOverrides(&c)) {
         B3Procedure_resetReachability(p);
         B3Procedure_invalidateCFG(p);

@@ -1,5 +1,5 @@
 #include "../B3Reader.h"
-#include "B3Interpreter.h"
+#include "B3Random.h"
 #include "options.h"
 
 static void writePiece(void *file, const char *piece)
@@ -250,6 +250,100 @@ static void paths(void)
     Arena_end(&arena);
 }
 
+static void entryLoop(bool repair)
+{
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    B3BasicBlock *entry = B3Procedure_addBlock(p, 1), *done = B3Procedure_addBlock(p, 1);
+    if (repair) {
+        B3Variable *v = B3Procedure_addVariable(p, B3_Int64);
+        B3Value *previous = accessVariable(p, entry, v, NULL);
+        accessVariable(p, entry, v, number(p, entry, 1));
+        branch(p, entry, previous, done, entry);
+        put(p, done, B3_Return, B3_Void, previous, NULL);
+    } else {
+        B3Value *x = argument(p, entry);
+        branch(p, entry, x, entry, done);
+        put(p, done, B3_Return, B3_Void, x, NULL);
+    }
+    B3Procedure_resetReachability(p);
+    B3_validate(p, NULL);
+    result(p, 0, repair);
+    if (repair)
+        B3_fixSSA(p);
+    else
+        B3_foldPathConstants(p);
+    B3_validate(p, NULL);
+    result(p, 0, repair);
+    Arena_end(&arena);
+}
+
+static void wideSwitch(void)
+{
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    B3BasicBlock *entry = B3Procedure_addBlock(p, 1);
+    B3Value *x = argument(p, entry);
+    B3SwitchValue *sw = (B3SwitchValue *)put(p, entry, B3_Switch, B3_Void, x, NULL);
+    enum { count = 1024 };
+    for (unsigned i = 0; i <= count; i++) {
+        B3BasicBlock *target = B3Procedure_addBlock(p, 1);
+        put(p, target, B3_Return, B3_Void, x, NULL);
+        B3FrequentedBlock edge = { target, FrequencyClass_Normal };
+        if (i < count)
+            B3SwitchValue_appendCase(sw, entry, i, edge);
+        else
+            B3SwitchValue_setFallThrough(sw, entry, edge);
+    }
+    B3Procedure_resetReachability(p);
+    B3_foldPathConstants(p);
+    B3_validate(p, NULL);
+    for (unsigned i = 0; i <= count; i++) {
+        B3Value *value = Vector_last(&entry->successors.data[i].block->values)->child[0];
+        B3_check(i == count ? value == x : value->kind.opcode == B3_Const64 && ((B3ConstValue *)value)->i64 == i, "case scope");
+    }
+    Arena_end(&arena);
+}
+
+static void randomized(void)
+{
+    enum { graphs = 2048, inputs = 4 };
+    for (unsigned seed = 0; seed < graphs; seed++) {
+        Arena arena;
+        Arena_begin(&arena);
+        B3Procedure *p = B3Random_procedure(&arena, seed);
+        B3_validate(p, NULL);
+        B3Run before[inputs];
+        uint8_t memory[inputs][B3Random_memorySize];
+        for (unsigned i = 0; i < inputs; i++) {
+            B3Random_input(&before[i], memory[i], seed * 16 + i);
+            B3Interpreter_run(p, &before[i]);
+        }
+        B3_ensureLoopPreHeaders(p);
+        B3_validate(p, NULL);
+        B3_duplicateTails(p);
+        B3_validate(p, NULL);
+        B3_fixSSA(p);
+        B3_validate(p, NULL);
+        B3_foldPathConstants(p);
+        B3_validate(p, NULL);
+        for (unsigned i = 0; i < inputs; i++) {
+            B3Run after;
+            uint8_t bytes[B3Random_memorySize];
+            B3Random_input(&after, bytes, seed * 16 + i);
+            B3Interpreter_run(p, &after);
+            if (!B3Run_isSame(&before[i], &after) || memcmp(memory[i], bytes, sizeof bytes)) {
+                fprintf(stderr, "mismatch for graph %u input %u\n", seed, i);
+                abort();
+            }
+        }
+        Arena_end(&arena);
+    }
+    printf("%u graphs, %u matching executions\n", graphs, graphs * inputs);
+}
+
 int main(int argc, char **argv)
 {
     Options.validateGraphAtEachPhase = true;
@@ -257,7 +351,11 @@ int main(int argc, char **argv)
     diamond(true);
     loop();
     paths();
+    entryLoop(true);
+    entryLoop(false);
+    wideSwitch();
     Options.validateGraphAtEachPhase = false;
+    randomized();
     for (int i = 1; i < argc; i++)
         replay(argv[i]);
     return 0;

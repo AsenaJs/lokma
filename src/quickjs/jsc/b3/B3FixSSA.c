@@ -308,6 +308,15 @@ static bool fixSSA(SSAFixer *f)
         }
         return false;
     }
+    B3BasicBlock *entry = p->blocks.data[0];
+    if (entry->predecessors.size) {
+        B3BlockInsertionSet blocks = { .proc = p };
+        B3BasicBlock *initial = B3BlockInsertionSet_insertBefore(&blocks, entry, entry->frequency);
+        B3BasicBlock_append(p, initial, B3Procedure_add(p, B3Kind_make(B3_Jump), B3_Void, entry->values.data[0]->origin, 0, NULL));
+        B3BasicBlock_setSuccessor(initial, (B3FrequentedBlock){ entry, FrequencyClass_Normal });
+        B3BasicBlock_addPredecessor(entry, initial);
+        B3BlockInsertionSet_execute(&blocks);
+    }
     B3_breakCriticalEdges(p);
     fixSSAGlobally(f);
     B3Procedure_deleteVariablesBut(p, &(BitVector){ 0 });
