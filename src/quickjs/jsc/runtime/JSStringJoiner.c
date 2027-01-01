@@ -241,11 +241,10 @@ JSString *JSExactLengthJoiner_tryJoin(JSGlobalObject *ctx, StringView separator,
             putInteger(&out, JSValue_asInt32(v));
         else if (v != ValueUndefined && v != ValueNull) {
             JSString *string = asString(v) ? asString(v) : v == ValueTrue ? small->trueString : small->falseString;
-            StringView view;
-            if (!JSString_view(ctx, string, &view))
+            uint32_t stringLength = JSString_length(string);
+            if (!JSString_resolveToBuffer(ctx, string, out.at, out.is8Bit))
                 return StringImpl_deref(vm, result), NULL;
-            if (view.length)
-                put(&out, view);
+            out.at += (size_t)stringLength << !out.is8Bit;
             ensureStillAlive(string);
         }
     }

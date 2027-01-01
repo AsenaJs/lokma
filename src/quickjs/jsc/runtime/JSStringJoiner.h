@@ -26,6 +26,8 @@ void JSStringJoiner_appendInt32(JSStringJoiner *j, int32_t value), JSStringJoine
 /// NULL: it threw.
 JSString *JSStringJoiner_join(JSGlobalObject *ctx, JSStringJoiner *j);
 
+/// Writes the letters of `s` directly into `buffer` in the requested width. False: no memory, thrown.
+bool JSString_resolveToBuffer(JSGlobalObject *ctx, const JSString *s, void *buffer, bool is8Bit);
 /// JSExactLengthJoiner: places of kind Int32 or Contiguous whose texts have a length that is known without making them. NULL without an exception: there is a hole or another value, nothing was done.
 JSString *JSExactLengthJoiner_tryJoin(JSGlobalObject *ctx, StringView separator, const JSValue *data, uint32_t length);
 #endif

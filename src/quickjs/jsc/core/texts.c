@@ -191,8 +191,12 @@ static int string_buffer_puts8(StringBuffer *s, const char *str) { return string
 
 static int string_buffer_concat(StringBuffer *s, JSString *p, uint32_t from, uint32_t to)
 {
+    if (s->error_status)
+        return -1;
     if (to <= from)
         return 0;
+    if (!js_text_letters(s->ctx, p))
+        return string_buffer_set_error(s);
     StringView v = StringView_substring(js_view_of_text(p), from, to - from);
     int result = v.is8Bit ? string_buffer_write8(s, v.data, v.length) : string_buffer_write16(s, v.data, v.length);
     ensureStillAlive(p);
@@ -352,11 +356,23 @@ const char *JS_ToCStringLen2(JSContext *ctx, size_t *plen, JSValueConst val1, bo
     uint64_t bytes = v.length;
     const uint8_t *narrow = v.data;
     const uint16_t *wide = v.data;
-    if (v.is8Bit)
+    if (v.is8Bit) {
         for (uint32_t i = 0; i < v.length; i++)
             bytes += narrow[i] >> 7;
-    else
+    } else if ((uint64_t)v.length * 3 <= JS_STRING_LEN_MAX) {
         bytes *= 3;
+    } else {
+        bytes = 0;
+        for (uint32_t i = 0; i < v.length;) {
+            uint32_t c = wide[i++];
+            if (!cesu8 && is_hi_surrogate(c) && i < v.length && is_lo_surrogate(wide[i])) {
+                i++;
+                bytes += 4;
+            } else {
+                bytes += 1 + (c >= 0x80) + (c >= 0x800);
+            }
+        }
+    }
     void *room = NULL;
     StringImpl *impl = bytes <= JS_STRING_LEN_MAX ? StringImpl_tryCreateTerminated((uint32_t)bytes, true, &room) : NULL;
     if (!impl) {

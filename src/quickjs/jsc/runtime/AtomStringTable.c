@@ -225,17 +225,34 @@ void AtomStringTable_end(AtomStringTable *t)
     *t = (AtomStringTable){ 0 };
 }
 
-static StringImpl *addNew(AtomStringTable *t, StringImpl *s, uint32_t hash)
+static StringImpl *addNewAt(AtomStringTable *t, StringImpl *s, uint32_t place)
 {
     JSAtom index = parseIndex(StringImpl_view(s));
     if (index)
         s->atom = index;
     else if (!takeNumber(t, s))
         return NULL;
-    t->table[placeOf(t->table, t->tableMask, StringImpl_view(s), hash)] = s;
+    t->table[place] = s;
     t->count++;
     __atomic_fetch_or(&s->hashAndFlags, StringImpl_flagIsAtom, __ATOMIC_RELEASE);
     return s;
+}
+
+static StringImpl *addMiss(AtomStringTable *t, StringView letters, uint32_t hash, uint32_t place)
+{
+    uint32_t mask = t->tableMask;
+    if (!reserveOne(&t->table, &t->tableMask, t->count))
+        return NULL;
+    StringImpl *s = letters.is8Bit ? StringImpl_create8(letters.data, letters.length) : StringImpl_create8BitIfPossible(letters.data, letters.length);
+    if (!s)
+        return NULL;
+    s->hashAndFlags |= hash << StringImpl_flagCount;
+    if (t->tableMask != mask)
+        place = placeOf(t->table, t->tableMask, StringImpl_view(s), hash);
+    if (addNewAt(t, s, place))
+        return s;
+    free(s);
+    return NULL;
 }
 
 StringImpl *AtomStringImpl_lookUp(const AtomStringTable *t, StringView letters)
@@ -246,19 +263,11 @@ StringImpl *AtomStringImpl_lookUp(const AtomStringTable *t, StringView letters)
 StringImpl *AtomStringImpl_add(AtomStringTable *t, StringView letters)
 {
     uint32_t hash = StringView_hash(letters);
-    StringImpl *s = t->table[placeOf(t->table, t->tableMask, letters, hash)];
+    uint32_t place = placeOf(t->table, t->tableMask, letters, hash);
+    StringImpl *s = t->table[place];
     if (s)
         return StringImpl_ref(s);
-    if (!reserveOne(&t->table, &t->tableMask, t->count))
-        return NULL;
-    s = letters.is8Bit ? StringImpl_create8(letters.data, letters.length) : StringImpl_create8BitIfPossible(letters.data, letters.length);
-    if (!s)
-        return NULL;
-    StringImpl_hash(s);
-    if (addNew(t, s, hash))
-        return s;
-    free(s);
-    return NULL;
+    return addMiss(t, letters, hash, place);
 }
 
 StringImpl *AtomStringImpl_addImpl(VM *vm, AtomStringTable *t, StringImpl *s)
@@ -266,13 +275,20 @@ StringImpl *AtomStringImpl_addImpl(VM *vm, AtomStringTable *t, StringImpl *s)
     if (StringImpl_isAtom(s))
         return s;
     uint32_t hash = StringImpl_isSymbol(s) ? StringView_hash(StringImpl_view(s)) : StringImpl_hash(s);
-    StringImpl *known = t->table[placeOf(t->table, t->tableMask, StringImpl_view(s), hash)];
+    uint32_t place = placeOf(t->table, t->tableMask, StringImpl_view(s), hash);
+    StringImpl *known = t->table[place];
     if (known) {
         StringImpl_ref(known);
     } else if (StringImpl_isStatic(s) || StringImpl_isSymbol(s) || (s->hashAndFlags & StringImpl_bufferOwnershipMask) == StringImpl_BufferSubstring) {
-        known = AtomStringImpl_add(t, StringImpl_view(s));
-    } else if (reserveOne(&t->table, &t->tableMask, t->count) && addNew(t, s, hash)) {
-        return s;
+        known = addMiss(t, StringImpl_view(s), hash, place);
+    } else {
+        uint32_t mask = t->tableMask;
+        if (reserveOne(&t->table, &t->tableMask, t->count)) {
+            if (t->tableMask != mask)
+                place = placeOf(t->table, t->tableMask, StringImpl_view(s), hash);
+            if (addNewAt(t, s, place))
+                return s;
+        }
     }
     StringImpl_deref(vm, s);
     return known;
@@ -319,11 +335,20 @@ StringImpl *SymbolImpl_create(VM *vm, AtomStringTable *t, StringImpl *descriptio
 
 StringImpl *SymbolRegistry_symbolForKey(VM *vm, AtomStringTable *t, StringImpl *key)
 {
+    StringView view = StringImpl_view(key);
+    uint32_t hash = StringView_hash(view);
+    uint32_t place = 0;
+    bool hadRegistry = t->registry != NULL;
+    if (hadRegistry) {
+        place = registryPlace(t, view, hash);
+        if (t->registry[place])
+            return StringImpl_ref(t->registry[place]);
+    }
+    uint32_t mask = t->registryMask;
     if (!reserveOne(&t->registry, &t->registryMask, t->registryCount))
         return NULL;
-    uint32_t hash = StringView_hash(StringImpl_view(key)), place = registryPlace(t, StringImpl_view(key), hash);
-    if (t->registry[place])
-        return StringImpl_ref(t->registry[place]);
+    if (!hadRegistry || t->registryMask != mask)
+        place = registryPlace(t, view, hash);
     StringImpl *s = SymbolImpl_create(vm, t, key, false);
     if (!s)
         return NULL;

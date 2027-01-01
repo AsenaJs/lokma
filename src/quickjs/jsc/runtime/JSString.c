@@ -1,6 +1,6 @@
 /// Texts as cells, ropes, slices and the names made out of them. JSString.h and JSString.cpp are LGPL and were not opened: written from our own description. Resolving, names out of ropes, slices
 /// and the search in ropes follow JSStringInlines.h and KeyAtomStringCacheInlines.h (BSD).
-#include "JSString.h"
+#include "JSStringJoiner.h"
 #include <stdlib.h>
 
 #define MUST_TAIL_CALL __attribute__((musttail))
@@ -45,6 +45,8 @@ static JSString *createWithoutCost(VM *vm, StringImpl *impl)
 
 JSString *JSString_create(VM *vm, StringImpl *impl)
 {
+    if (!impl)
+        return NULL;
     size_t cost = StringImpl_cost(impl);
     JSString *s = createWithoutCost(vm, impl);
     if (cost)
@@ -266,6 +268,28 @@ static bool resolveToBuffer(VM *vm, const JSRopeString *r, void *buffer)
         return resolveToBuffer16(JSRopeString_fiber0(r), JSRopeString_fiber1(r), JSRopeString_fiber2(r), buffer, r->length, limit);
 }
 
+bool JSString_resolveToBuffer(JSGlobalObject *ctx, const JSString *s, void *buffer, bool is8Bit)
+{
+    uint32_t length = JSString_length(s);
+    if (!length)
+        return true;
+    if (!JSString_isNonSubstringRope(s)) {
+        StringView v = viewOfResolved(s);
+        if (is8Bit)
+            StringView_getCharacters8(v, buffer);
+        else
+            StringView_getCharacters16(v, buffer);
+        return true;
+    }
+    const JSRopeString *r = (const JSRopeString *)s;
+    uint8_t *limit = VM_fields(JS_GetRuntime(ctx))->softStackLimit;
+    bool ok = is8Bit ? resolveToBuffer8(JSRopeString_fiber0(r), JSRopeString_fiber1(r), JSRopeString_fiber2(r), buffer, r->length, limit)
+                     : resolveToBuffer16(JSRopeString_fiber0(r), JSRopeString_fiber1(r), JSRopeString_fiber2(r), buffer, r->length, limit);
+    if (!ok)
+        throwOutOfMemoryError(ctx);
+    return ok;
+}
+
 /// Takes over the count. The pieces and the length stay where they are: another thread may be reading the length.
 static void convertToNonRope(JSString *s, StringImpl *impl)
 {
@@ -404,6 +428,19 @@ static StringImpl *resolveToAtom(JSGlobalObject *ctx, JSString *s)
     return atom;
 }
 
+static StringImpl *installAtomOnRope(VM *vm, JSString *s, StringView v)
+{
+    StringImpl *atom = AtomStringImpl_add(&VM_texts(vm)->names, v);
+    if (!atom)
+        return NULL;
+    size_t cost = atom->refCount == StringImpl_refCountIncrement ? StringImpl_cost(atom) : 0;
+    convertToNonRope(s, atom);
+    if (cost)
+        Heap_reportExtraMemoryAllocated(vm, &s->cell, cost);
+    ensureStillAlive(s);
+    return atom;
+}
+
 StringImpl *JSString_tryResolveToAtom(VM *vm, JSString *s)
 {
     AtomStringTable *names = &VM_texts(vm)->names;
@@ -419,15 +456,7 @@ StringImpl *JSString_tryResolveToAtom(VM *vm, JSString *s)
             v = viewOfResolved(s);
         else if (!resolveToBuffer(vm, (const JSRopeString *)s, room))
             return NULL;
-        atom = AtomStringImpl_add(names, v);
-        if (!atom)
-            return NULL;
-        size_t cost = atom->refCount == StringImpl_refCountIncrement ? StringImpl_cost(atom) : 0;
-        convertToNonRope(s, atom);
-        if (cost)
-            Heap_reportExtraMemoryAllocated(vm, &s->cell, cost);
-        ensureStillAlive(s);
-        return atom;
+        return installAtomOnRope(vm, s, v);
     }
     StringImpl *own = JSString_valueInternal(s);
     atom = AtomStringImpl_addImpl(vm, names, StringImpl_ref(own));
@@ -467,10 +496,14 @@ bool JSString_toExistingAtom(JSGlobalObject *ctx, JSString *s, StringImpl **atom
     *atom = own && StringImpl_isAtom(own) ? own : AtomStringImpl_lookUp(&VM_texts(vm)->names, v);
     if (*atom && *atom != own) {
         StringImpl_ref(*atom);
-        if (!own)
+        if (!own) {
             convertToNonRope(s, *atom);
-        else if (!swapToAtomString(vm, s, *atom))
+        } else if (!swapToAtomString(vm, s, *atom)) {
             StringImpl_deref(vm, *atom);
+            *atom = NULL;
+            throwOutOfMemoryError(ctx);
+            return false;
+        }
     }
     return true;
 }
@@ -498,8 +531,12 @@ static JSString *makeKeyAtomString(JSGlobalObject *ctx, StringView v, JSString *
             return *slot;
     }
     if (s) {
-        if (!resolveToAtom(ctx, s))
+        if (JSString_isRope(s)) {
+            if (!installAtomOnRope(vm, s, v))
+                return throwOutOfMemoryError(ctx);
+        } else if (!resolveToAtom(ctx, s)) {
             return NULL;
+        }
     } else {
         StringImpl *atom = AtomStringImpl_add(&t->names, v);
         if (!atom)

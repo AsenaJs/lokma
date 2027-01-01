@@ -33,6 +33,7 @@ static void checkNames(VM *vm)
     assert(!memcmp(narrow, "a\0\xe9", 3));
     StringView key = { "a\0\xe9", 3, true };
     StringImpl *a = AtomStringImpl_add(t, key);
+    assert(a && (a->hashAndFlags >> StringImpl_flagCount) == StringView_hash(key));
     StringImpl *b = AtomStringImpl_add(t, (StringView){ wide, 3, false });
     assert(a && a == b && JSAtom_impl(vm, a->atom) == a);
     StringImpl *sym = SymbolRegistry_symbolForKey(vm, t, a);
@@ -47,6 +48,30 @@ static void checkNames(VM *vm)
     StringImpl_deref(vm, a);
     StringImpl_deref(vm, b);
     assert(!AtomStringImpl_lookUp(t, key));
+
+    StringImpl *keys[9], *syms[9];
+    char symName[32];
+    for (int i = 0; i < 8; ++i) {
+        snprintf(symName, sizeof symName, "reg-key-%d", i);
+        keys[i] = StringImpl_create8((const Latin1Character *)symName, (uint32_t)strlen(symName));
+        syms[i] = SymbolRegistry_symbolForKey(vm, t, keys[i]);
+        assert(syms[i]);
+    }
+    uint32_t maskAtHalf = t->registryMask;
+    assert(maskAtHalf == 15);
+    for (int i = 0; i < 8; ++i) {
+        StringImpl *hit = SymbolRegistry_symbolForKey(vm, t, keys[i]);
+        assert(hit == syms[i] && t->registryMask == maskAtHalf);
+        StringImpl_deref(vm, hit);
+    }
+    keys[8] = StringImpl_create8((const Latin1Character *)"reg-key-8", 9);
+    syms[8] = SymbolRegistry_symbolForKey(vm, t, keys[8]);
+    assert(syms[8] && t->registryMask == 31);
+    for (int i = 0; i < 9; ++i) {
+        StringImpl_deref(vm, syms[i]);
+        StringImpl_deref(vm, keys[i]);
+    }
+    assert(!t->registryCount);
 
     enum { count = 2048 };
     JSAtom atoms[count];
