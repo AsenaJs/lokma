@@ -85,7 +85,7 @@ export const FileToApply = b.dictionary(
 );
 export const PatchToApply = b.union({ text: b.string, hunks: b.array(HunkToApply), file: FileToApply });
 
-const texts = { oldText: b.string, newText: b.string } as const;
+const texts = { oldText: b.string.view, newText: b.string.view } as const;
 const throws = { capability: "heap", throws: true } as const;
 const text = {
   args: { ...texts, options: TextOptions.default({}) },

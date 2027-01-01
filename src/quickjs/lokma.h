@@ -135,6 +135,9 @@ typedef struct LkRuntime {
     /// program sends many times is copied once. `text_impl` is null if there is none.
     struct JSString *text;
     struct LkStringImpl *text_impl;
+    /// The last two long strings whose characters native code read in place, until the outermost scope closes: a part of
+    /// one that goes back to the program shares them. Null if there is none.
+    struct JSString *lent[2];
     /// What a collection that a program asks for does at its end. Null until an addon is loaded.
     void (*after_collection)(JSRuntime *rt);
     /// Set for good by lk_context_retire(): until then nobody asks whether the realm of a job is retired.
@@ -496,6 +499,8 @@ LkValue lk_text_of_latin1(JSContext *ctx, const uint8_t *bytes, size_t length);
 size_t lk_utf8_decode(const uint8_t *bytes, size_t length, uint16_t *units, size_t capacity);
 JSValue lk_new_utf8(JSContext *ctx, const char *bytes, size_t length);
 bool lk_view(JSContext *ctx, JSValueConst v, LkStringView *view);
+/// Keeps a long flat string whose characters native code was given, see `LkRuntime::lent`.
+void lk_lend_text(JSContext *ctx, JSValueConst text);
 
 typedef void StringReleaseExternal(void *context, void *characters, size_t length);
 

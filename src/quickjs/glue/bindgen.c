@@ -945,8 +945,11 @@ bool bindgen_to_string_view(JSContext *ctx, LkValue v, const BindgenContext *con
 {
     LkStringView view;
     v = bindgen_accept_string(ctx, v, context, mode);
+    if (v != LK_EMPTY && JS_VALUE_GET_TAG(lk_decode(v)) == JS_TAG_STRING_ROPE)
+        v = lk_own(ctx, js_linearize_string_rope(ctx, lk_decode(v)));
     if (v == LK_EMPTY || !lk_view(ctx, lk_decode(v), &view))
         return false;
+    lk_lend_text(ctx, lk_decode(v));
     uintptr_t bits = (uintptr_t)view.characters | (view.is_16_bit ? LK_SLICE_UTF16 : 0);
     *result = (EncodedSlice){ (const unsigned char *)bits, view.length };
     return true;

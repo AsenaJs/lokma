@@ -126,6 +126,15 @@ static no_inline void lk_forget_text(LkRuntime *runtime)
     lk_impl_deref(impl);
 }
 
+static no_inline void lk_take_lent_texts_back(LkRuntime *runtime)
+{
+    for (size_t index = 0; index < 2; index++) {
+        if (runtime->lent[index])
+            JS_FreeValueRT(runtime->rt, JS_MKPTR(JS_TAG_STRING, runtime->lent[index]));
+        runtime->lent[index] = NULL;
+    }
+}
+
 size_t lk_scope_open(LkRuntime *runtime)
 {
     runtime->depth++;
@@ -140,6 +149,8 @@ void lk_scope_close(LkRuntime *runtime, size_t mark)
         lk_settle(runtime, mark);
     if (unlikely(runtime->text_impl != NULL) && runtime->depth == 1)
         lk_forget_text(runtime);
+    if (unlikely(runtime->lent[0] != NULL) && runtime->depth == 1)
+        lk_take_lent_texts_back(runtime);
     runtime->depth--;
 }
 
@@ -825,6 +836,20 @@ bool lk_impl_is_shared(const LkStringImpl *impl)
     uint32_t flags = atomic_load_explicit(&((LkStringImpl *)impl)->hash_and_flags, memory_order_relaxed);
     return (flags & LK_IMPL_OWNERSHIP) == LK_IMPL_EXTERNAL
         && ((const StringImplOwner *)impl)->owner.external.release == lk_shared_text_release;
+}
+
+void lk_lend_text(JSContext *ctx, JSValueConst text)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    JSString *string = JS_VALUE_GET_STRING(text);
+    if (likely(((size_t)string->len << string->is_wide_char) < LK_LONG_TEXT) || string->kind == JS_STRING_KIND_SLICE
+        || !runtime->depth || runtime->lent[0] == string)
+        return;
+    if (runtime->lent[1])
+        JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, runtime->lent[1]));
+    runtime->lent[1] = runtime->lent[0];
+    runtime->lent[0] = string;
+    js_dup(text);
 }
 
 LkStringImpl *lk_impl_of(JSValueConst text)

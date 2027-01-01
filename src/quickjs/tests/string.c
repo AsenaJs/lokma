@@ -377,6 +377,32 @@ static void a_part_of_a_slice_is_a_copy(void)
     lk_scope_close(runtime, mark);
 }
 
+static void a_part_of_a_lent_text_shares_its_characters(void)
+{
+    static const char *const texts[] = { "'x'.repeat(1 << 20)", "'世'.repeat(1 << 20)" };
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    for (size_t i = 0; i < countof(texts); i++) {
+        LkValue text = js(texts[i]);
+        lk_lend_text(ctx, lk_decode(text));
+        LkStringView view;
+        CHECK(lk_view(ctx, lk_decode(text), &view));
+        uintptr_t bits = (uintptr_t)view.characters + ((size_t)5 << view.is_16_bit);
+        BunString part = { .tag = LK_BUN_STRING_SLICE,
+            .impl.encoded = { (const unsigned char *)(bits | (view.is_16_bit ? LK_SLICE_UTF16 : 0)), 1 << 19 } };
+        size_t before = runtime->rt->malloc_state.malloc_size;
+        JSValue value = lk_decode(BunString__toJS(ctx, &part));
+        CHECK(JS_VALUE_GET_STRING(value)->kind == JS_STRING_KIND_SLICE && JS_VALUE_GET_STRING(value)->len == 1 << 19);
+        CHECK(runtime->rt->malloc_state.malloc_size - before < 1000);
+    }
+    CHECK(runtime->lent[0] && runtime->lent[1]);
+    uint32_t depth = runtime->depth;
+    runtime->depth = 1;
+    lk_scope_close(runtime, mark);
+    CHECK(!runtime->lent[0] && !runtime->lent[1]);
+    runtime->depth = depth - 1;
+}
+
 static void strings_cross_threads_as_copies(void)
 {
     BunString string = latin1("shared");
@@ -1211,6 +1237,7 @@ static void ropes_fail_cleanly(void)
 RUN_TESTS(
     { "a part of the text that was asked for last shares its characters", a_part_of_the_text_that_was_asked_for_last_shares_its_characters },
     { "a part of a slice is a copy", a_part_of_a_slice_is_a_copy },
+    { "a part of a lent text shares its characters", a_part_of_a_lent_text_shares_its_characters },
     { "strings are made from bytes", strings_are_made_from_bytes },
     { "utf-8 is decoded as the standard says", utf8_is_decoded_as_the_standard_says },
     { "decoding stays inside what was counted", decoding_stays_inside_what_was_counted },

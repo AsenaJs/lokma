@@ -370,6 +370,22 @@ static JSValue string_part_of_kept_text(JSContext *ctx, const LkStringImpl *impl
     return js_sub_string(ctx, runtime->text, start, start + impl->length);
 }
 
+/// The same for a part of a string whose characters native code was lent: it comes back as a slice of them.
+static JSValue string_part_of_lent_text(JSContext *ctx, LkStringView part)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    for (size_t index = 0; index < 2 && runtime->lent[index]; index++) {
+        JSString *whole = runtime->lent[index];
+        LkStringView all = string_view_of_engine(whole);
+        if (part.is_16_bit != all.is_16_bit || !part.length || part.length > all.length)
+            continue;
+        uintptr_t start = (uintptr_t)part.characters - (uintptr_t)all.characters;
+        if (start <= (uintptr_t)(all.length - part.length) << all.is_16_bit)
+            return js_sub_string(ctx, whole, start >> all.is_16_bit, (start >> all.is_16_bit) + part.length);
+    }
+    return JS_UNINITIALIZED;
+}
+
 static JSValue string_new_from_bun(JSContext *ctx, const BunString *string)
 {
     switch (string->tag) {
@@ -385,7 +401,11 @@ static JSValue string_new_from_bun(JSContext *ctx, const BunString *string)
     case LK_BUN_STRING_STATIC:
         if (string_slice_is_utf8(string->impl.encoded))
             return string_new_from_utf8(ctx, string_slice_characters(string->impl.encoded), string->impl.encoded.len);
-        return string_new_value(ctx, string_view_of_slice(string->impl.encoded));
+        {
+            LkStringView view = string_view_of_slice(string->impl.encoded);
+            JSValue lent = string_part_of_lent_text(ctx, view);
+            return JS_IsUninitialized(lent) ? string_new_value(ctx, view) : lent;
+        }
     default:
         return js_empty_string(ctx->rt);
     }
