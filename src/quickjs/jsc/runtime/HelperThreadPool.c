@@ -42,6 +42,7 @@ static struct HelperThreadPool {
 static _Atomic uint32_t numberOfEnteredVMs;
 static _Thread_local uint32_t enteredVMsOnThread, forkGeneration;
 static _Thread_local uint32_t submissionDepth;
+static _Thread_local const uint32_t *taskGeneration;
 
 static inline void requirePoolInvariant(bool condition)
 {
@@ -219,7 +220,9 @@ static void wakeWorkers(void);
 static void work(Worker *worker, uint32_t generation)
 {
     HelperThreadClient *client = worker->client;
+    taskGeneration = &generation;
     TaskResult result = client->runOneTask(client);
+    taskGeneration = NULL;
     Lock_lock(&pool.lock);
     if (generation != forkGeneration)
         return;
@@ -450,6 +453,8 @@ bool HelperThreadPool_hasThread(void)
 
 void HelperThreadPool_willBlock(HelperThreadClient *client)
 {
+    if (taskGeneration && *taskGeneration != forkGeneration)
+        return;
     Lock_lock(&pool.lock);
     requirePoolInvariant(client->running > client->blocked);
     pool.blocked++;
@@ -460,6 +465,8 @@ void HelperThreadPool_willBlock(HelperThreadClient *client)
 }
 void HelperThreadPool_didUnblock(HelperThreadClient *client)
 {
+    if (taskGeneration && *taskGeneration != forkGeneration)
+        return;
     Lock_lock(&pool.lock);
     requirePoolInvariant(pool.blocked && client->blocked);
     pool.blocked--;

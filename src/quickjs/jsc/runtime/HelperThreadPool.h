@@ -40,6 +40,7 @@ HelperThreadStatistics HelperThreadPool_statistics(void);
 /// Prepare drains host submissions and holds the pool lock until the parent or child hook.
 /// Register host queue fork handlers before the first plan so prepare runs before the host locks its queue.
 /// A host request must enqueue asynchronously without taking client locks held by the caller or fork handlers.
+/// In the child, the host must discard all inherited worker requests, including any enqueue in progress.
 void HelperThreadPool_prepareFork(void), HelperThreadPool_parentAfterFork(void);
 /// No worker, no demand.
 void HelperThreadPool_childAfterFork(void);
