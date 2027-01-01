@@ -1,0 +1,44 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -71296,6 +71296,7 @@
+     return js_thisBigIntValue(ctx, this_val);
+ }
+
++#ifndef LOKMA_CORE
+ static JSValue js_bigint_asUintN(JSContext *ctx,
+                                   JSValueConst this_val,
+                                   int argc, JSValueConst *argv, int asIntN)
+@@ -71398,6 +71399,7 @@
+     }
+     return res;
+ }
++#endif
+
+ static const JSCFunctionListEntry js_bigint_funcs[] = {
+     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_asUintN], 2, js_bigint_asUintN, 0 ),
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -65,13 +65,13 @@
+ library/uri.c	shared	69640
+ library/date.c	shared	69931
+ library/bigint_object.c	shared	71182
+-library/base_objects.c	shared	71443
+-library/typed_array.c	shared	71841
+-library/atomics.c	shared	75211
+-library/performance.c	shared	75765
+-library/weak.c	shared	75915
+-core/weak_dead.c	core	76335
+-library/callsite.c	shared	76645
+-library/domexception.c	shared	76841
+-library/base64.c	shared	77073
+-library/end.c	shared	78121
++library/base_objects.c	shared	71445
++library/typed_array.c	shared	71843
++library/atomics.c	shared	75213
++library/performance.c	shared	75767
++library/weak.c	shared	75917
++core/weak_dead.c	core	76337
++library/callsite.c	shared	76647
++library/domexception.c	shared	76843
++library/base64.c	shared	77075
++library/end.c	shared	78123
