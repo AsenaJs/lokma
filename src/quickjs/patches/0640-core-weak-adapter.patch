@@ -198,3 +198,19 @@
  
  
  /// What happens on this core when the target of a weak reference dies, and the search for objects that only their own functions hold, which only a core that counts needs.
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -70,8 +70,8 @@
+ library/atomics.c	shared	75149
+ library/performance.c	shared	75703
+ library/weak.c	shared	75853
+-core/weak_dead.c	core	76273
+-library/callsite.c	shared	76583
+-library/domexception.c	shared	76779
+-library/base64.c	shared	77011
+-library/end.c	shared	78059
++core/weak_dead.c	core	76325
++library/callsite.c	shared	76635
++library/domexception.c	shared	76831
++library/base64.c	shared	77063
++library/end.c	shared	78111
