@@ -68,10 +68,12 @@ static ArrayBuffer *js_buffer_new(JSContext *ctx, size_t len, const size_t *max,
     } else {
         b = is_shared ? ArrayBuffer_tryCreateShared(rt, len, max) : ArrayBuffer_tryCreate(rt, len, max, !from);
     }
-    if (b && from)
+    if (b && from && len)
         memcpy(b->shared ? b->shared->data : b->data, from, len);
     return b;
 }
+/// Resizable buffers on this core live in a fixed virtual reservation (runtime/ArrayBuffer.h) and cannot relocate through a host reallocator, so adopting a resizable host block copies it into reserved
+/// storage and releases the host block through `realloc_func(..., 0)`.
 static ArrayBuffer *js_buffer_adopt(JSContext *ctx, uint8_t *data, size_t len, const size_t *max, bool is_shared, JSReallocArrayBufferDataFunc *realloc_func, void *opaque)
 {
     JSRuntime *rt = ctx->rt;
@@ -240,23 +242,22 @@ static JSValue js_array_buffer_transfer(JSContext *ctx, JSValueConst this_val, i
 static JSValue js_array_buffer_resize(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int class_id)
 {
     ArrayBuffer *b = js_buffer_this(ctx, this_val, class_id);
-    int64_t len;
-    (void)argc;
-    if (!b || JS_ToInt64(ctx, &len, argv[0]))
+    uint64_t len;
+    if (!b)
         return JS_EXCEPTION;
     if (!ArrayBuffer_isResizableOrGrowableShared(b))
         return JS_ThrowTypeError(ctx, "%s", b->shared ? "SharedArrayBuffer is not growable" : "ArrayBuffer is not resizable");
+    if (js_to_index(ctx, &len, argc > 0 ? argv[0] : JS_UNDEFINED, "newLength"))
+        return JS_EXCEPTION;
     if (ArrayBuffer_isDetached(b))
         return JS_ThrowTypeError(ctx, "Receiver is detached");
-    if (len < 0)
-        return JS_ThrowRangeError(ctx, "newLength cannot be negative");
     const size_t old = ArrayBuffer_byteLength(b);
-    GrowFailReason reason = (uint64_t)len > b->maxByteLength ? GrowFailReason_InvalidGrowSize : b->shared ? ArrayBuffer_grow(ctx->rt, b, (size_t)len) : ArrayBuffer_resize(ctx->rt, b, (size_t)len);
+    GrowFailReason reason = len > b->maxByteLength ? GrowFailReason_InvalidGrowSize : b->shared ? ArrayBuffer_grow(ctx->rt, b, (size_t)len) : ArrayBuffer_resize(ctx->rt, b, (size_t)len);
     if (reason == GrowFailReason_InvalidGrowSize)
-        return JS_ThrowRangeError(ctx, "%s failed with new byte length %" PRId64, b->shared ? "grow" : "ArrayBuffer resize", len);
+        return JS_ThrowRangeError(ctx, "%s failed with new byte length %" PRIu64, b->shared ? "grow" : "ArrayBuffer resize", len);
     if (reason != GrowFailReason_None)
         return JS_ThrowOutOfMemory(ctx);
-    js_count_steps(ctx->rt, js_steps_of_bytes(max_int64(len, (int64_t)old)));
+    js_count_steps(ctx->rt, js_steps_of_bytes(max_int64((int64_t)len, (int64_t)old)));
     return JS_UNDEFINED;
 }
 static JSValue js_array_buffer_slice(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic)
@@ -264,13 +265,12 @@ static JSValue js_array_buffer_slice(JSContext *ctx, JSValueConst this_val, int 
     const int class_id = magic >> 1;
     ArrayBuffer *b = js_buffer_this(ctx, this_val, class_id), *to;
     int64_t len, start, end;
-    (void)argc;
     if (!b)
         return JS_EXCEPTION;
     if (ArrayBuffer_isDetached(b))
         return JS_ThrowTypeError(ctx, "Receiver is detached");
     len = end = (int64_t)ArrayBuffer_byteLength(b);
-    if (JS_ToInt64Clamp(ctx, &start, argv[0], 0, len, len) || (!JS_IsUndefined(argv[1]) && JS_ToInt64Clamp(ctx, &end, argv[1], 0, len, len)))
+    if (JS_ToInt64Clamp(ctx, &start, argc > 0 ? argv[0] : JS_UNDEFINED, 0, len, len) || (argc > 1 && !JS_IsUndefined(argv[1]) && JS_ToInt64Clamp(ctx, &end, argv[1], 0, len, len)))
         return JS_EXCEPTION;
     const int64_t size = max_int64(end - start, 0);
     JSValue ctor = JS_SpeciesConstructor(ctx, this_val, JS_UNDEFINED), made;
@@ -332,7 +332,7 @@ bool js_view_may_change_length(const JSObject *p) { return JSArrayBufferView_isR
 static bool typed_array_is_immutable(JSObject *p) { return (void)p, false; }
 static bool typed_array_is_oob(JSObject *p) { return JSArrayBufferView_isOutOfBounds(js_view_at(p)); }
 static bool dataview_is_oob(JSObject *p) { return JSArrayBufferView_isOutOfBounds(js_view_at(p)); }
-static uint32_t typed_array_length(JSObject *p) { return (uint32_t)(JSArrayBufferView_isAutoLength(js_view_at(p)) ? JSArrayBufferView_length(js_view_at(p)) : js_view_at(p)->length); }
+static uint32_t typed_array_length(JSObject *p) { return js_view_length(p); }
 
 static JSValue js_view_buffer_object(JSContext *ctx, JSObject *p)
 {
@@ -421,6 +421,34 @@ static JSValue js_new_uint8array(JSContext *ctx, JSValue buffer)
     return made;
 }
 static bool js_is_big(int class_id) { return class_id == JS_CLASS_BIG_INT64_ARRAY || class_id == JS_CLASS_BIG_UINT64_ARRAY; }
+static bool js_view_fill_from_list(JSContext *ctx, JSArrayBufferView *dst, size_t offset, JSValueConst list, int64_t count)
+{
+    int64_t i = 0;
+    const JSValue *values;
+    uint32_t fast_len;
+    if (js_elements_of(list, &values, &fast_len) && (int64_t)fast_len == count) {
+        const bool is_big = isBigIntTypedArrayType(dst->object.cell.type);
+        for (; i < count; i++) {
+            if (js_poll_round(ctx, (uint32_t)i))
+                return false;
+            JSValue value = values[i];
+            if (JSValue_isCell(value) && !(is_big && JSValue_asCell(value)->type == HeapBigIntType))
+                break;
+            if (!JSArrayBufferView_setIndex(ctx, dst, (uint64_t)(offset + (size_t)i), value))
+                return false;
+        }
+    }
+    for (; i < count; i++) {
+        JSValue value = js_poll_round(ctx, (uint32_t)i) ? JS_EXCEPTION : JS_GetPropertyUint32(ctx, list, (uint32_t)i);
+        if (JS_IsException(value))
+            return false;
+        bool stored = JSArrayBufferView_setIndex(ctx, dst, (uint64_t)(offset + (size_t)i), value);
+        JS_FreeValue(ctx, value);
+        if (!stored)
+            return false;
+    }
+    return true;
+}
 static JSValue js_typed_array_constructor_obj(JSContext *ctx, JSValueConst new_target, JSValueConst obj, int classid)
 {
     JSValue made = JS_UNDEFINED, list = JS_UNDEFINED, proto = js_proto_for(ctx, new_target, classid);
@@ -443,13 +471,8 @@ static JSValue js_typed_array_constructor_obj(JSContext *ctx, JSValueConst new_t
         list = js_dup(obj);
     }
     made = js_view_new_own(ctx, proto, classid, (size_t)len, true);
-    if (JS_IsException(made))
+    if (JS_IsException(made) || !js_view_fill_from_list(ctx, js_view_cell(made), 0, list, len))
         goto fail;
-    for (int64_t i = 0; i < len; i++) {
-        JSValue value = js_poll_round(ctx, (uint32_t)i) ? JS_EXCEPTION : JS_GetPropertyUint32(ctx, list, (uint32_t)i);
-        if (JS_IsException(value) || JS_SetPropertyUint32(ctx, made, (uint32_t)i, value) < 0)
-            goto fail;
-    }
     JS_FreeValue(ctx, proto);
     JS_FreeValue(ctx, list);
     return made;
@@ -459,7 +482,7 @@ fail:
     JS_FreeValue(ctx, made);
     return JS_EXCEPTION;
 }
-static JSValue js_typed_array_constructor_ta(JSContext *ctx, JSValueConst new_target, JSValueConst src_obj, int classid, uint32_t len)
+static JSValue js_typed_array_from_ta(JSContext *ctx, JSValueConst new_target, JSValueConst src_obj, int classid, const uint32_t *explicit_len)
 {
     JSArrayBufferView *from = js_view_cell(src_obj);
     JSValue made = JS_EXCEPTION, proto = js_proto_for(ctx, new_target, classid);
@@ -469,24 +492,31 @@ static JSValue js_typed_array_constructor_ta(JSContext *ctx, JSValueConst new_ta
         JS_ThrowTypeErrorArrayBufferOOB(ctx);
     } else if (js_is_big(js_class_of(&from->object)) != js_is_big(classid)) {
         JS_ThrowTypeError(ctx, "Content types of source and new typed array are different");
-    } else if (len > JSArrayBufferView_length(from)) {
-        JS_ThrowRangeError(ctx, "length out of bounds");
-    } else if (!js_poll_work(ctx, len / 64)) {
-        made = js_view_new_own(ctx, proto, classid, len, false);
-        if (!JS_IsException(made))
-            RELEASE_ASSERT(JSArrayBufferView_setFromTypedArray(ctx, js_view_cell(made), 0, from, 0, len));
+    } else {
+        const uint32_t available = js_view_length(&from->object);
+        const uint32_t len = explicit_len ? *explicit_len : available;
+        if (len > available) {
+            JS_ThrowRangeError(ctx, "length out of bounds");
+        } else if (!js_poll_work(ctx, len / 64)) {
+            made = js_view_new_own(ctx, proto, classid, len, false);
+            if (!JS_IsException(made))
+                RELEASE_ASSERT(JSArrayBufferView_setFromTypedArray(ctx, js_view_cell(made), 0, from, 0, len));
+        }
     }
     JS_FreeValue(ctx, proto);
     return made;
 }
+static JSValue js_typed_array_constructor_ta(JSContext *ctx, JSValueConst new_target, JSValueConst src_obj, int classid, uint32_t len)
+{
+    return js_typed_array_from_ta(ctx, new_target, src_obj, classid, &len);
+}
 JSValue js_typed_array_constructor(JSContext *ctx, JSValueConst new_target, int argc, JSValueConst *argv, int classid)
 {
     const unsigned log = logElementSize(js_view_type(ctx, classid));
-    uint64_t len, offset;
+    uint64_t len = 0, offset = 0;
     bool follows = false;
-    (void)argc;
-    if (!JS_IsObject(argv[0])) {
-        if (JS_ToIndex(ctx, &len, argv[0]))
+    if (argc < 1 || !JS_IsObject(argv[0])) {
+        if (argc > 0 && JS_ToIndex(ctx, &len, argv[0]))
             return JS_EXCEPTION;
         JSValue proto = js_proto_for(ctx, new_target, classid);
         if (JS_IsException(proto))
@@ -497,32 +527,39 @@ JSValue js_typed_array_constructor(JSContext *ctx, JSValueConst new_target, int 
     }
     ArrayBuffer *b = js_buffer_of(argv[0]);
     if (!b)
-        return js_view_cell(argv[0]) && js_view_cell(argv[0])->object.cell.type != DataViewType ? js_typed_array_constructor_ta(ctx, new_target, argv[0], classid, js_view_length(JS_VALUE_GET_OBJ(argv[0])))
+        return js_view_cell(argv[0]) && js_view_cell(argv[0])->object.cell.type != DataViewType ? js_typed_array_from_ta(ctx, new_target, argv[0], classid, NULL)
             : js_typed_array_constructor_obj(ctx, new_target, argv[0], classid);
-    if (js_to_index(ctx, &offset, argv[1], "byteOffset"))
+    if (argc > 1 && js_to_index(ctx, &offset, argv[1], "byteOffset"))
         return JS_EXCEPTION;
     if (offset & (((uint64_t)1 << log) - 1))
         return JS_ThrowRangeError(ctx, "byteOffset modulo TypedArray.BYTES_PER_ELEMENT must be 0");
-    const bool has_length = !JS_IsUndefined(argv[2]);
+    const bool has_length = argc > 2 && !JS_IsUndefined(argv[2]);
     if (has_length && JS_ToIndex(ctx, &len, argv[2]))
         return JS_EXCEPTION;
     if (ArrayBuffer_isDetached(b))
         return JS_ThrowTypeErrorDetachedArrayBuffer(ctx);
-    const uint64_t rest = ArrayBuffer_byteLength(b) - offset;
+    const uint64_t byte_length = ArrayBuffer_byteLength(b);
     if (!has_length) {
         follows = ArrayBuffer_isResizableOrGrowableShared(b);
-        if (!follows && rest & (((uint64_t)1 << log) - 1))
+        if (offset > byte_length)
+            return JS_ThrowRangeError(ctx, follows ? "byteOffset exceeds source ArrayBuffer byteLength" : "Length out of range of buffer");
+        const uint64_t rest = byte_length - offset;
+        if (!follows && (rest & (((uint64_t)1 << log) - 1)))
             return JS_ThrowRangeError(ctx, "ArrayBuffer length minus the byteOffset is not a multiple of the element size");
-        if (follows && offset > ArrayBuffer_byteLength(b))
-            return JS_ThrowRangeError(ctx, "byteOffset exceeds source ArrayBuffer byteLength");
         len = rest >> log;
-    }
-    if (offset > ArrayBuffer_byteLength(b) || len > rest >> log)
+    } else if (offset > byte_length || len > ((byte_length - offset) >> log)) {
         return JS_ThrowRangeError(ctx, "Length out of range of buffer");
+    }
     JSValue proto = js_proto_for(ctx, new_target, classid);
     if (JS_IsException(proto))
         return proto;
-    JSValue made = ArrayBuffer_isDetached(b) ? JS_ThrowTypeErrorDetachedArrayBuffer(ctx) : js_view_new(ctx, proto, classid, argv[0], offset, follows ? NULL : &(size_t){ len });
+    JSValue made;
+    if (ArrayBuffer_isDetached(b))
+        made = JS_ThrowTypeErrorDetachedArrayBuffer(ctx);
+    else if (offset > ArrayBuffer_byteLength(b) || (!follows && len > ((ArrayBuffer_byteLength(b) - offset) >> log)))
+        made = JS_ThrowRangeError(ctx, "Length out of range of buffer");
+    else
+        made = js_view_new(ctx, proto, classid, argv[0], offset, follows ? NULL : &(size_t){ len });
     JS_FreeValue(ctx, proto);
     return made;
 }
@@ -562,15 +599,8 @@ static JSValue js_typed_array_set_internal(JSContext *ctx, JSValueConst dst, JSV
         JS_ThrowRangeError(ctx, "Range consisting of offset and length are out of bounds");
         goto fail;
     }
-    for (int64_t i = 0; i < count; i++) {
-        JSValue value = js_poll_round(ctx, (uint32_t)i) ? JS_EXCEPTION : JS_GetPropertyUint32(ctx, from, (uint32_t)i);
-        if (JS_IsException(value))
-            goto fail;
-        bool stored = JSArrayBufferView_setIndex(ctx, js_view_at(p), (uint64_t)(offset + i), value);
-        JS_FreeValue(ctx, value);
-        if (!stored)
-            goto fail;
-    }
+    if (!js_view_fill_from_list(ctx, js_view_at(p), (size_t)offset, from, count))
+        goto fail;
 done:
     JS_FreeValue(ctx, from);
     return JS_UNDEFINED;
@@ -618,19 +648,19 @@ static JSValue js_typed_array_subarray(JSContext *ctx, JSValueConst this_val, in
 {
     JSObject *p = get_typed_array(ctx, this_val);
     int start, final;
-    (void)argc;
     if (!p)
         return JS_EXCEPTION;
     const int len = (int)js_view_length(p);
     const int64_t offset = (int64_t)js_view_at(p)->byteOffset;
     final = len;
-    if (JS_ToInt32Clamp(ctx, &start, argv[0], 0, len, len) || (!JS_IsUndefined(argv[1]) && JS_ToInt32Clamp(ctx, &final, argv[1], 0, len, len)))
+    if (JS_ToInt32Clamp(ctx, &start, argc > 0 ? argv[0] : JS_UNDEFINED, 0, len, len) || (argc > 1 && !JS_IsUndefined(argv[1]) && JS_ToInt32Clamp(ctx, &final, argv[1], 0, len, len)))
         return JS_EXCEPTION;
     JSValue buffer = js_view_buffer_object(ctx, p);
     if (JS_IsException(buffer))
         return buffer;
-    JSValueConst args[4] = { this_val, buffer, js_int64(offset + ((int64_t)start << logElementSize(p->cell.type))), js_int32(max_int(final - start, 0)) };
-    JSValue made = js_typed_array___speciesCreate(ctx, JS_UNDEFINED, JSArrayBufferView_isAutoLength(js_view_at(p)) && JS_IsUndefined(argv[1]) ? 3 : 4, args, false);
+    const bool tracks = JSArrayBufferView_isAutoLength(js_view_at(p)) && (argc < 2 || JS_IsUndefined(argv[1]));
+    JSValueConst args[4] = { this_val, buffer, js_int64(offset + ((int64_t)start << logElementSize(p->cell.type))), tracks ? JS_UNDEFINED : js_int32(max_int(final - start, 0)) };
+    JSValue made = js_typed_array___speciesCreate(ctx, JS_UNDEFINED, tracks ? 3 : 4, args, false);
     JS_FreeValue(ctx, buffer);
     return made;
 }
@@ -723,6 +753,10 @@ static JSValue js_dataview_setValue(JSContext *ctx, JSValueConst this_obj, int a
 static int JS_WriteTypedArray(BCWriterState *s, JSValueConst obj)
 {
     JSObject *p = JS_VALUE_GET_OBJ(obj);
+    if (typed_array_is_oob(p)) {
+        JS_ThrowTypeErrorArrayBufferOOB(s->ctx);
+        return -1;
+    }
     JSValue buffer = js_view_buffer_object(s->ctx, p);
     if (JS_IsException(buffer))
         return -1;
