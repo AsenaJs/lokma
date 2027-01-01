@@ -11,7 +11,8 @@ for mode in native wasm; do
     if [ "$mode" = wasm ]; then flags=-DLOKMA_WASM; fi
     limited free clang -std=gnu23 -D_GNU_SOURCE -DLOKMA_JSVALUE64 -DLOKMA_REGISTERS $flags -Wall -Werror \
         -I"$out" -Ijsc/borders -I. -Iengine -Ijsc -Ijsc/runtime -Ijsc/interpreter -Ijsc/bytecode -Ijsc/heap -Ijsc/jit -Ijsc/assembler \
-        -O1 -g1 -fsanitize=address,undefined -fno-sanitize-recover=all tests/jsc/realm_layout.c -o "$out/$mode"
+        -O1 -g1 -fsanitize=address,undefined -fno-sanitize-recover=all -ffunction-sections -fdata-sections -Wl,--gc-sections \
+        tests/jsc/realm_layout.c jsc/runtime/JSGlobalObject.c jsc/wtf/Arena.c -o "$out/$mode"
     limited run "$out/$mode"
     echo "ok    realm_layout $mode"
 done
