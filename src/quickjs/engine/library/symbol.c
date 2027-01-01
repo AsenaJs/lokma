@@ -102,10 +102,14 @@ static JSValue js_symbol_keyFor(JSContext *ctx, JSValueConst this_val,
     p = JS_VALUE_GET_PTR(argv[0]);
     if (js_text_kind(p) != JS_ATOM_TYPE_GLOBAL_SYMBOL)
         return JS_UNDEFINED;
+#ifdef LOKMA_CORE
+    return js_copy_symbol_text(ctx, p);
+#else
 #ifdef LOKMA_JSVALUE64
     return js_symbol_text(ctx, p);
 #else
     return js_dup(JS_MKPTR(JS_TAG_STRING, p));
+#endif
 #endif
 }
 
