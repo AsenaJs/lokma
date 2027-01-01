@@ -75,6 +75,15 @@ export function pieceOf(line: number, engine = engineFolder): { file: string; li
   return { file: "quickjs.c", line: line - before + all.length + 1 };
 }
 
+function checkIncludes(named: Set<string>, folder: string, source: string) {
+  for (const match of source.matchAll(included)) {
+    const file = match[1] ?? match[2];
+    const roots = match[1] ? [folder, engineFolder] : [engineFolder];
+    if (roots.some(root => named.has(relative(engineFolder, resolve(root, file)).replaceAll("\\", "/"))))
+      throw new Error(`a piece is included twice: ${match[0]}`);
+  }
+}
+
 function checkCut(source: string, file: string) {
   const code = source.replace(/\\[ \t]*\r?\n/g, "").replace(
     /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
@@ -101,10 +110,15 @@ function writePieces(text: string, all: Piece[], borders: number[], engine: stri
   for (const start of borders.slice(1)) {
     if (/\\[ \t]*\r?$/.test(lines[start - 2])) throw new Error("the cut would split a continued line");
   }
+  const named = new Set(all.map(piece => piece.file));
+  const tail = lines.slice(borders[all.length] - 1).join("\n");
+  checkIncludes(named, engineFolder, tail);
   const bodies = all.map((piece, at) => {
     const body = lines.slice(borders[at] - 1, borders[at + 1] - 1).join("\n") + "\n";
     checkCut(body, piece.file);
-    return toPiece(body);
+    const converted = toPiece(body);
+    checkIncludes(named, dirname(join(engineFolder, piece.file)), converted);
+    return converted;
   });
   all.forEach((piece, at) => {
     const path = join(engine, piece.file);
@@ -112,7 +126,7 @@ function writePieces(text: string, all: Piece[], borders: number[], engine: stri
     const now = bodies[at];
     if (!existsSync(path) || readFileSync(path, "utf8") !== now) writeFileSync(path, now);
   });
-  const main = `${all.map(piece => `#include "${piece.file}"\n`).join("")}\n${lines.slice(borders[all.length] - 1).join("\n")}`;
+  const main = `${all.map(piece => `#include "${piece.file}"\n`).join("")}\n${tail}`;
   const manifest = "file\thalf\tfirst_line\n" + all.map(({ file, half }, i) => `${file}\t${half}\t${borders[i]}\n`).join("");
   const table = join(engine, "cut.tsv");
   if (!existsSync(table) || lf(readFileSync(table, "utf8")) !== manifest) writeFileSync(table, manifest);
@@ -146,17 +160,18 @@ function extractedStart(original: string, retained: string, extracted: string, p
 function moveBorders(borders: number[], before: string, after: string) {
   const run = Bun.spawnSync(["diff", "-U0", before, after]);
   if (run.exitCode !== 0 && run.exitCode !== 1) throw new Error(run.stderr.toString() || "diff failed");
-  const moved = borders.slice();
+  const moved = borders.slice(), earliest = borders.slice();
   for (const [, from, count, , added] of run.stdout.toString().matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
     const gone = count === undefined ? 1 : Number(count), start = gone === 0 ? Number(from) + 1 : Number(from), more = (added === undefined ? 1 : Number(added)) - gone;
     borders.forEach((border, at) => {
       if (at === 0 || border < start) return;
       if (border > start && border < start + gone) throw new Error(`a change at line ${start} goes over the border at line ${border}: cut by hand`);
       if (border === start && gone > 0) return;
+      if (border !== start) earliest[at] += more;
       moved[at] += more;
     });
   }
-  return moved;
+  return { borders: moved, earliest };
 }
 
 /// The other files that a patch touches lie in `engine/` itself, `quickjs.h` for example, and are written there.
@@ -177,7 +192,7 @@ function patch(files: string[]) {
     }
     const before = join(folder, "before.txt");
     writeFileSync(before, text);
-    const borders = moveBorders(bordersOf(engineFolder, all), before, join(folder, "quickjs.c"));
+    const { borders, earliest } = moveBorders(bordersOf(engineFolder, all), before, join(folder, "quickjs.c"));
     let layout = all;
     if (lf(readFileSync(join(folder, "cut.tsv"), "utf8")) !== lf(readFileSync(join(engineFolder, "cut.tsv"), "utf8"))) {
       const updated = pieces(folder);
@@ -198,7 +213,7 @@ function patch(files: string[]) {
           continue;
         }
         const next = updated[i + 1];
-        const matches = piece.firstLine === borders[at] || (patched !== text && next && !known.has(next.file) &&
+        const matches = piece.firstLine === borders[at] || (piece.firstLine >= earliest[at] && patched !== text && next && !known.has(next.file) &&
           extractedStart(toWhole(readFileSync(join(engineFolder, piece.file), "utf8")), slice(i), slice(i + 1), patched));
         if (piece.half !== all[at].half || !matches)
           throw new Error("cut.tsv in the patch does not match the patched source");
@@ -237,16 +252,8 @@ function check(patched?: string) {
   const actual = bordersOf(engineFolder, all);
   for (const [i, piece] of all.entries())
     if (actual[i] !== piece.firstLine) throw new Error(`cut.tsv: wrong first line for ${piece.file}, expected ${actual[i]}`);
-  function checkIncludes(folder: string, source: string) {
-    for (const match of source.matchAll(included)) {
-      const file = match[1] ?? match[2];
-      const roots = match[1] ? [folder, engineFolder] : [engineFolder];
-      if (roots.some(root => named.has(relative(engineFolder, resolve(root, file)).replaceAll("\\", "/"))))
-        throw new Error(`a piece is included twice: ${match[0]}`);
-    }
-  }
-  checkIncludes(engineFolder, tailOf(engineFolder, all));
-  for (const { file } of all) checkIncludes(dirname(join(engineFolder, file)), readFileSync(join(engineFolder, file), "utf8"));
+  checkIncludes(named, engineFolder, tailOf(engineFolder, all));
+  for (const { file } of all) checkIncludes(named, dirname(join(engineFolder, file)), readFileSync(join(engineFolder, file), "utf8"));
   const folder = mkdtempSync(join(tmpdir(), "engine-join-"));
   try {
     if (patched) split(readFileSync(join(patched, "quickjs.c"), "utf8"), pieces(patched), folder);

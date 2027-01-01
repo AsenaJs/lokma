@@ -90,6 +90,14 @@ try {
   assert.match(run("patch", change).stderr.toString(), /continued line/);
   assert.equal(get("core/a.c"), original);
   assert.equal(get("quickjs.c"), driver);
+  const duplicate = '--- a/quickjs.c\n+++ b/quickjs.c\n@@ -1 +1 @@\n-  # include "quickjs.h"\n+#include "core/new.c"\n';
+  const duplicateTail = '--- a/quickjs.c\n+++ b/quickjs.c\n@@ -6 +6,2 @@\n #undef malloc\n+#include "core/new.c"\n';
+  for (const patch of [duplicate, duplicateTail]) {
+    writeFileSync(change, patch + addPiece);
+    assert.match(run("patch", change).stderr.toString(), /included twice/);
+    assert.equal(get("core/a.c"), original);
+    assert.equal(get("quickjs.c"), driver);
+  }
   writeFileSync(change, addPiece);
   succeeds("patch", change);
   succeeds("check");
@@ -144,6 +152,25 @@ try {
   assert.equal(get("shared/b.c"), three);
   put("shared/b.c", `${moved}\n\n${kept}\n`);
   succeeds("check");
+  const preceding = get("core/new.c");
+  put("core/new.c", "int prior;\n" + kept + "\n");
+  const steal = `--- a/quickjs.c
++++ b/quickjs.c
+@@ -6,3 +6 @@
+ }
+-
+-${kept}
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -4 +4,2 @@
+-shared/b.c\tshared\t4
++shared/b.c\tshared\t3
++shared/first.c\tshared\t4
+`;
+  writeFileSync(change, steal);
+  assert.match(run("patch", change).stderr.toString(), /does not match/);
+  assert.equal(get("core/new.c"), "int prior;\n" + kept + "\n");
+  put("core/new.c", preceding);
   const extract = `--- a/quickjs.c
 +++ b/quickjs.c
 @@ -4,5 +4,5 @@
