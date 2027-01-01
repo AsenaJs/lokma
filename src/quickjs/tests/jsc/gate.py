@@ -120,6 +120,7 @@ def registry(changed):
         "tests/jsc/llint/arm64_run.c tests/jsc/llint/instructions.c tests/jsc/llint/registers.sh", "llint/run.sh")
     add("vm_layout", "runtime/VM runtime/VMAccessors llint/LowLevelInterpreter borders/frame borders/heap")
     add("vm_trap_tiers", "runtime/VMTraps runtime/VMTrapsSignals")
+    add("text_runtime", "runtime/AtomStringTable runtime/JSString runtime/JSStringJoiner runtime/SmallStrings runtime/StringImpl runtime/Symbol runtime/VMAccessors core/names core/texts core/texts_make")
     add("realm_layout", "runtime/JSGlobalObject runtime/JSSegmentedVariableObject runtime/VM")
     add("random_state", "doors/random borders/doors borders/layout runtime/JSGlobalObject")
     add("value_recovery", "bytecode/ValueRecovery jit/CallFrameShuffler")
