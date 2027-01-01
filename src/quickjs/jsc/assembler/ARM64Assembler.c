@@ -278,9 +278,10 @@ AssemblerLabel ARM64Assembler_labelForWatchpoint(J *jit)
 AssemblerLabel ARM64Assembler_align(J *jit, U alignment)
 {
     assert(!(alignment & 3));
+    ARM64Assembler_label(jit);
     while (jit->buffer.size & (alignment - 1))
         ARM64Assembler_brk(jit, 0);
-    return ARM64Assembler_label(jit);
+    return ARM64Assembler_labelIgnoringWatchpoints(jit);
 }
 
 void ARM64Assembler_linkJump(J *jit, Jump from, AssemblerLabel to)

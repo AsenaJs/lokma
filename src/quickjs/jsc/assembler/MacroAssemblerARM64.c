@@ -504,17 +504,29 @@ void store64_ia(J *jit, Imm imm, AbsoluteAddress a) { store64_ra(jit, cached(jit
 INDEXED(32)
 INDEXED(64)
 
+static Address normalizePairOverflow(J *jit, Address a, int32_t size)
+{
+    if (a.offset <= INT32_MAX - size)
+        return a;
+    GPRReg temp = memoryTemp(jit);
+    add64_irr(jit, TrustedImm(a.offset), a.base, temp);
+    return (Address){ temp, 0 };
+}
+
 #define PAIR(name, pair, size) \
     void loadPair##name##_mrr(J *jit, Address a, GPRReg dest1, GPRReg dest2) \
     { \
         if (ARM64_isValidPairImm(size == 8 ? 3 : 2, a.offset)) \
             A(loadStorePair, pair, true, PairOffset, dest1, dest2, a.base, a.offset); \
-        else if (a.base == dest1) { \
-            load##name##_mr(jit, (Address){ a.base, a.offset + size }, dest2); \
-            load##name##_mr(jit, a, dest1); \
-        } else { \
-            load##name##_mr(jit, a, dest1); \
-            load##name##_mr(jit, (Address){ a.base, a.offset + size }, dest2); \
+        else { \
+            Address base = normalizePairOverflow(jit, a, size); \
+            if (base.base == dest1) { \
+                load##name##_mr(jit, (Address){ base.base, base.offset + size }, dest2); \
+                load##name##_mr(jit, base, dest1); \
+            } else { \
+                load##name##_mr(jit, base, dest1); \
+                load##name##_mr(jit, (Address){ base.base, base.offset + size }, dest2); \
+            } \
         } \
     } \
     void storePair##name##_rrm(J *jit, GPRReg src1, GPRReg src2, Address a) \
@@ -522,8 +534,9 @@ INDEXED(64)
         if (ARM64_isValidPairImm(size == 8 ? 3 : 2, a.offset)) \
             A(loadStorePair, pair, false, PairOffset, src1, src2, a.base, a.offset); \
         else { \
-            store##name##_rm(jit, src1, a); \
-            store##name##_rm(jit, src2, (Address){ a.base, a.offset + size }); \
+            Address base = normalizePairOverflow(jit, a, size); \
+            store##name##_rm(jit, src1, base); \
+            store##name##_rm(jit, src2, (Address){ base.base, base.offset + size }); \
         } \
     }
 PAIR(32, Pair_32, 4)
@@ -539,8 +552,9 @@ void storePair64_rrq(J *jit, GPRReg src1, GPRReg src2, PostIndexAddress a) { A(l
         if (ARM64_isValidPairImm(size == 8 ? 3 : 2, a.offset)) \
             A(loadStorePair, pair, true, PairOffset, d(dest1), d(dest2), a.base, a.offset); \
         else { \
-            load##name##_mf(jit, a, dest1); \
-            load##name##_mf(jit, (Address){ a.base, a.offset + size }, dest2); \
+            Address base = normalizePairOverflow(jit, a, size); \
+            load##name##_mf(jit, base, dest1); \
+            load##name##_mf(jit, (Address){ base.base, base.offset + size }, dest2); \
         } \
     } \
     void storePair##name##_ffm(J *jit, FPRReg src1, FPRReg src2, Address a) \
@@ -548,8 +562,9 @@ void storePair64_rrq(J *jit, GPRReg src1, GPRReg src2, PostIndexAddress a) { A(l
         if (ARM64_isValidPairImm(size == 8 ? 3 : 2, a.offset)) \
             A(loadStorePair, pair, false, PairOffset, d(src1), d(src2), a.base, a.offset); \
         else { \
-            store##name##_fm(jit, src1, a); \
-            store##name##_fm(jit, src2, (Address){ a.base, a.offset + size }); \
+            Address base = normalizePairOverflow(jit, a, size); \
+            store##name##_fm(jit, src1, base); \
+            store##name##_fm(jit, src2, (Address){ base.base, base.offset + size }); \
         } \
     }
 PAIR_FP(Float, Pair_S, 4)
@@ -1301,10 +1316,12 @@ static Jump branchImmediate(J *jit, bool sf, RelationalCondition cond, GPRReg le
     int64_t immediate = sized(sf, right);
     Jump jump;
     ResultCondition test;
-    if (attemptToFoldToBitTest(jit, sf, cond, left, immediate, &jump))
-        return jump;
-    if (!immediate && commuteCompareToZeroIntoTest(cond, &test))
-        return branchTestRegisters(jit, sf, test, left, left);
+    if (left != ARM64_sp) {
+        if (attemptToFoldToBitTest(jit, sf, cond, left, immediate, &jump))
+            return jump;
+        if (!immediate && commuteCompareToZeroIntoTest(cond, &test))
+            return branchTestRegisters(jit, sf, test, left, left);
+    }
     compareImmediate(jit, sf, left, immediate);
     return makeBranch(jit, relational(cond));
 }
@@ -1445,7 +1462,7 @@ static void compareToImmediate(J *jit, bool sf, RelationalCondition cond, GPRReg
     int64_t immediate = sized(sf, right);
     ResultCondition test;
     ShiftedImm imm;
-    if (!immediate && commuteCompareToZeroIntoTest(cond, &test)) {
+    if (left != ARM64_sp && !immediate && commuteCompareToZeroIntoTest(cond, &test)) {
         testRegisters(jit, sf, left, left);
         cset(jit, dest, result(test));
         return;
@@ -1612,7 +1629,7 @@ static ARM64Condition compareForSelect(J *jit, bool sf, RelationalCondition cond
 {
     int64_t immediate = sized(sf, right);
     ResultCondition test;
-    if (!immediate && commuteCompareToZeroIntoTest(cond, &test)) {
+    if (left != ARM64_sp && !immediate && commuteCompareToZeroIntoTest(cond, &test)) {
         testRegisters(jit, sf, left, left);
         return result(test);
     }
@@ -2092,10 +2109,12 @@ static GPRReg simpleAddress(J *jit, Address a)
 }
 static GPRReg simpleIndex(J *jit, BaseIndex a)
 {
-    assert(!a.extend);
     GPRReg temp = memoryTemp(jit);
-    lshift64_rir(jit, a.index, TrustedImm(a.scale), temp);
-    add64_rr(jit, a.base, temp);
+    if (a.extend == Extend_None) {
+        lshift64_rir(jit, a.index, TrustedImm(a.scale), temp);
+        add64_rr(jit, a.base, temp);
+    } else
+        A(addSubExtended, true, false, false, temp, a.base, a.index, indexExtendType(a), a.scale);
     add64_ir(jit, TrustedImm(a.offset), temp);
     return temp;
 }
