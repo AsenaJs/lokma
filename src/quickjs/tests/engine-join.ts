@@ -93,14 +93,14 @@ try {
   const duplicate = '--- a/quickjs.c\n+++ b/quickjs.c\n@@ -1 +1 @@\n-  # include "quickjs.h"\n+#include "core/new.c"\n';
   const duplicateTail = '--- a/quickjs.c\n+++ b/quickjs.c\n@@ -6 +6,2 @@\n #undef malloc\n+#include "core/new.c"\n';
   const spliced = duplicateTail.replace("+6,2", "+6,3").replace("#include", "#inc\\\n+lude");
-  const angle = duplicateTail.replace('"core/new.c"', '<core//new.c>');
+  const angle = duplicateTail.replace('"core/new.c"', `<core${"/".repeat(2)}new.c>`);
   for (const patch of [duplicate, duplicateTail, spliced, angle]) {
     writeFileSync(change, patch + addPiece);
     assert.match(run("patch", change).stderr.toString(), /included twice/);
     assert.equal(get("core/a.c"), original);
     assert.equal(get("quickjs.c"), driver);
   }
-  const example = spaced.match(/\/\*.*?\*\//)![0].replace("JIT", '\n#include "core/new.c"\n') + "\n";
+  const example = spaced.match(/[/]\*.*?\*[/]/)![0].replace("JIT", '\n#include "core/new.c"\n') + "\n";
   const literal = 'const char *s = "\u2028#endif\u2029#include <core/new.c>";\n';
   put("quickjs.c", driver + example + literal);
   writeFileSync(change, addPiece);
