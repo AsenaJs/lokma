@@ -151,7 +151,7 @@ PropertyTable *PropertyTable_copy(VM *vm, const PropertyTable *other, uint32_t n
     return finishCreation(vm, t);
 }
 
-static void rehash(VM *vm, PropertyTable *t, uint32_t newCapacity, bool compact)
+static void PropertyTable_rehash(VM *vm, PropertyTable *t, uint32_t newCapacity, bool compact)
 {
     PropertyTable old = *t;
     allocateIndexVector(t, compact, newCapacity);
@@ -190,9 +190,9 @@ void PropertyTable_add(VM *vm, PropertyTable *t, PropertyTableEntry entry)
     }
     bool compact = PropertyTable_isCompact(t) && entry.offset <= UINT8_MAX;
     if (usedCount(t) == tableCapacity(t))
-        rehash(vm, t, t->deletedCount >= tableCapacity(t) / 4 ? t->keyCount + 1 : tableCapacity(t) * 2, compact);
+        PropertyTable_rehash(vm, t, t->deletedCount >= tableCapacity(t) / 4 ? t->keyCount + 1 : tableCapacity(t) * 2, compact);
     else if (compact != PropertyTable_isCompact(t))
-        rehash(vm, t, tableCapacity(t), false);
+        PropertyTable_rehash(vm, t, tableCapacity(t), false);
     JS_DupAtomRT(vm, entry.key);
     reinsert(t, entry);
 }
@@ -253,7 +253,7 @@ static void addAttributes(VM *vm, PropertyTable *t, bool freeze)
         if (JSAtom_isPrivateName(vm, entry.key))
             continue;
         entry.attributes |= DontDelete;
-        if (freeze && !(entry.attributes & Accessor))
+        if (freeze && !(entry.attributes & (Accessor | CustomAccessor)))
             entry.attributes |= ReadOnly;
         setEntryAt(t, cursor - 1, entry);
     }
@@ -276,7 +276,7 @@ bool PropertyTable_isFrozen(VM *vm, const PropertyTable *t)
 {
     PropertyTableEntry entry;
     for (uint32_t cursor = 0; PropertyTable_next(t, &cursor, &entry);) {
-        if (!JSAtom_isPrivateName(vm, entry.key) && (!(entry.attributes & DontDelete) || !(entry.attributes & (ReadOnly | Accessor))))
+        if (!JSAtom_isPrivateName(vm, entry.key) && (!(entry.attributes & DontDelete) || !(entry.attributes & (ReadOnly | Accessor | CustomAccessor))))
             return false;
     }
     return true;
@@ -296,7 +296,7 @@ PropertyOffset PropertyTable_renumberPropertyOffsets(PropertyTable *t, JSObject 
     return offset;
 }
 
-static void visitChildren(JSCell *cell, SlotVisitor *v)
+static void PropertyTable_visitChildren(JSCell *cell, SlotVisitor *v)
 {
     PropertyTable *t = (PropertyTable *)cell;
     SlotVisitor_reportExtraMemoryVisited(v, dataSize(PropertyTable_isCompact(t), t->indexSize));
@@ -313,5 +313,5 @@ void PropertyTable_destroy(VM *vm, JSCell *cell)
 }
 
 const ClassInfo PropertyTable_info = {
-    .className = "PropertyTable", .inheritsJSTypeRange = { 1, 0 }, .staticClassSize = sizeof(PropertyTable), .methodTable = { .visitChildren = visitChildren, .destroy = PropertyTable_destroy },
+    .className = "PropertyTable", .inheritsJSTypeRange = { 1, 0 }, .staticClassSize = sizeof(PropertyTable), .methodTable = { .visitChildren = PropertyTable_visitChildren, .destroy = PropertyTable_destroy },
 };

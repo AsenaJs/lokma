@@ -5,29 +5,29 @@
 #include "StructureRareDataCaches.h"
 
 struct StructureSpaces { IsoSubspace propertyTables, rareData; };
-static const HeapCellType propertyTableType = { .destruction = NeedsDestruction, .cellKind = HeapCell_JSCell, .isSweptLast = false, .destroy = PropertyTable_destroy };
-static const HeapCellType rareDataType = { .destruction = NeedsDestruction, .cellKind = HeapCell_JSCell, .isSweptLast = false, .destroy = StructureRareData_destroy };
+static const HeapCellType StructureSpaces_propertyTableType = { .destruction = NeedsDestruction, .cellKind = HeapCell_JSCell, .isSweptLast = false, .destroy = PropertyTable_destroy };
+static const HeapCellType StructureSpaces_rareDataType = { .destruction = NeedsDestruction, .cellKind = HeapCell_JSCell, .isSweptLast = false, .destroy = StructureRareData_destroy };
 
-static struct StructureSpaces *spacesOf(VM *vm)
+static struct StructureSpaces *StructureSpaces_spacesOf(VM *vm)
 {
     VMStructures *structures = VM_structures(vm);
     if (structures->spaces)
         return structures->spaces;
     struct StructureSpaces *s = fastZeroedMalloc(sizeof *s);
     MarkedSpace *space = Heap_objectSpace(vm);
-    IsoSubspace_initialize(&s->propertyTables, space, "PropertyTable", &propertyTableType, sizeof(PropertyTable), &space->defaultAllocator);
-    IsoSubspace_initialize(&s->rareData, space, "StructureRareData", &rareDataType, sizeof(StructureRareData), &space->defaultAllocator);
+    IsoSubspace_initialize(&s->propertyTables, space, "PropertyTable", &StructureSpaces_propertyTableType, sizeof(PropertyTable), &space->defaultAllocator);
+    IsoSubspace_initialize(&s->rareData, space, "StructureRareData", &StructureSpaces_rareDataType, sizeof(StructureRareData), &space->defaultAllocator);
     return structures->spaces = s;
 }
 
-static void *allocate(VM *vm, IsoSubspace *s) { return LocalAllocator_allocate(vm, &s->localAllocator, s->localAllocator.freeList.cellSize, AllocationFailureMode_Assert); }
-void *VM_allocatePropertyTable(VM *vm) { return allocate(vm, &spacesOf(vm)->propertyTables); }
-void *VM_allocateStructureRareData(VM *vm) { return allocate(vm, &spacesOf(vm)->rareData); }
+static void *StructureSpaces_allocate(VM *vm, IsoSubspace *s) { return LocalAllocator_allocate(vm, &s->localAllocator, s->localAllocator.freeList.cellSize, AllocationFailureMode_Assert); }
+void *VM_allocatePropertyTable(VM *vm) { return StructureSpaces_allocate(vm, &StructureSpaces_spacesOf(vm)->propertyTables); }
+void *VM_allocateStructureRareData(VM *vm) { return StructureSpaces_allocate(vm, &StructureSpaces_spacesOf(vm)->rareData); }
 
-typedef struct RareDataFunctor { VM *vm; void (*functor)(VM *vm, StructureRareData *r); } RareDataFunctor;
-static bool callRareDataFunctor(void *opaque_, void *cell, uint8_t kind)
+typedef struct StructureSpaces_RareDataFunctor { VM *vm; void (*functor)(VM *vm, StructureRareData *r); } StructureSpaces_RareDataFunctor;
+static bool StructureSpaces_callRareDataFunctor(void *opaque_, void *cell, uint8_t kind)
 {
-    const RareDataFunctor *f = opaque_;
+    const StructureSpaces_RareDataFunctor *f = opaque_;
     (void)kind;
     f->functor(f->vm, cell);
     return false;
@@ -35,7 +35,7 @@ static bool callRareDataFunctor(void *opaque_, void *cell, uint8_t kind)
 void VMStructures_forEachMarkedRareData(VM *vm, void (*functor)(VM *vm, StructureRareData *r))
 {
     if (VM_structures(vm)->spaces)
-        Subspace_forEachMarkedCell(&VM_structures(vm)->spaces->rareData.base, callRareDataFunctor, &(RareDataFunctor){ vm, functor });
+        Subspace_forEachMarkedCell(&VM_structures(vm)->spaces->rareData.base, StructureSpaces_callRareDataFunctor, &(StructureSpaces_RareDataFunctor){ vm, functor });
 }
 
 void VMStructures_visit(VM *vm, SlotVisitor *v)

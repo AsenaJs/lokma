@@ -10,15 +10,21 @@
 uintptr_t startOfStructureHeap, structureIDBase;
 size_t sizeOfStructureHeap;
 
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static uint64_t *usedBlocks;
-static size_t blockCount, firstWordWithRoom;
+static pthread_mutex_t StructureID_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t *StructureID_usedBlocks;
+static size_t StructureID_blockCount, StructureID_firstWordWithRoom;
 
 #if defined(_WIN32)
-static void *tryReserveUncommittedAligned(size_t size, uintptr_t forcedStart)
+static void *StructureID_tryReserveUncommittedAligned(size_t size, uintptr_t forcedStart)
 {
-    if (forcedStart)
-        return VirtualAlloc((void *)forcedStart, size, MEM_RESERVE, PAGE_READWRITE);
+    if (forcedStart) {
+        void *result = VirtualAlloc((void *)forcedStart, size, MEM_RESERVE, PAGE_READWRITE);
+        if (result == (void *)forcedStart)
+            return result;
+        if (result)
+            VirtualFree(result, 0, MEM_RELEASE);
+        return NULL;
+    }
     void *wide = VirtualAlloc(NULL, size * 2, MEM_RESERVE, PAGE_READWRITE);
     if (!wide)
         return NULL;
@@ -26,13 +32,13 @@ static void *tryReserveUncommittedAligned(size_t size, uintptr_t forcedStart)
     VirtualFree(wide, 0, MEM_RELEASE);
     return VirtualAlloc((void *)start, size, MEM_RESERVE, PAGE_READWRITE);
 }
-static bool commitBlock(void *block) { return VirtualAlloc(block, blockSize, MEM_COMMIT, PAGE_READWRITE) != NULL; }
-static void decommitBlock(void *block) { VirtualFree(block, blockSize, MEM_DECOMMIT); }
+static bool StructureID_commitBlock(void *block) { return VirtualAlloc(block, blockSize, MEM_COMMIT, PAGE_READWRITE) != NULL; }
+static void StructureID_decommitBlock(void *block) { VirtualFree(block, blockSize, MEM_DECOMMIT); }
 #else
 #if !defined(MAP_NORESERVE)
 #define MAP_NORESERVE 0
 #endif
-static void *tryReserveUncommittedAligned(size_t size, uintptr_t forcedStart)
+static void *StructureID_tryReserveUncommittedAligned(size_t size, uintptr_t forcedStart)
 {
     size_t wide = forcedStart ? size : size * 2;
     void *hint = (void *)forcedStart;
@@ -52,8 +58,8 @@ static void *tryReserveUncommittedAligned(size_t size, uintptr_t forcedStart)
         munmap(start + size, (size_t)(result + wide - (start + size)));
     return start;
 }
-static bool commitBlock(void *block) { return !mprotect(block, blockSize, PROT_READ | PROT_WRITE); }
-static void decommitBlock(void *block)
+static bool StructureID_commitBlock(void *block) { return !mprotect(block, blockSize, PROT_READ | PROT_WRITE); }
+static void StructureID_decommitBlock(void *block)
 {
     RELEASE_ASSERT(mmap(block, blockSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == block);
 }
@@ -61,12 +67,12 @@ static void decommitBlock(void *block)
 
 void StructureMemoryManager_initialize(size_t preferredSize, uintptr_t forcedStart)
 {
-    pthread_mutex_lock(&lock);
+    pthread_mutex_lock(&StructureID_lock);
     if (!startOfStructureHeap) {
         size_t size = preferredSize ? preferredSize : (size_t)4 << 30;
         RELEASE_ASSERT(size >= 2 * blockSize && !(size & (size - 1)) && size - 1 <= UINT32_MAX);
         for (unsigned i = 0; i < 8 && size >= 2 * blockSize; i++, size /= 2) {
-            startOfStructureHeap = (uintptr_t)tryReserveUncommittedAligned(size, forcedStart);
+            startOfStructureHeap = (uintptr_t)StructureID_tryReserveUncommittedAligned(size, forcedStart);
             if (startOfStructureHeap)
                 break;
         }
@@ -75,44 +81,44 @@ void StructureMemoryManager_initialize(size_t preferredSize, uintptr_t forcedSta
         RELEASE_ASSERT(!(startOfStructureHeap & (size - 1)));
         sizeOfStructureHeap = size;
         structureIDBase = startOfStructureHeap & ~(uintptr_t)UINT32_MAX;
-        blockCount = size / blockSize;
-        usedBlocks = fastZeroedMalloc((blockCount + 63) / 64 * sizeof *usedBlocks);
-        usedBlocks[0] = 1;
-        for (size_t i = blockCount; i % 64; i++)
-            usedBlocks[i / 64] |= UINT64_C(1) << i % 64;
+        StructureID_blockCount = size / blockSize;
+        StructureID_usedBlocks = fastZeroedMalloc((StructureID_blockCount + 63) / 64 * sizeof *StructureID_usedBlocks);
+        StructureID_usedBlocks[0] = 1;
+        for (size_t i = StructureID_blockCount; i % 64; i++)
+            StructureID_usedBlocks[i / 64] |= UINT64_C(1) << i % 64;
     }
-    pthread_mutex_unlock(&lock);
+    pthread_mutex_unlock(&StructureID_lock);
 }
 
 void *StructureMemoryManager_tryMallocStructureBlock(void)
 {
-    pthread_mutex_lock(&lock);
+    pthread_mutex_lock(&StructureID_lock);
     void *block = NULL;
-    for (size_t words = (blockCount + 63) / 64; firstWordWithRoom < words; firstWordWithRoom++) {
-        uint64_t room = ~usedBlocks[firstWordWithRoom];
+    for (size_t words = (StructureID_blockCount + 63) / 64; StructureID_firstWordWithRoom < words; StructureID_firstWordWithRoom++) {
+        uint64_t room = ~StructureID_usedBlocks[StructureID_firstWordWithRoom];
         if (!room)
             continue;
-        size_t index = firstWordWithRoom * 64 + (size_t)__builtin_ctzll(room);
+        size_t index = StructureID_firstWordWithRoom * 64 + (size_t)__builtin_ctzll(room);
         block = (void *)(startOfStructureHeap + index * blockSize);
-        if (commitBlock(block))
-            usedBlocks[index / 64] |= UINT64_C(1) << index % 64;
+        if (StructureID_commitBlock(block))
+            StructureID_usedBlocks[index / 64] |= UINT64_C(1) << index % 64;
         else
             block = NULL;
         break;
     }
-    pthread_mutex_unlock(&lock);
+    pthread_mutex_unlock(&StructureID_lock);
     return block;
 }
 
 void StructureMemoryManager_freeStructureBlock(void *block)
 {
     size_t index = ((uintptr_t)block - startOfStructureHeap) / blockSize;
-    RELEASE_ASSERT((uintptr_t)block >= startOfStructureHeap && index && index < blockCount && !((uintptr_t)block & (blockSize - 1)));
-    pthread_mutex_lock(&lock);
-    RELEASE_ASSERT(usedBlocks[index / 64] >> index % 64 & 1);
-    decommitBlock(block);
-    usedBlocks[index / 64] &= ~(UINT64_C(1) << index % 64);
-    if (index / 64 < firstWordWithRoom)
-        firstWordWithRoom = index / 64;
-    pthread_mutex_unlock(&lock);
+    RELEASE_ASSERT((uintptr_t)block >= startOfStructureHeap && index && index < StructureID_blockCount && !((uintptr_t)block & (blockSize - 1)));
+    pthread_mutex_lock(&StructureID_lock);
+    RELEASE_ASSERT(StructureID_usedBlocks[index / 64] >> index % 64 & 1);
+    StructureID_decommitBlock(block);
+    StructureID_usedBlocks[index / 64] &= ~(UINT64_C(1) << index % 64);
+    if (index / 64 < StructureID_firstWordWithRoom)
+        StructureID_firstWordWithRoom = index / 64;
+    pthread_mutex_unlock(&StructureID_lock);
 }

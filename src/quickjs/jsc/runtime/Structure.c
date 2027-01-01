@@ -17,7 +17,7 @@ static inline void setBitField(Structure *s, uint32_t shift, uint32_t mask, uint
 
 static inline void setTransitionKind(Structure *s, TransitionKind kind) { setBitField(s, Structure_transitionKindShift, Structure_transitionKindMask, kind); }
 static inline void setIndexingModeIncludingHistory(Structure *s, uint8_t mode) { __atomic_store_n(&s->typeInfoBlob, (s->typeInfoBlob & ~UINT32_C(0xff)) | mode, __ATOMIC_RELAXED); }
-static inline bool hasIndexedProperties(uint8_t type) { return type & IndexingShapeMask; }
+static inline bool Structure_hasIndexedProperties(uint8_t type) { return type & IndexingShapeMask; }
 static inline bool hasAnyArrayStorage(uint8_t type) { return (type & IndexingShapeMask) >= ArrayStorageShape; }
 static inline bool isTypedView(uint8_t type) { return type >= FirstTypedArrayType && type <= LastTypedArrayType; }
 
@@ -823,7 +823,7 @@ static void endChange(VM *vm, Structure *s, PropertyOffset offset, PropertyOffse
     unlockForMutation(vm, s);
 }
 
-static PropertyOffset add(VM *vm, Structure *s, JSAtom name, uint32_t attributes, bool shouldPin, StructureChangeFunc *func, void *opaque_)
+static PropertyOffset Structure_add(VM *vm, Structure *s, JSAtom name, uint32_t attributes, bool shouldPin, StructureChangeFunc *func, void *opaque_)
 {
     ASSERT(Structure_get(vm, s, name, NULL) == invalidOffset);
     PropertyTable *table = beginChange(vm, s, shouldPin);
@@ -875,7 +875,7 @@ static PropertyOffset attributeChange(VM *vm, Structure *s, JSAtom name, uint32_
 
 PropertyOffset Structure_addPropertyWithoutTransition(VM *vm, Structure *s, JSAtom name, uint32_t attributes, StructureChangeFunc *func, void *opaque_)
 {
-    return add(vm, s, name, attributes, true, func, opaque_);
+    return Structure_add(vm, s, name, attributes, true, func, opaque_);
 }
 
 PropertyOffset Structure_removePropertyWithoutTransition(VM *vm, Structure *s, JSAtom name, StructureChangeFunc *func, void *opaque_)
@@ -892,7 +892,7 @@ PropertyOffset Structure_attributeChangeWithoutTransition(VM *vm, Structure *s, 
 static bool transitionCountHasOverflowed(const Structure *s)
 {
     int32_t count = 0;
-    for (; s; s = Structure_previousID(s)) {
+    for (s = Structure_previousID(s); s; s = Structure_previousID(s)) {
         if (++count > maxTransitionLength)
             return true;
     }
@@ -967,7 +967,7 @@ Structure *Structure_attributeChangeTransitionToExistingStructureConcurrently(St
 static Structure *beginPropertyTransition(VM *vm, Structure *s, JSAtom name, uint32_t attributes, TransitionKind kind, DeferredWatchpointFire *deferred)
 {
     Structure *transition = createFromPrevious(vm, s, 0, deferred);
-    setCell(vm, &transition->cachedPrototypeChain, &transition->cell, s->cachedPrototypeChain);
+    setCell(vm, &transition->cachedPrototypeChain, &transition->cell, __atomic_load_n(&s->cachedPrototypeChain, __ATOMIC_ACQUIRE));
     Lock_lock(&transition->lock);
     setBits(transition, Structure_protectPropertyTableWhileTransitioning, true);
     Lock_unlock(&transition->lock);
@@ -999,7 +999,7 @@ Structure *Structure_addPropertyTransition(VM *vm, Structure *s, JSAtom name, ui
         return existing;
     if (shouldDoCacheableDictionaryTransitionForAdd(s, context)) {
         Structure *transition = Structure_toCacheableDictionaryTransition(vm, s, deferred);
-        *offset = add(vm, transition, name, attributes, false, NULL, NULL);
+        *offset = Structure_add(vm, transition, name, attributes, false, NULL, NULL);
         return transition;
     }
     Structure *transition = beginPropertyTransition(vm, s, name, attributes, PropertyAddition, deferred);
@@ -1009,7 +1009,7 @@ Structure *Structure_addPropertyTransition(VM *vm, Structure *s, JSAtom name, ui
         else if (Structure_hasAnyOfBitFieldFlags(s, Structure_grewPastTransitionLimitThroughPutById))
             transition->keyedAddsPastTransitionLimit++;
     }
-    *offset = add(vm, transition, name, attributes, false, NULL, NULL);
+    *offset = Structure_add(vm, transition, name, attributes, false, NULL, NULL);
     endPropertyTransition(vm, s, transition, *offset);
     return transition;
 }
@@ -1216,7 +1216,7 @@ Structure *Structure_setBrandTransition(VM *vm, Structure *s, JSAtom brand, Defe
     Heap_incrementDeferralDepth(vm);
     Structure *transition = createFromPrevious(vm, s, brand, deferred);
     setTransitionKind(transition, SetBrand);
-    setCell(vm, &transition->cachedPrototypeChain, &transition->cell, s->cachedPrototypeChain);
+    setCell(vm, &transition->cachedPrototypeChain, &transition->cell, __atomic_load_n(&s->cachedPrototypeChain, __ATOMIC_ACQUIRE));
     setTransitionPropertyName(vm, transition, brand);
     setPropertyTable(vm, transition, takePropertyTableOrCloneIfPinned(vm, s));
     Structure_setMaxOffset(vm, transition, Structure_maxOffset(s));
@@ -1249,7 +1249,7 @@ bool Structure_canFlattenForCaching(const Structure *s)
 
 bool Structure_hasIndexingHeader(const Structure *s, const JSCell *cell)
 {
-    if (hasIndexedProperties(Structure_indexingType(s)))
+    if (Structure_hasIndexedProperties(Structure_indexingType(s)))
         return true;
     return isTypedView(Structure_type(s)) && ((const JSArrayBufferView *)cell)->mode & isWastefulTypedArrayMode;
 }
@@ -1375,7 +1375,7 @@ WatchpointSet *Structure_ensurePropertyReplacementWatchpointSet(VM *vm, Structur
 
 WatchpointSet *Structure_firePropertyReplacementWatchpointSet(VM *vm, Structure *s, PropertyOffset offset, const char *reason)
 {
-    WatchpointSet *set = Structure_ensurePropertyReplacementWatchpointSet(vm, s, offset);
+    WatchpointSet *set = Structure_propertyReplacementWatchpointSet(s, offset);
     if (set && WatchpointSet_state(set) == IsWatched) {
         StructureRareData *rareData = Structure_tryRareData(s);
         WatchpointSet_fireAll(vm, set, &(FireDetail){ reason, s, false, NULL });
@@ -1492,41 +1492,9 @@ static bool haveSameProperties(const Structure *a, const Structure *b)
     Structure_forEachPropertyConcurrently((Structure *)a, collectProperty, &aProps);
     Structure_forEachPropertyConcurrently((Structure *)b, collectProperty, &bProps);
     bool same = aProps.size == bProps.size;
-    if (same && aProps.size) {
-        bool inOrder = true;
-        for (uint32_t i = 0; i < aProps.size; i++) {
-            if (aProps.data[i].key != bProps.data[i].key || aProps.data[i].offset != bProps.data[i].offset || aProps.data[i].attributes != bProps.data[i].attributes) {
-                inOrder = false;
-                break;
-            }
-        }
-        if (!inOrder) {
-            uint32_t capacity = 32;
-            while (capacity / 2 < bProps.size)
-                capacity *= 2;
-            PropertyTableEntry inlineMap[32];
-            PropertyTableEntry *map = capacity == 32 ? inlineMap : fastZeroedMalloc(capacity * sizeof *map);
-            if (map == inlineMap)
-                memset(inlineMap, 0, sizeof inlineMap);
-            uint32_t mask = capacity - 1;
-            for (uint32_t i = 0; i < bProps.size; i++) {
-                uint32_t place = JSAtom_hash(bProps.data[i].key) & mask;
-                while (map[place].key)
-                    place = (place + 1) & mask;
-                map[place] = bProps.data[i];
-            }
-            for (uint32_t i = 0; i < aProps.size; i++) {
-                uint32_t place = JSAtom_hash(aProps.data[i].key) & mask;
-                while (map[place].key && map[place].key != aProps.data[i].key)
-                    place = (place + 1) & mask;
-                if (!map[place].key || map[place].offset != aProps.data[i].offset || map[place].attributes != aProps.data[i].attributes) {
-                    same = false;
-                    break;
-                }
-            }
-            if (map != inlineMap)
-                free(map);
-        }
+    for (uint32_t i = 0; same && i < aProps.size; i++) {
+        if (aProps.data[i].key != bProps.data[i].key || aProps.data[i].offset != bProps.data[i].offset || aProps.data[i].attributes != bProps.data[i].attributes)
+            same = false;
     }
     endCollectedProperties(&aProps);
     endCollectedProperties(&bProps);
@@ -1585,8 +1553,9 @@ static bool chainIsValid(const Structure *s, const StructureChain *chain, const 
 StructureChain *Structure_prototypeChain(VM *vm, Structure *s, JSObject *base)
 {
     ASSERT(JSCell_structure(&base->cell) == s);
-    if (chainIsValid(s, s->cachedPrototypeChain, base))
-        return s->cachedPrototypeChain;
+    StructureChain *existing = __atomic_load_n(&s->cachedPrototypeChain, __ATOMIC_ACQUIRE);
+    if (chainIsValid(s, existing, base))
+        return existing;
     setCell(vm, &s->cachedPrototypeChain, &s->cell, NULL);
     StructureRareData *rareData = Structure_tryRareData(s);
     if (rareData)
@@ -1614,11 +1583,12 @@ static void visitStructure(JSCell *cell, SlotVisitor *v)
     if (s->realm)
         SlotVisitor_appendCell(v, JSGlobalObject_cell(s->realm));
     if (!Structure_isObject(s))
-        s->cachedPrototypeChain = NULL;
+        __atomic_store_n(&s->cachedPrototypeChain, NULL, __ATOMIC_RELAXED);
     else {
         SlotVisitor_append(v, s->prototype);
-        if (s->cachedPrototypeChain)
-            SlotVisitor_appendCell(v, s->cachedPrototypeChain);
+        StructureChain *chain = __atomic_load_n(&s->cachedPrototypeChain, __ATOMIC_ACQUIRE);
+        if (chain)
+            SlotVisitor_appendCell(v, chain);
     }
     JSCell *previousOrRareData = __atomic_load_n(&s->previousOrRareData, __ATOMIC_ACQUIRE);
     if (previousOrRareData)
