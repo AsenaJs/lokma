@@ -682,6 +682,15 @@ static bool strictlyEqual(const Real *a, const Real *b, bool sameValue)
     return a->what == Object ? a->object == b->object : a->what == Text ? !compareTexts(a->value, b->value) : a->what == Big ? a->whole == b->whole : a->value == b->value;
 }
 static bool isOther(const Real *r) { return r->form == Boxed && r->what == Primitive && (r->value == ValueNull || r->value == ValueUndefined); }
+static Real asPrimitive(Run *run, Real r)
+{
+    if (r.what != Object)
+        return r;
+    scriptRuns(run);
+    int32_t value = (int32_t)dice(9) - 3;
+    return !dice(3) ? (Real){ .what = Big, .whole = value } : dice(2) ? number(value) : randomText();
+}
+
 static Answer compares(Run *run, uint16_t op, const Real *a, const Real *b)
 {
     if (op == DFG_CompareEq) {
@@ -694,8 +703,13 @@ static Answer compares(Run *run, uint16_t op, const Real *a, const Real *b)
         return op == DFG_CompareLess ? order < 0 : op == DFG_CompareLessEq ? order <= 0 : op == DFG_CompareGreater ? order > 0 : order >= 0;
     }
     if (a->form == Boxed && (a->what == Object || b->what == Object)) {
-        scriptRuns(run);
-        return !dice(9) ? Throws : (Answer)dice(2);
+        Real left = asPrimitive(run, *a);
+        if (a->what == Object && !dice(9))
+            return Throws;
+        Real right = asPrimitive(run, *b);
+        if (b->what == Object && !dice(9))
+            return Throws;
+        return compares(run, op, &left, &right);
     }
     if ((a->what == Big && b->what == Text) || (b->what == Big && a->what == Text))
         return UnknownComparison;
@@ -758,15 +772,6 @@ static Outcome bigBinary(Real *to, DFGNodeType op, int64_t a, int64_t b)
     }
     default: return Unmodeled;
     }
-}
-
-static Real asPrimitive(Run *run, Real r)
-{
-    if (r.what != Object)
-        return r;
-    scriptRuns(run);
-    int32_t value = (int32_t)dice(9) - 3;
-    return !dice(3) ? (Real){ .what = Big, .whole = value } : dice(2) ? number(value) : randomText();
 }
 
 static bool asText(Run *run, Real *r)
@@ -903,7 +908,13 @@ static Outcome stepOfRow(Run *run, DFGNode *n, const Real *a, const Real *b, Rea
     case DFG_LogicalNot: answer = !truth(a); break;
     case DFG_MapHash: {
         uint32_t hash;
-        *to = primitive(JSValue_fromInt32(a->what != Object && a->what != Big && concurrentJSMapHash(a->value, &hash) ? (int32_t)hash : (int32_t)dice(1000)));
+        if (a->what == Object)
+            hash = a->object;
+        else if (a->what == Big)
+            hash = (uint32_t)a->whole;
+        else if (!concurrentJSMapHash(a->value, &hash))
+            return Unmodeled;
+        *to = primitive(JSValue_fromInt32((int32_t)hash));
         return GoesOn;
     }
     case DFG_NormalizeMapKey: *to = isNumber ? number(plain(a) + 0) : *a; return GoesOn;
@@ -1629,7 +1640,7 @@ static void scopeLiveness(void *u, void *w)
     DFGAbstractValue_setType(&live[0].value, g, SpecFunction);
     DFGAbstractValue_setType(&live[1].value, g, SpecFinalObject);
     use->ssa->valuesAtHead = use->ssa->valuesAtTail = live;
-    use->cfaDidFinish = true;
+    use->cfaHasVisited = use->cfaDidFinish = true;
     for (uint32_t count = 1; count <= 2; count++) {
         use->ssa->valuesAtHeadCount = use->ssa->valuesAtTailCount = count;
         DFGInPlaceAbstractState state;
@@ -1650,8 +1661,47 @@ static void scopeLiveness(void *u, void *w)
     Arena_end(&run.arena);
 }
 
+static void unvisitedTail(void *u, void *w)
+{
+    (void)u, (void)w;
+    Run run;
+    seed = 29;
+    startGraph(&run, 1);
+    run.g.form = DFG_SSA;
+    DFGBasicBlock *block = run.g.blocks.data[0];
+    block->ssa = Arena_allocate(&run.arena, sizeof *block->ssa);
+    block->cfaHasVisited = block->cfaDidFinish = true;
+    DFGInPlaceAbstractState state;
+    DFGInPlaceAbstractState_init(&state, &run.g);
+    DFGInPlaceAbstractState_initializeCFA(&state);
+    DFGInPlaceAbstractState_end(&state);
+    DFGAtTailAbstractState_init(&state, &run.g);
+    DFGAtTailAbstractState_initializeTo(&state, block);
+    CHECK(!block->cfaHasVisited && !block->cfaDidFinish && !state.isValid);
+    Arena_end(&run.arena);
+}
+
+static void comparisonWithNaN(void *u, void *w)
+{
+    (void)u, (void)w;
+    Run run;
+    seed = 31;
+    startGraph(&run, 1);
+    Real object = { .what = Object }, nan = number(NAN);
+    const DFGNodeType ops[] = { DFG_CompareEq, DFG_CompareLess, DFG_CompareLessEq, DFG_CompareGreater, DFG_CompareGreaterEq };
+    for (uint32_t i = 0; i < 50; i++) {
+        uint32_t before = effects;
+        CHECK(compares(&run, ops[i % 5], &object, &nan) != Yes);
+        CHECK(compares(&run, ops[i % 5], &nan, &object) != Yes);
+        CHECK(effects == before + 2);
+    }
+    Arena_end(&run.arena);
+}
+
 static void addAll(void)
 {
+    Test_add("unvisited tail", unvisitedTail, NULL, NULL);
+    Test_add("comparison with NaN", comparisonWithNaN, NULL, NULL);
     Test_add("primitive binary", primitiveBinary, NULL, NULL);
     Test_add("BigInt exits", bigExits, NULL, NULL);
     Test_add("BigInt truth", bigTruth, NULL, NULL);

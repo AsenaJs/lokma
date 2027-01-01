@@ -36,7 +36,7 @@ void DFGAtTailAbstractState_init(State *s, DFGGraph *g)
 void DFGAtTailAbstractState_initializeTo(State *s, DFGBasicBlock *b)
 {
     s->block = b;
-    s->isValid = b->cfaDidFinish;
+    s->isValid = b->cfaHasVisited && b->cfaDidFinish;
     s->structureClobberState = b->cfaStructureClobberStateAtTail;
 }
 void DFGAtTailAbstractState_createValueForNode(State *s, DFGNodeFlowProjection node) { add(s, s->block->index, node, NULL); }

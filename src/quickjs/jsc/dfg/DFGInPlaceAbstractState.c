@@ -198,7 +198,7 @@ void DFGInPlaceAbstractState_initializeCFA(State *s)
             continue;
         bool root = isRoot(g, b);
         b->cfaShouldRevisit = root;
-        b->cfaHasVisited = false;
+        b->cfaHasVisited = b->cfaDidFinish = false;
         b->cfaStructureClobberStateAtHead = b->cfaStructureClobberStateAtTail = DFG_StructuresAreWatched;
         for (uint32_t i = 0; i < operands; i++) {
             DFGAbstractValue_clear(&b->valuesAtHead[i]);

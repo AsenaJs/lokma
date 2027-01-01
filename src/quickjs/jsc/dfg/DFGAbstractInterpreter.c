@@ -575,7 +575,7 @@ static const StringImpl *tryGetString(const DFGNode *node)
     return DFGNode_isConstant(node) ? lettersOf(DFGNode_constant(node)->value) : NULL;
 }
 static const StringImpl *tryGetConstantString(const DFGNode *node, JSValue value) { return value != ValueEmpty ? lettersOf(value) : tryGetString(node); }
-static uint32_t codeUnitAt(const StringImpl *s, uint32_t i) { return s->hashAndFlags & StringImpl_flagIs8Bit ? ((const uint8_t *)s->data)[i] : ((const uint16_t *)s->data)[i]; }
+static uint32_t codeUnitAt(const StringImpl *s, uint32_t i) { return StringImpl_is8Bit(s) ? ((const uint8_t *)s->data)[i] : ((const uint16_t *)s->data)[i]; }
 static uint32_t codePointAt(const StringImpl *s, uint32_t i)
 {
     const uint32_t lead = codeUnitAt(s, i), trail = i + 1 < s->length ? codeUnitAt(s, i + 1) : 0;
