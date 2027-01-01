@@ -186,7 +186,13 @@ static void PropertyNames_destroy(PropertyNames *n)
 }
 static uint32_t *placeOf(const PropertyNames *n, JSAtom name)
 {
-    uint32_t i = name * 0x9e3779b1u >> 7 & n->placesMask;
+    uint32_t h = name;
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    uint32_t i = h & n->placesMask;
     while (n->places[i] && n->names[n->places[i] - 1] != name)
         i = (i + 1) & n->placesMask;
     return &n->places[i];
@@ -297,10 +303,12 @@ uint32_t JSObject_getEnumerableLength(const JSObject *o)
     }
     return 0;
 }
-static bool getEnumerablePropertyNames(PropertyNames *n, JSObject *base, uint32_t *indexedLength, uint32_t *structurePropertyCount)
+static bool getEnumerablePropertyNames(PropertyNames *n, JSObject *base, uint32_t *indexedLength, uint32_t *structurePropertyCount, bool *allCacheable)
 {
     VM *vm = n->vm;
     Structure *s = JSCell_structure(&base->cell);
+    if (!Structure_canCacheOwnPropertyNames(s) || (flagsOf(s) & OverridesGetPrototype))
+        *allCacheable = false;
     bool fastSpecials = !(flagsOf(s) & OverridesGetOwnSpecialPropertyNames) || base->cell.type == ArrayType || base->cell.type == DerivedArrayType;
     if (Structure_canAccessPropertiesQuicklyForEnumeration(s) && !Structure_hasNonReifiedStaticProperties(s) && fastSpecials && JSObject_indexingShape(base) < ArrayStorageShape
         && *indexedLength == arrayLengthOf(base)) {
@@ -328,6 +336,9 @@ static bool getEnumerablePropertyNames(PropertyNames *n, JSObject *base, uint32_
             return false;
         }
         o = (JSObject *)JSValue_asCell(prototype);
+        Structure *os = JSCell_structure(&o->cell);
+        if (!Structure_canCacheOwnPropertyNames(os) || (flagsOf(os) & OverridesGetPrototype))
+            *allCacheable = false;
         if (!takeOwnNames(n, o))
             return false;
     }
@@ -385,11 +396,12 @@ JSPropertyNameEnumerator *propertyNameEnumerator(JSGlobalObject *ctx, JSObject *
     }
     PropertyNames names = { .vm = vm, .ctx = ctx };
     JSPropertyNameEnumerator *e = NULL;
-    if (getEnumerablePropertyNames(&names, base, &indexedLength, &numberStructureProperties)) {
-        bool isNormal = normalizePrototypeChain(vm, base);
+    bool allCacheable = normalizePrototypeChain(vm, base);
+    s = JSCell_structure(&base->cell);
+    if (getEnumerablePropertyNames(&names, base, &indexedLength, &numberStructureProperties, &allCacheable)) {
         Structure *after = JSCell_structure(&base->cell);
         e = createFrom(&names, after, indexedLength, after == s ? numberStructureProperties : 0);
-        if (e && !indexedLength && isNormal && after == s && Structure_canCacheOwnPropertyNames(s)) {
+        if (e && !indexedLength && allCacheable && after == s && Structure_canCacheOwnPropertyNames(s)) {
             StructureChain *chain = Structure_prototypeChain(vm, s, base);
             if (canCachePropertyNameEnumerator(s, chain)) {
                 StructureRareData *r = Structure_ensureRareData(vm, s);
@@ -418,7 +430,7 @@ static bool hasEnumerable(JSGlobalObject *ctx, JSObject *o, JSAtom name, uint32_
             return false;
         if (found)
             return !(slot.attributes & DontEnum);
-        if (isIndex && o->cell.type >= FirstTypedArrayType && o->cell.type <= LastTypedArrayTypeExcludingDataView)
+        if (o->cell.type >= FirstTypedArrayType && o->cell.type <= LastTypedArrayTypeExcludingDataView && (isIndex || JSAtom_isCanonicalNumericIndexString(vm, name)))
             return false;
         JSValue prototype = JSObject_getPrototype(ctx, o);
         if (prototype == ValueException || prototype == ValueNull)
@@ -496,7 +508,7 @@ int HasOwnPropertyCache_get(VM *vm, const Structure *s, JSAtom name)
 /// Names that such an object makes late, so that its structure does not say whether it has them.
 static bool mayComeLate(const JSObject *o, JSAtom name)
 {
-    return isArgumentsType(o->cell.type) || (o->cell.type == JSFunctionType && (name == ScopeAtom_length || name == ScopeAtom_name || name == ScopeAtom_prototype));
+    return isArgumentsType(o->cell.type) || o->cell.type == ErrorInstanceType || (o->cell.type == JSFunctionType && (name == ScopeAtom_length || name == ScopeAtom_name || name == ScopeAtom_prototype));
 }
 void HasOwnPropertyCache_tryAdd(VM *vm, const PropertySlot *slot, JSObject *o, JSAtom name, bool result)
 {

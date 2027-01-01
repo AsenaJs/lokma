@@ -16,8 +16,8 @@ size_t sizeOfStructureHeap;
 
 enum {
     TestAtom_firstDynamic = 1000,
-    TestAtom_max = 4096,
-    TestPool_blocks = 64,
+    TestAtom_max = 8192,
+    TestPool_blocks = 128,
     TestObject_maxSlots = 16,
     TestSlotVisitor_max = 256,
 };
@@ -109,6 +109,13 @@ typedef struct TestState {
     JSAtom customSpecialName;
     JSAtom proxyExtraKey;
     bool proxyExtraDontEnum;
+    JSObject *proxyMutateMiddle;
+    JSObject *proxyReplacementProto;
+    JSObject *strideSparseObject;
+    uint32_t strideSparseCount;
+    uint32_t strideSparseStep;
+    JSObject *errorWithLazyStack;
+    JSAtom lazyStackAtom;
 } TestState;
 
 static TestState *ts;
@@ -153,20 +160,23 @@ static void *allocFromBlock(VM *vm, TestBlock *blocks, uint32_t *count, bool fro
         }
     }
     assert(*count < TestPool_blocks);
+    size_t start = (sizeof(MarkedBlockHeader) + 15u) & ~(size_t)15u;
+    size_t blockBytes = blockSize;
+    if (!fromStructRegion && start + size > blockBytes)
+        blockBytes = (start + size + blockSize - 1) & ~(size_t)(blockSize - 1);
     uint8_t *base;
     bool owned = false;
     if (fromStructRegion) {
+        assert(start + size <= blockSize);
         base = ts->structRegion + ((size_t)(*count + 1) * blockSize);
     } else {
-        base = aligned_alloc(blockSize, blockSize);
+        base = aligned_alloc(blockSize, blockBytes);
         assert(base);
         owned = true;
     }
-    memset(base, 0, blockSize);
+    memset(base, 0, blockBytes);
     MarkedBlockHeader *header = (MarkedBlockHeader *)(void *)base;
     header->vm = vm;
-    size_t start = (sizeof(MarkedBlockHeader) + 15u) & ~(size_t)15u;
-    assert(start + size <= blockSize);
     blocks[(*count)++] = (TestBlock){ .base = base, .used = start + size, .owned = owned };
     return base + start;
 }
@@ -225,6 +235,18 @@ static bool testProxyGetOwnPropertyNames(JSGlobalObject *ctx, JSObject *o, const
     if (ts->forceGetOwnNamesThrow) {
         ctx->vm->fields.exception = (JSCell *)(uintptr_t)1;
         return false;
+    }
+    if (ts->proxyMutateMiddle && ts->proxyReplacementProto) {
+        JSObject *middle = ts->proxyMutateMiddle;
+        JSObject *replacement = ts->proxyReplacementProto;
+        ts->proxyMutateMiddle = NULL;
+        ts->proxyReplacementProto = NULL;
+        Structure *oldMiddle = JSCell_structure(&middle->cell);
+        DeferredWatchpointFire deferred;
+        DeferredWatchpointFire_init(&deferred);
+        Structure *newMiddle = Structure_changePrototypeTransition(ctx->vm, oldMiddle, JSValue_fromCell(replacement), &deferred);
+        JSObject_setStructure(ctx->vm, middle, newMiddle);
+        Structure_fireDeferred(ctx->vm, oldMiddle, &deferred);
     }
     if (ts->proxyExtraKey) {
         uint32_t attrs = ts->proxyExtraDontEnum ? DontEnum : OwnPropertyNames_attributesUnknown;
@@ -298,9 +320,27 @@ static const PropertyMethods testCountingPropertyMethods = {
     .getOwnPropertySlotByIndex = testCountingGetOwnPropertySlotByIndex,
 };
 
+static bool testErrorGetOwnPropertySlot(JSGlobalObject *ctx, JSObject *o, JSAtom name, PropertySlot *slot)
+{
+    ts->getOwnSlotCalls++;
+    if (o == ts->errorWithLazyStack && name == ts->lazyStackAtom) {
+        slot->value = JSValue_fromInt32(555);
+        slot->attributes = DontEnum;
+        slot->propertyType = PropertySlot_Value;
+        slot->isCacheable = false;
+        return true;
+    }
+    return JSObject_getOwnPropertySlotOrdinary(ctx, o, name, slot);
+}
+
+static const PropertyMethods testErrorPropertyMethods = {
+    .getOwnPropertySlot = testErrorGetOwnPropertySlot,
+};
+
 static const ClassInfo testFinalObjectInfo = { .className = "Object" };
 static const ClassInfo testCountingObjectInfo = { .className = "Object", .methodTable = { .properties = &testCountingPropertyMethods } };
 static const ClassInfo testArrayInfo = { .className = "Array", .methodTable = { .properties = &testCountingPropertyMethods } };
+static const ClassInfo testErrorInfo = { .className = "Error", .methodTable = { .properties = &testErrorPropertyMethods } };
 static const ClassInfo testFunctionInfo = { .className = "Function", .methodTable = { .properties = &testFunctionPropertyMethods } };
 static const ClassInfo testProxyInfo = { .className = "Proxy", .methodTable = { .properties = &testProxyPropertyMethods } };
 static const ClassInfo testTypedArrayInfo = { .className = "Int32Array" };
@@ -546,6 +586,27 @@ bool JSAtom_parseIndex(VM *vm, JSAtom name, uint32_t *index)
     return false;
 }
 
+bool JSAtom_isCanonicalNumericIndexString(VM *vm, JSAtom name)
+{
+    if (JSAtom_isInt(name))
+        return true;
+    const StringImpl *impl = JSAtom_impl(vm, name);
+    if (!impl || !impl->length)
+        return false;
+    const char *text = (const char *)impl->data;
+    if (strcmp(text, "-0") == 0 || strcmp(text, "NaN") == 0 || strcmp(text, "Infinity") == 0 || strcmp(text, "-Infinity") == 0)
+        return true;
+    char *end = NULL;
+    double v = strtod(text, &end);
+    if (end != text + impl->length || isnan(v))
+        return false;
+    char canonical[64];
+    if (v == 0.0 && signbit(v))
+        return false;
+    snprintf(canonical, sizeof canonical, "%.17g", v);
+    return strcmp(text, canonical) == 0;
+}
+
 JSAtom JSAtom_fromIndex(JSGlobalObject *ctx, uint32_t index)
 {
     if (index < JSAtom_tagInt)
@@ -647,6 +708,11 @@ static void deleteIndexedSlot(VM *vm, JSObject *o, uint32_t index)
 
 void JSObject_forEachOwnIndex(JSObject *o, void (*functor)(void *opaque, uint32_t index, uint32_t attributes), void *opaque_)
 {
+    if (o == ts->strideSparseObject) {
+        for (uint32_t i = 0; i < ts->strideSparseCount; i++)
+            functor(opaque_, i * ts->strideSparseStep, 0);
+        return;
+    }
     VM *vm = HeapCell_vm(o);
     TestIndexedList *list = findIndexedList(vm, o, false);
     if (!list)
@@ -1212,10 +1278,56 @@ static void testIndexedArraysHolesAndSpecialObjects(VM *vm, JSGlobalObject *ctx)
     Structure *taProtoStruct = Structure_create(vm, ctx, ValueNull, (TypeInfo){ FinalObjectType, 0 }, &testFinalObjectInfo, 0, defaultInlineCapacity);
     JSObject *taProto = makeObject(vm, taProtoStruct);
     setIndexedSlot(vm, taProto, 5, JSValue_fromInt32(99), 0);
+    JSAtom minusOne = internAtom(vm, "-1", false, false);
+    JSAtom minusZero = internAtom(vm, "-0", false, false);
+    JSAtom protoKey = internAtom(vm, "protoKey", false, false);
+    JSObject_putDirect(vm, taProto, minusOne, JSValue_fromInt32(11), 0, NULL);
+    JSObject_putDirect(vm, taProto, minusZero, JSValue_fromInt32(12), 0, NULL);
+    JSObject_putDirect(vm, taProto, protoKey, JSValue_fromInt32(13), 0, NULL);
     JSObject_didBecomePrototype(vm, taProto);
     Structure *taStruct = Structure_create(vm, ctx, JSValue_fromCell(taProto), (TypeInfo){ Int32ArrayType, OverridesGetOwnPropertyNames | InterceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero }, &testTypedArrayInfo, 0, defaultInlineCapacity);
     JSObject *ta = makeObject(vm, taStruct);
     assert(!JSObject_hasEnumerablePropertyByIndex(ctx, ta, 5));
+    assert(!JSObject_hasEnumerableProperty(ctx, ta, minusOne));
+    assert(!JSObject_hasEnumerableProperty(ctx, ta, minusZero));
+    assert(JSObject_hasEnumerableProperty(ctx, ta, protoKey));
+
+    Structure *replacementStruct = Structure_create(vm, ctx, ValueNull, (TypeInfo){ FinalObjectType, 0 }, &testFinalObjectInfo, 0, defaultInlineCapacity);
+    JSObject *replacementProto = makeObject(vm, replacementStruct);
+    JSObject_putDirect(vm, replacementProto, internAtom(vm, "fromReplacement", false, false), JSValue_fromInt32(7), 0, NULL);
+    JSObject_didBecomePrototype(vm, replacementProto);
+    JSObject *mutatingProxy = makeObject(vm, proxyStruct);
+    JSObject_didBecomePrototype(vm, mutatingProxy);
+    Structure *middleStruct0 = Structure_create(vm, ctx, JSValue_fromCell(mutatingProxy), (TypeInfo){ FinalObjectType, 0 }, &testFinalObjectInfo, 0, defaultInlineCapacity);
+    JSObject *middleProto = makeObject(vm, middleStruct0);
+    JSObject_putDirect(vm, middleProto, internAtom(vm, "midKey", false, false), JSValue_fromInt32(2), 0, NULL);
+    JSObject_didBecomePrototype(vm, middleProto);
+    Structure *baseOverProxyStruct = Structure_create(vm, ctx, JSValue_fromCell(middleProto), (TypeInfo){ FinalObjectType, 0 }, &testFinalObjectInfo, 0, defaultInlineCapacity);
+    JSObject *baseOverProxy = makeObject(vm, baseOverProxyStruct);
+    JSObject_putDirect(vm, baseOverProxy, internAtom(vm, "baseKey", false, false), JSValue_fromInt32(1), 0, NULL);
+    Structure *baseOverProxyAfter = JSCell_structure(&baseOverProxy->cell);
+    ts->proxyMutateMiddle = middleProto;
+    ts->proxyReplacementProto = replacementProto;
+    JSPropertyNameEnumerator *eb1 = propertyNameEnumerator(ctx, baseOverProxy);
+    assert(eb1 != NULL);
+    assert(Structure_cachedPropertyNameEnumerator(baseOverProxyAfter) == NULL);
+    JSPropertyNameEnumerator *eb2 = propertyNameEnumerator(ctx, baseOverProxy);
+    assert(eb2 && eb2 != eb1);
+    assert(Structure_cachedPropertyNameEnumerator(baseOverProxyAfter) == eb2);
+    n = collectEnumNames(ctx, eb2, baseOverProxy, names, 16);
+    assert(n == 3 && strcmp(names[0], "baseKey") == 0 && strcmp(names[1], "midKey") == 0 && strcmp(names[2], "fromReplacement") == 0);
+
+    Structure *strideStruct = Structure_create(vm, ctx, ValueNull, (TypeInfo){ FinalObjectType, 0 }, &testFinalObjectInfo, ArrayStorageShape, defaultInlineCapacity);
+    JSObject *strideObj = makeObject(vm, strideStruct);
+    strideObj->butterfly = makeIndexedButterfly(vm, 0, 0, ArrayStorageShape, NULL);
+    ts->strideSparseObject = strideObj;
+    ts->strideSparseCount = 2048;
+    ts->strideSparseStep = 524288;
+    JSPropertyNameEnumerator *estride = propertyNameEnumerator(ctx, strideObj);
+    assert(estride && estride->endGenericPropertyIndex == 2048);
+    assert(strcmp(stringText(JSPropertyNameEnumerator_propertyNameAtIndex(estride, 0)), "0") == 0);
+    assert(strcmp(stringText(JSPropertyNameEnumerator_propertyNameAtIndex(estride, 2047)), "1073217536") == 0);
+    ts->strideSparseObject = NULL;
 
     JSObject *loopProxy = makeObject(vm, proxyStruct);
     ts->customPrototypeTarget = loopProxy;
@@ -1351,6 +1463,19 @@ static void testHasOwnPropertyCache(VM *vm, JSGlobalObject *ctx)
     taintedSlot.isTaintedByOpaqueObject = true;
     HasOwnPropertyCache_tryAdd(vm, &taintedSlot, o, internAtom(vm, "tainted", false, false), false);
     assert(HasOwnPropertyCache_get(vm, s2, internAtom(vm, "tainted", false, false)) == -1);
+
+    Structure *errStruct = Structure_create(vm, ctx, ValueNull, (TypeInfo){ ErrorInstanceType, OverridesGetOwnPropertySlot | OverridesGetOwnSpecialPropertyNames | OverridesPut }, &testErrorInfo, 0, defaultInlineCapacity);
+    JSObject *errNoStack = makeObject(vm, errStruct);
+    JSObject *errWithStack = makeObject(vm, errStruct);
+    JSAtom stackAtom = internAtom(vm, "stack", false, false);
+    ts->errorWithLazyStack = errWithStack;
+    ts->lazyStackAtom = stackAtom;
+    assert(objectPrototypeHasOwnProperty(ctx, errNoStack, stackAtom) == 0);
+    assert(HasOwnPropertyCache_get(vm, errStruct, stackAtom) == -1);
+    assert(objectPrototypeHasOwnProperty(ctx, errWithStack, stackAtom) == 1);
+    assert(HasOwnPropertyCache_get(vm, errStruct, stackAtom) == -1);
+    ts->errorWithLazyStack = NULL;
+    ts->lazyStackAtom = 0;
 
     uint32_t beforeDestroy = ts->destroyedImpls;
     JSAtom ephemeral = internAtom(vm, "ephemeralMissName", false, false);
