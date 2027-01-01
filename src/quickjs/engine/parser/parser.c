@@ -279,7 +279,7 @@ typedef enum JSMark {
 } JSMark;
 
 typedef enum JSLoopKind { JS_LOOP_WHILE, JS_LOOP_DO, JS_LOOP_FOR, JS_LOOP_FOR_IN, JS_LOOP_FOR_OF, JS_LOOP_FOR_AWAIT } JSLoopKind;
-typedef enum JSTryParts { JS_TRY_HAS_CATCH = 1, JS_TRY_HAS_FINALLY = 2 } JSTryParts;
+typedef enum JSTryParts { JS_TRY_HAS_CATCH = 1, JS_TRY_HAS_FINALLY = 2, JS_TRY_IS_USING = 4 } JSTryParts;
 typedef enum JSPatternKind { JS_PATTERN_OBJECT, JS_PATTERN_ARRAY } JSPatternKind;
 /// The number of arguments in front of the first `...`, and whether there is one. A template with a tag counts its object.
 typedef enum JSMarkedCall { JS_CALL_ARGUMENTS = 0xffff, JS_CALL_HAS_SPREAD = 0x10000 } JSMarkedCall;
@@ -3955,6 +3955,9 @@ static int push_scope(JSParseState *s) {
         fd->scopes[scope].in_loop = is_in_loop(fd);
         fd->scopes[scope].using_label_catch = -1;
         fd->scopes[scope].using_label_end = -1;
+#ifdef LOKMA_REGISTERS
+        fd->scopes[scope].using_entry = NULL;
+#endif
         emit_scope_op(s, OP_enter_scope, scope);
         return fd->scope_level = scope;
     }
@@ -8887,6 +8890,97 @@ static __exception int js_parse_statement(JSParseState *s)
     return js_parse_statement_or_decl(s, 0);
 }
 
+#ifdef LOKMA_REGISTERS
+/// The hidden variables of one resource, side by side: the value, its method and, for `await using`, whether the declaration was reached. Gives the place of the first one, -1 for an error.
+static int js_define_using_slot(JSParseState *s, bool is_await)
+{
+    static const uint8_t kinds[] = { JS_VAR_USING, JS_VAR_USING_METHOD, JS_VAR_USING_REACHED };
+    JSFunctionDef *fd = s->cur_func;
+    int value_idx = -1;
+
+    for (int i = 0; i < 2 + is_await; i++) {
+        int idx = add_scope_var(s->ctx, fd, JS_ATOM__using_dispose_, kinds[i]);
+        if (idx < 0)
+            return -1;
+        if (i == 0)
+            value_idx = idx;
+    }
+    if (is_await)
+        fd->scopes[fd->scope_level].is_await_using = 1;
+    return value_idx;
+}
+
+/// value -> value. Looks for the method and keeps the resource.
+static void emit_using_check(JSParseState *s, bool is_await, int value_idx)
+{
+    emit_op(s, OP_dup);
+    emit_op(s, OP_put_loc);
+    emit_u16(s, value_idx);
+    emit_op(s, OP_dup);
+    emit_op(s, OP_using_check);
+    emit_u8(s, is_await);
+    emit_op(s, OP_put_loc);
+    emit_u16(s, value_idx + 1);
+    if (is_await) {
+        emit_op(s, OP_push_true);
+        emit_op(s, OP_put_loc);
+        emit_u16(s, value_idx + 2);
+    }
+}
+
+/// From here on the scope is a `try` with a `finally`, up to js_end_using_scope().
+static __exception int js_begin_using_scope(JSParseState *s, int scope)
+{
+    JSFunctionDef *fd = s->cur_func;
+    BlockEnv *be = fd->scopes[scope].using_entry;
+
+    if (!be)
+        return js_parse_error(s, "using declaration not allowed here");
+    int label_catch = new_label(s), label_end = new_label(s), label_finally = new_label(s);
+
+    fd->has_try = true;
+    fd->scopes[scope].has_using = 1;
+    fd->scopes[scope].using_label_catch = label_catch;
+    fd->scopes[scope].using_label_end = label_end;
+    fd->scopes[scope].using_label_finally = label_finally;
+    fd->scopes[scope].using_mark = emit_mark(s, JS_MARK_TRY, 0);
+    emit_goto(s, OP_catch, label_catch);
+    push_break_entry(fd, be, JS_ATOM_NULL, -1, -1, 1);
+    be->label_finally = label_finally;
+    return 0;
+}
+
+/// The end of the text of the scope: the `finally` block with OP_dispose_scope in it, as TOK_TRY writes its own.
+static void js_end_using_scope(JSParseState *s, int scope)
+{
+    const JSVarScope vs = s->cur_func->scopes[scope];
+
+    pop_break_entry(s->cur_func);
+    if (js_is_live_code(s)) {
+        emit_source_loc(s);
+        emit_op(s, OP_drop);
+        emit_op(s, OP_undefined);
+        emit_goto(s, OP_gosub, vs.using_label_finally);
+        emit_op(s, OP_drop);
+        emit_goto(s, OP_goto, vs.using_label_end);
+    }
+    emit_mark(s, JS_MARK_TRY_RETHROW, 0);
+    emit_label(s, vs.using_label_catch);
+    emit_source_loc(s);
+    emit_op(s, OP_keep_thrown);
+    emit_goto(s, OP_gosub, vs.using_label_finally);
+    emit_op(s, OP_throw);
+    emit_mark(s, JS_MARK_TRY_FINALLY, 0);
+    emit_label(s, vs.using_label_finally);
+    emit_op(s, OP_dispose_scope);
+    emit_u16(s, scope);
+    emit_op(s, OP_ret);
+    emit_label(s, vs.using_label_end);
+    emit_mark(s, JS_MARK_TRY_END, 0);
+    set_mark_value(s, vs.using_mark, JS_TRY_HAS_FINALLY | JS_TRY_IS_USING);
+}
+#endif
+
 static __exception int js_parse_block(JSParseState *s)
 {
     JSFunctionDef *fd = s->cur_func;
@@ -8900,22 +8994,33 @@ static __exception int js_parse_block(JSParseState *s)
 
         push_scope(s);
         scope_level = fd->scope_level;
+#ifdef LOKMA_REGISTERS
+        fd->scopes[scope_level].using_entry = &using_be;
+#endif
         JSCountedList list = js_count_list_begin(s);
         for(;;) {
             if (js_parse_statement_or_decl(s, DECL_MASK_ALL))
                 return -1;
             js_count_after_statement(s, &list);
+#ifndef LOKMA_REGISTERS
             if (!has_using_be && fd->scopes[scope_level].has_using) {
                 has_using_be = 1;
                 push_break_entry(fd, &using_be, JS_ATOM_NULL, -1, -1, 1);
                 using_be.has_using = true;
                 using_be.using_scope_level = scope_level;
             }
+#endif
             if (s->token.val == '}')
                 break;
         }
         js_count_list_end(s, &list, s->buf_ptr);
+#ifdef LOKMA_REGISTERS
+        has_using_be = fd->scopes[scope_level].has_using;
+#endif
         if (has_using_be) {
+#ifdef LOKMA_REGISTERS
+            js_end_using_scope(s, scope_level);
+#else
             int label_catch = fd->scopes[scope_level].using_label_catch;
             int label_end = fd->scopes[scope_level].using_label_end;
 
@@ -8941,6 +9046,7 @@ static __exception int js_parse_block(JSParseState *s)
             emit_op(s, OP_throw);
 
             emit_label(s, label_end);
+#endif
         }
         pop_scope(s);
     }
@@ -8968,7 +9074,9 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
                 js_parse_error(s, "'let' is not a valid lexical identifier");
                 goto var_error;
             }
+#ifndef LOKMA_REGISTERS
             int using_method_idx = -1;
+#endif
             int using_value_idx = -1;
             bool is_module_using = tok == TOK_USING && fd->is_eval &&
                 fd->eval_type == JS_EVAL_TYPE_MODULE &&
@@ -8977,6 +9085,13 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
                 goto var_error;
             if (js_define_var(s, name, is_module_using ? TOK_CONST : tok))
                 goto var_error;
+#ifdef LOKMA_REGISTERS
+            if (tok == TOK_USING) {
+                using_value_idx = js_define_using_slot(s, (parse_flags & PF_AWAIT_USING) != 0);
+                if (using_value_idx < 0)
+                    goto var_error;
+            }
+#else
             if (is_module_using) {
                 using_value_idx = add_scope_var(ctx, fd,
                                                 JS_ATOM__using_dispose_,
@@ -8999,6 +9114,7 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
                 fd->vars[using_method_idx].is_lexical = 1;
                 fd->vars[using_method_idx].is_const = 1;
             }
+#endif
             if (export_flag) {
                 if (!add_export_entry(s, s->cur_func->module, name, name,
                                       JS_EXPORT_TYPE_LOCAL))
@@ -9028,6 +9144,12 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
                 } else {
                     bool init;
 
+#ifdef LOKMA_REGISTERS
+                    if (tok == TOK_USING && !fd->scopes[fd->scope_level].has_using &&
+                        js_begin_using_scope(s, fd->scope_level))
+                        goto var_error;
+
+#else
                     if (tok == TOK_USING) {
                         bool is_await = (parse_flags & PF_AWAIT_USING) != 0;
 
@@ -9046,10 +9168,16 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
                             fd->scopes[fd->scope_level].is_await_using = 1;
                     }
 
+#endif
                     if (js_parse_assign_expr2(s, parse_flags))
                         goto var_error;
                     set_object_name(s, name);
 
+#ifdef LOKMA_REGISTERS
+                    if (tok == TOK_USING)
+                        emit_using_check(s, (parse_flags & PF_AWAIT_USING) != 0, using_value_idx);
+
+#else
                     if (tok == TOK_USING) {
                         emit_op(s, OP_using_check);
                         emit_u8(s, (parse_flags & PF_AWAIT_USING) != 0);
@@ -9064,6 +9192,7 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
                         }
                     }
 
+#endif
                     init = (tok == TOK_CONST || tok == TOK_LET || tok == TOK_USING);
                     emit_op(s, init ? OP_scope_put_var_init : OP_scope_put_var);
                     emit_atom(s, name);
@@ -9296,6 +9425,16 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
                 JS_FreeAtom(s->ctx, var_name);
                 return -1;
             }
+#ifdef LOKMA_REGISTERS
+            if (tok == TOK_USING) {
+                int vi = js_define_using_slot(s, is_await_using);
+                if (vi < 0) {
+                    JS_FreeAtom(s->ctx, var_name);
+                    return -1;
+                }
+                emit_using_check(s, is_await_using, vi);
+            }
+#else
             if (tok == TOK_USING) {
                 int mi = add_scope_var(ctx, fd, JS_ATOM__using_dispose_,
                                        JS_VAR_USING_METHOD);
@@ -9310,10 +9449,15 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
                 emit_op(s, OP_put_loc);
                 emit_u16(s, mi);
             }
+#endif
             init = (tok == TOK_CONST || tok == TOK_LET || tok == TOK_USING);
             emit_op(s, init ? OP_scope_put_var_init : OP_scope_put_var);
             emit_atom(s, var_name);
             emit_u16(s, fd->scope_level);
+#ifdef LOKMA_REGISTERS
+            if (tok == TOK_USING)
+                fd->scopes[fd->scope_level].has_using = 1;
+#else
             if (tok == TOK_USING) {
                 if (!fd->scopes[fd->scope_level].has_using) {
                     fd->scopes[fd->scope_level].has_using = 1;
@@ -9323,6 +9467,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
                 if (is_await_using)
                     fd->scopes[fd->scope_level].is_await_using = 1;
             }
+#endif
         }
     } else if (!is_async && token_is_pseudo_keyword(s, JS_ATOM_async) && peek_token(s, false) == TOK_OF) {
         return js_parse_error(s, "'for of' expression cannot start with 'async'");
@@ -9471,11 +9616,17 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
         int had_using_be = 0;
 
         if (scope_has_using) {
+#ifdef LOKMA_REGISTERS
+            fd->scopes[using_scope_level].using_entry = &using_be;
+            if (js_begin_using_scope(s, using_scope_level))
+                return -1;
+#else
             emit_goto(s, OP_catch, fd->scopes[using_scope_level].using_label_catch);
             push_break_entry(fd, &using_be, JS_ATOM_NULL, -1, -1, 1);
             using_be.has_using = true;
             using_be.using_scope_level = using_scope_level;
             had_using_be = 1;
+#endif
         }
 
         int body = js_count_block(s, s->token.ptr, JS_COUNTED_BLOCK);
@@ -9487,6 +9638,10 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
             pop_break_entry(fd);
         }
 
+#ifdef LOKMA_REGISTERS
+        if (scope_has_using)
+            js_end_using_scope(s, using_scope_level);
+#else
         if (scope_has_using && js_is_live_code(s)) {
             emit_op(s, OP_drop);
             emit_op(s, OP_using_dispose_init);
@@ -9506,6 +9661,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
 
             emit_label(s, fd->scopes[using_scope_level].using_label_end);
         }
+#endif
     }
 
     close_scopes(s, fd->scope_level, block_scope_level, fd->scope_level, OP_leave_scope_fresh);
@@ -9886,6 +10042,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                test and increment expressions */
             push_scope(s);
             for_scope_level = s->cur_func->scope_level;
+#ifdef LOKMA_REGISTERS
+            BlockEnv using_be;
+            s->cur_func->scopes[for_scope_level].using_entry = &using_be;
+#endif
             /* initial expression */
             tok = s->token.val;
             if (tok != ';') {
@@ -9962,11 +10122,13 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             push_break_entry(s->cur_func, &break_entry,
                              label_name, label_break, label_cont, 0);
             break_entry.cont_scope_level = block_scope_level;
+#ifndef LOKMA_REGISTERS
             if (s->cur_func->scopes[for_scope_level].has_using) {
                 break_entry.has_using = true;
                 break_entry.using_scope_level = for_scope_level;
                 break_entry.drop_count = 1; /* catch_offset from OP_catch */
             }
+#endif
 
             emit_mark(s, JS_MARK_LOOP, JS_LOOP_FOR);
             /* test expression */
@@ -10045,6 +10207,9 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             pop_break_entry(s->cur_func);
 
             if (s->cur_func->scopes[for_scope_level].has_using) {
+#ifdef LOKMA_REGISTERS
+                js_end_using_scope(s, for_scope_level);
+#else
                 int label_catch = s->cur_func->scopes[for_scope_level].using_label_catch;
                 int label_end = s->cur_func->scopes[for_scope_level].using_label_end;
 
@@ -10064,6 +10229,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                 emit_op(s, OP_throw);
 
                 emit_label(s, label_end);
+#endif
             }
             pop_scope(s);
         }

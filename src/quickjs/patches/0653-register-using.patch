@@ -1,0 +1,702 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1210,6 +1210,12 @@
+     uint8_t in_loop : 1;
+     int using_label_catch; /* label for catch handler (-1 if none) */
+     int using_label_end;   /* label for end of disposal block (-1 if none) */
++#ifdef LOKMA_REGISTERS
++    /// The scope is a `try` with a `finally`: the label of that block, and the place of its mark.
++    int using_label_finally, using_mark;
++    /// Lent by whoever reads the statements of the scope. The first `using` puts it on the list, NULL where none may stand.
++    struct BlockEnv *using_entry;
++#endif
+ } JSVarScope;
+
+ typedef enum {
+@@ -1229,6 +1235,10 @@
+     JS_VAR_USING_METHOD, /* hidden local holding the cached dispose method
+                             for the preceding JS_VAR_USING var (always
+                             allocated immediately after it). */
++#ifdef LOKMA_REGISTERS
++    /// Whether an `await using` was reached. Lies behind the JS_VAR_USING_METHOD.
++    JS_VAR_USING_REACHED,
++#endif
+ } JSVarKindEnum;
+
+ /* XXX: could use a different structure in bytecode functions to save
+@@ -27942,7 +27952,7 @@
+ } JSMark;
+
+ typedef enum JSLoopKind { JS_LOOP_WHILE, JS_LOOP_DO, JS_LOOP_FOR, JS_LOOP_FOR_IN, JS_LOOP_FOR_OF, JS_LOOP_FOR_AWAIT } JSLoopKind;
+-typedef enum JSTryParts { JS_TRY_HAS_CATCH = 1, JS_TRY_HAS_FINALLY = 2 } JSTryParts;
++typedef enum JSTryParts { JS_TRY_HAS_CATCH = 1, JS_TRY_HAS_FINALLY = 2, JS_TRY_IS_USING = 4 } JSTryParts;
+ typedef enum JSPatternKind { JS_PATTERN_OBJECT, JS_PATTERN_ARRAY } JSPatternKind;
+ /// The number of arguments in front of the first `...`, and whether there is one. A template with a tag counts its object.
+ typedef enum JSMarkedCall { JS_CALL_ARGUMENTS = 0xffff, JS_CALL_HAS_SPREAD = 0x10000 } JSMarkedCall;
+@@ -31618,6 +31628,9 @@
+         fd->scopes[scope].in_loop = is_in_loop(fd);
+         fd->scopes[scope].using_label_catch = -1;
+         fd->scopes[scope].using_label_end = -1;
++#ifdef LOKMA_REGISTERS
++        fd->scopes[scope].using_entry = NULL;
++#endif
+         emit_scope_op(s, OP_enter_scope, scope);
+         return fd->scope_level = scope;
+     }
+@@ -36550,6 +36563,97 @@
+     return js_parse_statement_or_decl(s, 0);
+ }
+
++#ifdef LOKMA_REGISTERS
++/// The hidden variables of one resource, side by side: the value, its method and, for `await using`, whether the declaration was reached. Gives the place of the first one, -1 for an error.
++static int js_define_using_slot(JSParseState *s, bool is_await)
++{
++    static const uint8_t kinds[] = { JS_VAR_USING, JS_VAR_USING_METHOD, JS_VAR_USING_REACHED };
++    JSFunctionDef *fd = s->cur_func;
++    int value_idx = -1;
++
++    for (int i = 0; i < 2 + is_await; i++) {
++        int idx = add_scope_var(s->ctx, fd, JS_ATOM__using_dispose_, kinds[i]);
++        if (idx < 0)
++            return -1;
++        if (i == 0)
++            value_idx = idx;
++    }
++    if (is_await)
++        fd->scopes[fd->scope_level].is_await_using = 1;
++    return value_idx;
++}
++
++/// value -> value. Looks for the method and keeps the resource.
++static void emit_using_check(JSParseState *s, bool is_await, int value_idx)
++{
++    emit_op(s, OP_dup);
++    emit_op(s, OP_put_loc);
++    emit_u16(s, value_idx);
++    emit_op(s, OP_dup);
++    emit_op(s, OP_using_check);
++    emit_u8(s, is_await);
++    emit_op(s, OP_put_loc);
++    emit_u16(s, value_idx + 1);
++    if (is_await) {
++        emit_op(s, OP_push_true);
++        emit_op(s, OP_put_loc);
++        emit_u16(s, value_idx + 2);
++    }
++}
++
++/// From here on the scope is a `try` with a `finally`, up to js_end_using_scope().
++static __exception int js_begin_using_scope(JSParseState *s, int scope)
++{
++    JSFunctionDef *fd = s->cur_func;
++    BlockEnv *be = fd->scopes[scope].using_entry;
++
++    if (!be)
++        return js_parse_error(s, "using declaration not allowed here");
++    int label_catch = new_label(s), label_end = new_label(s), label_finally = new_label(s);
++
++    fd->has_try = true;
++    fd->scopes[scope].has_using = 1;
++    fd->scopes[scope].using_label_catch = label_catch;
++    fd->scopes[scope].using_label_end = label_end;
++    fd->scopes[scope].using_label_finally = label_finally;
++    fd->scopes[scope].using_mark = emit_mark(s, JS_MARK_TRY, 0);
++    emit_goto(s, OP_catch, label_catch);
++    push_break_entry(fd, be, JS_ATOM_NULL, -1, -1, 1);
++    be->label_finally = label_finally;
++    return 0;
++}
++
++/// The end of the text of the scope: the `finally` block with OP_dispose_scope in it, as TOK_TRY writes its own.
++static void js_end_using_scope(JSParseState *s, int scope)
++{
++    const JSVarScope vs = s->cur_func->scopes[scope];
++
++    pop_break_entry(s->cur_func);
++    if (js_is_live_code(s)) {
++        emit_source_loc(s);
++        emit_op(s, OP_drop);
++        emit_op(s, OP_undefined);
++        emit_goto(s, OP_gosub, vs.using_label_finally);
++        emit_op(s, OP_drop);
++        emit_goto(s, OP_goto, vs.using_label_end);
++    }
++    emit_mark(s, JS_MARK_TRY_RETHROW, 0);
++    emit_label(s, vs.using_label_catch);
++    emit_source_loc(s);
++    emit_op(s, OP_keep_thrown);
++    emit_goto(s, OP_gosub, vs.using_label_finally);
++    emit_op(s, OP_throw);
++    emit_mark(s, JS_MARK_TRY_FINALLY, 0);
++    emit_label(s, vs.using_label_finally);
++    emit_op(s, OP_dispose_scope);
++    emit_u16(s, scope);
++    emit_op(s, OP_ret);
++    emit_label(s, vs.using_label_end);
++    emit_mark(s, JS_MARK_TRY_END, 0);
++    set_mark_value(s, vs.using_mark, JS_TRY_HAS_FINALLY | JS_TRY_IS_USING);
++}
++#endif
++
+ static __exception int js_parse_block(JSParseState *s)
+ {
+     JSFunctionDef *fd = s->cur_func;
+@@ -36563,22 +36667,33 @@
+
+         push_scope(s);
+         scope_level = fd->scope_level;
++#ifdef LOKMA_REGISTERS
++        fd->scopes[scope_level].using_entry = &using_be;
++#endif
+         JSCountedList list = js_count_list_begin(s);
+         for(;;) {
+             if (js_parse_statement_or_decl(s, DECL_MASK_ALL))
+                 return -1;
+             js_count_after_statement(s, &list);
++#ifndef LOKMA_REGISTERS
+             if (!has_using_be && fd->scopes[scope_level].has_using) {
+                 has_using_be = 1;
+                 push_break_entry(fd, &using_be, JS_ATOM_NULL, -1, -1, 1);
+                 using_be.has_using = true;
+                 using_be.using_scope_level = scope_level;
+             }
++#endif
+             if (s->token.val == '}')
+                 break;
+         }
+         js_count_list_end(s, &list, s->buf_ptr);
++#ifdef LOKMA_REGISTERS
++        has_using_be = fd->scopes[scope_level].has_using;
++#endif
+         if (has_using_be) {
++#ifdef LOKMA_REGISTERS
++            js_end_using_scope(s, scope_level);
++#else
+             int label_catch = fd->scopes[scope_level].using_label_catch;
+             int label_end = fd->scopes[scope_level].using_label_end;
+
+@@ -36604,6 +36719,7 @@
+             emit_op(s, OP_throw);
+
+             emit_label(s, label_end);
++#endif
+         }
+         pop_scope(s);
+     }
+@@ -36631,7 +36747,9 @@
+                 js_parse_error(s, "'let' is not a valid lexical identifier");
+                 goto var_error;
+             }
++#ifndef LOKMA_REGISTERS
+             int using_method_idx = -1;
++#endif
+             int using_value_idx = -1;
+             bool is_module_using = tok == TOK_USING && fd->is_eval &&
+                 fd->eval_type == JS_EVAL_TYPE_MODULE &&
+@@ -36640,6 +36758,13 @@
+                 goto var_error;
+             if (js_define_var(s, name, is_module_using ? TOK_CONST : tok))
+                 goto var_error;
++#ifdef LOKMA_REGISTERS
++            if (tok == TOK_USING) {
++                using_value_idx = js_define_using_slot(s, (parse_flags & PF_AWAIT_USING) != 0);
++                if (using_value_idx < 0)
++                    goto var_error;
++            }
++#else
+             if (is_module_using) {
+                 using_value_idx = add_scope_var(ctx, fd,
+                                                 JS_ATOM__using_dispose_,
+@@ -36662,6 +36787,7 @@
+                 fd->vars[using_method_idx].is_lexical = 1;
+                 fd->vars[using_method_idx].is_const = 1;
+             }
++#endif
+             if (export_flag) {
+                 if (!add_export_entry(s, s->cur_func->module, name, name,
+                                       JS_EXPORT_TYPE_LOCAL))
+@@ -36691,6 +36817,12 @@
+                 } else {
+                     bool init;
+
++#ifdef LOKMA_REGISTERS
++                    if (tok == TOK_USING && !fd->scopes[fd->scope_level].has_using &&
++                        js_begin_using_scope(s, fd->scope_level))
++                        goto var_error;
++
++#else
+                     if (tok == TOK_USING) {
+                         bool is_await = (parse_flags & PF_AWAIT_USING) != 0;
+
+@@ -36709,10 +36841,16 @@
+                             fd->scopes[fd->scope_level].is_await_using = 1;
+                     }
+
++#endif
+                     if (js_parse_assign_expr2(s, parse_flags))
+                         goto var_error;
+                     set_object_name(s, name);
+
++#ifdef LOKMA_REGISTERS
++                    if (tok == TOK_USING)
++                        emit_using_check(s, (parse_flags & PF_AWAIT_USING) != 0, using_value_idx);
++
++#else
+                     if (tok == TOK_USING) {
+                         emit_op(s, OP_using_check);
+                         emit_u8(s, (parse_flags & PF_AWAIT_USING) != 0);
+@@ -36727,6 +36865,7 @@
+                         }
+                     }
+
++#endif
+                     init = (tok == TOK_CONST || tok == TOK_LET || tok == TOK_USING);
+                     emit_op(s, init ? OP_scope_put_var_init : OP_scope_put_var);
+                     emit_atom(s, name);
+@@ -36959,6 +37098,16 @@
+                 JS_FreeAtom(s->ctx, var_name);
+                 return -1;
+             }
++#ifdef LOKMA_REGISTERS
++            if (tok == TOK_USING) {
++                int vi = js_define_using_slot(s, is_await_using);
++                if (vi < 0) {
++                    JS_FreeAtom(s->ctx, var_name);
++                    return -1;
++                }
++                emit_using_check(s, is_await_using, vi);
++            }
++#else
+             if (tok == TOK_USING) {
+                 int mi = add_scope_var(ctx, fd, JS_ATOM__using_dispose_,
+                                        JS_VAR_USING_METHOD);
+@@ -36973,10 +37122,15 @@
+                 emit_op(s, OP_put_loc);
+                 emit_u16(s, mi);
+             }
++#endif
+             init = (tok == TOK_CONST || tok == TOK_LET || tok == TOK_USING);
+             emit_op(s, init ? OP_scope_put_var_init : OP_scope_put_var);
+             emit_atom(s, var_name);
+             emit_u16(s, fd->scope_level);
++#ifdef LOKMA_REGISTERS
++            if (tok == TOK_USING)
++                fd->scopes[fd->scope_level].has_using = 1;
++#else
+             if (tok == TOK_USING) {
+                 if (!fd->scopes[fd->scope_level].has_using) {
+                     fd->scopes[fd->scope_level].has_using = 1;
+@@ -36986,6 +37140,7 @@
+                 if (is_await_using)
+                     fd->scopes[fd->scope_level].is_await_using = 1;
+             }
++#endif
+         }
+     } else if (!is_async && token_is_pseudo_keyword(s, JS_ATOM_async) && peek_token(s, false) == TOK_OF) {
+         return js_parse_error(s, "'for of' expression cannot start with 'async'");
+@@ -37134,11 +37289,17 @@
+         int had_using_be = 0;
+
+         if (scope_has_using) {
++#ifdef LOKMA_REGISTERS
++            fd->scopes[using_scope_level].using_entry = &using_be;
++            if (js_begin_using_scope(s, using_scope_level))
++                return -1;
++#else
+             emit_goto(s, OP_catch, fd->scopes[using_scope_level].using_label_catch);
+             push_break_entry(fd, &using_be, JS_ATOM_NULL, -1, -1, 1);
+             using_be.has_using = true;
+             using_be.using_scope_level = using_scope_level;
+             had_using_be = 1;
++#endif
+         }
+
+         int body = js_count_block(s, s->token.ptr, JS_COUNTED_BLOCK);
+@@ -37150,6 +37311,10 @@
+             pop_break_entry(fd);
+         }
+
++#ifdef LOKMA_REGISTERS
++        if (scope_has_using)
++            js_end_using_scope(s, using_scope_level);
++#else
+         if (scope_has_using && js_is_live_code(s)) {
+             emit_op(s, OP_drop);
+             emit_op(s, OP_using_dispose_init);
+@@ -37169,6 +37334,7 @@
+
+             emit_label(s, fd->scopes[using_scope_level].using_label_end);
+         }
++#endif
+     }
+
+     close_scopes(s, fd->scope_level, block_scope_level, fd->scope_level, OP_leave_scope_fresh);
+@@ -37549,6 +37715,10 @@
+                test and increment expressions */
+             push_scope(s);
+             for_scope_level = s->cur_func->scope_level;
++#ifdef LOKMA_REGISTERS
++            BlockEnv using_be;
++            s->cur_func->scopes[for_scope_level].using_entry = &using_be;
++#endif
+             /* initial expression */
+             tok = s->token.val;
+             if (tok != ';') {
+@@ -37625,11 +37795,13 @@
+             push_break_entry(s->cur_func, &break_entry,
+                              label_name, label_break, label_cont, 0);
+             break_entry.cont_scope_level = block_scope_level;
++#ifndef LOKMA_REGISTERS
+             if (s->cur_func->scopes[for_scope_level].has_using) {
+                 break_entry.has_using = true;
+                 break_entry.using_scope_level = for_scope_level;
+                 break_entry.drop_count = 1; /* catch_offset from OP_catch */
+             }
++#endif
+
+             emit_mark(s, JS_MARK_LOOP, JS_LOOP_FOR);
+             /* test expression */
+@@ -37708,6 +37880,9 @@
+             pop_break_entry(s->cur_func);
+
+             if (s->cur_func->scopes[for_scope_level].has_using) {
++#ifdef LOKMA_REGISTERS
++                js_end_using_scope(s, for_scope_level);
++#else
+                 int label_catch = s->cur_func->scopes[for_scope_level].using_label_catch;
+                 int label_end = s->cur_func->scopes[for_scope_level].using_label_end;
+
+@@ -37727,6 +37902,7 @@
+                 emit_op(s, OP_throw);
+
+                 emit_label(s, label_end);
++#endif
+             }
+             pop_scope(s);
+         }
+@@ -41862,6 +42038,9 @@
+     fd->scopes[0].in_loop = 0;
+     fd->scopes[0].using_label_catch = -1;
+     fd->scopes[0].using_label_end = -1;
++#ifdef LOKMA_REGISTERS
++    fd->scopes[0].using_entry = NULL;
++#endif
+     fd->scope_level = 0;  /* 0: var/arg scope */
+     fd->scope_first = -1;
+     fd->body_scope = -1;
+@@ -42733,6 +42912,10 @@
+
+ static inline void capture_var(JSFunctionDef *s, JSVarDef *vd)
+ {
++#ifdef LOKMA_REGISTERS
++    if (vd->var_name == JS_ATOM__using_dispose_)
++        return;
++#endif
+     if (!vd->is_captured) {
+         // the variable reference indexes and their count are stored on
+         // 16 bits. Arguments and variables are limited separately, so
+@@ -44480,6 +44663,12 @@
+                                 dbuf_put_u32(&bc_out, vd->func_pool_idx);
+                                 dbuf_putc(&bc_out, OP_put_loc);
+                                 dbuf_put_u16(&bc_out, scope_idx);
++#ifdef LOKMA_REGISTERS
++                            } else if (vd->var_name == JS_ATOM__using_dispose_) {
++                                dbuf_putc(&bc_out, vd->var_kind == JS_VAR_USING_REACHED ? OP_push_false : OP_undefined);
++                                dbuf_putc(&bc_out, OP_put_loc);
++                                dbuf_put_u16(&bc_out, scope_idx);
++#endif
+                             } else {
+                                 /* XXX: should check if variable can be used
+                                    before initialization */
+@@ -44524,6 +44713,20 @@
+
+         case OP_dispose_scope:
+             {
++#ifdef LOKMA_REGISTERS
++                int scope = get_u16(bc_buf + pos + 1);
++
++                dbuf_putc(&bc_out, OP_using_dispose_init);
++                dbuf_putc(&bc_out, s->scopes[scope].is_await_using);
++                for (int idx = s->scopes[scope].first; idx >= 0 && s->vars[idx].scope_level == scope; idx = s->vars[idx].scope_next) {
++                    if (s->vars[idx].var_name != JS_ATOM__using_dispose_ || s->vars[idx].var_kind != JS_VAR_USING)
++                        continue;
++                    bool is_async = idx + 2 < s->var_count && s->vars[idx + 2].var_name == JS_ATOM__using_dispose_ && s->vars[idx + 2].var_kind == JS_VAR_USING_REACHED;
++                    dbuf_putc(&bc_out, is_async ? OP_using_dispose_async : OP_using_dispose);
++                    dbuf_put_u16(&bc_out, idx);
++                }
++                dbuf_putc(&bc_out, OP_using_dispose_end);
++#else
+                 int scope_idx, scope = get_u16(bc_buf + pos + 1);
+                 bool is_async = s->scopes[scope].is_await_using;
+
+@@ -44575,6 +44778,7 @@
+                         break;
+                     }
+                 }
++#endif
+             }
+             break;
+
+@@ -47198,11 +47402,15 @@
+         BlockEnv using_be;
+         int has_using_be = 0;
+
++#ifdef LOKMA_REGISTERS
++        fd->scopes[fd->body_scope].using_entry = &using_be;
++#endif
+         JSCountedList list = js_count_list_begin(s);
+         while (s->token.val != '}') {
+             if (js_parse_source_element(s))
+                 goto fail;
+             js_count_after_statement(s, &list);
++#ifndef LOKMA_REGISTERS
+             /* Check if a 'using' was encountered in the body scope */
+             if (!has_using_be && fd->scopes[fd->body_scope].has_using) {
+                 has_using_be = 1;
+@@ -47210,6 +47418,7 @@
+                 using_be.has_using = true;
+                 using_be.using_scope_level = fd->body_scope;
+             }
++#endif
+         }
+
+         js_count_list_end(s, &list, s->token.ptr);
+@@ -47224,7 +47433,16 @@
+             goto fail;
+         }
+
++#ifdef LOKMA_REGISTERS
++        has_using_be = fd->scopes[fd->body_scope].has_using;
++#endif
+         if (has_using_be) {
++#ifdef LOKMA_REGISTERS
++            bool goes_on = js_is_live_code(s);
++            js_end_using_scope(s, fd->body_scope);
++            if (goes_on)
++                emit_return(s, false);
++#else
+             int label_catch = fd->scopes[fd->body_scope].using_label_catch;
+             int label_end = fd->scopes[fd->body_scope].using_label_end;
+
+@@ -47246,6 +47464,7 @@
+             emit_op(s, OP_throw);
+
+             emit_label(s, label_end);
++#endif
+         } else {
+             if (js_is_live_code(s)) {
+                 emit_return(s, false);
+@@ -47408,6 +47627,9 @@
+             return -1;
+     }
+
++#ifdef LOKMA_REGISTERS
++    fd->scopes[fd->body_scope].using_entry = &using_be;
++#endif
+     int program = js_count_block(s, s->buf_start, JS_COUNTED_BLOCK);
+     js_count_end(s, program, s->buf_end);
+     JSCountedList list = js_count_list_begin(s);
+@@ -47415,6 +47637,7 @@
+         if (js_parse_source_element(s))
+             return -1;
+         js_count_after_statement(s, &list);
++#ifndef LOKMA_REGISTERS
+         /* Check if a 'using' was encountered at the body scope level */
+         if (!has_using_be && fd->scopes[fd->body_scope].has_using) {
+             has_using_be = 1;
+@@ -47422,9 +47645,14 @@
+             using_be.has_using = true;
+             using_be.using_scope_level = fd->body_scope;
+         }
++#endif
+     }
+     js_count_list_end(s, &list, s->token.ptr);
+
++#ifdef LOKMA_REGISTERS
++    if (fd->scopes[fd->body_scope].has_using)
++        js_end_using_scope(s, fd->body_scope);
++#endif
+     if (has_using_be) {
+         int label_catch = fd->scopes[fd->body_scope].using_label_catch;
+         int label_end = fd->scopes[fd->body_scope].using_label_end;
+--- a/quickjs-opcode.h
++++ b/quickjs-opcode.h
+@@ -264,12 +264,23 @@
+ DEF(is_undefined_or_null, 1, 1, 1, none)
+ DEF(     private_in, 1, 2, 1, none)
+ DEF(push_bigint_i32, 5, 0, 1, i32)
++#ifdef LOKMA_REGISTERS
++/// The `finally` of a scope with `using`: whether one of them is `await using`, then each resource from the last one to the first, by the place of its value.
++/// Behind the value lie the method and whether an `await using` was reached. Only the generator of registers reads them.
++DEF( using_dispose_init, 2, 0, 0, u8)
++DEF(      using_dispose, 3, 0, 0, loc)
++DEF(using_dispose_async, 3, 0, 0, loc)
++DEF(using_dispose_merge, 1, 0, 0, none)
++DEF(  using_dispose_end, 1, 0, 0, none)
++DEF(        using_check, 2, 1, 1, u8)
++#else
+ DEF( using_dispose_init, 1, 0, 1, none)
+ DEF(      using_dispose, 3, 1, 1, loc)
+ DEF(using_dispose_async, 3, 0, 1, loc)
+ DEF(using_dispose_merge, 1, 2, 1, none)
+ DEF(  using_dispose_end, 1, 1, 0, none)
+ DEF(        using_check, 2, 1, 2, u8)
++#endif
+ /* must be the last non short and non temporary opcode */
+ DEF(            nop, 1, 0, 0, none)
+
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -1,77 +1,77 @@
+ file	half	first_line
+ core/head.c	core	1
+-shared/head.c	shared	2360
+-core/values.c	core	2389
+-shared/values.c	shared	2399
+-core/memory.c	core	2497
+-shared/memory.c	shared	3260
+-core/runtime.c	core	3434
+-shared/runtime.c	shared	4012
+-core/texts_make.c	core	4051
+-core/contexts.c	core	4164
+-shared/contexts.c	shared	4798
+-core/names.c	core	4863
+-core/classes.c	core	6351
+-shared/classes.c	shared	6439
+-core/texts.c	core	6458
+-shared/texts.c	shared	7774
+-core/shapes.c	core	7797
+-shared/shapes.c	shared	8588
+-core/objects.c	core	8596
+-shared/objects.c	shared	9503
+-core/collector.c	core	9669
+-shared/collector.c	shared	11211
+-core/errors.c	core	11217
+-shared/errors.c	shared	12299
+-core/properties.c	core	12557
+-shared/properties.c	shared	16063
+-core/convert.c	core	16746
+-shared/convert.c	shared	16831
+-operators/bigint.c	shared	16960
+-operators/numbers.c	shared	18797
+-operators/operators.c	shared	19626
+-arguments/arguments.c	core	21196
+-shared/arguments.c	shared	22638
+-interpreter/interpreter.c	core	22833
+-shared/interpreter.c	shared	26369
+-calls/calls.c	core	26375
+-shared/calls.c	shared	26536
+-calls/coroutines.c	core	26587
+-parser/parser.c	shared	27664
+-parser/modules.c	shared	38301
+-parser/functions.c	shared	41241
+-parser/code.c	shared	42477
+-image/eval.c	shared	47518
+-image/image.c	shared	47901
+-library/lists.c	shared	50726
+-library/object.c	shared	51194
+-library/function.c	shared	52712
+-library/error.c	shared	53200
+-library/array.c	shared	53510
+-library/iterator.c	shared	55702
+-library/number.c	shared	57297
+-library/string.c	shared	57660
+-library/math.c	shared	59621
+-library/regexp.c	shared	60293
+-library/json.c	shared	62675
+-library/reflect.c	shared	63738
+-library/proxy.c	shared	63917
+-library/symbol.c	shared	65012
+-core/weak_keys.c	core	65143
+-library/map.c	shared	65318
+-library/generator.c	shared	66944
+-library/promise.c	shared	67636
+-library/async.c	shared	69289
+-library/uri.c	shared	69646
+-library/date.c	shared	69937
+-library/bigint_object.c	shared	71188
+-library/base_objects.c	shared	71449
+-library/typed_array.c	shared	71847
+-library/atomics.c	shared	75217
+-library/performance.c	shared	75771
+-library/weak.c	shared	75921
+-core/weak_dead.c	core	76341
+-library/callsite.c	shared	76651
+-library/domexception.c	shared	76847
+-library/base64.c	shared	77079
+-library/end.c	shared	78127
++shared/head.c	shared	2370
++core/values.c	core	2399
++shared/values.c	shared	2409
++core/memory.c	core	2507
++shared/memory.c	shared	3270
++core/runtime.c	core	3444
++shared/runtime.c	shared	4022
++core/texts_make.c	core	4061
++core/contexts.c	core	4174
++shared/contexts.c	shared	4808
++core/names.c	core	4873
++core/classes.c	core	6361
++shared/classes.c	shared	6449
++core/texts.c	core	6468
++shared/texts.c	shared	7784
++core/shapes.c	core	7807
++shared/shapes.c	shared	8598
++core/objects.c	core	8606
++shared/objects.c	shared	9513
++core/collector.c	core	9679
++shared/collector.c	shared	11221
++core/errors.c	core	11227
++shared/errors.c	shared	12309
++core/properties.c	core	12567
++shared/properties.c	shared	16073
++core/convert.c	core	16756
++shared/convert.c	shared	16841
++operators/bigint.c	shared	16970
++operators/numbers.c	shared	18807
++operators/operators.c	shared	19636
++arguments/arguments.c	core	21206
++shared/arguments.c	shared	22648
++interpreter/interpreter.c	core	22843
++shared/interpreter.c	shared	26379
++calls/calls.c	core	26385
++shared/calls.c	shared	26546
++calls/coroutines.c	core	26597
++parser/parser.c	shared	27674
++parser/modules.c	shared	38477
++parser/functions.c	shared	41417
++parser/code.c	shared	42656
++image/eval.c	shared	47746
++image/image.c	shared	48129
++library/lists.c	shared	50954
++library/object.c	shared	51422
++library/function.c	shared	52940
++library/error.c	shared	53428
++library/array.c	shared	53738
++library/iterator.c	shared	55930
++library/number.c	shared	57525
++library/string.c	shared	57888
++library/math.c	shared	59849
++library/regexp.c	shared	60521
++library/json.c	shared	62903
++library/reflect.c	shared	63966
++library/proxy.c	shared	64145
++library/symbol.c	shared	65240
++core/weak_keys.c	core	65371
++library/map.c	shared	65546
++library/generator.c	shared	67172
++library/promise.c	shared	67864
++library/async.c	shared	69517
++library/uri.c	shared	69874
++library/date.c	shared	70165
++library/bigint_object.c	shared	71416
++library/base_objects.c	shared	71677
++library/typed_array.c	shared	72075
++library/atomics.c	shared	75445
++library/performance.c	shared	75999
++library/weak.c	shared	76149
++core/weak_dead.c	core	76569
++library/callsite.c	shared	76879
++library/domexception.c	shared	77075
++library/base64.c	shared	77307
++library/end.c	shared	78355

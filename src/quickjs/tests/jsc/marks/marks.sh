@@ -30,6 +30,22 @@ wait "$p3" || status=1
 wait "$p4" || status=1
 [ "$status" = 0 ]
 "$LOKMA/tools/limited" run "$out/check-asan" cases "$here/cases.txt"
+cat > "$out/using.js" <<'EOF'
+async function f(a) {
+  using x = a();
+  await using y = a();
+  using z = a();
+  return z;
+}
+function g(a) {
+  for (using x of a) {
+    if (x) continue;
+    break;
+  }
+  for (using y = a; y; ) break;
+}
+EOF
+printf '%s\n' "$out/using.js" | "$LOKMA/tools/limited" run "$out/check-asan" nest
 python3 - "$out/long-case.txt" <<'PY'
 import pathlib, sys
 n = 1500
