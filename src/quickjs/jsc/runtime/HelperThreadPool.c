@@ -13,6 +13,7 @@ static const double idleTimeout = 10;
 
 typedef struct Worker {
     Condition wakeUp;
+    struct Worker *nextRequest;
     /// `hasArrived` is false from the request to the host until its thread comes.
     bool hasUnderlyingThread, hasArrived, isWaiting, hasLastClass;
     HelperThreadClass lastClass;
@@ -26,6 +27,8 @@ static struct HelperThreadPool {
     Lock lock;
     Condition clientBecameIdle, threadEnded;
     Worker *workers;
+    uint32_t activeSubmissions;
+    HelperThreadClass nextMinimum;
     uint32_t workerCount, workerCapacity;
     HelperThreadClient *clients;
     ClassLimits limits[numberOfHelperThreadClasses];
@@ -36,6 +39,7 @@ static struct HelperThreadPool {
     bool hasHost, isChangingHost, threadWasRefused;
 } pool;
 static _Atomic uint32_t numberOfEnteredVMs;
+static _Thread_local uint32_t enteredVMsOnThread;
 
 static inline void requirePoolInvariant(bool condition)
 {
@@ -120,14 +124,15 @@ static uint32_t currentMax(HelperThreadClass helperClass)
 static uint32_t runnableTasks(HelperThreadClass helperClass)
 {
     uint32_t shortfall = 0, max = currentMax(helperClass), running = pool.classes[helperClass].running;
-    for (HelperThreadClient *c = pool.clients; c; c = c->next) {
+    uint32_t available = max > running ? max - running : 0;
+    for (HelperThreadClient *c = pool.clients; c && shortfall < available; c = c->next) {
         if (c->helperClass != helperClass || c->blocked)
             continue;
         uint32_t wanted = least(c->demand, c->maxConcurrency);
         if (wanted > c->running)
-            shortfall += wanted - c->running;
+            shortfall += least(wanted - c->running, available - shortfall);
     }
-    return least(shortfall, max > running ? max - running : 0);
+    return shortfall;
 }
 /// A client with a blocked task gets no other thread: a compile that waits for the end of a collection would only be joined by more that wait.
 static bool isEligible(const HelperThreadClient *c, HelperThreadClass helperClass)
@@ -150,10 +155,13 @@ static HelperThreadClient *eligibleClient(HelperThreadClass helperClass)
 }
 static HelperThreadClient *selectClient(void)
 {
-    for (HelperThreadClass i = 0; i < numberOfHelperThreadClasses; i++) {
+    for (uint32_t n = 0; n < numberOfHelperThreadClasses; n++) {
+        HelperThreadClass i = (HelperThreadClass)((pool.nextMinimum + n) % numberOfHelperThreadClasses);
         HelperThreadClient *client = pool.classes[i].running < pool.limits[i].min ? eligibleClient(i) : NULL;
-        if (client)
+        if (client) {
+            pool.nextMinimum = (HelperThreadClass)((i + 1) % numberOfHelperThreadClasses);
             return client;
+        }
     }
     if (pool.running - pool.blocked >= currentCapacity())
         return NULL;
@@ -271,7 +279,12 @@ static bool startThread(Worker *worker)
     if (pthread_attr_init(&attributes))
         return false;
     pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
-#if defined(__APPLE__) && (!defined(NDEBUG) || __has_feature(address_sanitizer))
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define LOKMA_HELPER_POOL_ASAN 1
+#endif
+#endif
+#if defined(__APPLE__) && (!defined(NDEBUG) || defined(LOKMA_HELPER_POOL_ASAN) || defined(__SANITIZE_ADDRESS__))
     pthread_attr_setstacksize(&attributes, 1 << 20);
 #elif defined(NDEBUG)
     pthread_attr_setstacksize(&attributes, 512 << 10);
@@ -288,7 +301,7 @@ static bool startThread(Worker *worker)
 }
 
 /// AutomaticThreadCondition::notifyOne: a thread that sleeps, or else a new one.
-static void notifyOne(void)
+static void notifyOne(Worker **requests)
 {
     for (uint32_t i = 0; i < pool.workerCount; i++) {
         Worker *worker = &pool.workers[i];
@@ -304,7 +317,8 @@ static void notifyOne(void)
             continue;
         if (pool.hasHost && pool.host.requestThread) {
             worker->hasUnderlyingThread = true;
-            pool.host.requestThread(pool.host.context, runWorker, worker);
+            worker->nextRequest = *requests;
+            *requests = worker;
         } else if (!startThread(worker))
             pool.threadWasRefused = true;
         return;
@@ -328,10 +342,24 @@ static void wakeWorkers(void)
         awaiting += pool.workers[i].hasUnderlyingThread && !pool.workers[i].isWaiting && !pool.workers[i].client;
     if (awaiting >= wanted)
         return;
+    Worker *requests = NULL;
     pool.threadWasRefused = false;
     for (; awaiting < wanted && !pool.threadWasRefused; awaiting++)
-        notifyOne();
+        notifyOne(&requests);
     pool.peakLiveThreads = most(pool.peakLiveThreads, liveThreads());
+    if (requests) {
+        HelperThreadPoolHost host = pool.host;
+        pool.activeSubmissions++;
+        Lock_unlock(&pool.lock);
+        while (requests) {
+            Worker *worker = requests;
+            requests = worker->nextRequest;
+            host.requestThread(host.context, runWorker, worker);
+        }
+        Lock_lock(&pool.lock);
+        if (!--pool.activeSubmissions && pool.isChangingHost)
+            Condition_notifyAll(&pool.threadEnded);
+    }
 }
 
 void HelperThreadPool_registerClient(HelperThreadClient *client, HelperThreadClass helperClass, uint32_t maxConcurrency)
@@ -411,9 +439,14 @@ void HelperThreadPool_didUnblock(HelperThreadClient *client)
     Lock_unlock(&pool.lock);
 }
 
-void HelperThreadPool_didEnterVM(void) { atomic_fetch_add_explicit(&numberOfEnteredVMs, 1, memory_order_relaxed); }
+void HelperThreadPool_didEnterVM(void)
+{
+    enteredVMsOnThread++;
+    atomic_fetch_add_explicit(&numberOfEnteredVMs, 1, memory_order_relaxed);
+}
 void HelperThreadPool_didExitVM(void)
 {
+    enteredVMsOnThread--;
     uint32_t before = atomic_fetch_sub_explicit(&numberOfEnteredVMs, 1, memory_order_relaxed);
     if (before <= 1)
         return;
@@ -436,7 +469,7 @@ void HelperThreadPool_setHost(const HelperThreadPoolHost *host)
         pool.workers[i].isWaiting = false;
         Condition_notifyAll(&pool.workers[i].wakeUp);
     }
-    while (liveThreads())
+    while (pool.activeSubmissions || liveThreads())
         Condition_wait(&pool.threadEnded, &pool.lock);
     pool.isChangingHost = false;
     pool.hasHost = host;
@@ -475,13 +508,15 @@ void HelperThreadPool_childAfterFork(void)
 {
     for (uint32_t i = 0; i < pool.workerCount; i++)
         pool.workers[i] = (Worker){ 0 };
-    for (HelperThreadClient *c = pool.clients; c; c = c->next)
+    for (HelperThreadClient *c = pool.clients; c; c = c->next) {
         c->demand = c->running = c->blocked = 0;
+        c->isUnregistering = false;
+    }
     for (uint32_t i = 0; i < numberOfHelperThreadClasses; i++)
         pool.classes[i].running = 0;
     pool.running = pool.blocked = 0;
     pool.threadWasRefused = pool.isChangingHost = false;
-    if (atomic_load_explicit(&numberOfEnteredVMs, memory_order_relaxed) > 1)
-        atomic_store_explicit(&numberOfEnteredVMs, 1, memory_order_relaxed);
+    pool.activeSubmissions = 0;
+    atomic_store_explicit(&numberOfEnteredVMs, enteredVMsOnThread, memory_order_relaxed);
     Lock_unlock(&pool.lock);
 }
