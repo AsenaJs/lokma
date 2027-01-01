@@ -83,3 +83,5 @@ static JSValue js_closure_in_caller(JSContext *ctx, JSValue bytecode, CallFrame 
     JSVarRef **var_refs = caller ? JS_VALUE_GET_OBJ(caller->cur_func)->u.func.var_refs : NULL;
     return js_closure(ctx, bytecode, var_refs, caller);
 }
+
+#include "doors_glue_today.h"

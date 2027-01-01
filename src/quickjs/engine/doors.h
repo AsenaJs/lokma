@@ -15,6 +15,8 @@
 /// | class table | `js_class_name`, `js_class_set_call`, `js_class_set_mark`, `js_class_set_exotic` |
 /// | the exception | `js_has_exception`, `js_exception_get`, `js_exception_take`, `js_exception_set` |
 /// | weak references | `core/weak_keys.c`: `js_weak_key_set`, `js_enter_key` and `js_leave_key` for the records of a map, `js_weak_record_begin` and `js_weak_record_hold` for the host. `js_watch_target`, `js_unwatch_target` where a flag is enough |
+/// | the host | `doors_host_today.h`: the counter of stops, bytes that no block holds, a frame of its own, letters of somebody else, a copy of a realm, edges out of structs of C |
+/// | errors, tests and modules of the host | `doors_glue_today.h`: the fields of a walk, callers of async functions that wait, one export by its number, a property of a namespace that is tied to a variable late |
 /// | a walk that must not come back | `js_seen_begin`, `js_seen_add`, `js_seen_remove`, `js_seen_end` |
 ///
 /// Owned and borrowed: a parameter called `owned` goes over, also when the door fails, unless the door says otherwise. What a door gives back is borrowed, unless its name says `take` or `new`.
@@ -24,4 +26,5 @@
 #define LOKMA_ENGINE_DOORS_H
 #include "doors_today.h"
 #include "doors_code_today.h"
+#include "doors_host_today.h"
 #endif

@@ -500,6 +500,9 @@ void MarkedSpace_shrink(MarkedSpace *s)
 void MarkedSpace_lastChanceToFinalize(MarkedSpace *s)
 {
     MarkedSpace_stopAllocatingForGood(s);
+#ifdef HEAP_POISON
+    Poison_destroyDead(s, true);
+#endif
     for (uint32_t i = 0; i < s->preciseAllocationCount; i++)
         PreciseAllocation_lastChanceToFinalize(s->preciseAllocations[i]);
     FOR_EACH_DIRECTORY(s, d)
@@ -514,6 +517,9 @@ void MarkedSpace_freeMemory(MarkedSpace *s)
     }
     for (uint32_t i = 0; i < s->preciseAllocationCount; i++)
         PreciseAllocation_destroy(s->preciseAllocations[i]);
+#ifdef HEAP_POISON
+    Poison_destroySpace(s);
+#endif
     for (Subspace *subspace = s->firstSubspace; subspace; subspace = subspace->nextSubspace) {
         if (subspace->kind != SubspaceKind_CompleteSubspace)
             continue;

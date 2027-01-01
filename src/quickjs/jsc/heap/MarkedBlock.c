@@ -62,6 +62,9 @@ MarkedBlockHandle *MarkedBlock_tryCreate(VM *vm, AlignedMemoryAllocator *allocat
     if (scribbleFreeCells())
         scribble(block, blockSize);
     memset(block, 0, sizeof *block);
+#ifdef HEAP_POISON
+    Poison_close((char *)block + headerSize, payloadSize);
+#endif
     block->handle = h;
     block->vm = vm;
     block->markingVersion = block->newlyAllocatedVersion = nullVersion;
@@ -81,6 +84,9 @@ void MarkedBlockHandle_destroy(MarkedBlockHandle *h)
     if (ListNode_isOnList(&h->weakSet.node))
         ListNode_remove(&h->weakSet.node);
     BlockDirectory_removeBlock(h->directory, h, true);
+#ifdef HEAP_POISON
+    Poison_open(h->block, blockSize);
+#endif
     h->alignedMemoryAllocator->freeBlock(h->alignedMemoryAllocator, (char *)h->block, h->memoryOwner);
     free(h);
     Heap_didFreeBlock(vm, blockSize);
@@ -143,6 +149,9 @@ void MarkedBlockHandle_stopAllocating(MarkedBlockHandle *h, const FreeList *free
         return;
     }
     bool needsZapping = h->destruction != DoesNotNeedDestruction;
+#ifdef HEAP_POISON
+    needsZapping &= !Poison_seed;
+#endif
     uint32_t cellSize = freeList->cellSize;
     ASSERT(cellSize == h->atomsPerCell * atomSize);
     if (!forGood) {
@@ -220,8 +229,9 @@ void MarkedBlock_resetStaleMarks(MarkedBlockHeader *block, HeapVersion markingVe
     bool isAllocated = BlockDirectory_is(directory, Block_allocated, h->index);
     MutateGrowLock_mutateUnlock(&directory->bitvectorLock);
     if (!isAllocated && staleMarksStillRecordSurvivors(space, block->markingVersion, markingVersion) && block->newlyAllocatedVersion != space->newlyAllocatedVersion) {
-        memcpy(block->newlyAllocated, block->marks, sizeof block->marks);
-        block->newlyAllocatedVersion = space->newlyAllocatedVersion;
+        for (uint32_t i = 0; i < atomsPerBlock / 64; i++)
+            __atomic_store_n(&block->newlyAllocated[i], __atomic_load_n(&block->marks[i], __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+        __atomic_store_n(&block->newlyAllocatedVersion, space->newlyAllocatedVersion, __ATOMIC_RELAXED);
     }
     clearBits(block->marks);
     clearHasAnyMarked(block);
@@ -267,7 +277,7 @@ uint32_t MarkedBlock_markCount(MarkedBlockHeader *block)
 static bool isLiveByBits(MarkedSpace *space, MarkedBlockHeader *block, const void *cell)
 {
     uint32_t atom = MarkedBlock_atomNumber(cell);
-    if (block->newlyAllocatedVersion == space->newlyAllocatedVersion)
+    if (__atomic_load_n(&block->newlyAllocatedVersion, __ATOMIC_RELAXED) == space->newlyAllocatedVersion)
         return Bits_get(block->newlyAllocated, atom);
     HeapVersion version = __atomic_load_n(&block->markingVersion, __ATOMIC_ACQUIRE);
     if (version != space->markingVersion && (!space->isMarking || !staleMarksStillRecordSurvivors(space, version, space->markingVersion)))
@@ -308,6 +318,10 @@ bool MarkedBlockHandle_isLiveCell(MarkedBlockHandle *h, const void *p)
 typedef void DestroyFunction(VM *vm, JSCell *cell);
 static inline void destroyCell(VM *vm, void *cell, DestroyFunction *destroy)
 {
+#ifdef HEAP_POISON
+    if (Poison_seed && __asan_address_is_poisoned(cell))
+        return;
+#endif
     if (HeapCell_isZapped(cell))
         return;
     destroy(vm, cell);
@@ -344,6 +358,9 @@ static inline __attribute__((always_inline)) void pushInterval(MarkedBlockHandle
     }
     if (!toFreeList)
         return;
+#ifdef HEAP_POISON
+    scribbles = scribbles && !Poison_seed;
+#endif
     if (scribbles)
         scribble(start, bytes);
     FreeCell *cell = (FreeCell *)start;
@@ -472,6 +489,10 @@ bool HeapCell_isLive(const void *cell)
 /// A block with a FreeList has been swept: what is not on the list lives.
 bool HeapCell_isPendingDestruction(const void *cell)
 {
+#ifdef HEAP_POISON
+    if (Poison_seed && __asan_address_is_poisoned(cell))
+        return false;
+#endif
     if (HeapCell_isPreciseAllocation(cell)) {
         PreciseAllocation *p = PreciseAllocation_fromCell(cell);
         return p->hasValidCell && !PreciseAllocation_isLive(p);

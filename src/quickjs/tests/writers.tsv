@@ -31,15 +31,11 @@ layout	engine/quickjs.c	js_shape_comes_back	1	because: the object gets an equal 
 layout	engine/quickjs.c	js_shape_prepare_update	1	tells
 layout	engine/quickjs.c	js_shape_with_flags	1	new
 layout	engine/quickjs.c	js_update_property_flags	1	tells
-layout	glue/error.c	error_put_captured_stack	2	tells
 layout	glue/lint_plugins.c	lint_plugins_make_lazy	1	tells
 layout	glue/misc.c	Bun__JSValue__setPrototypeDirect	1	tells
-layout	glue/module.c	module_leave_unread	1	tells
-layout	glue/module.c	module_namespace_read	1	tells
 layout	glue/node_module.c	node_module_leave_lazy	1	tells
 layout	glue/property.c	property_delete_keeping_slots	2	tells
 layout	glue/test_mock.c	test_mock_force	1	tells
-layout	glue/test_runner.c	jsFunctionDeleteOwnProperty	1	tells
 layout	jit/t2_looks.h	t2_watch	1	because: the layout stays as it is, only the shape becomes the own one of the object
 layout	jit/t2_ops.h	define	1	because: the shape is one that `t2_keep_write()` has learned, or that of a literal which nobody has seen yet
 layout	jit/t2_ops.h	set	1	because: the shape is one that `t2_keep_write()` has learned, which is never a watched one
@@ -81,10 +77,8 @@ value	glue/collections.c	JSC__JSArray__lengthenWithHoles	1	length
 value	glue/collections.c	collections_new_array	1	length
 value	glue/json.c	json_array_from	1	length
 value	glue/module.c	module_react	1	because: the values are two handlers and no property
-value	glue/module_live.c	lk_module_live_variable	1	because: the value is a mark that is only compared, and no property
 value	glue/napi.c	napi_hidden_set	1	tells
 value	glue/node-fs.c	node_fs_put_direct	1	tells
-value	glue/node_vm.c	node_vm_attach	1	tells
 value	glue/property.c	property_delete_keeping_slots	1	tells
 value	glue/property.c	property_from_shape	1	new
 value	glue/property.c	property_put_direct	2	tells
@@ -110,3 +104,5 @@ value	engine/doors_today.h	js_new_with	1	new
 value	engine/write_barrier.h	WriteBarrier_values	1	reads
 value	engine/doors_today.h	js_add_own	1	tells
 value	engine/bindings_today.h	js_binding_make_export	1	because: the value is a mark that is only compared, and no property
+layout	engine/doors_glue_today.h	js_property_ask	1	tells
+layout	engine/doors_glue_today.h	js_property_bind	1	tells
