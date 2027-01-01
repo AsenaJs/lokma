@@ -10,8 +10,12 @@
 void DFGGate_leave(const char *kind, const char *what, int line);
 static inline _Noreturn void DFGGate_abort(const char *file, int line)
 {
-    const char *name = strrchr(file, '/');
-    DFGGate_leave("abort", name ? name + 1 : file, line);
+    const char *name = file;
+    for (; *file; ++file) {
+        if (*file == '/' || *file == '\\')
+            name = file + 1;
+    }
+    DFGGate_leave("abort", name, line);
     (abort)();
 }
 #if defined(LOKMA_DFG_GATE_INTERCEPT_ABORT)
