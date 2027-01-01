@@ -218,9 +218,9 @@ static const uint8_t *http_latin1(JSValueConst v, size_t *length)
     if (JS_VALUE_GET_TAG(v) != JS_TAG_STRING)
         return NULL;
     JSString *string = JS_VALUE_GET_STRING(v);
-    if (string->is_wide_char)
+    if (js_text_is_wide(string))
         return NULL;
-    *length = string->len;
+    *length = js_text_length(string);
     return str8(string);
 }
 
@@ -234,10 +234,10 @@ bool NodeHTTPServer__bytesOfChunk(LkValue chunk, const uint8_t **bytes, size_t *
             return false;
     } else if (JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT) {
         JSObject *view = JS_VALUE_GET_OBJ(v);
-        if (view->class_id != JS_CLASS_UINT8_ARRAY || typed_array_is_oob(view))
+        if (js_class_of(view) != JS_CLASS_UINT8_ARRAY || typed_array_is_oob(view))
             return false;
-        found = view->u.array.u.uint8_ptr;
-        found_length = view->u.array.count;
+        found = ((uint8_t *)js_view_memory(view));
+        found_length = js_elements_length(view);
     }
     if (!found_length)
         return false;
