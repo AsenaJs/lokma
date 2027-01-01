@@ -87,7 +87,8 @@ class ShellComments(unittest.TestCase):
         self.check_script("int a = u8'/'; int x = 0b11'00;", suffix=".c")
 
     def test_case_inside_substitution(self):
-        self.check_script('echo "$(case x in x) echo ok # note\n;; esac)" # after', [(1, "# note"), (2, "# after")])
+        self.check_script("echo \"$(case x in x) echo ok # note\n"
+                          ";; esac)\" # after", [(1, "# note"), (2, "# after")])
         self.check_script('echo "$(case "$v" in (x|y) echo "# text";; *) echo other;; esac) # text"')
         self.check_script('echo "$(echo case) # text"')
 
@@ -139,30 +140,34 @@ class ShellComments(unittest.TestCase):
 
     def test_literal_hashes(self):
         self.check_script(
-            r"""#!/usr/bin/env bash
-echo '# quoted' "also # quoted" \#escaped word#suffix key=#value
-echo $'escaped \' # quoted'
-echo $# ${#arg} ${arg#prefix} ${arg##*/} ${arg:-#} ${arg:-a # b}
-echo "escaped \" # still quoted" foo\ #attached
-echo 'multiple
-# lines' "more
-# lines"
-echo word\
-#suffix
-echo $((1 << 3)) 16#ff
-cat <<< '# here string'
-"""
+            "#!/usr/bin/env bash\n"
+            "echo '# quoted' \"also # quoted\" \\#escaped word#suffix key=#value\n"
+            "echo $'escaped \\' # quoted'\n"
+            "echo $# ${#arg} ${arg#prefix} ${arg##*/} ${arg:-#} ${arg:-a # b}\n"
+            "echo \"escaped \\\" # still quoted\" foo\\ #attached\n"
+            "echo 'multiple\n"
+            "# lines' \"more\n"
+            "# lines\"\n"
+            "echo word\\\n"
+            "#suffix\n"
+            "echo $((1 << 3)) 16#ff\n"
+            "cat <<< '# here string'\n"
         )
 
     def test_nested_commands_and_continuations(self):
         self.check_script(
-            'echo "$(echo "a # b" # inner\n)" # outer\necho \\\n# continued\n',
+            "echo \"$(echo \"a # b\" # inner\n"
+            ")\" # outer\n"
+            "echo \\\n"
+            "# continued\n",
             [(1, "# inner"), (2, "# outer"), (4, "# continued")],
         )
 
     def test_shifts_are_not_heredocs(self):
         self.check_script(
-            'echo "$((1 << (2 + 1)))" # after expansion\n((n <<= 1)) # after shift\necho ok # visible\n',
+            "echo \"$((1 << (2 + 1)))\" # after expansion\n"
+            "((n <<= 1)) # after shift\n"
+            "echo ok # visible\n",
             [(1, "# after expansion"), (2, "# after shift"), (3, "# visible")],
         )
 
