@@ -16,7 +16,7 @@ cd "$top"
 headers=
 host=$(uname -m)
 case "$host" in arm64) host=aarch64 ;; amd64) host=x86_64 ;; esac
-if [ "$arch" != "$host" ]; then
+if [ "$(uname -s)" != Linux ] || [ "$arch" != "$host" ]; then
   env_zig=$(zig env)
   lib=$(printf '%s\n' "$env_zig" | sed -n 's/.*lib_dir[^"]*"\([^"]*\)".*/\1/p')
   [ -n "$lib" ] || { echo "error: cannot locate Zig headers" >&2; exit 1; }
@@ -33,28 +33,33 @@ for each in tests program; do
 done
 comm -13 "$out/tests.tsv" "$out/program.tsv" > "$out/missing"
 [ ! -s "$out/missing" ] || { echo "error: program entries absent from tests" >&2; cat "$out/missing" >&2; exit 1; }
-comm -23 "$out/tests.tsv" "$out/program.tsv" > "$out/only-rows.tsv"
-cut -f1 "$out/only-rows.tsv" > "$out/only.tsv"
-rm -f "$out"/*.o "$out/failed"
+mkdir -p "$out/tests"
+rm -f "$out"/*.o "$out/tests"/*.o "$out/failed"
 export out headers arch family
-cut -f1,3 "$out/tests.tsv" > "$out/commands"
+awk -F '\t' '{ print "program", $1, $3 }' "$out/program.tsv" > "$out/commands"
+awk -F '\t' '{ print "tests", $1, $3 }' "$out/tests.tsv" >> "$out/commands"
 xargs -r -P 4 -L 1 sh -ec '
-  path=$1
-  shift
-  object=$out/$(echo "$path" | tr / _).o
+  kind=$1
+  path=$2
+  shift 2
+  object=$(echo "$path" | tr / _).o
+  if [ "$kind" = tests ]; then
+    object=tests/$object
+    set -- -DLOKMA_JIT_TESTS "$@"
+  fi
   if [ -n "$headers" ]; then
     set -- "--target=$arch-unknown-linux-gnu" -nostdlibinc -D__GLIBC_MINOR__=36 \
       -isystem "$headers/$family-linux-gnu" -isystem "$headers/generic-glibc" \
       -isystem "$headers/$family-linux-any" -isystem "$headers/any-linux-any" "$@"
   fi
-  nice "$LOKMA/tools/limited" free clang -std=gnu23 -D_GNU_SOURCE -DLOKMA_CORE=1 -funsigned-char -mno-implicit-float -Ijsc/borders -I. -Iengine -Ijsc/runtime -Ijsc/heap -Ijsc/bytecode -Ijsc/interpreter -Ijsc/llint -Ijsc -Ijsc/jit -Ijsc/assembler -Ijsc/dfg -Ijsc/wtf/graph -Ijsc/ftl -Ijsc/b3 -Ijsc/b3/air "$@" -c "$path" -o "$object" || echo "$path" >> "$out/failed"' one < "$out/commands"
+  nice "$LOKMA/tools/limited" free clang -std=gnu23 -D_GNU_SOURCE -DLOKMA_CORE=1 -funsigned-char -mno-implicit-float -Ijsc/borders -I. -Iengine -Ijsc/runtime -Ijsc/heap -Ijsc/bytecode -Ijsc/interpreter -Ijsc/llint -Ijsc -Ijsc/jit -Ijsc/assembler -Ijsc/dfg -Ijsc/wtf/graph -Ijsc/ftl -Ijsc/b3 -Ijsc/b3/air "$@" -c "$path" -o "$out/$object" || echo "$path ($kind)" >> "$out/failed"' one < "$out/commands"
 if [ -s "$out/failed" ]; then
   sed 's/^/error: does not compile: /' "$out/failed" >&2
   exit 1
 fi
 cd "$out"
-for each in program only; do
-  awk '{ gsub("/", "_", $1); print $1 ".o" }' "$each.tsv" > "$each.objects"
+for each in program tests; do
+  awk '{ gsub("/", "_", $1); print (FILENAME == "tests.tsv" ? "tests/" : "") $1 ".o" }' "$each.tsv" > "$each.objects"
   xargs -r llvm-nm -g --format=sysv < "$each.objects" > "$each.nm" ||
     { echo "error: llvm-nm failed for $each" >&2; exit 1; }
   awk -F '|' '
@@ -84,12 +89,16 @@ sort -o here here
 uniq -d < here > twice
 awk '$1 == "U" { sub(/^[^ ]+ /, ""); print }' program.symbols > asked
 sort -u -o asked asked
-awk '$1 == "T" { sub(/^[^ ]+ /, ""); print }' only.symbols > dumps
-sort -u -o dumps dumps
+awk '$1 ~ /^[TDRBC]$/ { sub(/^[^ ]+ /, ""); print }' tests.symbols > tests/here
+sort -o tests/here tests/here
+uniq -d < tests/here > tests/twice
+[ ! -s tests/twice ] || { echo "error: with two bodies in tests:"; cat tests/twice; }
+sort -u tests/here > tests/defined
+sort -u here > defined
+comm -23 tests/defined defined > dumps
 comm -12 asked dumps > missed
 [ ! -s twice ] || { echo "error: with two bodies:"; cat twice; }
 [ ! -s missed ] || { echo "error: a program asks for a function that only builds for tests have:"; cat missed; }
-sort -u here > defined
 comm -23 asked defined > unresolved
 awk '/^[A-Z][A-Za-z0-9]*_|^js_|^operation/ { count++ } END { print "asked for and written by nobody yet: " count + 0 }' unresolved
-[ ! -s twice ] && [ ! -s missed ]
+[ ! -s twice ] && [ ! -s tests/twice ] && [ ! -s missed ]

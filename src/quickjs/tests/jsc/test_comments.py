@@ -6,9 +6,9 @@ import unittest
 
 
 class ShellComments(unittest.TestCase):
-    def check_script(self, source, expected=()):
+    def check_script(self, source, expected=(), suffix=".sh"):
         with tempfile.TemporaryDirectory() as directory:
-            script = pathlib.Path(directory) / "example.sh"
+            script = pathlib.Path(directory) / ("example" + suffix)
             script.write_text(source)
             checker = pathlib.Path(__file__).with_name("comments.py")
             result = subprocess.run([sys.executable, "-I", checker, script], capture_output=True, text=True)
@@ -17,6 +17,10 @@ class ShellComments(unittest.TestCase):
                 *(f"error: a comment: {script}:{line}: {comment}" for line, comment in expected),
                 f"1 files, {len(expected)} comments",
             ])
+
+    def test_comments_after_punctuation(self):
+        for suffix in (".js", ".ts", ".mjs"):
+            self.check_script("const x = /* note */ 1;\nf( // note\n1);", [(1, "/* note */"), (2, "// note")], suffix)
 
     def test_comments_at_word_boundaries(self):
         self.check_script(

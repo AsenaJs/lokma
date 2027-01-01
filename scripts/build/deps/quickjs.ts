@@ -110,7 +110,7 @@ export const quickjs: Dependency = {
     headers: { "units.h": includesOfUnits(cfg) },
     defines: { ...definesOf(cfg), ...(packs(cfg) ? { LOKMA_PACK_STARTER: packStarter(cfg) } : {}) },
     cflags: ["-funsigned-char", "-w", "-mno-implicit-float"],
-    groups: cfg.core === "jsc" ? [{ name: "jsc-core", sources: filesOfPort(cfg).map(({ path, cflags }) => ({ path, cflags })), includes, cflags: ["-std=gnu23", "-funsigned-char", "-w", "-DLOKMA_CORE=1"] }] : [],
+    groups: cfg.core === "jsc" ? [{ name: "jsc-core", sources: filesOfPort(cfg).map(({ path, cflags }) => ({ path, cflags })), includes, cflags: ["-std=gnu23", "-funsigned-char", "-w", "-D_GNU_SOURCE", "-DLOKMA_CORE=1"] }] : [],
     steps: [...bytecodeSteps(cfg), ...packSteps(cfg)],
   }),
 

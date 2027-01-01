@@ -62,6 +62,14 @@ class Files(unittest.TestCase):
                     self.assertEqual(int.from_bytes(obj[18:20], "little"), machine)
                     self.assertEqual((out / "here").read_text(), "example\n")
 
+    def test_table_generator_is_a_separate_program(self):
+        yarr = self.jsc / "yarr"
+        yarr.mkdir()
+        (yarr / "generateYarrTables.c").write_text("int main(void) { return 0; }\n")
+        out = self.check()
+        for kind in ("program", "tests"):
+            self.assertNotIn("generateYarrTables.c", (out / f"{kind}.tsv").read_text())
+
     def test_required_manifests(self):
         self.source.rename(self.jsc / "ExampleDump.c")
         self.check(error="empty or invalid program manifest")
@@ -110,7 +118,18 @@ class Files(unittest.TestCase):
         self.assertEqual((out / "missed").read_text(), "dump\n")
         nm = shutil.which("llvm-nm")
         self.tool("llvm-nm", f'case "$*" in *Dump.c.o*) exit 1 ;; esac\nexec "{nm}" "$@"')
-        self.check(error="llvm-nm failed for only")
+        self.check(error="llvm-nm failed for tests")
+
+    def test_test_enabled_form(self):
+        self.source.write_text("#ifdef LOKMA_JIT_TESTS\n#error broken\n#endif\n")
+        self.check(error="does not compile: jsc/Example.c (tests)")
+        self.source.write_text("#ifdef LOKMA_JIT_TESTS\nint dump(void) { return 1; }\n#else\nextern int dump(void); int example(void) { return dump(); }\n#endif\n")
+        self.check(error="only builds for tests")
+
+    def test_matching_cpu_on_non_linux(self):
+        self.tool("uname", 'case "$1" in -m) echo arm64 ;; -s) echo Darwin ;; *) exec /usr/bin/uname "$@" ;; esac')
+        self.tool("zig", 'echo "lib_dir = \\"$OUT/absent\\""')
+        self.check("arm64", "missing arm64 headers")
 
     def test_spaces_in_symbol(self):
         self.source.write_text('int example(void) __asm__("example function");\nint example(void) { return 42; }\n')

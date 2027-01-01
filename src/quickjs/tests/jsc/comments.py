@@ -99,8 +99,7 @@ def found_in(path):
         for each in C.finditer(text):
             word = each[0]
             if word.startswith(("//", "/*")) and not word.startswith(("///", "//!", "/**")) and not re.search("copyright|licen[cs]e|SPDX", word, re.I):
-                if not (path.suffix in (".js", ".ts", ".mjs") and re.search(r"[(=,:]\s*$", text[max(0, each.start() - 3):each.start()])):
-                    yield text.count("\n", 0, each.start()) + 1, word
+                yield text.count("\n", 0, each.start()) + 1, word
     elif path.suffix == ".py":
         for token in tokenize.generate_tokens(io.StringIO(text).readline):
             if token.type == tokenize.COMMENT and not token.string.startswith("#!"):

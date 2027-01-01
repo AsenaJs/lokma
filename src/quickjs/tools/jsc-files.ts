@@ -62,7 +62,7 @@ export function jscFiles(quickjs: string, processor: Processor, forTests: boolea
   return readdirSync(join(quickjs, "jsc"), { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile() && entry.name.endsWith(".c"))
     .map(entry => join(entry.parentPath, entry.name).slice(quickjs.length + 1).replaceAll("\\", "/"))
-    .filter(path => !path.startsWith("jsc/borders/") && !inTheUnit.test(path) && path !== "jsc/engine.c")
+    .filter(path => !path.startsWith("jsc/borders/") && !inTheUnit.test(path) && path !== "jsc/engine.c" && path !== "jsc/yarr/generateYarrTables.c")
     .filter(path => processors.every(([name, only]) => only === processor || !name.test(basename(path))))
     .filter(path => forTests || !onlyInTests.test(path))
     .sort()
