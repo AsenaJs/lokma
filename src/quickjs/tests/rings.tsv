@@ -112,3 +112,4 @@ v8_accessor_call	-	the same for an accessor; only this tool holds its question	v
 promise_handler_call	-	a reaction of native code, which no script holds; only this tool holds its question	promise_handler_call()
 js_resolve_module	-	a loader parses or reads each module of the walk and asks there first; only this tool holds its question	js_resolve_module()
 j2_bits_of_sum	j2_bits_of_sum	one budget of 16 steps (`MOST_STEPS`) for a whole sum: each call takes one from it and ends at zero
+js_equal_values	js_equal_values	once: only an operand that is an object leads here, and the second time both are primitives
