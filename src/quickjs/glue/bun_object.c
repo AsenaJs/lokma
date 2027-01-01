@@ -375,25 +375,25 @@ static int bun_object_bytes(JSValueConst value, BunObjectBytes *bytes)
     if (!JS_IsObject(value))
         return 0;
     JSObject *object = JS_VALUE_GET_OBJ(value);
-    if (object->class_id == JS_CLASS_ARRAY_BUFFER || object->class_id == JS_CLASS_SHARED_ARRAY_BUFFER) {
-        JSArrayBuffer *buffer = object->u.array_buffer;
+    if (js_class_of(object) == JS_CLASS_ARRAY_BUFFER || js_class_of(object) == JS_CLASS_SHARED_ARRAY_BUFFER) {
+        JSArrayBuffer *buffer = js_fields(object, array_buffer);
         if (buffer->detached)
             return -1;
         *bytes = (BunObjectBytes){ buffer->data, buffer->byte_length };
         return 1;
     }
-    if (!is_typed_array(object->class_id) && object->class_id != JS_CLASS_DATAVIEW)
+    if (!is_typed_array(js_class_of(object)) && js_class_of(object) != JS_CLASS_DATAVIEW)
         return 0;
-    JSTypedArray *view = object->u.typed_array;
-    JSArrayBuffer *buffer = view->buffer->u.array_buffer;
+    JSTypedArray *view = js_fields(object, typed_array);
+    JSArrayBuffer *buffer = js_fields(view->buffer, array_buffer);
     if (buffer->detached)
         return -1;
     size_t length = 0;
-    if (object->class_id == JS_CLASS_DATAVIEW) {
+    if (js_class_of(object) == JS_CLASS_DATAVIEW) {
         if (!dataview_is_oob(object))
             length = view->track_rab ? buffer->byte_length - view->offset : view->length;
     } else if (!typed_array_is_oob(object)) {
-        length = (size_t)object->u.array.count << typed_array_size_log2(object->class_id);
+        length = (size_t)js_elements_length(object) << typed_array_size_log2(js_class_of(object));
     }
     *bytes = (BunObjectBytes){ length ? buffer->data + view->offset : NULL, length };
     return 1;
@@ -452,7 +452,7 @@ static LkValue bun_object_join(JSContext *ctx, const BunObjectElements *elements
         JS_ThrowTypeError(ctx, "Failed to allocate ArrayBuffer");
         return LK_EMPTY;
     }
-    uint8_t *head = JS_VALUE_GET_OBJ(buffer)->u.array_buffer->data;
+    uint8_t *head = js_fields(JS_VALUE_GET_OBJ(buffer), array_buffer)->data;
     size_t remaining = length;
     for (size_t i = 0; i < elements->count && remaining; i++) {
         BunObjectBytes bytes;
@@ -474,7 +474,7 @@ static LkValue bun_object_flatten(JSContext *ctx, JSValueConst array, size_t max
 {
     if (JS_IsUndefined(array) || JS_IsNull(array))
         return lk_own(ctx, JS_NewArrayBufferCopy(ctx, NULL, 0));
-    if (!JS_IsObject(array) || JS_VALUE_GET_OBJ(array)->class_id != JS_CLASS_ARRAY) {
+    if (!JS_IsObject(array) || js_class_of(JS_VALUE_GET_OBJ(array)) != JS_CLASS_ARRAY) {
         JS_ThrowTypeError(ctx, "Bun.concatArrayBuffers() expects an array of ArrayBuffers and typed arrays");
         return LK_EMPTY;
     }
