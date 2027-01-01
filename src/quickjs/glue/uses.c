@@ -274,24 +274,29 @@ static uint32_t uses_slot(uint64_t one, uint64_t other)
     return (uint32_t)(mixed >> 32);
 }
 
-/// Notes the entry at `place`. Its two numbers come from `numbers_of`, as those of all others when the index grows.
-static void uses_note_in_index(UsesReader *reader, UsesIndex *index, uint32_t place, void (*numbers_of)(const UsesReader *, uint32_t, uint64_t[2]))
+static void uses_insert_in_index(const UsesReader *reader, UsesIndex *index, uint32_t place, void (*numbers_of)(const UsesReader *, uint32_t, uint64_t[2]))
 {
     uint64_t numbers[2];
-    if (index->count * 2 >= index->size) {
-        UsesIndex larger = { uses_allocate(index->size ? index->size * 2 : 256, sizeof(uint32_t)), index->size ? index->size * 2 : 256, 0 };
-        for (uint32_t i = 0; i < index->size; i++)
-            if (index->slots[i])
-                uses_note_in_index(reader, &larger, index->slots[i] - 1, numbers_of);
-        free(index->slots);
-        *index = larger;
-    }
     numbers_of(reader, place, numbers);
     uint32_t slot = uses_slot(numbers[0], numbers[1]) & (index->size - 1);
     while (index->slots[slot])
         slot = (slot + 1) & (index->size - 1);
     index->slots[slot] = place + 1;
     index->count++;
+}
+
+/// Notes the entry at `place`. Its two numbers come from `numbers_of`, as those of all others when the index grows.
+static void uses_note_in_index(UsesReader *reader, UsesIndex *index, uint32_t place, void (*numbers_of)(const UsesReader *, uint32_t, uint64_t[2]))
+{
+    if (index->count * 2 >= index->size) {
+        UsesIndex larger = { uses_allocate(index->size ? index->size * 2 : 256, sizeof(uint32_t)), index->size ? index->size * 2 : 256, 0 };
+        for (uint32_t i = 0; i < index->size; i++)
+            if (index->slots[i])
+                uses_insert_in_index(reader, &larger, index->slots[i] - 1, numbers_of);
+        free(index->slots);
+        *index = larger;
+    }
+    uses_insert_in_index(reader, index, place, numbers_of);
 }
 
 /// The place of the entry with these two numbers, or -1.
@@ -1193,17 +1198,18 @@ static UsesArguments uses_arguments(UsesWalk *walk, int count)
 static bool uses_adds_keys(const UsesReader *reader, UsesValue function)
 {
     static const char *const names[] = { "assign", "defineProperty", "defineProperties", "set", "setPrototypeOf" };
-    if (function.kind != USES_PATH || function.index < USES_FIRST_NAMED)
-        return false;
-    const UsesPath *path = &reader->paths[function.index];
-    UsesValue holder = uses_path(path->parent);
-    bool is_named = false;
-    for (size_t i = 0; i < countof(names); i++)
-        is_named |= uses_atom_is(reader->ctx, path->name, names[i]);
-    if (is_named && (uses_path_is(reader, holder, USES_ROOT, "Object") || uses_path_is(reader, holder, USES_ROOT, "Reflect")))
-        return true;
-    bool is_borrowed = path->name == reader->atoms[USES_CALL] || path->name == reader->atoms[USES_APPLY] || path->name == reader->atoms[USES_BIND];
-    return is_borrowed && uses_adds_keys(reader, holder);
+    while (function.kind == USES_PATH && function.index >= USES_FIRST_NAMED) {
+        const UsesPath *path = &reader->paths[function.index];
+        UsesValue holder = uses_path(path->parent);
+        if (path->name != reader->atoms[USES_CALL] && path->name != reader->atoms[USES_APPLY] && path->name != reader->atoms[USES_BIND]) {
+            for (size_t i = 0; i < countof(names); i++)
+                if (uses_atom_is(reader->ctx, path->name, names[i]))
+                    return uses_path_is(reader, holder, USES_ROOT, "Object") || uses_path_is(reader, holder, USES_ROOT, "Reflect");
+            return false;
+        }
+        function = holder;
+    }
+    return false;
 }
 
 /// `object[key] = value`, or the same by a function.
@@ -2530,7 +2536,8 @@ static void uses_trace_code(UsesTrace *trace, const UsesFrame *frame, int positi
 
 static void uses_trace_function(UsesTrace *trace, const UsesFrame *frame)
 {
-    trace->is_cut_off |= !frame || trace->depth == 8;
+    if (!frame || trace->depth >= 8)
+        trace->is_cut_off = true;
     if (!trace->is_cut_off) {
         trace->depth++;
         uses_trace_number(trace, frame->code->arg_count);

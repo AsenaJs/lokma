@@ -31,6 +31,8 @@ napi_env_queue	napi_env_run_one_queued	kept for a later turn of the event loop
 napi_drain_one_ref_finalizer	napi_drain_one_ref_finalizer	the same
 promise_was_handled	js_map_has	the map it has just made itself, which is no wrong receiver
 uses_let_go	uses_open	only the outermost opens: a frame to open is put on a list	uses_open.opens_frames
+uses_plain_let_go	uses_plain_open	only the outermost call drains the pending frames	uses_plain_open.opens_frames
+uses_trace_function	uses_trace_code	tracing stops at depth eight, including captures and nested functions	uses_trace_function.depth uses_trace_function.is_cut_off
 napi_env_call_finalizer	napi_wrap_cleanup	a hook of the environment, not the finalizer of a reference
 lk_realm_object	vm_create_object	the objects of a realm are a fixed table
 v8_template_apply_inherited	v8_template_apply_inherited	as deep as an addon has made its templates inherit
@@ -57,6 +59,7 @@ get_closure_var	get_closure_var	the same
 js_create_function	js_create_function	the same
 js_free_function_def	js_free_function_def	the same
 uses_add_frame	uses_add_frame	the same
+uses_plain_add_frame	uses_plain_add_frame	the same
 json_free_parse_record	json_free_parse_record	as deep as json_parse_value went, with more stack each
 node_vm_on_interrupt	node_vm_on_interrupt	the handler that was there before, installed once
 node_vm_ensure_can_compile	node_vm_ensure_can_compile	the same
@@ -73,6 +76,7 @@ JS_CopyDataProperties	JS_CopyDataProperties	the second time the source is an obj
 string_cost	string_cost	the base of a substring is no substring
 module_meta_text	module_meta_text	three texts that are made from each other
 uses_report_texts	uses_report_texts	two levels of arrays
+uses_plain_report_texts	uses_plain_report_texts	two levels of template arrays
 JS_AtomIsNumericIndex1	JS_ToNumber	of the string of a name
 JS_AtomIsNumericIndex1	JS_ToString	of that number
 js_put_value	JS_ToCStringLen	only of a primitive that is no symbol
