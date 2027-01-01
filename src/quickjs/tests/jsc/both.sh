@@ -142,6 +142,7 @@ for line in Path(listing).read_text().splitlines():
 selected = sorted(jobs, key=lambda name: -jobs[name][0])[index-1::count]
 if not selected:
     sys.exit("error: no jobs selected")
+gate = runpy.run_path(str(Path(os.environ["here"]) / "gate.py"))
 missing = []
 for name in selected:
     _, command, kind = jobs[name]
@@ -151,12 +152,14 @@ for name in selected:
             sys.exit(f"error: no script for {name}")
         for script in scripts:
             path = top / script.removeprefix("$top/")
-            if not path.is_file():
-                missing.append(f"error: missing prerequisite for {name}: {path.relative_to(top)}")
+            try:
+                gate["require"](path)
+            except ValueError as error:
+                missing.append(f"error: prerequisite for {name}: {error}")
 if missing:
     sys.exit("\n".join(missing))
 
-unit_env = runpy.run_path(str(Path(os.environ["here"]) / "gate.py"))["test_environment"](out)
+unit_env = gate["test_environment"](out)
 for key in ("BINDINGS_FLAGS", "BINDINGS_SYMBOLS", "CODEGEN", "LOKMA_JSVALUE64", "MAP_FLAGS", "OPTIMIZE", "STRESS_SLICES"):
     unit_env.pop(key, None)
 

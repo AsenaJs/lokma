@@ -49,6 +49,13 @@ class UnitManifest(unittest.TestCase):
                     self.assertIn("host_doors", result.stderr)
                     self.assertFalse(list(self.out.glob("*.log")))
 
+    def test_empty_selected_script(self):
+        (self.runner.parent / "host_doors.sh").touch()
+        result = self.invoke(self.rows, "--only", "host_doors")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("host_doors.sh", result.stderr)
+        self.assertFalse(list(self.out.glob("*.log")))
+
     def test_unit_overrides(self):
         keys = "ENGINE QUICK QUICKJS PARTS FLAGS MARKS_OUT STRESS_SLICES BINDINGS_FLAGS BINDINGS_SYMBOLS CODEGEN MAP_FLAGS OPTIMIZE LOKMA_JSVALUE64".split()
         checks = ['test "$TMPDIR" = "$OUT"'] + [f'test -z "${{{key}+x}}"' for key in keys]
