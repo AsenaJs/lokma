@@ -64,6 +64,8 @@ def registry(changed):
         files = {runner, name + ".c"}
         if name == "llint/protocol":
             files.update(("llint/arm64_run.c", "llint/instructions.c", "llint/registers.sh"))
+        if name == "lifetimes_test":
+            files.update(("lifetimes_destroy.c", "lifetimes_osr.c", "lifetimes_test.js", "lifetimes_ctor.js", "lifetimes_scoped.js"))
         if name == "b3/check_special":
             files.add("b3/check_special_arm64.c")
             triggers += " tests/jsc/b3/check_special_arm64.c"
@@ -108,6 +110,7 @@ def registry(changed):
 
     add("heap_poison", "heap/* borders/heap")
     add("parallel_marking", "heap/* borders/heap runtime/HelperThreadPool")
+    add("runtime/megamorphic", "runtime/MegamorphicCache borders/inline_cache")
     add("class_table", "runtime/ClassID runtime/ClassTable runtime/JSCell runtime/classes runtime/InternalFunction heap/MarkedSpace borders/value borders/layout borders/heap")
     add("llint/protocol", "llint/LLIntStubs llint/LowLevelInterpreter llint/LLIntWidths borders/frame borders/thunks borders/call_link "
         "tests/jsc/llint/arm64_run.c tests/jsc/llint/instructions.c tests/jsc/llint/registers.sh", "llint/run.sh")
@@ -199,6 +202,7 @@ def registry(changed):
             delegated.add(script)
     engines = dict.fromkeys(("bindings_test", "code_doors", "host_doors", "library_fields",
                              "map_fields", "operator_values", "promise_fields"), "")
+    engines["lifetimes_test"] = "runtime/JSFunction* runtime/JSLexicalEnvironment runtime/Arguments runtime/FunctionPropertyMethods runtime/ScopeInternals tests/jsc/lifetimes_*"
     if (HERE / "marks").exists() or "marks/marks.sh" in delegated:
         engines["marks/marks"] = "tests/jsc/marks/*"
         for file in ("marks/check.c", "marks/listing.c", "marks/cases.txt"):
@@ -209,7 +213,8 @@ def registry(changed):
     )) or "host_fields.sh" in delegated:
         engines["host_fields"] = " ".join(HOST_INPUTS)
     for name, triggers in engines.items():
-        add(name, triggers)
+        args = ["--focused"] if name == "lifetimes_test" else []
+        add(name, triggers, None, *args)
         if name + ".sh" in delegated:
             suites[name] = (suites[name][0], None)
             delegated.remove(name + ".sh")

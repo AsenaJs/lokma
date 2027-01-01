@@ -22,6 +22,13 @@ int main(void)
     assert(JSGlobalObject_typedArrays(realm) == &context.typedArrays);
     static JSContext other;
     other.rt = &runtime;
+    js_promise_intrinsics_ready(realm);
+    assert(context.std_promise_then && context.std_promise_species && context.std_promise_resolve);
+    assert(!other.std_promise_then && !other.std_promise_species && !other.std_promise_resolve);
+    other.holds_jobs = true;
+    js_promise_intrinsics_ready(&other);
+    assert(!other.std_promise_then && !other.std_promise_species && !other.std_promise_resolve);
+    assert(other.holds_jobs && !context.holds_jobs);
     init_list_head(&runtime.context_list);
     list_add_tail(&context.link, &runtime.context_list);
     list_add_tail(&other.link, &runtime.context_list);

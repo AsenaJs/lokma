@@ -98,6 +98,7 @@ struct JSContext {
 };
 VM *JSGlobalObject_vm(const JSGlobalObject *ctx);
 JSGlobalObject *JSGlobalObject_create(VM *vm);
+void js_promise_intrinsics_ready(JSContext *ctx);
 /// The host keeps the states of a realm in the object that `class_proto` has for this class: they are fields of the realm, and a store into them names the realm.
 void js_realm_states(JSRuntime *rt, JSClassID id);
 /// At the end of JS_NewContext(): the realm holds its prototypes and constructors by its marks alone from now on (RealmFields.c).

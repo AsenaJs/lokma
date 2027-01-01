@@ -27,6 +27,13 @@ class GateTests(unittest.TestCase):
         for file in ("LLIntStubs.c", "LowLevelInterpreter.c", "LowLevelInterpreter.h", "LLIntWidths.h"):
             self.assertIn("llint/protocol", SELECT([f"src/quickjs/jsc/llint/{file}"]))
 
+    def test_megamorphic_selection(self):
+        for path in ("jsc/runtime/MegamorphicCache.c", "jsc/runtime/MegamorphicCache.h",
+                     "jsc/borders/inline_cache.h", "tests/jsc/runtime/megamorphic.c",
+                     "tests/jsc/runtime/megamorphic.sh"):
+            with self.subTest(path=path):
+                self.assertIn("runtime/megamorphic", SELECT(["src/quickjs/" + path]))
+
     def test_selection(self):
         paths = ["src/quickjs/jsc/jit/RegisterSet.c", "src/quickjs/tests/jsc/register_set.c"]
         expected = {"register_set", "b3/stackmap_params"}
@@ -137,6 +144,14 @@ class GateTests(unittest.TestCase):
             units.write_text(header + row)
             registry = runpy.run_path(tests / "gate.py")["registry"]
             self.assertIsNone(registry(set())["bindings_test"][1])
+            lifetimes = 'lifetimes\t120\tsh "$top/tests/jsc/lifetimes_test.sh"\n'
+            standalone = "".join(line for line in header.splitlines(keepends=True) if "lifetimes_test.sh" not in line)
+            units.write_text(standalone + row)
+            suites = registry(set())
+            self.assertEqual(suites["lifetimes_test"][1][-1], "--focused")
+            units.write_text(standalone + row + lifetimes)
+            self.assertIsNone(registry(set())["lifetimes_test"][1])
+            units.write_text(header + row)
             host = "src/quickjs/glue/module.c"
             result = run(host)
             self.assertNotEqual(result.returncode, 0)
