@@ -32,21 +32,21 @@ extern Destroy RegExp_destroy, JSString_destroy, Symbol_destroy, FunctionRareDat
 #define None_destroy NULL
 
 #define KIND_OF(type) ((type) == JSCellButterflyType ? HeapCell_JSCellWithIndexingHeader : HeapCell_JSCell)
-#define CLASS(name, bytes, parent, text, cellType, typeFlags, first, last, id, visit, output, destroyer, destruction) \
+#define CLASS(name, bytes, parent, text, cellType, typeFlags, first, last, id, visit, output, destroyer, destructionMode) \
     const ClassInfo name##_info = { \
         .className = text, .parentClass = parent, .inheritsJSTypeRange = { first, last }, .classID = id, .staticClassSize = bytes, \
         .methodTable = { visit##_visitChildren, output##_visitOutputConstraints, destroyer##_destroy, JSCell_estimatedSize, PROPERTY_METHODS_OF(name) }, \
     }; \
     const TypeInfo name##_typeInfo = { cellType, typeFlags }; \
-    const HeapCellType name##_heapCellType = { destruction, KIND_OF(cellType), destroyer##_destroy };
+    const HeapCellType name##_heapCellType = { .destruction = destructionMode, .cellKind = KIND_OF(cellType), .isSweptLast = false, .destroy = destroyer##_destroy };
 #include "classes.def"
 
-#define HEIR(id, parent, text, visit, destroyer, destruction) \
+#define HEIR(id, parent, text, visit, destroyer, destructionMode) \
     static const ClassInfo id##_info = { \
         .className = text, .parentClass = &parent##_info, .inheritsJSTypeRange = { 1, 0 }, .classID = id, \
         .methodTable = { visit##_visitChildren, NULL, destroyer##_destroy, JSCell_estimatedSize, PROPERTY_METHODS_OF(parent) }, \
     }; \
-    static const HeapCellType id##_heapCellType = { destruction, HeapCell_JSCell, destroyer##_destroy };
+    static const HeapCellType id##_heapCellType = { .destruction = destructionMode, .cellKind = HeapCell_JSCell, .isSweptLast = false, .destroy = destroyer##_destroy };
 #include "classes.def"
 
 /// Which of two classes with the same number the number leads to: an ordinary object and not the global one, DirectArguments and not ScopedArguments. The first row wins, and these stand first.
@@ -152,7 +152,7 @@ bool ClassTable_initialize(ClassTable *table, VM *vm)
     for (size_t i = 0; i < sizeof engineClasses / sizeof *engineClasses; i++) {
         ClassTableEntry *entry = &table->entries[engineClasses[i].info->classID];
         if (engineClasses[i].info->classID && !entry->info)
-            *entry = (ClassTableEntry){ engineClasses[i].info, *engineClasses[i].typeInfo, engineClasses[i].heapCellType, NULL };
+            *entry = (ClassTableEntry){ .info = engineClasses[i].info, .typeInfo = *engineClasses[i].typeInfo, .heapCellType = engineClasses[i].heapCellType };
     }
     return true;
 }

@@ -49,4 +49,6 @@ void JSCell_visitChildren(JSCell *cell, SlotVisitor *v) { SlotVisitor_appendCell
 size_t JSCell_estimatedSize(JSCell *cell) { return HeapCell_cellSize(cell); }
 
 void JSDestructibleObject_destroy(VM *vm, JSCell *cell) { ((JSDestructibleObject *)cell)->classInfo->methodTable.destroy(vm, cell); }
-const HeapCellType JSDestructibleObject_heapCellType = { NeedsDestruction, HeapCell_JSCell, JSDestructibleObject_destroy };
+const HeapCellType JSDestructibleObject_heapCellType = {
+    .destruction = NeedsDestruction, .cellKind = HeapCell_JSCell, .isSweptLast = false, .destroy = JSDestructibleObject_destroy,
+};

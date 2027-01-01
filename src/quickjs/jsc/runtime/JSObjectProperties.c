@@ -1,4 +1,5 @@
 /// Properties of an object by name. From our own description and 4.4, and our own description (E4); JSObject.* and PropertySlot.h (LGPL) were not read.
+#include "quickjs.h"
 #include "PropertyMethods.h"
 #include "StringImpl.h"
 #include "frame.h"
