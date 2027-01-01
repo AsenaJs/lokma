@@ -159,7 +159,7 @@ static void entries(void)
         B3BasicBlock *target = B3Procedure_addBlock(p, 1);
         B3BasicBlock_appendSuccessor(entry, (B3FrequentedBlock){ target, FrequencyClass_Normal });
         B3Value *source = B3Procedure_addDoubleConstant(p, NULL, i ? -2.5 : 1.0);
-        B3Value *value = B3Procedure_add(p, B3Kind_make(B3_Trunc), B3_Float, NULL, 1, &source);
+        B3Value *value = B3Procedure_add(p, B3Kind_make(B3_DoubleToFloat), B3_Float, NULL, 1, &source);
         B3BasicBlock_append(p, target, source);
         B3BasicBlock_append(p, target, value);
         B3BasicBlock_append(p, target, B3Procedure_add(p, B3Kind_make(B3_Return), B3_Void, NULL, 1, &value));
