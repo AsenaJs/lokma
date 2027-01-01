@@ -532,14 +532,10 @@ static no_inline __exception int js_binary_arith_slow(JSContext *ctx, JSValue *s
     return 0;
 }
 
-/// `left + right`. A text is never lengthened where it lies: the caller still holds it.
-static JSValue js_add_values(JSContext *ctx, JSValueConst left, JSValueConst right)
+static JSValue js_add_numeric_free(JSContext *ctx, JSValue op1, JSValue op2)
 {
-    JSValue op1 = unsafe_unconst(left), op2 = unsafe_unconst(right);
-    uint32_t tag1, tag2;
+    uint32_t tag1 = JS_VALUE_GET_NORM_TAG(op1), tag2 = JS_VALUE_GET_NORM_TAG(op2);
 
-    tag1 = JS_VALUE_GET_NORM_TAG(op1);
-    tag2 = JS_VALUE_GET_NORM_TAG(op2);
     /* fast path for float64 */
     if (tag1 == JS_TAG_FLOAT64 && tag2 == JS_TAG_FLOAT64) {
         double d1, d2;
@@ -564,33 +560,8 @@ static JSValue js_add_values(JSContext *ctx, JSValueConst left, JSValueConst rig
         }
     }
 
-    if (tag1 == JS_TAG_OBJECT || tag2 == JS_TAG_OBJECT) {
-        JSValue sum;
-        op1 = JS_ToPrimitive(ctx, op1, HINT_NONE);
-        if (JS_IsException(op1))
-            return JS_EXCEPTION;
-        op2 = JS_ToPrimitive(ctx, op2, HINT_NONE);
-        if (JS_IsException(op2)) {
-            JS_FreeValue(ctx, op1);
-            return JS_EXCEPTION;
-        }
-        sum = js_add_values(ctx, op1, op2);
-        JS_FreeValue(ctx, op1);
-        JS_FreeValue(ctx, op2);
-        return sum;
-    }
-
-    if (tag_is_string(tag1) || tag_is_string(tag2))
-        return JS_ConcatString(ctx, js_dup(op1), js_dup(op2));
-
-    op1 = JS_ToNumeric(ctx, op1);
-    if (JS_IsException(op1))
+    if (js_numeric_pair_free(ctx, &op1, &op2))
         return JS_EXCEPTION;
-    op2 = JS_ToNumeric(ctx, op2);
-    if (JS_IsException(op2)) {
-        JS_FreeValue(ctx, op1);
-        return JS_EXCEPTION;
-    }
     if (js_check_bigint_mix(ctx, op1, op2, OP_add))
         return JS_EXCEPTION;
     tag1 = JS_VALUE_GET_NORM_TAG(op1);
@@ -638,22 +609,49 @@ static JSValue js_add_values(JSContext *ctx, JSValueConst left, JSValueConst rig
     }
 }
 
+static int js_primitive_pair_free(JSContext *ctx, JSValue *left, JSValue *right, int hint)
+{
+    *left = JS_ToPrimitiveFree(ctx, *left, hint);
+    if (!JS_IsException(*left)) {
+        *right = JS_ToPrimitiveFree(ctx, *right, hint);
+        if (!JS_IsException(*right))
+            return 0;
+    }
+    JS_FreeValue(ctx, JS_IsException(*left) ? *right : *left);
+    return -1;
+}
+
+/// `left + right`. A text is never lengthened where it lies: the caller still holds it.
+static __maybe_unused JSValue js_add_values(JSContext *ctx, JSValueConst left, JSValueConst right)
+{
+    uint32_t tag1 = JS_VALUE_GET_NORM_TAG(left);
+    uint32_t tag2 = JS_VALUE_GET_NORM_TAG(right);
+
+    if (tag1 == JS_TAG_OBJECT || tag2 == JS_TAG_OBJECT) {
+        JSValue op1 = js_dup(left);
+        JSValue op2 = js_dup(right);
+        if (js_primitive_pair_free(ctx, &op1, &op2, HINT_NONE))
+            return JS_EXCEPTION;
+        JSValue sum = js_add_values(ctx, op1, op2);
+        JS_FreeValue(ctx, op1);
+        JS_FreeValue(ctx, op2);
+        return sum;
+    }
+
+    if (tag_is_string(tag1) || tag_is_string(tag2))
+        return JS_ConcatString(ctx, js_dup(left), js_dup(right));
+
+    return js_add_numeric_free(ctx, js_dup(left), js_dup(right));
+}
+
 static no_inline __exception int js_add_slow(JSContext *ctx, JSValue *sp)
 {
     JSValue op1 = sp[-2], op2 = sp[-1], sum;
     uint32_t tag1 = JS_VALUE_GET_NORM_TAG(op1), tag2 = JS_VALUE_GET_NORM_TAG(op2);
 
     if (tag1 == JS_TAG_OBJECT || tag2 == JS_TAG_OBJECT) {
-        op1 = JS_ToPrimitiveFree(ctx, op1, HINT_NONE);
-        if (JS_IsException(op1)) {
-            JS_FreeValue(ctx, op2);
+        if (js_primitive_pair_free(ctx, &op1, &op2, HINT_NONE))
             goto exception;
-        }
-        op2 = JS_ToPrimitiveFree(ctx, op2, HINT_NONE);
-        if (JS_IsException(op2)) {
-            JS_FreeValue(ctx, op1);
-            goto exception;
-        }
         tag1 = JS_VALUE_GET_NORM_TAG(op1);
         tag2 = JS_VALUE_GET_NORM_TAG(op2);
     }
@@ -664,9 +662,7 @@ static no_inline __exception int js_add_slow(JSContext *ctx, JSValue *sp)
         else
             JS_FreeValue(ctx, op2);
     } else {
-        sum = js_add_values(ctx, op1, op2);
-        JS_FreeValue(ctx, op1);
-        JS_FreeValue(ctx, op2);
+        sum = js_add_numeric_free(ctx, op1, op2);
     }
     if (JS_IsException(sum))
         goto exception;
@@ -1037,9 +1033,13 @@ static int js_compare_values(JSContext *ctx, JSValueConst left, JSValueConst rig
 
 static no_inline __exception int js_relational_slow(JSContext *ctx, JSValue *sp, OPCodeEnum op)
 {
-    const int result = js_compare_values(ctx, sp[-2], sp[-1], op);
-    JS_FreeValue(ctx, sp[-2]);
-    JS_FreeValue(ctx, sp[-1]);
+    JSValue left = sp[-2], right = sp[-1];
+    int result = -1;
+    if (!js_primitive_pair_free(ctx, &left, &right, HINT_NUMBER)) {
+        result = js_compare_values(ctx, left, right, op);
+        JS_FreeValue(ctx, left);
+        JS_FreeValue(ctx, right);
+    }
     if (unlikely(result < 0)) {
         sp[-2] = JS_UNDEFINED;
         sp[-1] = JS_UNDEFINED;

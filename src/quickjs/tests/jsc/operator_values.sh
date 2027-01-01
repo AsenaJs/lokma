@@ -15,8 +15,8 @@ part() {
     echo "ok    $1 $2 of $3: $(tail -1 "$out/$1-$2.out")"
   else
     echo "FAIL  $1 $2 of $3"
-    head -${LINES_SHOWN:-20} "$out/$1-$2.out"
-    : > "$out/failed"
+    head -n "${LINES_SHOWN:-20}" "$out/$1-$2.out"
+    return 1
   fi
 }
 two() {
@@ -24,10 +24,15 @@ two() {
   shift 2
   while [ $# -gt 0 ]; do
     part "$name" "$1" "$of" &
-    [ $# -eq 1 ] || part "$name" "$2" "$of" &
-    wait
+    first=$!
     shift
-    [ $# -eq 0 ] || shift
+    if [ $# -gt 0 ]; then
+      part "$name" "$1" "$of" &
+      second=$!
+      shift
+      wait "$second" || failed=1
+    fi
+    wait "$first" || failed=1
   done
 }
 if [ -z "${QUICK:-}" ]; then
@@ -43,11 +48,17 @@ if [ -z "${QUICK:-}" ]; then
 fi
 start=$(date +%s)
 build usual "" &
-[ -n "${QUICK:-}" ] || build stress -DFORCE_GC_AT_MALLOC &
-wait
+usual=$!
+failed=0
+if [ -z "${QUICK:-}" ]; then
+  build stress -DFORCE_GC_AT_MALLOC &
+  wait "$!" || failed=1
+fi
+wait "$usual" || failed=1
+[ "$failed" -eq 0 ]
 echo "built in $(($(date +%s) - start)) s"
 two usual 8 0 1 2 3 4 5 6 7
 if [ -z "${QUICK:-}" ]; then
   two stress 70 "$@"
 fi
-[ ! -f "$out/failed" ]
+exit "$failed"

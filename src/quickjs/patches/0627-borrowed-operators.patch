@@ -1216,7 +1216,7 @@
      handle_float64:
          JS_X87_FPCW_SAVE_AND_ADJUST(fpcw);
          switch(op) {
-@@ -20361,147 +20114,33 @@
+@@ -20361,156 +20114,37 @@
              abort();
          }
          JS_X87_FPCW_RESTORE(fpcw);
@@ -1365,20 +1365,19 @@
  }
 
 -static no_inline __exception int js_add_slow(JSContext *ctx, JSValue *sp)
-+/// `left + right`. A text is never lengthened where it lies: the caller still holds it.
-+static JSValue js_add_values(JSContext *ctx, JSValueConst left, JSValueConst right)
++static JSValue js_add_numeric_free(JSContext *ctx, JSValue op1, JSValue op2)
  {
 -    JSValue op1, op2;
-+    JSValue op1 = unsafe_unconst(left), op2 = unsafe_unconst(right);
-     uint32_t tag1, tag2;
-
+-    uint32_t tag1, tag2;
+-
 -    op1 = sp[-2];
 -    op2 = sp[-1];
--
-     tag1 = JS_VALUE_GET_NORM_TAG(op1);
-     tag2 = JS_VALUE_GET_NORM_TAG(op2);
++    uint32_t tag1 = JS_VALUE_GET_NORM_TAG(op1), tag2 = JS_VALUE_GET_NORM_TAG(op2);
+
+-    tag1 = JS_VALUE_GET_NORM_TAG(op1);
+-    tag2 = JS_VALUE_GET_NORM_TAG(op2);
      /* fast path for float64 */
-@@ -20509,8 +20148,7 @@
+     if (tag1 == JS_TAG_FLOAT64 && tag2 == JS_TAG_FLOAT64) {
          double d1, d2;
          d1 = JS_VALUE_GET_FLOAT64(op1);
          d2 = JS_VALUE_GET_FLOAT64(op2);
@@ -1388,7 +1387,7 @@
      }
      /* fast path for short bigint */
      if (tag1 == JS_TAG_SHORT_BIG_INT && tag2 == JS_TAG_SHORT_BIG_INT) {
-@@ -20520,57 +20158,44 @@
+@@ -20520,57 +20154,19 @@
          v2 = JS_VALUE_GET_SHORT_BIG_INT(op2);
          v = (js_sdlimb_t)v1 + (js_sdlimb_t)v2;
          if (likely(v >= JS_SHORT_BIG_INT_MIN && v <= JS_SHORT_BIG_INT_MAX)) {
@@ -1399,13 +1398,11 @@
              if (!r)
 -                goto exception;
 -            sp[-2] = JS_MKPTR(JS_TAG_BIG_INT, r);
-+                return JS_EXCEPTION;
-+            return JS_MKPTR(JS_TAG_BIG_INT, r);
-         }
+-        }
 -        return 0;
-     }
-
-     if (tag1 == JS_TAG_OBJECT || tag2 == JS_TAG_OBJECT) {
+-    }
+-
+-    if (tag1 == JS_TAG_OBJECT || tag2 == JS_TAG_OBJECT) {
 -        op1 = JS_ToPrimitiveFree(ctx, op1, HINT_NONE);
 -        if (JS_IsException(op1)) {
 -            JS_FreeValue(ctx, op2);
@@ -1413,38 +1410,28 @@
 -        }
 -
 -        op2 = JS_ToPrimitiveFree(ctx, op2, HINT_NONE);
-+        JSValue sum;
-+        op1 = JS_ToPrimitive(ctx, op1, HINT_NONE);
-+        if (JS_IsException(op1))
-+            return JS_EXCEPTION;
-+        op2 = JS_ToPrimitive(ctx, op2, HINT_NONE);
-         if (JS_IsException(op2)) {
-             JS_FreeValue(ctx, op1);
+-        if (JS_IsException(op2)) {
+-            JS_FreeValue(ctx, op1);
 -            goto exception;
-+            return JS_EXCEPTION;
-         }
+-        }
 -        tag1 = JS_VALUE_GET_NORM_TAG(op1);
 -        tag2 = JS_VALUE_GET_NORM_TAG(op2);
-+        sum = js_add_values(ctx, op1, op2);
-+        JS_FreeValue(ctx, op1);
-+        JS_FreeValue(ctx, op2);
-+        return sum;
-     }
-
+-    }
+-
 -    if (tag_is_string(tag1) || tag_is_string(tag2)) {
 -        const JSValue sum = js_grow_captured(ctx, op1, op2);
 -        if (!JS_IsUndefined(sum)) {
 -            JS_FreeValue(ctx, op2);
 -            sp[-2] = sum;
 -            return 0;
--        }
++                return JS_EXCEPTION;
++            return JS_MKPTR(JS_TAG_BIG_INT, r);
+         }
 -        sp[-2] = JS_ConcatString(ctx, op1, op2);
 -        if (JS_IsException(sp[-2]))
 -            goto exception;
 -        return 0;
--    }
-+    if (tag_is_string(tag1) || tag_is_string(tag2))
-+        return JS_ConcatString(ctx, js_dup(op1), js_dup(op2));
+     }
 
 -    op1 = JS_ToNumericFree(ctx, op1);
 -    if (JS_IsException(op1)) {
@@ -1452,22 +1439,19 @@
 -        goto exception;
 -    }
 -    op2 = JS_ToNumericFree(ctx, op2);
-+    op1 = JS_ToNumeric(ctx, op1);
-+    if (JS_IsException(op1))
-+        return JS_EXCEPTION;
-+    op2 = JS_ToNumeric(ctx, op2);
-     if (JS_IsException(op2)) {
-         JS_FreeValue(ctx, op1);
+-    if (JS_IsException(op2)) {
+-        JS_FreeValue(ctx, op1);
 -        goto exception;
+-    }
++    if (js_numeric_pair_free(ctx, &op1, &op2))
 +        return JS_EXCEPTION;
-     }
      if (js_check_bigint_mix(ctx, op1, op2, OP_add))
 -        goto exception;
 +        return JS_EXCEPTION;
      tag1 = JS_VALUE_GET_NORM_TAG(op1);
      tag2 = JS_VALUE_GET_NORM_TAG(op2);
 
-@@ -20580,7 +20205,7 @@
+@@ -20580,7 +20176,7 @@
          v1 = JS_VALUE_GET_INT(op1);
          v2 = JS_VALUE_GET_INT(op2);
          v = (int64_t)v1 + (int64_t)v2;
@@ -1476,7 +1460,7 @@
      } else if ((tag1 == JS_TAG_BIG_INT || tag1 == JS_TAG_SHORT_BIG_INT) &&
                 (tag2 == JS_TAG_BIG_INT || tag2 == JS_TAG_SHORT_BIG_INT)) {
          JSBigInt *p1, *p2, *r;
-@@ -20598,21 +20223,57 @@
+@@ -20598,21 +20194,82 @@
          JS_FreeValue(ctx, op1);
          JS_FreeValue(ctx, op2);
          if (!r)
@@ -1500,7 +1484,42 @@
 +        d1 += d2;
          JS_X87_FPCW_RESTORE(fpcw);
 +        return js_float64(d1);
-     }
++    }
++}
++
++static int js_primitive_pair_free(JSContext *ctx, JSValue *left, JSValue *right, int hint)
++{
++    *left = JS_ToPrimitiveFree(ctx, *left, hint);
++    if (!JS_IsException(*left)) {
++        *right = JS_ToPrimitiveFree(ctx, *right, hint);
++        if (!JS_IsException(*right))
++            return 0;
++    }
++    JS_FreeValue(ctx, JS_IsException(*left) ? *right : *left);
++    return -1;
++}
++
++/// `left + right`. A text is never lengthened where it lies: the caller still holds it.
++static __maybe_unused JSValue js_add_values(JSContext *ctx, JSValueConst left, JSValueConst right)
++{
++    uint32_t tag1 = JS_VALUE_GET_NORM_TAG(left);
++    uint32_t tag2 = JS_VALUE_GET_NORM_TAG(right);
++
++    if (tag1 == JS_TAG_OBJECT || tag2 == JS_TAG_OBJECT) {
++        JSValue op1 = js_dup(left);
++        JSValue op2 = js_dup(right);
++        if (js_primitive_pair_free(ctx, &op1, &op2, HINT_NONE))
++            return JS_EXCEPTION;
++        JSValue sum = js_add_values(ctx, op1, op2);
++        JS_FreeValue(ctx, op1);
++        JS_FreeValue(ctx, op2);
++        return sum;
++    }
++
++    if (tag_is_string(tag1) || tag_is_string(tag2))
++        return JS_ConcatString(ctx, js_dup(left), js_dup(right));
++
++    return js_add_numeric_free(ctx, js_dup(left), js_dup(right));
 +}
 +
 +static no_inline __exception int js_add_slow(JSContext *ctx, JSValue *sp)
@@ -1509,19 +1528,11 @@
 +    uint32_t tag1 = JS_VALUE_GET_NORM_TAG(op1), tag2 = JS_VALUE_GET_NORM_TAG(op2);
 +
 +    if (tag1 == JS_TAG_OBJECT || tag2 == JS_TAG_OBJECT) {
-+        op1 = JS_ToPrimitiveFree(ctx, op1, HINT_NONE);
-+        if (JS_IsException(op1)) {
-+            JS_FreeValue(ctx, op2);
++        if (js_primitive_pair_free(ctx, &op1, &op2, HINT_NONE))
 +            goto exception;
-+        }
-+        op2 = JS_ToPrimitiveFree(ctx, op2, HINT_NONE);
-+        if (JS_IsException(op2)) {
-+            JS_FreeValue(ctx, op1);
-+            goto exception;
-+        }
 +        tag1 = JS_VALUE_GET_NORM_TAG(op1);
 +        tag2 = JS_VALUE_GET_NORM_TAG(op2);
-+    }
+     }
 +    if (tag_is_string(tag1) || tag_is_string(tag2)) {
 +        sum = js_grow_captured(ctx, op1, op2);
 +        if (JS_IsUndefined(sum))
@@ -1529,9 +1540,7 @@
 +        else
 +            JS_FreeValue(ctx, op2);
 +    } else {
-+        sum = js_add_values(ctx, op1, op2);
-+        JS_FreeValue(ctx, op1);
-+        JS_FreeValue(ctx, op2);
++        sum = js_add_numeric_free(ctx, op1, op2);
 +    }
 +    if (JS_IsException(sum))
 +        goto exception;
@@ -1539,7 +1548,7 @@
      return 0;
   exception:
      sp[-2] = JS_UNDEFINED;
-@@ -20620,16 +20281,12 @@
+@@ -20620,16 +20277,12 @@
      return -1;
  }
 
@@ -1558,7 +1567,7 @@
      tag1 = JS_VALUE_GET_NORM_TAG(op1);
      tag2 = JS_VALUE_GET_NORM_TAG(op2);
 
-@@ -20678,29 +20335,19 @@
+@@ -20678,29 +20331,19 @@
              } else {
                  JSBigInt *r = js_bigint_new_di(ctx, vd);
                  if (!r)
@@ -1594,7 +1603,7 @@
 
      tag1 = JS_VALUE_GET_TAG(op1);
      tag2 = JS_VALUE_GET_TAG(op2);
-@@ -20748,15 +20395,15 @@
+@@ -20748,15 +20391,15 @@
          JS_FreeValue(ctx, op1);
          JS_FreeValue(ctx, op2);
          if (!r)
@@ -1614,13 +1623,13 @@
          switch(op) {
          case OP_shl:
              r = v1 << (v2 & 0x1f);
-@@ -20776,18 +20423,30 @@
+@@ -20776,18 +20419,30 @@
          default:
              abort();
          }
 -        sp[-2] = js_int32(r);
 +        return js_int32(r);
-+    }
+     }
 +}
 +
 +static inline __maybe_unused JSValue js_binary_logic_values(JSContext *ctx, JSValueConst left, JSValueConst right, OPCodeEnum op)
@@ -1635,7 +1644,7 @@
 +        sp[-2] = JS_UNDEFINED;
 +        sp[-1] = JS_UNDEFINED;
 +        return -1;
-     }
++    }
 +    sp[-2] = result;
      return 0;
 - exception:
@@ -1651,7 +1660,7 @@
  {
      JSBigInt *p1;
 
-@@ -20810,7 +20469,7 @@
+@@ -20810,7 +20465,7 @@
  /* op1 and op2 must be numeric types and at least one must be a
     bigint. No exception is generated. */
  static int js_compare_bigint(JSContext *ctx, OPCodeEnum op,
@@ -1660,7 +1669,7 @@
  {
      int res, val, tag1, tag2;
      JSBigIntBuf buf1, buf2;
-@@ -20841,19 +20500,13 @@
+@@ -20841,19 +20496,13 @@
          } else if (tag2 == JS_TAG_FLOAT64) {
              p1 = JS_ToBigIntBuf(ctx, &buf1, op1);
              val = js_bigint_float64_cmp(ctx, p1, JS_VALUE_GET_FLOAT64(op2));
@@ -1682,7 +1691,7 @@
      }
 
      switch(op) {
-@@ -20876,32 +20529,34 @@
+@@ -20876,32 +20525,34 @@
          abort();
      }
      return res;
@@ -1732,7 +1741,7 @@
 
      if (tag_is_string(tag1) && tag_is_string(tag2)) {
          if (tag1 == JS_TAG_STRING && tag2 == JS_TAG_STRING) {
-@@ -20927,92 +20582,74 @@
+@@ -20927,92 +20578,78 @@
              res = (res >= 0);
              break;
          }
@@ -1866,9 +1875,13 @@
 +
 +static no_inline __exception int js_relational_slow(JSContext *ctx, JSValue *sp, OPCodeEnum op)
 +{
-+    const int result = js_compare_values(ctx, sp[-2], sp[-1], op);
-+    JS_FreeValue(ctx, sp[-2]);
-+    JS_FreeValue(ctx, sp[-1]);
++    JSValue left = sp[-2], right = sp[-1];
++    int result = -1;
++    if (!js_primitive_pair_free(ctx, &left, &right, HINT_NUMBER)) {
++        result = js_compare_values(ctx, left, right, op);
++        JS_FreeValue(ctx, left);
++        JS_FreeValue(ctx, right);
++    }
 +    if (unlikely(result < 0)) {
 +        sp[-2] = JS_UNDEFINED;
 +        sp[-1] = JS_UNDEFINED;

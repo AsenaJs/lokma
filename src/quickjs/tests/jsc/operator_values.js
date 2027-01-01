@@ -146,7 +146,7 @@ if (part[0] === 0) {
         const payload = {};
         const makeLeft = () => ({ payload, valueOf() { return 8; } });
         const baseline = count(payload);
-        for (const run of [rhs => makeLeft() - rhs, rhs => makeLeft() & rhs, rhs => makeLeft() >>> rhs]) {
+        for (const run of [rhs => makeLeft() - rhs, rhs => makeLeft() & rhs, rhs => makeLeft() >>> rhs, rhs => makeLeft() < rhs]) {
             let during;
             run({ valueOf() { during = count(payload); return 1; } });
             if (during !== baseline) throw new Error("left operand retained during right conversion");
