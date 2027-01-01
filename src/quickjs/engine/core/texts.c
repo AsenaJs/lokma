@@ -531,35 +531,34 @@ JSValue JS_NewStringUTF16(JSContext *ctx, const uint16_t *buf, size_t len)
     return JS_MKPTR(JS_TAG_STRING, str);
 }
 
-static JSValue JS_ConcatString3(JSContext *ctx, const char *str1,
-                                JSValue str2, const char *str3)
+static JSValue js_wrap_text(JSContext *ctx, const char *str1, JSString *p, const char *str3)
 {
     StringBuffer b_s, *b = &b_s;
     int len1, len3;
-    JSString *p;
-
-    if (unlikely(JS_VALUE_GET_TAG(str2) != JS_TAG_STRING)) {
-        str2 = JS_ToStringFree(ctx, str2);
-        if (JS_IsException(str2))
-            goto fail;
-    }
-    p = JS_VALUE_GET_STRING(str2);
     len1 = strlen(str1);
     len3 = strlen(str3);
 
     if (string_buffer_init2(ctx, b, len1 + p->len + len3, p->is_wide_char))
-        goto fail;
+        return JS_EXCEPTION;
 
     string_buffer_write8(b, (const uint8_t *)str1, len1);
     string_buffer_concat(b, p, 0, p->len);
     string_buffer_write8(b, (const uint8_t *)str3, len3);
 
-    JS_FreeValue(ctx, str2);
     return string_buffer_end(b);
+}
 
- fail:
+static JSValue JS_ConcatString3(JSContext *ctx, const char *str1,
+                                JSValue str2, const char *str3)
+{
+    if (unlikely(JS_VALUE_GET_TAG(str2) != JS_TAG_STRING)) {
+        str2 = JS_ToStringFree(ctx, str2);
+        if (JS_IsException(str2))
+            return JS_EXCEPTION;
+    }
+    JSValue result = js_wrap_text(ctx, str1, JS_VALUE_GET_STRING(str2), str3);
     JS_FreeValue(ctx, str2);
-    return JS_EXCEPTION;
+    return result;
 }
 
 /* `str` may be pure ASCII or UTF-8 encoded */
@@ -764,28 +763,6 @@ void JS_FreeCStringUTF16(JSContext *ctx, const uint16_t *ptr)
 void JS_FreeCStringRT_UTF16(JSRuntime *rt, const uint16_t *ptr)
 {
     return js_free_cstring(rt, ptr);
-}
-
-static int memcmp16_8(const uint16_t *src1, const uint8_t *src2, int len)
-{
-    int c, i;
-    for(i = 0; i < len; i++) {
-        c = src1[i] - src2[i];
-        if (c != 0)
-            return c;
-    }
-    return 0;
-}
-
-static int memcmp16(const uint16_t *src1, const uint16_t *src2, int len)
-{
-    int c, i;
-    for(i = 0; i < len; i++) {
-        c = src1[i] - src2[i];
-        if (c != 0)
-            return c;
-    }
-    return 0;
 }
 
 static int js_string_memcmp(JSString *p1, JSString *p2, int len)
@@ -995,6 +972,7 @@ static inline __attribute__((always_inline)) JSValue js_join_rope(JSContext *ctx
     if (!r)
         goto fail;
     JS_REF_COUNT(r) = 1;
+    JS_CELL_KIND(r, JS_TAG_STRING_ROPE);
     r->len = len;
     r->is_wide_char = is_wide_char;
     r->depth = depth + 1;

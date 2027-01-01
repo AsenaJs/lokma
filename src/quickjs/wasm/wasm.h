@@ -220,14 +220,16 @@ typedef struct WasmMemory {
     bool has_grown;
     uint8_t kind;
     struct WasmLeft *left;
-    JSValue buffer;
+    WriteBarrier buffer;
 } WasmMemory;
 
 /// A table holds the instance of each function in it.
 typedef struct WasmTable {
+    /// The object that owns this.
+    JSObject *object;
     union {
         WasmFunc **funcs;
-        JSValue *values;
+        WriteBarrier *values;
     } u;
     uint32_t count;
     uint32_t room;
@@ -245,7 +247,7 @@ typedef struct WasmGlobal {
             uint64_t bits;
             uint64_t high;
         } number;
-        JSValue value;
+        WriteBarrier value;
     } u;
     uint8_t type;
     bool is_mutable;
@@ -254,7 +256,7 @@ typedef struct WasmGlobal {
 /// `func` is set if the import is a function of WebAssembly itself: then it is called without conversion.
 typedef struct WasmLink {
     WasmFunc *func;
-    JSValue callee;
+    WriteBarrier callee;
 } WasmLink;
 
 /// One block: this, then what the pointers name. `self` is the object that owns it. `uses` counts those that hold `self` and find it through a
@@ -272,7 +274,7 @@ struct WasmInstance {
     WasmModule *module;
     JSObject *self;
     /// The objects of the memory, the tables and the globals.
-    JSValue *held;
+    WriteBarrier *held;
     uint32_t held_count;
     /// How many of its globals with a cell have one already.
     uint32_t cells;
