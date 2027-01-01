@@ -363,11 +363,58 @@ VALUE_OPERATION(ToNumberString, JSString *string)
     }
     RETURN_VALUE(JSValue_normalizeNumber(JSValue_toNumber(ctx, JSValue_fromCell(string))));
 }
-/// `integer` is what the first `integerLength` letters mean, as compiled code has read them already. Here the whole text is read again: the number is the same.
+static const double exactPowersOfTen[23] = {
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7,
+    1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22
+};
+/// `integer` is what the first `integerLength` ASCII digits mean, as compiled code has read them already. Continues reading an 8-bit plain decimal number from `integerLength` while the mantissa and scale stay exact in IEEE-754 double, falling back to full string-to-number conversion otherwise.
 VALUE_OPERATION(ToNumberStringAfterInteger, JSString *string, uint32_t integerLength, uint32_t integer)
 {
-    (void)integerLength, (void)integer;
     PROLOGUE();
+    StringImpl *letters = JSString_value(ctx, string);
+    RETURN_IF_EXCEPTION();
+    StringView view = StringImpl_view(letters);
+    if (view.is8Bit && integerLength <= view.length) {
+        const uint8_t *chars = (const uint8_t *)view.data;
+        uint32_t i = integerLength;
+        uint64_t mantissa = integer;
+        bool hasDigits = integerLength > 0;
+        bool exact = true;
+        while (i < view.length && chars[i] >= '0' && chars[i] <= '9') {
+            uint32_t digit = (uint32_t)(chars[i] - '0');
+            if (mantissa > UINT64_C(900719925474099) || (mantissa == UINT64_C(900719925474099) && digit > 1)) {
+                exact = false;
+                break;
+            }
+            mantissa = mantissa * 10 + digit;
+            hasDigits = true;
+            i++;
+        }
+        uint32_t fracDigits = 0;
+        if (exact && i < view.length && chars[i] == '.') {
+            i++;
+            while (i < view.length && chars[i] >= '0' && chars[i] <= '9') {
+                uint32_t digit = (uint32_t)(chars[i] - '0');
+                if (fracDigits == 22 || mantissa > UINT64_C(900719925474099) || (mantissa == UINT64_C(900719925474099) && digit > 1)) {
+                    exact = false;
+                    break;
+                }
+                mantissa = mantissa * 10 + digit;
+                fracDigits++;
+                hasDigits = true;
+                i++;
+            }
+        }
+        if (exact && hasDigits) {
+            while (i < view.length && isStrWhiteSpace(chars[i]))
+                i++;
+            if (i == view.length) {
+                double result = fracDigits ? (double)mantissa / exactPowersOfTen[fracDigits] : (double)mantissa;
+                OPERATION_RETURN(vm, jsNumber(result));
+            }
+        }
+    }
     RETURN_VALUE(JSValue_normalizeNumber(JSValue_toNumber(ctx, JSValue_fromCell(string))));
 }
 VALUE_OPERATION(CallNumberConstructor, EncodedJSValue value)

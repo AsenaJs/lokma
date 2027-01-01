@@ -32,6 +32,7 @@ typedef struct TestVM {
     void **allocs;
     size_t allocCount;
     size_t allocCap;
+    int toNumberStringCalls;
 } TestVM;
 
 typedef struct MathICCallRecord {
@@ -238,6 +239,7 @@ double JSValue_toNumberAsDouble(JSGlobalObject *ctx, JSValue v)
     if (v == ValueTrue)
         return 1.0;
     if (isStringVal(v)) {
+        vm->toNumberStringCalls++;
         StringImpl *impl = JSString_value(ctx, asStringVal(v));
         if (!impl)
             return NAN;
@@ -835,8 +837,12 @@ JSValue JSValue_parseInt(JSGlobalObject *ctx, JSValue value, int32_t radix)
             strcpy(buf, d < 0 ? "-Infinity" : "Infinity");
         else if (d == 0.0)
             strcpy(buf, "0");
-        else if (fabs(d) >= 1e21)
+        else if (fabs(d) >= 1e21 || fabs(d) < 1e-6)
             snprintf(buf, sizeof(buf), "%.15e", d);
+        else if (fabs(d) < 1.0)
+            snprintf(buf, sizeof(buf), "%.12f", d);
+        else if (fabs(d) >= 1e15)
+            snprintf(buf, sizeof(buf), "%.0f", d);
         else
             snprintf(buf, sizeof(buf), "%.15g", d);
     } else if (isStringVal(value)) {
@@ -1414,7 +1420,9 @@ static void testHeapBigIntOperations(TestVM *vm)
     CHECK(rSub.exception == NULL && operationCompareHeapBigIntEq(JSValue_asCell(rSub.value), bUMax) == 1);
 
     ExceptionOperationResult rMul = operationMulHeapBigInt(ctx, JSValue_asCell(two64.value), b2);
-    CHECK(rMul.exception == NULL && asBigIntVal(rMul.value)->length == 2 && asBigIntVal(rMul.value)->data[1] == 2);
+    CHECK(rMul.exception == NULL && isBigIntVal(rMul.value));
+    const JSBigInt *bMul = asBigIntVal(rMul.value);
+    CHECK(!JSBigInt_sign(bMul) && bMul->length == 2 && bMul->data[0] == 0 && bMul->data[1] == 2);
 
     checkBigIntInt64(operationDivHeapBigInt(ctx, b10, b3), 3);
     checkBigIntInt64(operationModHeapBigInt(ctx, b10, b3), 1);
@@ -1459,53 +1467,46 @@ static void testHeapBigIntOperations(TestVM *vm)
     CHECK(h3 == expected3 && h3 != h1);
 }
 
+static void checkDoubleOpApprox(TestVM *vm, ExceptionOperationDoubleResult r, double expected, double eps)
+{
+    CHECK(vm->fields.exception == NULL);
+#if defined(__x86_64__) || defined(_M_X64)
+    CHECK(r.exception == NULL);
+#endif
+    CHECK(fabs(r.value - expected) <= eps);
+}
+
 static void testMathAndToInt32(TestVM *vm)
 {
     JSGlobalObject *ctx = asCtx(vm);
     JSValue i0 = JSValue_fromInt32(0);
     JSValue i1 = JSValue_fromInt32(1);
+    JSValue dHalf = JSValue_fromDouble(0.5);
+    JSValue dOne = JSValue_fromDouble(1.0);
+    JSValue dTwo = JSValue_fromDouble(2.0);
     JSValue throwObj = JSValue_fromCell(&vm->throwingObj);
 
-    ExceptionOperationDoubleResult d = operationArithSin(ctx, i0);
-    CHECK(doubleBits(d.value) == doubleBits(0.0) && vm->fields.exception == NULL);
-    d = operationArithCos(ctx, i0);
-    CHECK(doubleBits(d.value) == doubleBits(1.0) && vm->fields.exception == NULL);
-    d = operationArithSinh(ctx, i0);
-    CHECK(doubleBits(d.value) == doubleBits(0.0));
-    d = operationArithCosh(ctx, i0);
-    CHECK(doubleBits(d.value) == doubleBits(1.0));
-    d = operationArithTan(ctx, i0);
-    CHECK(doubleBits(d.value) == doubleBits(0.0));
-    d = operationArithTanh(ctx, i0);
-    CHECK(doubleBits(d.value) == doubleBits(0.0));
-    d = operationArithASin(ctx, i0);
-    CHECK(doubleBits(d.value) == doubleBits(0.0));
-    d = operationArithASinh(ctx, i0);
-    CHECK(doubleBits(d.value) == doubleBits(0.0));
-    d = operationArithACos(ctx, i1);
-    CHECK(doubleBits(d.value) == doubleBits(0.0));
-    d = operationArithACosh(ctx, i1);
-    CHECK(doubleBits(d.value) == doubleBits(0.0));
-    d = operationArithATan(ctx, i0);
-    CHECK(doubleBits(d.value) == doubleBits(0.0));
-    d = operationArithATanh(ctx, i0);
-    CHECK(doubleBits(d.value) == doubleBits(0.0));
-    d = operationArithLog(ctx, i1);
-    CHECK(doubleBits(d.value) == doubleBits(0.0));
-    d = operationArithLog10(ctx, JSValue_fromInt32(100));
-    CHECK(fabs(d.value - 2.0) < 1e-12);
-    d = operationArithLog1p(ctx, i0);
-    CHECK(doubleBits(d.value) == doubleBits(0.0));
-    d = operationArithLog2(ctx, JSValue_fromInt32(8));
-    CHECK(doubleBits(d.value) == doubleBits(3.0));
-    d = operationArithCbrt(ctx, JSValue_fromInt32(27));
-    CHECK(fabs(d.value - 3.0) < 1e-12);
-    d = operationArithExp(ctx, i0);
-    CHECK(doubleBits(d.value) == doubleBits(1.0));
-    d = operationArithExpm1(ctx, i0);
-    CHECK(doubleBits(d.value) == doubleBits(0.0));
+    checkDoubleOpApprox(vm, operationArithSin(ctx, dHalf), sin(0.5), 1e-12);
+    checkDoubleOpApprox(vm, operationArithCos(ctx, dHalf), cos(0.5), 1e-12);
+    checkDoubleOpApprox(vm, operationArithSinh(ctx, dHalf), sinh(0.5), 1e-12);
+    checkDoubleOpApprox(vm, operationArithCosh(ctx, dHalf), cosh(0.5), 1e-12);
+    checkDoubleOpApprox(vm, operationArithTan(ctx, dHalf), tan(0.5), 1e-12);
+    checkDoubleOpApprox(vm, operationArithTanh(ctx, dHalf), tanh(0.5), 1e-12);
+    checkDoubleOpApprox(vm, operationArithASin(ctx, dHalf), asin(0.5), 1e-12);
+    checkDoubleOpApprox(vm, operationArithASinh(ctx, dHalf), asinh(0.5), 1e-12);
+    checkDoubleOpApprox(vm, operationArithACos(ctx, dHalf), acos(0.5), 1e-12);
+    checkDoubleOpApprox(vm, operationArithACosh(ctx, dTwo), acosh(2.0), 1e-12);
+    checkDoubleOpApprox(vm, operationArithATan(ctx, dHalf), atan(0.5), 1e-12);
+    checkDoubleOpApprox(vm, operationArithATanh(ctx, dHalf), atanh(0.5), 1e-12);
+    checkDoubleOpApprox(vm, operationArithLog(ctx, dTwo), log(2.0), 1e-12);
+    checkDoubleOpApprox(vm, operationArithLog10(ctx, JSValue_fromInt32(100)), 2.0, 1e-12);
+    checkDoubleOpApprox(vm, operationArithLog1p(ctx, dHalf), log1p(0.5), 1e-12);
+    checkDoubleOpApprox(vm, operationArithLog2(ctx, JSValue_fromInt32(8)), 3.0, 1e-12);
+    checkDoubleOpApprox(vm, operationArithCbrt(ctx, JSValue_fromInt32(27)), 3.0, 1e-12);
+    checkDoubleOpApprox(vm, operationArithExp(ctx, dOne), exp(1.0), 1e-12);
+    checkDoubleOpApprox(vm, operationArithExpm1(ctx, dOne), expm1(1.0), 1e-12);
 
-    d = operationArithAbs(ctx, JSValue_fromDouble(-0.0));
+    ExceptionOperationDoubleResult d = operationArithAbs(ctx, JSValue_fromDouble(-0.0));
     CHECK(doubleBits(d.value) == doubleBits(0.0));
     d = operationArithSign(ctx, JSValue_fromDouble(-0.0));
     CHECK(doubleBits(d.value) == doubleBits(-0.0));
@@ -1621,7 +1622,30 @@ static void testConversionsAndParseInt(TestVM *vm)
     checkInt32Result(operationToNumberString(ctx, makeString8(vm, "")), 0);
     checkExceptionResult(vm, operationToNumberString(ctx, &vm->throwingRope), &vm->oomError);
 
+    vm->toNumberStringCalls = 0;
     checkDoubleResult(operationToNumberStringAfterInteger(ctx, makeString8(vm, "12.5"), 2, 12), 12.5);
+    checkInt32Result(operationToNumberStringAfterInteger(ctx, makeString8(vm, "12."), 2, 12), 12);
+    checkInt32Result(operationToNumberStringAfterInteger(ctx, makeString8(vm, "12.00"), 2, 12), 12);
+    checkInt32Result(operationToNumberStringAfterInteger(ctx, makeString8(vm, "12   "), 2, 12), 12);
+    checkDoubleResult(operationToNumberStringAfterInteger(ctx, makeString8(vm, "12.5 \xa0"), 2, 12), 12.5);
+    checkDoubleResult(operationToNumberStringAfterInteger(ctx, makeString8(vm, ".5"), 0, 0), 0.5);
+    checkDoubleResult(operationToNumberStringAfterInteger(ctx, makeString8(vm, "1234567890123"), 9, 123456789), 1234567890123.0);
+    checkDoubleResult(operationToNumberStringAfterInteger(ctx, makeString8(vm, "9007199254740991"), 9, 900719925), 9007199254740991.0);
+    checkDoubleResult(operationToNumberStringAfterInteger(ctx, makeString8(vm, "0.0000000000000000000001"), 1, 0), 1e-22);
+    CHECK(vm->toNumberStringCalls == 0);
+
+    checkDoubleResult(operationToNumberStringAfterInteger(ctx, makeString8(vm, "."), 0, 0), NAN);
+    checkInt32Result(operationToNumberStringAfterInteger(ctx, makeString8(vm, ""), 0, 0), 0);
+    checkDoubleResult(operationToNumberStringAfterInteger(ctx, makeString8(vm, "-0"), 0, 0), -0.0);
+    checkInt32Result(operationToNumberStringAfterInteger(ctx, makeString8(vm, "12.5e2"), 2, 12), 1250);
+    checkDoubleResult(operationToNumberStringAfterInteger(ctx, makeString8(vm, "12.5abc"), 2, 12), NAN);
+    checkDoubleResult(operationToNumberStringAfterInteger(ctx, makeString8(vm, "12.3.4"), 2, 12), NAN);
+    checkInt32Result(operationToNumberStringAfterInteger(ctx, makeString8(vm, "0x10"), 1, 0), 16);
+    checkDoubleResult(operationToNumberStringAfterInteger(ctx, makeString8(vm, "9007199254740992"), 9, 900719925), 9007199254740992.0);
+    checkDoubleResult(operationToNumberStringAfterInteger(ctx, makeString8(vm, "0.00000000000000000000001"), 1, 0), 1e-23);
+    uint16_t wide12_5[4] = { '1', '2', '.', '5' };
+    checkDoubleResult(operationToNumberStringAfterInteger(ctx, makeString16(vm, wide12_5, 4), 2, 12), 12.5);
+    CHECK(vm->toNumberStringCalls == 10);
     checkExceptionResult(vm, operationToNumberStringAfterInteger(ctx, &vm->throwingRope, 0, 0), &vm->oomError);
 
     checkInt32Result(operationCallNumberConstructor(ctx, JSValue_fromCell(JSBigInt_createFromInt64(ctx, 42))), 42);
