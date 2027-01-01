@@ -261,11 +261,16 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
 /// asks JS_VALUE_GET_INT_LIKE().
 /// The lower four bits of a byte in front of the memory: -1 less the tag, and one number for the state of a coroutine, which the engine hands around as bytecode.
 enum { JS_CELL_KIND_AT = -5, JS_CELL_KIND_OF_COROUTINE = 4 };
+#ifdef LOKMA_CORE
+int JSValue_cellTag(const JSCell *cell);
+static inline int js_cell_tag(const JSCell *cell) { return JSValue_cellTag(cell); }
+#else
 static inline int js_cell_tag(const JSCell *cell)
 {
     int kind = ((const uint8_t *)cell)[JS_CELL_KIND_AT] & 15;
     return kind == JS_CELL_KIND_OF_COROUTINE ? JS_TAG_FUNCTION_BYTECODE : -1 - kind;
 }
+#endif
 
 /// Bit 1 is set in all kinds that are neither a number nor a cell. In this order the compiler makes one comparison of a question for one constant.
 static inline __attribute__((always_inline)) int js_value_tag(JSValue v)
