@@ -481,6 +481,7 @@ const configFlags: { [K in keyof Required<PartialConfig>]: ConfigFlagKind<NonNul
   ci: "boolean",
   buildkite: "boolean",
   engine: "string",
+  core: "string",
   webkit: "string",
   localDeps: "string",
   packageManager: "string",
