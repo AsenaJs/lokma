@@ -50,6 +50,11 @@ static void checkFill(Width element, Width width, uint64_t bits, bool dynamic)
     B3_check(B3BulkMemoryValue_widestFillStoreWidth(fill, p) == (element == Width128 ? Width128 : Width64), "scalar limit");
     p->usesSIMD = true;
     B3_check(B3BulkMemoryValue_widestFillStoreWidth(fill, p) == Width128, "SIMD limit");
+    if (element == Width64) {
+        fill->isGCSafe = true;
+        B3_check(B3BulkMemoryValue_widestFillStoreWidth(fill, p) == Width64, "collector-visible words must stay 64-bit");
+        fill->isGCSafe = false;
+    }
     p->usesSIMD = width == Width128;
     uint64_t lanes[] = { bits, ~bits };
     uint8_t expected[16] = {0};

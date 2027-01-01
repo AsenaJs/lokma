@@ -12,7 +12,7 @@ Width B3BulkMemoryValue_fillWidth(const B3BulkMemoryValue *v)
 
 Width B3BulkMemoryValue_widestFillStoreWidth(const B3BulkMemoryValue *v, const B3Procedure *p)
 {
-    return B3BulkMemoryValue_fillWidth(v) == Width128 || p->usesSIMD ? Width128 : Width64;
+    return B3BulkMemoryValue_fillWidth(v) == Width128 || (p->usesSIMD && !v->isGCSafe) ? Width128 : Width64;
 }
 
 B3Value *B3BulkMemoryValue_splatFillPattern(const B3BulkMemoryValue *v, B3Procedure *p, Width storeWidth, void (*insert)(void *data, B3Value *v), void *data)
