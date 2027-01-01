@@ -1,0 +1,179 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -72600,12 +72600,18 @@
+     JS_CGETSET_MAGIC_DEF(&builtin[JS_ATOM_maxByteLength], js_array_buffer_get_maxByteLength, NULL, JS_CLASS_ARRAY_BUFFER ),
+     JS_CGETSET_MAGIC_DEF(&builtin[JS_ATOM_resizable], js_array_buffer_get_resizable, NULL, JS_CLASS_ARRAY_BUFFER ),
+     JS_CGETSET_DEF(&builtin[JS_ATOM_detached], js_array_buffer_get_detached, NULL ),
++#ifndef LOKMA_CORE
+     JS_CGETSET_DEF(&builtin[JS_ATOM_immutable], js_array_buffer_get_immutable, NULL ),
++#endif
+     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_resize], 1, js_array_buffer_resize, JS_CLASS_ARRAY_BUFFER ),
+     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_slice], 2, js_array_buffer_slice, JS_CLASS_ARRAY_BUFFER*2 + /*immutable*/0 ),
++#ifndef LOKMA_CORE
+     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_sliceToImmutable], 2, js_array_buffer_slice, JS_CLASS_ARRAY_BUFFER*2 + /*immutable*/1 ),
++#endif
+     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_transfer], 0, js_array_buffer_transfer, JS_ARRAY_BUFFER_TRANSFER ),
++#ifndef LOKMA_CORE
+     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_transferToImmutable], 0, js_array_buffer_transfer, JS_ARRAY_BUFFER_TRANSFER_TO_IMMUTABLE ),
++#endif
+     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_transferToFixedLength], 0, js_array_buffer_transfer, JS_ARRAY_BUFFER_TRANSFER_TO_FIXED_LENGTH ),
+     JS_PROP_STRING_DEF(&builtin[JS_ATOM_Symbol_toStringTag], "ArrayBuffer", JS_PROP_CONFIGURABLE ),
+ };
+@@ -73605,11 +73611,16 @@
+             p1 = JS_VALUE_GET_PTR(argv[0]);
+
+         if (js_class_of(p) == JS_CLASS_BIG_INT64_ARRAY) {
++#ifndef LOKMA_CORE
+             if (p1->len > sz)
++#else
++            if (js_bigint_limb_count(p1) > (uint32_t)sz)
++#endif
+                 goto done; /* does not fit an int64 : cannot be found */
+         } else if (js_class_of(p) == JS_CLASS_BIG_UINT64_ARRAY) {
+             if (js_bigint_sign(p1))
+                 goto done; /* v < 0 */
++#ifndef LOKMA_CORE
+             if (p1->len <= sz) {
+                 /* OK */
+             } else if (p1->len == sz + 1 && p1->tab[sz] == 0) {
+@@ -73617,6 +73628,14 @@
+             } else {
+                 goto done;
+             }
++#else
++            js_limb_t limbs[64 / JS_LIMB_BITS + 1];
++            if (js_bigint_limb_count(p1) > (uint32_t)sz + 1)
++                goto done;
++            js_bigint_write_limbs(p1, limbs, sz + 1);
++            if (limbs[sz])
++                goto done;
++#endif
+         } else {
+             goto done;
+         }
+@@ -75224,12 +75243,20 @@
+
+ static JSObject *js_atomics_get_buf(JSContext *ctx,
+                                     JSValueConst obj, JSValueConst idx_val,
++#ifndef LOKMA_CORE
+                                     JSArrayBuffer **pabuf,
++#else
++                                    bool *is_shared,
++#endif
+                                     uint64_t *pindex, int is_waitable)
+ {
+     JSObject *p;
++#ifndef LOKMA_CORE
+     JSTypedArray *ta;
+     JSArrayBuffer *abuf;
++#else
++    JSViewSpan view;
++#endif
+     uint64_t idx;
+     bool err;
+
+@@ -75250,14 +75277,23 @@
+                           "Typed array argument must be an Int8Array, Int16Array, Int32Array, Uint8Array, Uint16Array, Uint32Array, BigInt64Array, or BigUint64Array.");
+         return NULL;
+     }
++#ifndef LOKMA_CORE
+     ta = js_fields(p, typed_array);
+     abuf = js_fields(ta->buffer, array_buffer);
+     if (!abuf->shared) {
++#else
++    bool in_bounds = js_view_of(p, &view);
++    if (!view.isShared) {
++#endif
+         if (is_waitable == 2) {
+             JS_ThrowTypeError(ctx, "not a SharedArrayBuffer TypedArray");
+             return NULL;
+         }
++#ifndef LOKMA_CORE
+         if (abuf->detached) {
++#else
++        if (!in_bounds) {
++#endif
+             JS_ThrowTypeErrorArrayBufferOOB(ctx);
+             return NULL;
+         }
+@@ -75265,13 +75301,22 @@
+     if (js_to_index(ctx, &idx, idx_val, "accessIndex")) {
+         return NULL;
+     }
++#ifndef LOKMA_CORE
+     /* if the array buffer is detached, p->u.array.count = 0 */
+     if (idx >= js_elements_length(p)) {
++#else
++    if (idx >= view.length) {
++#endif
+         JS_ThrowRangeError(ctx, "out-of-bounds access");
+         return NULL;
+     }
++#ifndef LOKMA_CORE
+     if (pabuf)
+         *pabuf = abuf;
++#else
++    if (is_shared)
++        *is_shared = view.isShared;
++#endif
+     *pindex = idx;
+     return p;
+ }
+@@ -75677,10 +75722,17 @@
+     void *ptr;
+     uint64_t idx;
+     JSObject *p;
++#ifndef LOKMA_CORE
+     JSArrayBuffer *abuf;
+     JSAtomicsWaiter *waiter;
+
+     p = js_atomics_get_buf(ctx, argv[0], argv[1], &abuf, &idx, 1);
++#else
++    bool is_shared;
++    JSAtomicsWaiter *waiter;
++
++    p = js_atomics_get_buf(ctx, argv[0], argv[1], &is_shared, &idx, 1);
++#endif
+     if (!p)
+         return JS_EXCEPTION;
+     size_log2 = typed_array_size_log2(js_class_of(p));
+@@ -75692,12 +75744,17 @@
+             return JS_EXCEPTION;
+     }
+
++#ifndef LOKMA_CORE
+     /* check if an evil .valueOf has resized or detached the array */
+     if (idx >= js_elements_length(p))
+         return JS_ThrowRangeError(ctx, "out-of-bounds access");
+
+     n = 0;
+     if (abuf->shared && count > 0) {
++#else
++    n = 0;
++    if (is_shared && count > 0) {
++#endif
+         ptr = ((uint8_t *)js_view_memory(p)) + ((uintptr_t)idx << size_log2);
+
+         js_mutex_lock(&js_atomics_mutex);
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -67,11 +67,11 @@
+ library/bigint_object.c	shared	71182
+ library/base_objects.c	shared	71443
+ library/typed_array.c	shared	71841
+-library/atomics.c	shared	75211
+-library/performance.c	shared	75765
+-library/weak.c	shared	75915
+-core/weak_dead.c	core	76335
+-library/callsite.c	shared	76645
+-library/domexception.c	shared	76841
+-library/base64.c	shared	77073
+-library/end.c	shared	78121
++library/atomics.c	shared	75230
++library/performance.c	shared	75822
++library/weak.c	shared	75972
++core/weak_dead.c	core	76392
++library/callsite.c	shared	76702
++library/domexception.c	shared	76898
++library/base64.c	shared	77130
++library/end.c	shared	78178
