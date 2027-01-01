@@ -369,7 +369,8 @@ JSString *jsSubstringOfResolved(VM *vm, JSString *s, uint32_t offset, uint32_t l
             JSString **slot = &t->keyAtomStringCache[hash % KeyAtomStringCache_capacity];
             if (*slot && StringView_equal(StringImpl_view(JSString_valueInternal(*slot)), v))
                 return *slot;
-            StringImpl *impl = AtomStringImpl_add(&t->names, v);
+            StringImpl *AtomStringImpl_addWithHash(AtomStringTable *t, StringView letters, uint32_t hash);
+            StringImpl *impl = AtomStringImpl_addWithHash(&t->names, v, hash);
             if (impl) {
                 JSString *made = JSString_create(vm, impl);
                 *slot = made;
@@ -428,9 +429,12 @@ static StringImpl *resolveToAtom(JSGlobalObject *ctx, JSString *s)
     return atom;
 }
 
-static StringImpl *installAtomOnRope(VM *vm, JSString *s, StringView v)
+StringImpl *AtomStringImpl_addWithHash(AtomStringTable *t, StringView letters, uint32_t hash);
+StringImpl *AtomStringImpl_addImplWithHash(VM *vm, AtomStringTable *t, StringImpl *s, uint32_t hash);
+
+static StringImpl *installAtomOnRope(VM *vm, JSString *s, StringView v, uint32_t hash)
 {
-    StringImpl *atom = AtomStringImpl_add(&VM_texts(vm)->names, v);
+    StringImpl *atom = AtomStringImpl_addWithHash(&VM_texts(vm)->names, v, hash);
     if (!atom)
         return NULL;
     size_t cost = atom->refCount == StringImpl_refCountIncrement ? StringImpl_cost(atom) : 0;
@@ -439,6 +443,23 @@ static StringImpl *installAtomOnRope(VM *vm, JSString *s, StringView v)
         Heap_reportExtraMemoryAllocated(vm, &s->cell, cost);
     ensureStillAlive(s);
     return atom;
+}
+
+static StringImpl *resolveFlatToAtomWithHash(JSGlobalObject *ctx, JSString *s, uint32_t hash)
+{
+    VM *vm = JS_GetRuntime(ctx);
+    StringImpl *own = JSString_valueInternal(s);
+    StringImpl *atom = AtomStringImpl_addImplWithHash(vm, &VM_texts(vm)->names, StringImpl_ref(own), hash);
+    if (atom == own) {
+        StringImpl_deref(vm, own);
+        markAsAtom(s);
+        return atom;
+    }
+    if (atom && swapToAtomString(vm, s, atom))
+        return atom;
+    if (atom)
+        StringImpl_deref(vm, atom);
+    return throwOutOfMemoryError(ctx), NULL;
 }
 
 StringImpl *JSString_tryResolveToAtom(VM *vm, JSString *s)
@@ -456,7 +477,7 @@ StringImpl *JSString_tryResolveToAtom(VM *vm, JSString *s)
             v = viewOfResolved(s);
         else if (!resolveToBuffer(vm, (const JSRopeString *)s, room))
             return NULL;
-        return installAtomOnRope(vm, s, v);
+        return installAtomOnRope(vm, s, v, StringView_hash(v));
     }
     StringImpl *own = JSString_valueInternal(s);
     atom = AtomStringImpl_addImpl(vm, names, StringImpl_ref(own));
@@ -523,7 +544,7 @@ static JSString *makeKeyAtomString(JSGlobalObject *ctx, StringView v, JSString *
         return t->smallStrings.emptyString;
     if (v.length == 1 && StringView_at(v, 0) <= maxSingleCharacterString)
         return t->smallStrings.singleCharacterStrings[StringView_at(v, 0)];
-    uint32_t hash = StringView_hash(v);
+    uint32_t hash = s && !JSString_isRope(s) ? StringImpl_hash(JSString_valueInternal(s)) : StringView_hash(v);
     JSString **slot = &t->keyAtomStringCache[hash % KeyAtomStringCache_capacity];
     if (*slot) {
         StringImpl *known = JSString_valueInternal(*slot);
@@ -532,13 +553,13 @@ static JSString *makeKeyAtomString(JSGlobalObject *ctx, StringView v, JSString *
     }
     if (s) {
         if (JSString_isRope(s)) {
-            if (!installAtomOnRope(vm, s, v))
+            if (!installAtomOnRope(vm, s, v, hash))
                 return throwOutOfMemoryError(ctx);
-        } else if (!resolveToAtom(ctx, s)) {
+        } else if (!resolveFlatToAtomWithHash(ctx, s, hash)) {
             return NULL;
         }
     } else {
-        StringImpl *atom = AtomStringImpl_add(&t->names, v);
+        StringImpl *atom = AtomStringImpl_addWithHash(&t->names, v, hash);
         if (!atom)
             return throwOutOfMemoryError(ctx);
         s = JSString_create(vm, atom);
@@ -597,6 +618,9 @@ JSString *JSAtom_toJSString(JSGlobalObject *ctx, JSAtom name)
         JSString *s = NumericStrings_addJSStringInt(vm, &VM_texts(vm)->numericStrings, (int32_t)(name & ~JSAtom_tagInt));
         return s ? s : throwOutOfMemoryError(ctx);
     }
+    VMTexts *t = VM_texts(vm);
+    if (JSAtom_isSymbol(vm, name) && name < t->symbolCellCapacity && t->symbolCells[name])
+        return Symbol_description(ctx, t->symbolCells[name]);
     StringImpl *impl = JSAtom_string(vm, name);
     if (impl || JSAtom_isSymbol(vm, name))
         return jsStringFromImpl(vm, impl);

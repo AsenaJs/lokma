@@ -102,6 +102,9 @@ JSString *Symbol_descriptiveString(JSGlobalObject *ctx, Symbol *symbol)
 void Symbol_visitChildren(JSCell *cell, SlotVisitor *v)
 {
     const Symbol *s = (const Symbol *)cell;
+    size_t cost = StringImpl_costDuringGC(s->symbolImpl);
+    if (cost)
+        SlotVisitor_reportExtraMemoryVisited(v, cost);
     if (s->description)
         SlotVisitor_appendCell(v, s->description);
     if (s->string)

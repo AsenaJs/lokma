@@ -260,9 +260,8 @@ StringImpl *AtomStringImpl_lookUp(const AtomStringTable *t, StringView letters)
     return t->table[placeOf(t->table, t->tableMask, letters, StringView_hash(letters))];
 }
 
-StringImpl *AtomStringImpl_add(AtomStringTable *t, StringView letters)
+StringImpl *AtomStringImpl_addWithHash(AtomStringTable *t, StringView letters, uint32_t hash)
 {
-    uint32_t hash = StringView_hash(letters);
     uint32_t place = placeOf(t->table, t->tableMask, letters, hash);
     StringImpl *s = t->table[place];
     if (s)
@@ -270,11 +269,15 @@ StringImpl *AtomStringImpl_add(AtomStringTable *t, StringView letters)
     return addMiss(t, letters, hash, place);
 }
 
-StringImpl *AtomStringImpl_addImpl(VM *vm, AtomStringTable *t, StringImpl *s)
+StringImpl *AtomStringImpl_add(AtomStringTable *t, StringView letters)
+{
+    return AtomStringImpl_addWithHash(t, letters, StringView_hash(letters));
+}
+
+StringImpl *AtomStringImpl_addImplWithHash(VM *vm, AtomStringTable *t, StringImpl *s, uint32_t hash)
 {
     if (StringImpl_isAtom(s))
         return s;
-    uint32_t hash = StringImpl_isSymbol(s) ? StringView_hash(StringImpl_view(s)) : StringImpl_hash(s);
     uint32_t place = placeOf(t->table, t->tableMask, StringImpl_view(s), hash);
     StringImpl *known = t->table[place];
     if (known) {
@@ -282,6 +285,8 @@ StringImpl *AtomStringImpl_addImpl(VM *vm, AtomStringTable *t, StringImpl *s)
     } else if (StringImpl_isStatic(s) || StringImpl_isSymbol(s) || (s->hashAndFlags & StringImpl_bufferOwnershipMask) == StringImpl_BufferSubstring) {
         known = addMiss(t, StringImpl_view(s), hash, place);
     } else {
+        if (!(__atomic_load_n(&s->hashAndFlags, __ATOMIC_RELAXED) >> StringImpl_flagCount))
+            __atomic_fetch_or(&s->hashAndFlags, hash << StringImpl_flagCount, __ATOMIC_RELAXED);
         uint32_t mask = t->tableMask;
         if (reserveOne(&t->table, &t->tableMask, t->count)) {
             if (t->tableMask != mask)
@@ -292,6 +297,14 @@ StringImpl *AtomStringImpl_addImpl(VM *vm, AtomStringTable *t, StringImpl *s)
     }
     StringImpl_deref(vm, s);
     return known;
+}
+
+StringImpl *AtomStringImpl_addImpl(VM *vm, AtomStringTable *t, StringImpl *s)
+{
+    if (StringImpl_isAtom(s))
+        return s;
+    uint32_t hash = StringImpl_isSymbol(s) ? StringView_hash(StringImpl_view(s)) : StringImpl_hash(s);
+    return AtomStringImpl_addImplWithHash(vm, t, s, hash);
 }
 
 void AtomStringTable_remove(AtomStringTable *t, StringImpl *s)
@@ -336,7 +349,7 @@ StringImpl *SymbolImpl_create(VM *vm, AtomStringTable *t, StringImpl *descriptio
 StringImpl *SymbolRegistry_symbolForKey(VM *vm, AtomStringTable *t, StringImpl *key)
 {
     StringView view = StringImpl_view(key);
-    uint32_t hash = StringView_hash(view);
+    uint32_t hash = StringImpl_isSymbol(key) ? StringView_hash(view) : StringImpl_hash(key);
     uint32_t place = 0;
     bool hadRegistry = t->registry != NULL;
     if (hadRegistry) {

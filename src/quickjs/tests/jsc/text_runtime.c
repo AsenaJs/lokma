@@ -54,8 +54,9 @@ static void checkNames(VM *vm)
     for (int i = 0; i < 8; ++i) {
         snprintf(symName, sizeof symName, "reg-key-%d", i);
         keys[i] = StringImpl_create8((const Latin1Character *)symName, (uint32_t)strlen(symName));
+        assert(!(keys[i]->hashAndFlags >> StringImpl_flagCount));
         syms[i] = SymbolRegistry_symbolForKey(vm, t, keys[i]);
-        assert(syms[i]);
+        assert(syms[i] && (keys[i]->hashAndFlags >> StringImpl_flagCount) == StringView_hash(StringImpl_view(keys[i])));
     }
     uint32_t maskAtHalf = t->registryMask;
     assert(maskAtHalf == 15);
