@@ -1,10 +1,9 @@
 /// The reader of JavaScriptCore's text of Air. See AirReader.h.
-#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "AirReader.h"
 
-typedef struct Reader { Arena *arena; AirCode *code; const char *at, *line, *error; jmp_buf failed; } Reader;
+typedef struct Reader { Arena *arena; AirCode *code; const char *at, *line, *error; } Reader;
 
 typedef struct ReadSpecial { AirSpecial base; const char *name, *line; } ReadSpecial;
 static void dumpName(const AirSpecial *s, void (*print)(void *, const char *), void *data) { print(data, ((const ReadSpecial *)s)->name); }
@@ -27,14 +26,16 @@ static const AirSpecialType readSpecialType = {
     .hasNonArgNonControlEffects = ask, .dump = dumpName, .deepDump = dumpLine,
 };
 
-_Noreturn static void fail(Reader *r, const char *what)
+static void fail(Reader *r, const char *what)
 {
-    r->error = what;
-    longjmp(r->failed, 1);
+    if (!r->error)
+        r->error = what;
 }
 
 static bool take(Reader *r, const char *text)
 {
+    if (r->error)
+        return false;
     size_t length = strlen(text);
     if (strncmp(r->at, text, length))
         return false;
@@ -61,6 +62,8 @@ static int64_t takeNumber(Reader *r)
 
 static void endOfLine(Reader *r)
 {
+    if (r->error)
+        return;
     if (*r->at == '\n')
         r->line = ++r->at;
     else if (*r->at)
@@ -73,8 +76,10 @@ static AirBasicBlock *blockOf(Reader *r)
 {
     expect(r, "#");
     int64_t number = takeNumber(r);
-    if (number < 0 || number > 1 << 20)
+    if (r->error || number < 0 || number > 1 << 20) {
         fail(r, "a block with a sensible number");
+        return NULL;
+    }
     uint32_t index = (uint32_t)number;
     __auto_type blocks = &r->code->blocks;
     if (index >= blocks->size)
@@ -101,9 +106,11 @@ static AirStackSlot *takeSlot(Reader *r)
         kind = StackSlotKind_Spill;
     else
         expect(r, "stack");
-    uint32_t index = (uint32_t)takeNumber(r);
-    if (index > 1 << 20)
+    int64_t index = takeNumber(r);
+    if (index < 0 || index > 1 << 20) {
         fail(r, "a slot with a sensible number");
+        return NULL;
+    }
     __auto_type slots = &r->code->stackSlots;
     if (index >= slots->size)
         Vector_resize(r->arena, slots, index + 1);
@@ -135,12 +142,16 @@ static AirSpecial *takeSpecial(Reader *r)
     const char *digits = end;
     while (digits > begin && digits[-1] >= '0' && digits[-1] <= '9')
         digits--;
-    if (digits == end || digits == begin)
+    if (digits == end || digits == begin) {
         fail(r, "a special with a number");
+        return NULL;
+    }
     r->at = end;
     unsigned long index = strtoul(digits, NULL, 10);
-    if (index > 1 << 20)
+    if (index > 1 << 20) {
         fail(r, "a special with a sensible number");
+        return NULL;
+    }
     __auto_type specials = &r->code->specials;
     if (index >= specials->size)
         Vector_resize(r->arena, specials, index + 1);
@@ -160,10 +171,12 @@ static AirTmp takeTmp(Reader *r)
     for (int i = 0; i < 2; i++) {
         if (!take(r, names[i].name))
             continue;
-        uint32_t index = (uint32_t)takeNumber(r);
+        int64_t index = takeNumber(r);
         uint32_t *count = names[i].isFP ? &r->code->numFPTmps : &r->code->numGPTmps;
-        if (index > 1 << 24)
+        if (index < 0 || index > 1 << 24) {
             fail(r, "a name with a sensible number");
+            return 0;
+        }
         if (index >= *count)
             *count = index + 1;
         return names[i].isFP ? AirTmp_fpTmpForIndex(index) : AirTmp_gpTmpForIndex(index);
@@ -185,10 +198,17 @@ static AirTmp takeTmp(Reader *r)
             return AirTmp_fromReg((Reg)i);
         }
     }
-    if (!length || strncmp(r->at + 1, fraction, sizeof fraction - 1))
+    if (!length || strncmp(r->at + 1, fraction, sizeof fraction - 1)) {
         fail(r, "a register");
+        return 0;
+    }
     r->at += sizeof fraction;
-    return AirTmp_fromReg((Reg)(firstFPRIndex + takeNumber(r)));
+    int64_t index = takeNumber(r);
+    if (index < 0 || index >= (int64_t)(sizeof registers / sizeof *registers)) {
+        fail(r, "a floating-point register");
+        return 0;
+    }
+    return AirTmp_fromReg((Reg)(firstFPRIndex + index));
 }
 
 static bool takeCondition(Reader *r, AirArg *arg)
@@ -244,6 +264,7 @@ static AirArg takeBraces(Reader *r)
         }
     }
     fail(r, "a lane");
+    return (AirArg){ 0 };
 }
 
 static AirArg takeArg(Reader *r)
@@ -268,8 +289,10 @@ static AirArg takeArg(Reader *r)
         return arg;
     int64_t number = *r->at == '(' ? 0 : takeNumber(r);
     if (!take(r, "(")) {
-        if (number < 8 || number > 128 || number & (number - 1))
+        if (number < 8 || number > 128 || number & (number - 1)) {
             fail(r, "a width");
+            return (AirArg){ 0 };
+        }
         return AirArg_widthArg((Width)(__builtin_ctzll((uint64_t)number) - 3));
     }
     int32_t offset = (int32_t)number;
@@ -334,18 +357,22 @@ static void takeInst(Reader *r, AirBasicBlock *block)
     uint32_t opcode = 0;
     while (opcode < AirOpcode_count && (strlen(AirOpcode_name((AirOpcode)opcode)) != length || memcmp(AirOpcode_name((AirOpcode)opcode), r->at, length)))
         opcode++;
-    if (opcode == AirOpcode_count)
+    if (opcode == AirOpcode_count) {
         fail(r, "an opcode");
+        return;
+    }
     r->at += length;
     AirInst inst = { .opcode = (uint16_t)opcode };
     inst.effects = take(r, "<Effects>");
     expect(r, " ");
     Vector(AirArg) args = { 0 };
-    while (*r->at && *r->at != '\n') {
+    while (!r->error && *r->at && *r->at != '\n') {
         if (args.size)
             expect(r, ", ");
         Vector_append(r->arena, &args, takeArg(r));
     }
+    if (r->error)
+        return;
     AirInst_setArgs(r->code, &inst, args.size, args.data);
     if (opcode != Air_Patch && opcode != Air_ColdCCall && chooseKinds(&inst, 0) && !r->code->proc->usesSIMD)
         AirInst_forEachArg(&inst, recordWidth, r->code->proc);
@@ -355,8 +382,14 @@ static void takeInst(Reader *r, AirBasicBlock *block)
 static void readBlock(Reader *r, AirBasicBlock *block)
 {
     expect(r, ": ; frequency = ");
+    if (r->error)
+        return;
     char *end;
     block->frequency = strtod(r->at, &end);
+    if (end == r->at) {
+        fail(r, "a block frequency");
+        return;
+    }
     r->at = end;
     endOfLine(r);
     if (take(r, "b3    Predecessors: ")) {
@@ -380,6 +413,8 @@ static void readBlock(Reader *r, AirBasicBlock *block)
 static void readSlot(Reader *r)
 {
     AirStackSlot *slot = takeSlot(r);
+    if (!slot)
+        return;
     expect(r, ": byteSize = ");
     slot->byteSize = (uint32_t)takeNumber(r);
     expect(r, ", offsetFromFP = ");
@@ -391,6 +426,8 @@ static void readSlot(Reader *r)
 static void readSpecial(Reader *r)
 {
     ReadSpecial *special = (ReadSpecial *)takeSpecial(r);
+    if (!special)
+        return;
     expect(r, ": ");
     size_t length = strcspn(r->at, "\n");
     special->line = copy(r, r->at, length);
@@ -403,7 +440,12 @@ static void readCalleeSaves(Reader *r)
     Vector(RegisterAtOffset) saved = { 0 };
     do {
         RegisterAtOffset one = { .width = Width64 };
-        one.reg = AirTmp_reg(takeTmp(r));
+        AirTmp tmp = takeTmp(r);
+        if (r->error || !AirTmp_isReg(tmp)) {
+            fail(r, "a physical callee-save register");
+            return;
+        }
+        one.reg = AirTmp_reg(tmp);
         expect(r, " at ");
         one.offset = (int32_t)takeNumber(r);
         Vector_append(r->arena, &saved, one);
@@ -428,12 +470,20 @@ static void readCode(Reader *r)
     uint32_t entries = c->entrypoints.size;
     while (take(r, "b3  BB")) {
         AirBasicBlock *block = blockOf(r);
-        if (BitVector_set(r->arena, &seen, block->index))
+        if (r->error || !block)
+            return;
+        if (BitVector_set(r->arena, &seen, block->index)) {
             fail(r, "a block that was not there yet");
+            return;
+        }
         readBlock(r, block);
+        if (r->error)
+            return;
         if (block->insts.size && Vector_last(&block->insts).opcode == Air_EntrySwitch) {
-            if (!block->successors.size || (entries && entries != block->successors.size))
+            if (!block->successors.size || (entries && entries != block->successors.size)) {
                 fail(r, "matching entry switch successors");
+                return;
+            }
             entries = block->successors.size;
         }
     }
@@ -475,18 +525,15 @@ AirCode *AirReader_read(Arena *arena, const char **text, const char **error)
     B3Procedure *proc = Arena_allocate(arena, sizeof *proc);
     proc->arena = arena;
     proc->numEntrypoints = 1;
-    Reader *reader = Arena_allocate(arena, sizeof *reader);
-    reader->arena = arena;
-    reader->code = AirCode_new(proc);
-    reader->line = reader->at = *text;
-    if (setjmp(reader->failed)) {
-        *text = reader->line;
-        *error = reader->error;
+    Reader reader = { .arena = arena, .code = AirCode_new(proc), .at = *text, .line = *text };
+    readCode(&reader);
+    if (reader.error) {
+        *text = reader.line;
+        *error = reader.error;
         return NULL;
     }
-    readCode(reader);
-    *text = reader->at;
-    return reader->code;
+    *text = reader.at;
+    return reader.code;
 }
 
 bool AirReader_nextPhase(const char **text, char *after, char *before, size_t size)

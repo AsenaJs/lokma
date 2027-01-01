@@ -478,6 +478,8 @@ static void testReaderMetadata(void *a, void *b)
     Arena_begin(&arena);
     const char *error = NULL;
     const char *bad[] = {
+        "b3  BB#0: ; frequency = 1.000000\nAir Callee saves: %tmp33 at -8\n",
+        "b3  BB#0: ; frequency = 1.000000\nAir Callee saves: %xmm128 at -8\n",
         "b3  BB", "b3  BB#4294967296: ; frequency = 1.000000\n",
         "b3  BB#0: ; frequency = 1.000000\nb3  BB#0: ; frequency = 1.000000\n",
         "b3  BB#0: ; frequency = 1.000000\nAir Specials:\nAir     &Test1: Test\n"
