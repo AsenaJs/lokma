@@ -78,7 +78,7 @@ static inline JSValue *JSObject_locationForOffset(JSObject *o, PropertyOffset of
 }
 
 /// PropertyTable: a cell with one block of its own (`indexVector`): an index of 8 or 32 bits a place, open addressing, and behind it the entries in the order of birth. Compact (the lowest bit of
-/// `indexVector`) while names and offsets fit into 255; then the entries are the small ones. A place of the index is 0 or the number of an entry, from 1 on; a removed entry stays with the name 0
+/// `indexVector`) while names, offsets and growth capacity fit into 255; then the entries are the small ones. A place of the index is 0 or the number of an entry, from 1 on; a removed entry stays with the name 0
 /// until the table is made anew. The table holds a count of each name. Offsets that were removed are given out again, the last one first.
 typedef struct PropertyTableEntry { JSAtom key; PropertyOffset offset; uint8_t attributes; } PropertyTableEntry;
 typedef struct CompactPropertyTableEntry { JSAtom key; uint8_t offset, attributes; } CompactPropertyTableEntry;

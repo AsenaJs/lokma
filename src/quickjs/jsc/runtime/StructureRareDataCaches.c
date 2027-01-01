@@ -269,7 +269,7 @@ JSCellButterfly *Structure_cachedPropertyNames(const Structure *s, CachedPropert
 void JSObject_noteOwnPropertyNames(VM *vm, JSObject *o, CachedPropertyNamesKind kind, const JSValue *names, uint32_t count)
 {
     Structure *s = JSCell_structure(&o->cell);
-    if (!count || !Structure_canCacheOwnPropertyNames(s))
+    if (!Structure_canCacheOwnPropertyNames(s))
         return;
     StructureRareData *r = Structure_ensureRareData(vm, s);
     Lock_lock(&s->lock);

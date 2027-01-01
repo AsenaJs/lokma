@@ -210,9 +210,10 @@ void PropertyTable_add(VM *vm, PropertyTable *t, PropertyTableEntry entry)
     }
     uint32_t capacity = PropertyTable_tableCapacity(t);
     bool compact = PropertyTable_isCompact(t);
+    uint32_t limit = compact && capacity > UINT8_MAX ? UINT8_MAX : capacity;
     bool canStayCompact = compact && entry.offset <= UINT8_MAX && t->keyCount < UINT8_MAX;
-    if (PropertyTable_usedCount(t) == capacity || (compact && PropertyTable_usedCount(t) == UINT8_MAX)) {
-        uint32_t nextCapacity = t->deletedCount >= capacity / 4 ? t->keyCount + 1 : capacity * 2;
+    if (PropertyTable_usedCount(t) == limit) {
+        uint32_t nextCapacity = t->deletedCount >= limit / 4 ? t->keyCount + 1 : capacity * 2;
         PropertyTable_rehash(vm, t, nextCapacity, canStayCompact);
     } else if (compact && !canStayCompact) {
         PropertyTable_rehash(vm, t, capacity, false);

@@ -700,6 +700,24 @@ static void Structure_pinLocked(VM *vm, Structure *s, PropertyTable *table)
     Structure_unlockForMutation(vm, s);
 }
 
+static bool Structure_hasNoNewStaticTables(const ClassInfo *oldInfo, const ClassInfo *newInfo)
+{
+    for (const ClassInfo *c = newInfo; c; c = c->parentClass) {
+        if (!c->staticPropHashTable)
+            continue;
+        bool found = false;
+        for (const ClassInfo *o = oldInfo; o; o = o->parentClass) {
+            if (o->staticPropHashTable == c->staticPropHashTable) {
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+            return false;
+    }
+    return true;
+}
+
 Structure *Structure_withClass(VM *vm, Structure *old, TypeInfo typeInfo, const ClassInfo *classInfo, DeferredWatchpointFire *deferred)
 {
     bool branded = Structure_isBrandedStructure(old), polyProto = Structure_hasPolyProto(old);
@@ -725,6 +743,8 @@ Structure *Structure_withClass(VM *vm, Structure *old, TypeInfo typeInfo, const 
         | Structure_hasNonConfigurableReadOnlyOrGetterSetterProperties | Structure_didPreventExtensions | Structure_mayBePrototype | Structure_hasBeenDictionary
         | Structure_hasSpecialProperties | Structure_hasUnderscoreProtoPropertyExcludingOriginalProto;
     s->bitField |= Structure_loadBitField(old) & kept;
+    if (Structure_hasAnyOfBitFieldFlags(old, Structure_staticPropertiesReified) && Structure_hasNoNewStaticTables(old->classInfo, classInfo))
+        Structure_setBits(s, Structure_staticPropertiesReified, true);
     if (!Structure_hasAnyOfBitFieldFlags(old, Structure_isQuickPropertyAccessAllowedForEnumeration))
         Structure_setBits(s, Structure_isQuickPropertyAccessAllowedForEnumeration, false);
     Structure_setBitField(s, 0, Structure_dictionaryKindMask, Structure_dictionaryKind(old));
@@ -1096,7 +1116,8 @@ static bool Structure_shouldDoCacheableDictionaryTransitionForAdd(const Structur
 
 static bool Structure_shouldDoUncacheableDictionaryTransitionForRemoveAndAttributeChange(const Structure *s)
 {
-    return Structure_isDictionary(s) || Structure_transitionCountEstimate(s) > maxTransitionLengthForRemove || Structure_transitionCountHasOverflowed(s);
+    return Structure_isDictionary(s) || Structure_hasAnyOfBitFieldFlags(s, Structure_hasBeenDictionary)
+        || Structure_transitionCountEstimate(s) > maxTransitionLengthForRemove || Structure_transitionCountHasOverflowed(s);
 }
 
 static Structure *Structure_toDictionaryTransition(VM *vm, Structure *s, DictionaryKind kind, DeferredWatchpointFire *deferred)
