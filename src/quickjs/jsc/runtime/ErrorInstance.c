@@ -18,7 +18,7 @@ enum {
 extern const HeapCellType ErrorInstance_heapCellType;
 void JSObject_visitChildren(JSCell *cell, SlotVisitor *v);
 extern const ClassInfo ErrorInstance_info;
-enum { firstCapacity = 256, deepestRope = 64 };
+enum { firstCapacity = 256 };
 
 /// A text that grows, of 16 bits as long as it is written. Without memory it stays as it is and says so.
 typedef struct Text { uint16_t *letters; uint32_t length, capacity; bool isLost; } Text;
@@ -51,25 +51,39 @@ static void Text_appendNumber(Text *t, uint32_t number)
     Text_append(t, digits);
 }
 /// The letters of a text that may be a rope, without resolving it: that could make a cell.
-static void Text_appendString(Text *t, const JSString *s, int depth)
+static void Text_appendString(Text *t, const JSString *s)
 {
-    if (!JSString_isRope(s)) {
-        Text_appendView(t, StringImpl_view(JSString_valueInternal(s)));
-        return;
+    const JSString **pending = NULL;
+    size_t count = 0, capacity = 0;
+    for (;;) {
+        if (!JSString_isRope(s))
+            Text_appendView(t, StringImpl_view(JSString_valueInternal(s)));
+        else {
+            const JSRopeString *rope = (const JSRopeString *)(const void *)s;
+            if (!JSString_isSubstring(s)) {
+                if (count + 2 > capacity) {
+                    capacity = capacity ? capacity * 2 : 16;
+                    const JSString **grown = realloc(pending, capacity * sizeof *grown);
+                    if (!grown) {
+                        t->isLost = true;
+                        break;
+                    }
+                    pending = grown;
+                }
+                if (JSRopeString_fiber2(rope))
+                    pending[count++] = JSRopeString_fiber2(rope);
+                pending[count++] = JSRopeString_fiber1(rope);
+                s = JSRopeString_fiber0(rope);
+                continue;
+            }
+            StringView base = StringImpl_view(JSString_valueInternal(JSRopeString_substringBase(rope)));
+            Text_appendView(t, StringView_substring(base, JSRopeString_substringOffset(rope), JSString_length(s)));
+        }
+        if (!count || t->isLost)
+            break;
+        s = pending[--count];
     }
-    const JSRopeString *rope = (const JSRopeString *)(const void *)s;
-    if (depth == deepestRope) {
-        t->isLost = true;
-        return;
-    }
-    if (JSString_isSubstring(s)) {
-        StringView base = StringImpl_view(JSString_valueInternal(JSRopeString_substringBase(rope)));
-        Text_appendView(t, StringView_substring(base, JSRopeString_substringOffset(rope), JSString_length(s)));
-        return;
-    }
-    const JSString *fibers[] = { JSRopeString_fiber0(rope), JSRopeString_fiber1(rope), JSRopeString_fiber2(rope) };
-    for (int i = 0; i < 3 && fibers[i]; i++)
-        Text_appendString(t, fibers[i], depth + 1);
+    free(pending);
 }
 static StringImpl *Text_finish(Text *t)
 {
@@ -96,7 +110,7 @@ static bool appendName(VM *vm, Text *to, const JSCell *callee, const CodeBlock *
     if (callee && callee->type == JSFunctionType) {
         const JSString *text = ownText((const JSObject *)(const void *)callee, JS_ATOM_name);
         if (text) {
-            Text_appendString(to, text, 0);
+            Text_appendString(to, text);
             return true;
         }
         const JSCell *executable = JSFunction_executable((const JSFunction *)(const void *)callee);

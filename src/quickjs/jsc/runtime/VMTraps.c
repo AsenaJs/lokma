@@ -111,31 +111,44 @@ void VMTraps_setSoftStackLimit(VM *vm, void *limit)
     updateThreadStopRequest(vm);
     Lock_unlock(&traps->lock);
 }
+static void fireTrapLocked(VM *vm, uint32_t trap)
+{
+    atomic_fetch_or_explicit(&VM_fields(vm)->trapBits, trap, memory_order_release);
+    updateThreadStopRequest(vm);
+    VMTraps_notifySender(vm);
+}
+
 void VMTraps_fireTrap(VM *vm, uint32_t trap)
 {
     VMTraps *traps = VM_traps(vm);
     RELEASE_ASSERT(trap && !(trap & ~VMTraps_AsyncEvents));
     Lock_lock(&traps->lock);
-    if (!traps->isShuttingDown) {
-        atomic_fetch_or_explicit(&VM_fields(vm)->trapBits, trap, memory_order_release);
-        updateThreadStopRequest(vm);
-        VMTraps_notifySender(vm);
-    }
+    if (!traps->isShuttingDown)
+        fireTrapLocked(vm, trap);
     Lock_unlock(&traps->lock);
+}
+static void clearTrapLocked(VM *vm, uint32_t trap)
+{
+    atomic_fetch_and_explicit(&VM_fields(vm)->trapBits, ~trap, memory_order_relaxed);
+    updateThreadStopRequest(vm);
 }
 void VMTraps_clearTrap(VM *vm, uint32_t trap)
 {
     VMTraps *traps = VM_traps(vm);
     Lock_lock(&traps->lock);
-    atomic_fetch_and_explicit(&VM_fields(vm)->trapBits, ~trap, memory_order_relaxed);
-    updateThreadStopRequest(vm);
+    clearTrapLocked(vm, trap);
     Lock_unlock(&traps->lock);
 }
 void VM_notifyNeedTermination(VM *vm, TerminationReason reason)
 {
-    uint8_t none = Termination_None;
-    atomic_compare_exchange_strong_explicit(&VM_traps(vm)->terminationReason, &none, reason, memory_order_relaxed, memory_order_relaxed);
-    VMTraps_fireTrap(vm, NeedTermination);
+    VMTraps *traps = VM_traps(vm);
+    Lock_lock(&traps->lock);
+    if (!traps->isShuttingDown) {
+        uint8_t none = Termination_None;
+        atomic_compare_exchange_strong_explicit(&traps->terminationReason, &none, reason, memory_order_relaxed, memory_order_relaxed);
+        fireTrapLocked(vm, NeedTermination);
+    }
+    Lock_unlock(&traps->lock);
 }
 
 static uint32_t takeTopPriorityTrap(VM *vm, uint32_t mask)
@@ -160,12 +173,13 @@ void VM_terminate(JSGlobalObject *ctx, TerminationReason reason)
     uint8_t none = Termination_None;
     atomic_compare_exchange_strong_explicit(&traps->terminationReason, &none, reason, memory_order_relaxed, memory_order_relaxed);
     traps->hasTerminationRequest = true;
-    if (traps->deferTerminationCount)
+    if (traps->suspendedTerminationException)
         return;
     JSValue value = VM_makeTerminationValue(ctx);
     setTerminationValue(vm, value);
     Heap_unprotect(vm, value);
-    VM_throwTerminationException(vm);
+    if (!traps->deferTerminationCount)
+        VM_throwTerminationException(vm);
 }
 /// NeedMemoryError, an owed error for memory, is served last, behind a termination. While the heap is deferred it stays.
 static bool serveTraps(JSGlobalObject *ctx, VM *vm)
@@ -196,9 +210,11 @@ static bool serveTraps(JSGlobalObject *ctx, VM *vm)
             if (Heap_throwOwedOutOfMemoryError(ctx))
                 return true;
             break;
+        case NeedStopTheWorld:
+            Heap_collectNow(vm, CollectionScope_Full);
+            break;
         case NeedShellTimeoutCheck:
         case NeedDebuggerBreak:
-        case NeedStopTheWorld:
             break;
         }
     }
@@ -231,7 +247,17 @@ void VMTraps_undoDeferTermination(VM *vm, bool forAWhile)
 {
     VMTraps *traps = VM_traps(vm);
     RELEASE_ASSERT(traps->deferTerminationCount);
-    if (--traps->deferTerminationCount || !traps->hasTerminationRequest)
+    if (--traps->deferTerminationCount)
+        return;
+    if (!forAWhile) {
+        Lock_lock(&traps->lock);
+        if (VMTraps_needHandling(vm, NeedTermination)) {
+            clearTrapLocked(vm, NeedTermination);
+            traps->hasTerminationRequest = true;
+        }
+        Lock_unlock(&traps->lock);
+    }
+    if (!traps->hasTerminationRequest)
         return;
     if (traps->suspendedTerminationException || !forAWhile) {
         traps->suspendedTerminationException = false;
@@ -282,14 +308,21 @@ bool VM_tryClearException(VM *vm)
     VM_clearException(vm);
     return true;
 }
-void VM_clearTerminationRequest(VM *vm)
+static TerminationReason clearTerminationRequest(VM *vm)
 {
     VMTraps *traps = VM_traps(vm);
     if (VM_hasPendingTerminationException(vm))
         VM_clearException(vm);
     traps->hasTerminationRequest = traps->suspendedTerminationException = false;
-    atomic_store_explicit(&traps->terminationReason, Termination_None, memory_order_relaxed);
-    VMTraps_clearTrap(vm, NeedTermination);
+    Lock_lock(&traps->lock);
+    TerminationReason reason = atomic_exchange_explicit(&traps->terminationReason, Termination_None, memory_order_relaxed);
+    clearTrapLocked(vm, NeedTermination);
+    Lock_unlock(&traps->lock);
+    return reason;
+}
+void VM_clearTerminationRequest(VM *vm)
+{
+    clearTerminationRequest(vm);
 }
 
 bool VM_hasExceptionsAfterHandlingTraps(JSGlobalObject *ctx)
@@ -306,8 +339,11 @@ bool VM_hasExceptionsInOperation(VM *vm);
 bool VM_hasExceptionsInOperation(VM *vm)
 {
     VMFields *fields = VM_fields(vm);
-    if (!fields->exception && VMTraps_needHandling(vm, VMTraps_AsyncEvents))
-        VMTraps_handleTraps(CallFrame_globalObjectOfClosestCodeBlock(vm, fields->topCallFrame, NULL), fields->topCallFrame);
+    if (!fields->exception && fields->topCallFrame && VMTraps_needHandling(vm, VMTraps_AsyncEvents)) {
+        JSGlobalObject *ctx = CallFrame_globalObjectOfClosestCodeBlock(vm, fields->topCallFrame, NULL);
+        if (ctx)
+            VMTraps_handleTraps(ctx, fields->topCallFrame);
+    }
     return fields->exception;
 }
 /// Behind a function in C, with a trap or an exception. `owned` is given back when an exception is on its way.
@@ -343,12 +379,16 @@ JSValue js_exception_take(VM *vm)
 {
     JSValue value = js_exception_get(vm);
     Heap_protect(vm, value);
-    if (!VM_hasPendingTerminationException(vm)) {
-        VM_clearException(vm);
+    VM_clearException(vm);
+    return value;
+}
+JSValue VM_takeExceptionForHost(VM *vm)
+{
+    bool termination = VM_hasPendingTerminationException(vm);
+    JSValue value = js_exception_take(vm);
+    if (!termination)
         return value;
-    }
-    uint8_t reason = atomic_load_explicit(&VM_traps(vm)->terminationReason, memory_order_relaxed);
-    VM_clearTerminationRequest(vm);
+    TerminationReason reason = clearTerminationRequest(vm);
     setTerminationValue(vm, ValueUndefined);
     if (!VM_isEntered(vm)) {
         if (VM_watchdog(vm))
