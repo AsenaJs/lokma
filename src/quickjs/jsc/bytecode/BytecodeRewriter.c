@@ -23,6 +23,7 @@ void UnlinkedCodeBlockGenerator_sync(UnlinkedCodeBlockGenerator *g) {
     u->outOfLineJumpTargets = (void *)g->outOfLineJumpTargets.data;
     u->outOfLineJumpTargetCount = g->outOfLineJumpTargets.size;
     u->opProfileControlFlowBytecodeOffsets = g->opProfileControlFlowBytecodeOffsets.data;
+    u->opProfileControlFlowBytecodeOffsetCount = g->opProfileControlFlowBytecodeOffsets.size;
 }
 
 void UnlinkedCodeBlockGenerator_addOutOfLineJumpTarget(UnlinkedCodeBlockGenerator *g, uint32_t offset, int32_t target) {

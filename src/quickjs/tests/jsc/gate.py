@@ -62,6 +62,8 @@ def registry(changed):
         if name in suites:
             raise ValueError(f"duplicate suite {name}")
         files = {runner, name + ".c"}
+        if name == "llint/protocol":
+            files.update(("llint/arm64_run.c", "llint/instructions.c", "llint/registers.sh"))
         if name == "lifetimes_test":
             files.update(("lifetimes_destroy.c", "lifetimes_osr.c", "lifetimes_test.js", "lifetimes_ctor.js", "lifetimes_scoped.js"))
         if name == "b3/check_special":
@@ -97,11 +99,13 @@ def registry(changed):
     covered.add("test_gate.py")
     add("options_defaults", "tests/jsc/GATE.md tests/jsc/gate.py tests/jsc/test_gate.py runtime/OptionsDefaults borders/options* tests/jsc/options_override.c")
     add("baseline_alternative", "bytecode/CodeBlockBaselineAlternative borders/code_block borders/baseline")
+    add("bytecode_core", "bytecode/BytecodeIntrinsicRegistry* bytecode/BytecodeRewriter bytecode/CodeBlockWanted runtime/SymbolTable* bytecode/UnlinkedCodeBlock bytecode/CodeBlock bytecode/ExecutionCounter bytecode/CodeBlockTierUp bytecode/CodeBlockSetup bytecode/CodeBlockJettison")
     add("native_calls", "runtime/NativeExecutable")
     add("heap_cell_type", "runtime/JSCell runtime/ClassTable runtime/ClassID runtime/classes runtime/JSHostObject runtime/VM heap/MarkedSpace borders/heap borders/layout")
     add("static_property_order", "runtime/JSObjectProperties runtime/PropertyTable runtime/Structure runtime/StructureInternals runtime/PropertySlot runtime/PropertyMethods borders/layout borders/inline_cache wtf/Lock")
     add("register_set", "jit/RegisterSet borders/assembler")
     add("select_scratch_gpr", "jit/SelectScratchGPR borders/assembler")
+    add("link_buffer", "assembler/LinkBuffer assembler/JITOperationList jit/ExecutableAllocator borders/assembler borders/operations")
     add("concurrent_ptr_hash_set", "wtf/ConcurrentPtrHashSet")
     add("vector", "wtf/Vector borders/wtf")
     add("wtf", "wtf/Arena wtf/BitVector wtf/HashMap wtf/Lock wtf/Threading wtf/Signals borders/wtf")
@@ -112,14 +116,20 @@ def registry(changed):
     add("heap_poison", "heap/* borders/heap")
     add("parallel_marking", "heap/* borders/heap runtime/HelperThreadPool")
     add("runtime/megamorphic", "runtime/MegamorphicCache borders/inline_cache")
+    add("runtime/property_name_enumerator", "runtime/JSPropertyNameEnumerator runtime/Structure runtime/PropertyTable runtime/JSObjectProperties borders/layout")
     add("runtime/JSCJSValue", "runtime/JSCJSValue runtime/JSCell runtime/ClassTable runtime/classes runtime/Structure borders/value borders/doors")
+    add("runtime/api_properties", "runtime/JSAPIProperties runtime/JSValueProperties runtime/JSObjectProperties runtime/JSObjectIndexedProperties runtime/PropertySlot runtime/PropertyMethods runtime/Structure runtime/StructureInternals runtime/PropertyTable runtime/ClassTable runtime/JSHostObject")
     add("runtime/bound_and_coroutine", "runtime/JSBoundFunction runtime/JSGenerator runtime/JSCoroutine runtime/ScopeStructures")
     add("class_table", "runtime/ClassID runtime/ClassTable runtime/JSCell runtime/classes runtime/InternalFunction heap/MarkedSpace borders/value borders/layout borders/heap")
+    add("llint/protocol", "llint/LLIntStubs llint/LowLevelInterpreter llint/LLIntWidths borders/frame borders/thunks borders/call_link "
+        "tests/jsc/llint/arm64_run.c tests/jsc/llint/instructions.c tests/jsc/llint/registers.sh", "llint/run.sh")
     add("vm_layout", "runtime/VM runtime/VMAccessors llint/LowLevelInterpreter borders/frame borders/heap")
     add("vm_trap_tiers", "runtime/VMTraps runtime/VMTrapsSignals")
+    add("text_runtime", "runtime/AtomStringTable runtime/JSString runtime/JSStringJoiner runtime/SmallStrings runtime/StringImpl runtime/Symbol runtime/VMAccessors core/names core/texts core/texts_make")
     add("realm_layout", "runtime/JSGlobalObject runtime/JSSegmentedVariableObject runtime/VM")
     add("random_state", "doors/random borders/doors borders/layout runtime/JSGlobalObject")
     add("value_recovery", "bytecode/ValueRecovery jit/CallFrameShuffler")
+    add("jit_operations_arithmetic", "jit/JITOperationsArithmetic runtime/NumbersForCode runtime/OperatorsForCode runtime/JSBigInt borders/operations")
 
     shell = {
         "testdfgchecks": "dfg/DFGDoesGCCheck borders/dfg_graph borders/dfg_abstract",
