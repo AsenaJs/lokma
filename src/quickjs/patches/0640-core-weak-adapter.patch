@@ -1,0 +1,216 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -75876,6 +75876,7 @@
+ 
+ /* WeakRef */
+ 
++#ifndef LOKMA_CORE
+ typedef struct JSWeakRefData {
+     JSValueConst target;
+     JSValue obj;
+@@ -75904,6 +75905,9 @@
+     js_take_weak_ref(&wrd->weak);
+     js_free_rt(rt, wrd);
+ }
++#else
++#include <doors/weak.h>
++#endif
+ 
+ static JSValue js_weakref_constructor(JSContext *ctx, JSValueConst new_target,
+                                       int argc, JSValueConst *argv)
+@@ -75913,6 +75917,7 @@
+     JSValueConst arg = argv[0];
+     if (!is_valid_weakref_target(arg))
+         return JS_ThrowTypeError(ctx, "First argument to WeakRef should be an object or a non-registered symbol");
++#ifndef LOKMA_CORE
+     // TODO(saghul): short-circuit if the refcount is 1?
+     JSValue obj = js_create_from_ctor(ctx, new_target, JS_CLASS_WEAK_REF);
+     if (JS_IsException(obj))
+@@ -75924,16 +75929,26 @@
+     }
+     js_weak_ref_begin(wrd, arg, obj);
+     return obj;
++#else
++    return js_weak_ref_new(ctx, new_target, arg);
++#endif
+ }
+ 
+ static JSValue js_weakref_deref(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+ {
++#ifndef LOKMA_CORE
+     JSWeakRefData *wrd = JS_GetOpaque2(ctx, this_val, JS_CLASS_WEAK_REF);
+     if (!wrd)
+         return JS_EXCEPTION;
+     if (wrd == &js_weakref_sentinel)
+         return JS_UNDEFINED;
+     return js_dup(wrd->target);
++#else
++    JSObject *p = js_weak_this(ctx, this_val, JS_CLASS_WEAK_REF);
++    if (!p)
++        return JS_EXCEPTION;
++    return js_dup(js_weak_ref_target(ctx, p));
++#endif
+ }
+ 
+ static const JSCFunctionListEntry js_weakref_proto_funcs[] = {
+@@ -75941,6 +75956,7 @@
+     JS_PROP_STRING_DEF(&builtin[JS_ATOM_Symbol_toStringTag], "WeakRef", JS_PROP_CONFIGURABLE ),
+ };
+ 
++#ifndef LOKMA_CORE
+ static const JSClassShortDef js_weakref_class_def[] = {
+     { JS_ATOM_WeakRef, js_weakref_finalizer, NULL }, /* JS_CLASS_WEAK_REF */
+ };
+@@ -76084,6 +76100,7 @@
+         }
+     }
+ }
++#endif
+ 
+ static JSValue js_finrec_constructor(JSContext *ctx, JSValueConst new_target,
+                                      int argc, JSValueConst *argv)
+@@ -76093,6 +76110,7 @@
+     JSValueConst cb = argv[0];
+     if (!JS_IsFunction(ctx, cb))
+         return JS_ThrowTypeError(ctx, "First argument to FinalizationRegistry should be a function");
++#ifndef LOKMA_CORE
+     JSValue obj = js_create_from_ctor(ctx, new_target, JS_CLASS_FINALIZATION_REGISTRY);
+     if (JS_IsException(obj))
+         return JS_EXCEPTION;
+@@ -76107,13 +76125,21 @@
+     JS_SetOpaqueInternal(obj, frd);
+     Heap_writeBarrierOwner(ctx->rt, JS_VALUE_GET_OBJ(obj));
+     return obj;
++#else
++    return js_finrec_new(ctx, new_target, cb);
++#endif
+ }
+ 
+ static JSValue js_finrec_register(JSContext *ctx, JSValueConst this_val,
+                                   int argc, JSValueConst *argv)
+ {
++#ifndef LOKMA_CORE
+     JSFinalizationRegistryData *frd = JS_GetOpaque2(ctx, this_val, JS_CLASS_FINALIZATION_REGISTRY);
+     if (!frd)
++#else
++    JSObject *p = js_weak_this(ctx, this_val, JS_CLASS_FINALIZATION_REGISTRY);
++    if (!p)
++#endif
+         return JS_EXCEPTION;
+ 
+     JSValueConst target = argv[0];
+@@ -76130,6 +76156,7 @@
+     if (!JS_IsUndefined(token) && !is_valid_weakref_target(token))
+         return JS_ThrowTypeError(ctx, "register requires an object or a non-registered symbol as the unregistration token");
+ 
++#ifndef LOKMA_CORE
+     JSFinRecEntry *fre = js_malloc(ctx, sizeof(*fre));
+     if (!fre)
+         return JS_EXCEPTION;
+@@ -76149,18 +76176,27 @@
+     insert_weakref_record(target, &fre->weak);
+ 
+     return JS_UNDEFINED;
++#else
++    return js_finrec_add(ctx, p, target, held_val, token) ? JS_UNDEFINED : JS_EXCEPTION;
++#endif
+ }
+ 
+ static JSValue js_finrec_unregister(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+ {
++#ifndef LOKMA_CORE
+     JSFinalizationRegistryData *frd = JS_GetOpaque2(ctx, this_val, JS_CLASS_FINALIZATION_REGISTRY);
+     if (!frd)
++#else
++    JSObject *p = js_weak_this(ctx, this_val, JS_CLASS_FINALIZATION_REGISTRY);
++    if (!p)
++#endif
+         return JS_EXCEPTION;
+ 
+     JSValueConst token = argv[0];
+     if (!is_valid_weakref_target(token))
+         return JS_ThrowTypeError(ctx, "unregister requires an object or a non-registered symbol as the unregistration token");
+ 
++#ifndef LOKMA_CORE
+     struct list_head *el, *el1;
+     struct list_head removed;
+     size_t count = 0;
+@@ -76195,6 +76231,9 @@
+     }
+ 
+     return JS_TRUE;
++#else
++    return js_bool(js_finrec_drop(ctx, p, token));
++#endif
+ }
+ 
+ static const JSCFunctionListEntry js_finrec_proto_funcs[] = {
+@@ -76203,6 +76242,7 @@
+     JS_PROP_STRING_DEF(&builtin[JS_ATOM_Symbol_toStringTag], "FinalizationRegistry", JS_PROP_CONFIGURABLE ),
+ };
+ 
++#ifndef LOKMA_CORE
+ static const JSClassShortDef js_finrec_class_def[] = {
+     { JS_ATOM_FinalizationRegistry, js_finrec_finalizer, js_finrec_mark }, /* JS_CLASS_FINALIZATION_REGISTRY */
+ };
+@@ -76223,6 +76263,14 @@
+                              countof(js_weakref_class_def)))
+             return -1;
+     }
++#else
++int JS_AddIntrinsicWeakRef(JSContext *ctx)
++{
++    JSValue obj;
++
++    if (js_weak_classes_begin(ctx->rt))
++        return -1;
++#endif
+     obj = JS_NewCConstructor(ctx, JS_CLASS_WEAK_REF, "WeakRef",
+                              js_weakref_constructor, 1, JS_CFUNC_constructor_or_func, 0,
+                              JS_UNDEFINED,
+@@ -76234,11 +76282,13 @@
+     JS_FreeValue(ctx, obj);
+ 
+     /* FinalizationRegistry */
++#ifndef LOKMA_CORE
+     if (!JS_IsRegisteredClass(rt, JS_CLASS_FINALIZATION_REGISTRY)) {
+         if (init_class_range(rt, js_finrec_class_def, JS_CLASS_FINALIZATION_REGISTRY,
+                              countof(js_finrec_class_def)))
+             return -1;
+     }
++#endif
+     obj = JS_NewCConstructor(ctx, JS_CLASS_FINALIZATION_REGISTRY, "FinalizationRegistry",
+                              js_finrec_constructor, 1, JS_CFUNC_constructor_or_func, 0,
+                              JS_UNDEFINED,
+@@ -76251,6 +76301,7 @@
+     return 0;
+ }
+ 
++#ifndef LOKMA_CORE
+ static bool is_valid_weakref_target(JSValueConst val)
+ {
+     switch (JS_VALUE_GET_TAG(val)) {
+@@ -76269,6 +76320,7 @@
+ 
+     return true;
+ }
++#endif
+ 
+ 
+ /// What happens on this core when the target of a weak reference dies, and the search for objects that only their own functions hold, which only a core that counts needs.
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -70,8 +70,8 @@
+ library/atomics.c	shared	75149
+ library/performance.c	shared	75703
+ library/weak.c	shared	75853
+-core/weak_dead.c	core	76273
+-library/callsite.c	shared	76583
+-library/domexception.c	shared	76779
+-library/base64.c	shared	77011
+-library/end.c	shared	78059
++core/weak_dead.c	core	76325
++library/callsite.c	shared	76635
++library/domexception.c	shared	76831
++library/base64.c	shared	77063
++library/end.c	shared	78111
