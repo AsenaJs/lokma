@@ -170,6 +170,10 @@ cat <<< '# here string'
         self.check_script("#!/bin/sh\n((echo ok\n# hidden\n))\n", [(3, "# hidden")])
         self.check_script("#!/bin/sh\necho $((1 << 3))\n")
 
+    def test_continued_delimiter(self):
+        self.check_script("cat <<EO\\\nF # opener\n# data\nEOF\n# after\n", [(2, "# opener"), (5, "# after")])
+        self.check_script("cat <<E\\\nO\\\nF\n# data\nEOF\n# after\n", [(6, "# after")])
+
     def test_heredocs(self):
         self.check_script(
             "cat <<'END' # opener\n# data\necho # data\nEND\n"

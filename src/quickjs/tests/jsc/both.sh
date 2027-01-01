@@ -36,7 +36,7 @@ limited=$LOKMA/tools/limited
 export limited
 work=$(mktemp -d "$OUT/runner.XXXXXXXX")
 export work
-trap 'rm -f "$work/list" "$work/header.sh"; rmdir "$work"' EXIT
+trap 'rm -f "$work/list" "$work/header.sh" "$work/probe"; rmdir "$work"' EXIT
 list=$work/list
 : > "$list"
 add() {
@@ -79,7 +79,7 @@ END
       for check in layout_check check_block1; do
         add "header-$check" 20 "sh \"\$work/header.sh\" \"\$borders/$check.c\""
       done
-      add header-probe_abstract_heaps 20 '"$limited" free clang -std=c23 -I"$borders" "$borders/probe_abstract_heaps.c" -o "$OUT/probe" && "$limited" run "$OUT/probe"'
+      add header-probe_abstract_heaps 20 '"$limited" free clang -std=c23 -I"$borders" "$borders/probe_abstract_heaps.c" -o "$work/probe" && "$limited" run "$work/probe"'
       add header-together 20 'set --; for each in "$borders"/*.h; do set -- "$@" -include "$each"; done; sh "$work/header.sh" "$@" -x c /dev/null'
       ;;
     files)
@@ -124,7 +124,7 @@ done
 python3 -I - "$list" "$share" "${JOBS-4}" <<'END'
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import os, re, runpy, shlex, subprocess, sys, time
+import os, re, runpy, shlex, subprocess, sys, tempfile, time
 
 listing, share, workers = sys.argv[1:]
 if not re.fullmatch(r"[1-9]\d*/[1-9]\d*", share) or not re.fullmatch(r"[1-9]\d*", workers):
@@ -167,8 +167,12 @@ for key in ("BINDINGS_FLAGS", "BINDINGS_SYMBOLS", "CODEGEN", "LOKMA_JSVALUE64", 
 def run(name):
     start = time.monotonic()
     log = out / f"{name}.log"
+    env = None
+    if jobs[name][2] == "unit":
+        directory = tempfile.mkdtemp(prefix=name + ".", dir=out)
+        env = dict(unit_env, OUT=directory, TMPDIR=directory)
     with log.open("wb") as output:
-        result = subprocess.run(["sh", "-c", jobs[name][1]], cwd=top, env=unit_env if jobs[name][2] == "unit" else None, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
+        result = subprocess.run(["sh", "-c", jobs[name][1]], cwd=top, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
     print(f"FAIL  {name}: {log}" if result.returncode else f"ok    {name}, {time.monotonic()-start:.0f} s", flush=True)
     return result.returncode
 

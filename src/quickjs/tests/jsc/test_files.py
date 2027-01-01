@@ -49,6 +49,26 @@ class UnitManifest(unittest.TestCase):
                     self.assertIn("host_doors", result.stderr)
                     self.assertFalse(list(self.out.glob("*.log")))
 
+    def test_private_probe(self):
+        self.out.mkdir()
+        probe = self.out / "probe"
+        probe.write_text("untouched")
+        borders = self.runner.parents[2] / "jsc/borders"
+        borders.mkdir(parents=True)
+        (borders / "probe_abstract_heaps.c").write_text("int main(void) { return 0; }")
+        result = subprocess.run(["sh", self.runner, "headers", "--only", "probe_abstract_heaps"],
+                                env=dict(os.environ, OUT=str(self.out)), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(probe.read_text(), "untouched")
+        self.assertFalse(list(self.out.glob("runner.*")))
+
+    def test_private_bindings(self):
+        (self.runner.parent / "bindings_test.sh").write_text('mkdir "$2"\n')
+        for _ in range(2):
+            result = self.invoke(self.rows, "--only", "bindings")
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(len(list(self.out.glob("bindings.*/bindings"))), 2)
+
     def test_empty_selected_script(self):
         (self.runner.parent / "host_doors.sh").touch()
         result = self.invoke(self.rows, "--only", "host_doors")

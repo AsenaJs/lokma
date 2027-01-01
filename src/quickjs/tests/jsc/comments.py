@@ -28,7 +28,8 @@ def shell_comments(text):
     pending = []
     bodies = []
     boundary = True
-    for number, line in enumerate(text.split("\n"), 1):
+    lines = enumerate(text.split("\n"), 1)
+    for number, line in lines:
         if bodies:
             delimiter, strip_tabs = bodies[0]
             if (line.lstrip("\t") if strip_tabs else line) == delimiter:
@@ -102,6 +103,10 @@ def shell_comments(text):
                 i += 2
                 boundary = True
             elif line.startswith("<<", i) and (match := HEREDOC.match(line, i)) and not match[2].startswith("#"):
+                while line[match.end():] == "\\":
+                    number, tail = next(lines, (number, ""))
+                    line = line[:-1] + tail
+                    match = HEREDOC.match(line, i)
                 pending.append((shlex.split(match[2])[0], bool(match[1])))
                 i = match.end() - 1
                 boundary = False
