@@ -767,6 +767,34 @@ static void checkHeapTexts(void)
     assert(jsSubstring(&ctx, nestedParent, 0, 4) == diffRopeA);
     assert(JSString_isNonSubstringRope(nestedParent) && JSString_isNonSubstringRope(diffRopeA));
 
+    JSString *nestedPrefix = jsString2(&ctx, jsString2(&ctx, make8(&vm, "abcd"), make8(&vm, "LARGE-BODY")), make8(&vm, "SUFFIX"));
+    JSString *nestedSlice3 = jsSubstring(&ctx, nestedPrefix, 0, 3);
+    assert(nestedSlice3 && JSString_isNonSubstringRope(nestedPrefix));
+    assert(StringView_equal(StringImpl_view(JSString_value(&ctx, nestedSlice3)), view("abc")));
+
+    failNextUninitialized = 1;
+    assert(repeatCharacter(&ctx, 'z', 0) == vm.texts.smallStrings.emptyString);
+    assert(repeatCharacter(&ctx, 'z', 1) == vm.texts.smallStrings.singleCharacterStrings['z']);
+    assert(failNextUninitialized == 1);
+    failNextUninitialized = 0;
+
+    JSValue wrapRopeIn = JS_ConcatString(&ctx, JS_NewStringLen(&ctx, "tag-", 4), JS_NewStringLen(&ctx, "rope", 4));
+    assert(!JS_IsException(wrapRopeIn) && JSString_isNonSubstringRope(JS_VALUE_GET_STRING(wrapRopeIn)));
+    JSValue wrapRopeOut = js_wrap_text(&ctx, "[object ", JS_VALUE_GET_STRING(wrapRopeIn), "]");
+    assert(!JS_IsException(wrapRopeOut) && JSString_isNonSubstringRope(JS_VALUE_GET_STRING(wrapRopeIn)));
+    assert(StringView_equal(js_view_of_text(JS_VALUE_GET_STRING(wrapRopeOut)), view("[object tag-rope]")));
+    JS_FreeValue(&ctx, wrapRopeOut);
+    JS_FreeValue(&ctx, wrapRopeIn);
+
+    const uint16_t hiSurr[] = { 0xd83d }, loSurr[] = { 0xde00 };
+    JSString *surrRope = jsString2(&ctx, make16(&vm, hiSurr, 1), make16(&vm, loSurr, 1));
+    int surrIdx = 0;
+    failNextUninitialized = 1;
+    failNextTerminated = 1;
+    assert(string_getc(surrRope, &surrIdx) == 0x1f600 && surrIdx == 2 && JSString_isNonSubstringRope(surrRope));
+    failNextUninitialized = 0;
+    failNextTerminated = 0;
+
     JSString *prefix2 = make8(&vm, "xy");
     JSString *payload = make8(&vm, "0123456789abcdef");
     JSString *prefixPayload = jsString2(&ctx, prefix2, payload);

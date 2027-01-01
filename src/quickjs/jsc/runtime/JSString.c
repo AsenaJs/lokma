@@ -405,34 +405,50 @@ JSString *jsSubstring(JSGlobalObject *ctx, JSString *s, uint32_t offset, uint32_
         return s;
     if (!length)
         return VM_texts(JS_GetRuntime(ctx))->smallStrings.emptyString;
-    if (JSString_isNonSubstringRope(s)) {
+    JSString *orig = s;
+    uint32_t origOffset = offset;
+    int depth = 0;
+    while (JSString_isNonSubstringRope(s) && depth < 16) {
         const JSRopeString *r = (const JSRopeString *)s;
         JSString *f0 = JSRopeString_fiber0(r);
         uint32_t len0 = JSString_length(f0);
         if (offset < len0 && length <= len0 - offset) {
+            s = f0;
+            depth++;
             if (!offset && length == len0)
-                return f0;
-            if (!JSString_isNonSubstringRope(f0))
-                return jsSubstringOfResolved(JS_GetRuntime(ctx), f0, offset, length);
-        } else if (offset >= len0) {
+                return s;
+            continue;
+        }
+        if (offset >= len0) {
             uint32_t offset1 = offset - len0;
             JSString *f1 = JSRopeString_fiber1(r);
             uint32_t len1 = JSString_length(f1);
             if (offset1 < len1 && length <= len1 - offset1) {
-                if (!offset1 && length == len1)
-                    return f1;
-                if (!JSString_isNonSubstringRope(f1))
-                    return jsSubstringOfResolved(JS_GetRuntime(ctx), f1, offset1, length);
-            } else if (offset1 >= len1) {
+                s = f1;
+                offset = offset1;
+                depth++;
+                if (!offset && length == len1)
+                    return s;
+                continue;
+            }
+            if (offset1 >= len1) {
                 JSString *f2 = JSRopeString_fiber2(r);
                 if (f2) {
-                    uint32_t offset2 = offset1 - len1;
-                    if (!offset2 && length == JSString_length(f2))
-                        return f2;
-                    if (!JSString_isNonSubstringRope(f2))
-                        return jsSubstringOfResolved(JS_GetRuntime(ctx), f2, offset2, length);
+                    s = f2;
+                    offset = offset1 - len1;
+                    depth++;
+                    if (!offset && length == JSString_length(s))
+                        return s;
+                    continue;
                 }
             }
+        }
+        break;
+    }
+    if (JSString_isNonSubstringRope(s)) {
+        if (depth >= 16) {
+            s = orig;
+            offset = origOffset;
         }
         if (!JSString_resolveRope(ctx, s))
             return NULL;
@@ -442,6 +458,12 @@ JSString *jsSubstring(JSGlobalObject *ctx, JSString *s, uint32_t offset, uint32_
 
 JSString *repeatCharacter(JSGlobalObject *ctx, uint16_t c, uint32_t count)
 {
+    if (!count)
+        return VM_texts(JS_GetRuntime(ctx))->smallStrings.emptyString;
+    if (count == 1) {
+        JSString *one = jsSingleCharacterString(JS_GetRuntime(ctx), c);
+        return one ? one : throwOutOfMemoryError(ctx);
+    }
     void *letters;
     if (count > JSString_MaxLength)
         return throwTooLong(ctx);

@@ -145,12 +145,27 @@ static int string_buffer_putc(StringBuffer *s, uint32_t c)
     return string_buffer_putc16(s, get_hi_surrogate(c)) || string_buffer_putc16(s, get_lo_surrogate(c)) ? -1 : 0;
 }
 
+static inline uint16_t js_text_char_at(const JSString *p, uint32_t idx)
+{
+    if (unlikely(p->cell.type == StringType && JSString_isNonSubstringRope(p))) {
+        int32_t c = JSString_tryGetCharAt(p, idx);
+        if (c >= 0)
+            return (uint16_t)c;
+        return StringView_at(js_rope_leaf_at(p, idx), 0);
+    }
+    return StringView_at(js_view_of_text(p), idx);
+}
+
 static int string_getc(JSString *p, int *pidx)
 {
-    StringView v = js_view_of_text(p);
-    int i = *pidx, c = StringView_at(v, i++);
-    if (!v.is8Bit && is_hi_surrogate(c) && i < (int)v.length && is_lo_surrogate(StringView_at(v, i)))
-        c = from_surrogate(c, StringView_at(v, i++));
+    int i = *pidx, c = js_text_char_at(p, (uint32_t)i++);
+    if (unlikely(is_hi_surrogate(c)) && i < (int)js_text_length(p)) {
+        int c2 = js_text_char_at(p, (uint32_t)i);
+        if (is_lo_surrogate(c2)) {
+            c = from_surrogate(c, c2);
+            i++;
+        }
+    }
     *pidx = i;
     return c;
 }
@@ -336,9 +351,7 @@ static JSValue js_wrap_text(JSContext *ctx, const char *str1, JSString *p, const
     uint32_t len2 = js_text_length(p);
     if (len1 > JS_STRING_LEN_MAX || len3 > JS_STRING_LEN_MAX || (uint64_t)len1 + len2 + len3 > JS_STRING_LEN_MAX)
         return JS_ThrowStringTooLong(ctx);
-    if (!js_text_letters(ctx, p))
-        return JS_EXCEPTION;
-    if (string_buffer_init2(ctx, &b, (int)(len1 + len2 + len3), !js_view_of_text(p).is8Bit))
+    if (string_buffer_init2(ctx, &b, (int)(len1 + len2 + len3), len2 && js_text_is_wide(p)))
         return JS_EXCEPTION;
     string_buffer_write8(&b, (const uint8_t *)str1, (int)len1);
     string_buffer_concat(&b, p, 0, len2);
