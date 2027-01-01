@@ -1,3 +1,14 @@
+static int js_make_intrinsic_structure(JSContext *ctx, JSReadyStructure which, JSValueConst prototype, JSClassID class_id,
+                                       const JSAtom *names, const uint32_t *attributes, uint32_t count)
+{
+#ifdef LOKMA_CORE
+    return js_ready_make(ctx, which, prototype, class_id, names, attributes, count);
+#else
+    (void)class_id;
+    return js_ready_make(ctx, which, prototype, names, attributes, count);
+#endif
+}
+
 /* Minimum amount of objects to be able to compile code and display
    error messages. No JSAtom should be allocated by this function. */
 /* Minimum amount of objects to be able to compile code and display
@@ -61,10 +72,12 @@ static int JS_AddIntrinsicBasicObjects(JSContext *ctx)
     static const JSAtom arguments_names[] = { JS_ATOM_length, JS_ATOM_Symbol_iterator, JS_ATOM_callee };
     static const uint32_t arguments_attributes[] = { JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_PROP_GETSET };
     static const uint32_t mapped_arguments_attributes[] = { JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE };
-    if (js_ready_make(ctx, Ready_array, ctx->class_proto[JS_CLASS_ARRAY], array_names, array_attributes, countof(array_names))
-        || js_ready_make(ctx, Ready_arguments, ctx->class_proto[JS_CLASS_OBJECT], arguments_names, arguments_attributes, countof(arguments_names))
-        || js_ready_make(ctx, Ready_mappedArguments, ctx->class_proto[JS_CLASS_OBJECT], arguments_names, mapped_arguments_attributes,
-                         countof(arguments_names)))
+    if (js_make_intrinsic_structure(ctx, Ready_array, ctx->class_proto[JS_CLASS_ARRAY], JS_CLASS_ARRAY,
+        array_names, array_attributes, countof(array_names))
+        || js_make_intrinsic_structure(ctx, Ready_arguments, ctx->class_proto[JS_CLASS_OBJECT], JS_CLASS_ARGUMENTS,
+                                       arguments_names, arguments_attributes, countof(arguments_names))
+        || js_make_intrinsic_structure(ctx, Ready_mappedArguments, ctx->class_proto[JS_CLASS_OBJECT], JS_CLASS_MAPPED_ARGUMENTS,
+                                       arguments_names, mapped_arguments_attributes, countof(arguments_names)))
         return -1;
 
     return js_made_all(ctx, count);
@@ -125,7 +138,8 @@ int JS_AddIntrinsicBaseObjects(JSContext *ctx)
     if (!js_ready_structure(ctx, Ready_function)) {
         static const JSAtom function_names[] = { JS_ATOM_length, JS_ATOM_name };
         static const uint32_t function_attributes[] = { JS_PROP_CONFIGURABLE, JS_PROP_CONFIGURABLE };
-        if (js_ready_make(ctx, Ready_function, ctx->function_proto, function_names, function_attributes, countof(function_names)))
+        if (js_make_intrinsic_structure(ctx, Ready_function, ctx->function_proto, JS_CLASS_BOUND_FUNCTION,
+            function_names, function_attributes, countof(function_names)))
             return -1;
     }
 
