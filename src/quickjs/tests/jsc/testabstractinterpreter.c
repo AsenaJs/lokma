@@ -1183,8 +1183,51 @@ static void constantCell(void *u, void *w)
     Arena_end(&run.arena);
 }
 
+static void ssaPhi(void *u, void *w)
+{
+    (void)u, (void)w;
+    Run run;
+    seed = 7;
+    startGraph(&run, 3);
+    DFGGraph *g = &run.g;
+    g->form = DFG_SSA;
+    Vector_for(&g->blocks, i) {
+        DFGBasicBlock *b = g->blocks.data[i];
+        b->ssa = Arena_allocate(&run.arena, sizeof *b->ssa);
+    }
+    DFGBasicBlock *entry = g->blocks.data[0], *join = g->blocks.data[1], *exitBlock = g->blocks.data[2];
+    JSValue expected = JSValue_fromInt32(42);
+    DFGNode *input = constant(&run, entry, expected);
+    DFGNode *phi = add(&run, join, DFG_Phi, 0, NULL, 0, NULL, 0);
+    DFGNode_setResult(phi, NodeResultJS);
+    add(&run, entry, DFG_Upsilon, (uintptr_t)phi, input, UntypedUse, NULL, 0);
+    add(&run, entry, DFG_Jump, (uintptr_t)join, NULL, 0, NULL, 0);
+    connect(&run, entry, join);
+    add(&run, join, DFG_Jump, (uintptr_t)exitBlock, NULL, 0, NULL, 0);
+    connect(&run, join, exitBlock);
+    add(&run, exitBlock, DFG_Return, 0, phi, UntypedUse, NULL, 0);
+    DFGNodeFlowProjection shadow = DFGNodeFlowProjection_shadowOf(phi), result = DFGNodeFlowProjection_of(phi);
+    Vector_append(&run.arena, &entry->ssa->liveAtTail, shadow);
+    Vector_append(&run.arena, &join->ssa->liveAtHead, shadow);
+    Vector_append(&run.arena, &join->ssa->liveAtTail, result);
+    Vector_append(&run.arena, &exitBlock->ssa->liveAtHead, result);
+    endGraph(&run, NULL);
+    CHECK(DFG_performCFA(g));
+    CHECK(exitBlock->cfaHasVisited);
+    CHECK(join->ssa->valuesAtHead[0].value.value == expected);
+    CHECK(exitBlock->ssa->valuesAtHead[0].value.value == expected);
+    DFGInPlaceAbstractState state;
+    DFGAtTailAbstractState_init(&state, g);
+    DFGAtTailAbstractState_initializeTo(&state, entry);
+    CHECK(DFGInPlaceAbstractState_forNode(&state, shadow)->value == expected);
+    DFGAtTailAbstractState_initializeTo(&state, join);
+    CHECK(DFGInPlaceAbstractState_forNode(&state, result)->value == expected);
+    Arena_end(&run.arena);
+}
+
 static void addAll(void)
 {
+    Test_add("SSA phi at block boundaries", ssaPhi, NULL, NULL);
     Test_add("real values", realValues, NULL, NULL);
     Test_add("every constant", everyConstant, NULL, NULL);
     Test_add("every kind", everyKind, NULL, NULL);

@@ -1,0 +1,1 @@
+-DLOKMA_JSVALUE64 -DLOKMA_REGISTERS -Iengine -Ijsc -Ijsc/runtime -Ijsc/interpreter -Ijsc/heap -Ijsc/bytecode -Ijsc/jit -Ijsc/assembler -ffunction-sections -Wl,--gc-sections

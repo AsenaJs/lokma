@@ -9,9 +9,11 @@ _Noreturn void DFG_crash(DFGGraph *g, const DFGNode *node, const char *why)
     else
         fprintf(stderr, "DFG: %s\n", why);
     (void)g;
+#if defined(LOKMA_DFG_GATE_INTERCEPT_ABORT) && defined(DFG_GATE_H)
     char text[128];
     snprintf(text, sizeof text, "%s %s", why, node && node->op < DFG_NODE_TYPE_COUNT ? DFG_nodeNames[node->op] : "");
     DFGGate_leave("DFG:", text, 0);
+#endif
     abort();
 }
 

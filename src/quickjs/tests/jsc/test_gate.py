@@ -30,6 +30,7 @@ class GateTests(unittest.TestCase):
                 self.assertIn("b3/check_special", SELECT([f"src/quickjs/jsc/b3/{source}.c"]))
         self.assertEqual(set(SELECT(paths)), expected)
         self.assertIn("testdfggraph", SELECT(["src/quickjs/jsc/dfg/DFGGraph.c"]))
+        self.assertIn("testabstractinterpreter", SELECT(["src/quickjs/jsc/dfg/DFGAbstractInterpreter.c"]))
         self.assertEqual(set(SELECT(["src/quickjs/tests/jsc/gate.py"])), {"options_defaults", "gate"})
         self.assertIn("testdfgchecks", SELECT(["src/quickjs/jsc/dfg/DFGDoesGCCheck.h"]))
         for source in ("EliminateDeadCode", "PureCSE", "EliminateCommonSubexpressions", "HoistLoopInvariantValues"):

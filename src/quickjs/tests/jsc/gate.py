@@ -48,6 +48,7 @@ def registry(changed):
     suites = {}
     helpers = {
         "marks_plants.py", "marks.ts", "marks.tsv", "operator_values.sums",
+        "dfg_abstract_standins.c", "testabstractinterpreter.py",
         "AirReader.c", "B3Reader.c", "DFGReader.c", "air/standins.c", "b3/B3Interpreter.c",
         "b3/B3Random.c", "b3/standin_2G0.c", "b3/standin_fmod.c", "dfg_effects_standins.c",
         "dfg_standins.c", "options_override.c", "shell/shell.c", "shell/standins.c", "shell/vm.c",
@@ -66,7 +67,7 @@ def registry(changed):
             files = {runner}
         if name == "yarr/run":
             files = {runner, "yarr/tables.c", "yarr/stress.c", "yarr/matchstress.c"}
-        if name in ("bytecode_rewrite", "bytecode_validation", "testdfgchecks"):
+        if name in ("bytecode_rewrite", "bytecode_validation", "testdfgchecks", "testabstractinterpreter"):
             files.add(name + ".flags")
         if runner == "shell/run.sh" and name not in ("testing", "shell/testing_vm"):
             sources = HERE / (name + ".sources")
@@ -109,6 +110,7 @@ def registry(changed):
     add("value_recovery", "bytecode/ValueRecovery jit/CallFrameShuffler")
 
     shell = {
+        "testabstractinterpreter": "dfg/DFGAbstractState borders/dfg_abstract* borders/dfg_graph borders/dfg_phases borders/dfg_nodes interpreter/Interpreter runtime/JSObjectElements",
         "testdfgchecks": "dfg/DFGDoesGCCheck borders/dfg_graph borders/dfg_abstract",
         "testdfgcse": "dfg/DFGSafeToExecute borders/dfg_graph borders/dfg_phases borders/dfg_abstract",
         "testabstractvalue": "borders/dfg_abstract* tests/jsc/abstract_world.h",
