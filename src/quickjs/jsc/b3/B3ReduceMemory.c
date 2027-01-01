@@ -79,7 +79,7 @@ static void reduceMemoryMove(B3ReduceStrength *r)
     struct { B3Value *value; int32_t offset; Width width; } loads[BulkThreshold / 8 + 3];
     uint32_t numLoads = 0;
     int32_t offset = 0;
-    for (Width width = r->proc->usesSIMD ? Width128 : Width64;; width--) {
+    for (Width width = r->proc->usesSIMD && !move->isGCSafe ? Width128 : Width64;; width--) {
         uint32_t bytes = Width_bytes(width);
         for (; count >= bytes; count -= bytes, offset += (int32_t)bytes) {
             B3Value *load = insertMemory(r, forWidth[width].load, forWidth[width].type, 1, &move->base.child[1], offset, move->readRange);
