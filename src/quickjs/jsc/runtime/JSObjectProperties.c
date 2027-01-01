@@ -218,7 +218,7 @@ static void reifyOne(void *opaque_, JSAtom name, const JSCFunctionListEntry *ent
 
 typedef struct StaticOrder { VM *vm; const PropertyTable *source; PropertyTable *ordered; } StaticOrder;
 
-static void appendStaticKey(void *opaque_, JSAtom name, const JSCFunctionListEntry *entry)
+static void NamedProperties_appendStaticKey(void *opaque_, JSAtom name, const JSCFunctionListEntry *entry)
 {
     (void)entry;
     StaticOrder *order = opaque_;
@@ -228,7 +228,7 @@ static void appendStaticKey(void *opaque_, JSAtom name, const JSCFunctionListEnt
         PropertyTable_add(order->vm, order->ordered, (PropertyTableEntry){ name, offset, attributes });
 }
 
-static void appendRemainingKeys(StaticOrder *order)
+static void NamedProperties_appendRemainingKeys(StaticOrder *order)
 {
     PropertyTableEntry entry;
     uint8_t attributes;
@@ -237,17 +237,17 @@ static void appendRemainingKeys(StaticOrder *order)
             PropertyTable_add(order->vm, order->ordered, entry);
     }
     for (uint32_t i = 0; i < order->source->deletedOffsetCount; i++)
-        PropertyTable_addDeletedOffset(order->ordered, order->source->deletedOffsets[i]);
+        PropertyTable_addDeletedOffset(order->vm, order->ordered, order->source->deletedOffsets[i]);
 }
 
-static void finishReification(VM *vm, Structure *s)
+static void NamedProperties_finishReification(VM *vm, Structure *s)
 {
     Heap_incrementDeferralDepth(vm);
     const PropertyTable *source = Structure_propertyTableForWalk(vm, s);
     if (source && source->keyCount > 1) {
         StaticOrder order = { vm, source, PropertyTable_create(vm, source->keyCount) };
-        Structure_forEachStaticEntry(s, appendStaticKey, &order);
-        appendRemainingKeys(&order);
+        Structure_forEachStaticEntry(s, NamedProperties_appendStaticKey, &order);
+        NamedProperties_appendRemainingKeys(&order);
         Lock_lock(&s->lock);
         __atomic_store_n(&s->propertyTableUnsafe, order.ordered, __ATOMIC_RELEASE);
         Heap_writeBarrier(vm, &s->cell, JSValue_fromCell(order.ordered));
@@ -271,7 +271,7 @@ void JSObject_reifyAllStaticProperties(JSGlobalObject *ctx, JSObject *o)
     }
     Structure_forEachStaticEntry(structureOf(o), reifyOne, &r);
     if (!r.failed && !threw(o))
-        finishReification(r.vm, structureOf(o));
+        NamedProperties_finishReification(r.vm, structureOf(o));
 }
 
 bool JSObject_getOwnPropertySlot(JSGlobalObject *ctx, JSObject *o, JSAtom name, PropertySlot *slot)
