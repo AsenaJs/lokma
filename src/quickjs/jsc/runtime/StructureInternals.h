@@ -25,6 +25,14 @@
 #define RELEASE_ASSERT(x) ((x) ? (void)0 : abort())
 #endif
 
+static inline void *StructureInternals_fastMalloc(size_t bytes)
+{
+    void *result = malloc(bytes ? bytes : 1);
+    if (!result)
+        crashBecauseMemoryIsExhausted("a structure");
+    return result;
+}
+
 static inline void *fastZeroedMalloc(size_t bytes)
 {
     void *result = calloc(1, bytes);

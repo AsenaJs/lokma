@@ -941,14 +941,23 @@ static void Structure_detachOutgoingTransitions(VM *vm, Structure *s)
 
 static PropertyTable *Structure_beginChange(VM *vm, Structure *s, bool shouldPin)
 {
-    PropertyTable *table = Structure_ensurePropertyTable(vm, s);
-    if (shouldPin)
+    PropertyTable *table;
+    if (shouldPin) {
+        table = Structure_ensurePropertyTable(vm, s);
         Structure_detachOutgoingTransitions(vm, s);
-    Structure_lockForMutation(vm, s);
-    if (shouldPin)
+        Structure_lockForMutation(vm, s);
         Structure_pin(vm, s, table);
-    else
-        Structure_setPropertyTable(vm, s, table);
+    } else {
+        Structure_lockForMutation(vm, s);
+        table = Structure_propertyTableOrNull(s);
+        if (!table) {
+            Structure_unlockForMutation(vm, s);
+            table = Structure_ensurePropertyTable(vm, s);
+            Structure_lockForMutation(vm, s);
+            if (Structure_propertyTableOrNull(s) != table)
+                Structure_setPropertyTable(vm, s, table);
+        }
+    }
     Structure_setBitField(s, Structure_definitelyNonThenableStateShift, 3, 0);
     Structure_invalidateRareDataCaches(s);
     Structure_checkOffsetConsistencyLocked(s);
@@ -1127,7 +1136,7 @@ static Structure *Structure_beginPropertyTransition(VM *vm, Structure *s, JSAtom
 
 static void Structure_detachNewTransitionFromDictionary(VM *vm, Structure *transition)
 {
-    PropertyTable *table = Structure_maxOffset(transition) == invalidOffset ? NULL : Structure_ensurePropertyTable(vm, transition);
+    PropertyTable *table = (Structure_isDictionary(transition) || Structure_maxOffset(transition) != invalidOffset) ? Structure_ensurePropertyTable(vm, transition) : NULL;
     if (table) {
         Structure_pinLocked(vm, transition, table);
         return;
@@ -1580,13 +1589,11 @@ void Structure_didReplacePropertySlow(VM *vm, Structure *s, PropertyOffset offse
 
 void Structure_startWatchingInternalPropertiesIfNecessary(VM *vm, Structure *s)
 {
-    if (Structure_hasAnyOfBitFieldFlags(s, Structure_didWatchInternalProperties))
+    if (Structure_hasAnyOfBitFieldFlags(s, Structure_didWatchInternalProperties) || Structure_isUncacheableDictionary(s))
         return;
-    if (!Structure_isUncacheableDictionary(s)) {
-        const CommonIdentifiers *names = VM_propertyNames(vm);
-        Structure_ensurePropertyReplacementWatchpointSet(vm, s, Structure_get(vm, s, names->toString, NULL));
-        Structure_ensurePropertyReplacementWatchpointSet(vm, s, Structure_get(vm, s, names->valueOf, NULL));
-    }
+    const CommonIdentifiers *names = VM_propertyNames(vm);
+    Structure_ensurePropertyReplacementWatchpointSet(vm, s, Structure_get(vm, s, names->toString, NULL));
+    Structure_ensurePropertyReplacementWatchpointSet(vm, s, Structure_get(vm, s, names->valueOf, NULL));
     Structure_setBits(s, Structure_didWatchInternalProperties, true);
 }
 

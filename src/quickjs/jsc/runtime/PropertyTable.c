@@ -113,7 +113,7 @@ static void PropertyTable_copyDeletedOffsets(PropertyTable *t, const PropertyTab
 {
     if (!other->deletedOffsetCount)
         return;
-    t->deletedOffsets = fastZeroedMalloc(other->deletedOffsetCount * sizeof *t->deletedOffsets);
+    t->deletedOffsets = StructureInternals_fastMalloc(other->deletedOffsetCount * sizeof *t->deletedOffsets);
     memcpy(t->deletedOffsets, other->deletedOffsets, other->deletedOffsetCount * sizeof *t->deletedOffsets);
     t->deletedOffsetCount = t->deletedOffsetCapacity = other->deletedOffsetCount;
 }
@@ -132,7 +132,7 @@ PropertyTable *PropertyTable_clone(VM *vm, const PropertyTable *other)
     size_t bytes = PropertyTable_dataSize(compact, other->indexSize);
     t->indexSize = other->indexSize;
     t->indexMask = other->indexMask;
-    t->indexVector = (uintptr_t)fastZeroedMalloc(bytes) | compact;
+    t->indexVector = (uintptr_t)StructureInternals_fastMalloc(bytes) | compact;
     memcpy(PropertyTable_indexOf(t), PropertyTable_indexOf(other), bytes);
     t->keyCount = other->keyCount;
     t->deletedCount = other->deletedCount;

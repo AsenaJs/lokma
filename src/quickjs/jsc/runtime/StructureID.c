@@ -77,13 +77,11 @@ void StructureMemoryManager_initialize(size_t preferredSize, uintptr_t forcedSta
         size_t size = preferredSize ? preferredSize : (size_t)4 << 30;
         RELEASE_ASSERT(size >= 2 * blockSize && !(size & (size - 1)) && size - 1 <= UINT32_MAX);
         if (forcedStart) {
-            RELEASE_ASSERT(!(forcedStart & (blockSize - 1)));
-            while (size > 2 * blockSize && (forcedStart & (size - 1)))
+            RELEASE_ASSERT(!(forcedStart & (2 * blockSize - 1)));
+            while (forcedStart & (size - 1))
                 size /= 2;
         }
         for (unsigned i = 0; i < 8 && size >= 2 * blockSize; i++, size /= 2) {
-            if (forcedStart && (forcedStart & (size - 1)))
-                continue;
             startOfStructureHeap = (uintptr_t)StructureID_tryReserveUncommittedAligned(size, forcedStart);
             if (startOfStructureHeap)
                 break;
