@@ -592,6 +592,102 @@ T2_OP(set_element) {
     NEXT;
 }
 
+/// `object.#name`. The name is a value, because each evaluation of a class makes a new one. So a place says where one name lies in one layout and both are compared. Only
+/// the object itself is asked: a private name is never looked for in a prototype, and an entry of the table with a holder says that there is none.
+/// The layout of the object holds the name as well, so letting go of the operand frees nothing.
+#undef T2_LET_GO_OF_NAME
+#define T2_LET_GO_OF_NAME do { if (X & T2_X_OWNS_B) JS_REF_COUNT_DEC(JS_VALUE_GET_PTR(SB)); } while (0)
+T2_OP(private_get) {
+    T2IC *ic = IC;
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(SA);
+        const void *name = JS_VALUE_GET_PTR(SB);
+        uint32_t offset;
+        if (likely(p->shape == ic->way.shape) && likely(name == ic->key)) {
+            offset = ic->way.offset;
+        } else {
+            const T2Known *known = t2_known(ctx->rt, p->shape, name);
+            if (unlikely(!t2_is_known(known, p->shape, name)) || unlikely(known->holder != NULL) || unlikely(!--ic->patience)) goto in_c;
+            offset = known->offset;
+        }
+        JSValue v = js_dup(*t2_found_at(NULL, offset, p));
+        T2_LET_GO_OF_NAME;
+        if (OWNED_A) FREE(SA);
+        SD = v;
+        NEXT;
+    }
+in_c:
+    if (unlikely(FAR(t2_far_private_get)(ctx, sf, &SA, &SB, &SD, X, ic))) THROW;
+    NEXT;
+}
+/// `object.#name = value`, the value lies at `SD`.
+T2_OP(private_set) {
+    T2IC *ic = IC;
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(SA);
+        if (likely(p->shape == ic->way.shape) && likely(JS_VALUE_GET_PTR(SB) == ic->key)) {
+            JSValue *at = (JSValue *)t2_found_at(NULL, ic->way.offset, p), old = *at;
+            *at = SD;
+            T2_LET_GO_OF_NAME;
+            FREE(old);
+            if (OWNED_A) FREE(SA);
+            NEXT;
+        }
+    }
+    if (unlikely(FAR(t2_far_private_set)(ctx, sf, &SA, &SB, &SD, X, ic))) THROW;
+    NEXT;
+}
+/// Gives an object, which stays where it is, the field `SB` with the value `SD`.
+T2_OP(private_define) {
+    T2IC *ic = IC;
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(SA);
+        JSShape *old = p->shape;
+        if (likely(old == ic->way.shape) && likely(JS_VALUE_GET_PTR(SB) == ic->key)) {
+            JSShape *next = ic->way.next_shape;
+            if (likely((T2_FLAGS_OF(p) & (T2_IS_EXTENSIBLE | T2_IS_PROTOTYPE)) == T2_IS_EXTENSIBLE && next->prop_size == old->prop_size)) {
+                p->prop[next->prop_count - 1].u.value = SD;
+                JS_REF_COUNT_INC(next);
+                p->shape = next;
+                JS_REF_COUNT_DEC(old);
+                T2_LET_GO_OF_NAME;
+                NEXT;
+            }
+        }
+    }
+    if (unlikely(FAR(t2_far_private_define)(ctx, sf, &SA, &SB, &SD, X, ic))) THROW;
+    NEXT;
+}
+/// The mark that a class gives to the objects that have its private methods. It lies on the object `SA`, where the class has its methods, which holds it: the mark is only lent.
+T2_OP(private_mark) {
+    T2IC *ic = IC;
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
+        JSObject *home = JS_VALUE_GET_OBJ(SA);
+        if (likely(home->shape == ic->way.shape)) {
+            JSValue mark = *t2_found_at(NULL, ic->way.offset, home);
+            if (OWNED_A) FREE(SA);
+            SD = mark;
+            NEXT;
+        }
+    }
+    if (unlikely(FAR(t2_far_private_mark)(ctx, sf, &SA, &SD, X, ic))) THROW;
+    NEXT;
+}
+/// Whether the object `SA` has the private methods of the class that the function `SB` belongs to. Both stay. The place knows the layout of the object, that of the
+/// object on which the class has its methods, where the mark of the class lies there, and the mark.
+T2_OP(private_brand) {
+    T2IC *ic = IC;
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT) && likely(T2_TAG(SB) == JS_TAG_OBJECT)) {
+        JSObject *function = JS_VALUE_GET_OBJ(SB);
+        if (likely(function->class_id == JS_CLASS_BYTECODE_FUNCTION) && likely(JS_VALUE_GET_OBJ(SA)->shape == ic->way.shape)) {
+            JSObject *home = function->u.func.home_object;
+            if (likely(home != NULL) && likely(home->shape == ic->way.next_shape) && likely(JS_VALUE_GET_PTR(*t2_found_at(NULL, ic->way.offset, home)) == ic->key)) NEXT;
+        }
+    }
+    if (unlikely(FAR(t2_far_private_brand)(ctx, sf, &SA, &SB, ic))) THROW;
+    NEXT;
+}
+
 T2_OP(call) { if (unlikely(FAR(t2_far_call)(ctx, sf, &SA, B, PTR))) THROW; NEXT; }
 T2_OP(call_method) { if (unlikely(FAR(t2_far_call_method)(ctx, sf, &SA, B, PTR))) THROW; NEXT; }
 /// `Object.getPrototypeOf(value)` without a call. The name of the function has only led here, its number says what it is. If one of the values

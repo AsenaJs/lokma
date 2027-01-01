@@ -503,6 +503,8 @@ static J2Code *j2_install(J2 *j)
             JS_REF_COUNT_INC(place->shape);
         if (place->function)
             JS_REF_COUNT_INC(place->function);
+        if (place->kind == J2_NAME)
+            JS_DupAtom(j->ctx, place->atom);
         if (place->holder)
             j->rt->t2_uses_prototypes = true;
     }
@@ -558,7 +560,8 @@ static void j2_heed_caches(J2 *j)
     uint8_t *steps = j2_steps_of(j->code);
     for (uint32_t i = 0; i < j->word_count; i++) {
         const uint64_t *word = j->t->words + i * T2_WORDS;
-        if (word[0] != T2O_get && word[0] != T2O_get_free && word[0] != T2O_set && word[0] != T2O_define)
+        if (word[0] != T2O_get && word[0] != T2O_get_free && word[0] != T2O_set && word[0] != T2O_define && word[0] != T2O_private_get && word[0] != T2O_private_set
+            && word[0] != T2O_private_define && word[0] != T2O_private_brand && word[0] != T2O_private_mark)
             continue;
         const T2IC *ic = &j->code->ics[word[3] - 1];
         if (!steps[i] && ic->key && ic->way.shape && ic->patience <= T2_PATIENCE - OTHERS)
