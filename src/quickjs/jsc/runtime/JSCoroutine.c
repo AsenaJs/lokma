@@ -7,8 +7,6 @@
 #include "MicrotaskCall.h"
 #include "VMTraps.h"
 
-MicrotaskCallCache *VM_microtaskCallCache(VM *vm);
-_Noreturn void StandIn_stop(const char *name);
 int JSValue_toBoolean(JSGlobalObject *ctx, JSValue v);
 
 static JSInternalFieldObject *fieldsOf(JSObject *o) { return (JSInternalFieldObject *)(void *)o; }

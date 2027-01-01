@@ -94,7 +94,7 @@ JSBoundFunction *JSBoundFunction_create(VM *vm, JSGlobalObject *ctx, JSObject *t
         many->header.publicLength = many->header.vectorLength = argc;
         memcpy(many->values, args, argc * sizeof(JSValue));
         Cell_initialize(&many->cell, VM_arrays(vm)->cellButterflyStructures[(ContiguousShape - Int32Shape) / 2]);
-        embedded[0] = JSValue_fromCell(many);
+        embedded[0] = JSValue_fromCell(JSCell_finishCreation(vm, many));
     }
     NativeExecutable *executable = VM_getBoundFunction(vm, ctx, targetFunction->cell.type == JSFunctionType);
     Structure *structure = getBoundFunctionStructure(vm, ctx, targetFunction);
@@ -144,7 +144,12 @@ JSValue JSBoundFunction_boundArg(const JSBoundFunction *f, uint32_t index)
 typedef struct FinalArgs { const JSValue *values; uint32_t count; JSValue *allocated, few[16]; } FinalArgs;
 static bool FinalArgs_init(FinalArgs *a, JSGlobalObject *ctx, const JSBoundFunction *f, int argc, const JSValue *argv)
 {
-    a->count = f->boundArgsLength + (uint32_t)argc;
+    uint64_t total = (uint64_t)f->boundArgsLength + (uint32_t)argc;
+    if (total > Interpreter_maxArguments) {
+        throwStackOverflowError(ctx);
+        return false;
+    }
+    a->count = (uint32_t)total;
     a->allocated = NULL;
     a->values = argv;
     if (!f->boundArgsLength)
@@ -156,7 +161,8 @@ static bool FinalArgs_init(FinalArgs *a, JSGlobalObject *ctx, const JSBoundFunct
     }
     for (uint32_t i = 0; i < f->boundArgsLength; i++)
         to[i] = JSBoundFunction_boundArg(f, i);
-    memcpy(to + f->boundArgsLength, argv, (size_t)argc * sizeof *to);
+    if (argc)
+        memcpy(to + f->boundArgsLength, argv, (size_t)argc * sizeof *to);
     a->values = to;
     return true;
 }
@@ -165,10 +171,14 @@ JSValue boundFunctionCall(JSGlobalObject *ctx, JSValue thisValue, int argc, cons
 {
     (void)thisValue;
     JSBoundFunction *f = calleeOf(ctx);
+    CallData data = getCallData(JSValue_fromCell(f->targetFunction));
+    if (data.type == CallData_None) {
+        throwNotAFunctionError(ctx, JSValue_fromCell(f->targetFunction));
+        return ValueException;
+    }
     FinalArgs args;
     if (!FinalArgs_init(&args, ctx, f, argc, argv))
         return ValueException;
-    CallData data = getCallData(JSValue_fromCell(f->targetFunction));
     JSValue result = Interpreter_executeCall(f->targetFunction, &data, f->boundThis, NULL, args.count, args.values);
     free(args.allocated);
     return result;

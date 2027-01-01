@@ -6,7 +6,7 @@
 void JSInternalFieldObjectWithFrameSlots_visitChildren(JSCell *cell, SlotVisitor *v)
 {
     JSInternalFieldObject *o = (JSInternalFieldObject *)cell;
-    uint32_t fields = JSGenerator_numberOfFieldsOf(cell), slots = *(const uint32_t *)(const void *)&o->internalFields[fields];
+    uint32_t fields = JSGenerator_numberOfFieldsOf(cell), slots = (uint32_t)__atomic_load_n(&o->internalFields[fields], __ATOMIC_RELAXED);
     JSObject_visitChildren(cell, v);
     for (uint32_t i = 0; i < fields + 1 + slots; i++) {
         if (i != fields)
@@ -55,7 +55,7 @@ Structure *InternalFunction_createSubclassStructure(JSGlobalObject *ctx, JSObjec
     if (f && JSFunction_hasLazyPrototype(f)) {
         FunctionRareData *r = JSFunction_rareData(f);
         Structure *known = r && r->internalFunctionAllocationProfile.structureID ? StructureID_decode(r->internalFunctionAllocationProfile.structureID) : NULL;
-        if (known && known->classInfo == base->classInfo && known->realm == baseRealm)
+        if (known && known->classInfo == base->classInfo && known->realm == baseRealm && known->typeInfoBlob == base->typeInfoBlob && known->inlineCapacity == base->inlineCapacity)
             return known;
         if (!JSFunction_reifyLazyProperty(ctx, f, ScopeAtom_prototype))
             return NULL;
@@ -81,7 +81,9 @@ JSGlobalObject *getFunctionRealm(JSGlobalObject *ctx, JSObject *object)
                 return NULL;
             }
             object = (JSObject *)JSValue_asCell(proxy->internalFields[ProxyObject_Target]);
-        } else
-            return JSCell_structure(&object->cell)->realm;
+        } else {
+            JSGlobalObject *realm = JSCell_structure(&object->cell)->realm;
+            return realm ? realm : ctx;
+        }
     }
 }

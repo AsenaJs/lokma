@@ -113,6 +113,7 @@ def registry(changed):
     add("parallel_marking", "heap/* borders/heap runtime/HelperThreadPool")
     add("runtime/megamorphic", "runtime/MegamorphicCache borders/inline_cache")
     add("runtime/JSCJSValue", "runtime/JSCJSValue runtime/JSCell runtime/ClassTable runtime/classes runtime/Structure borders/value borders/doors")
+    add("runtime/bound_and_coroutine", "runtime/JSBoundFunction runtime/JSGenerator runtime/JSCoroutine")
     add("class_table", "runtime/ClassID runtime/ClassTable runtime/JSCell runtime/classes runtime/InternalFunction heap/MarkedSpace borders/value borders/layout borders/heap")
     add("vm_layout", "runtime/VM runtime/VMAccessors llint/LowLevelInterpreter borders/frame borders/heap")
     add("vm_trap_tiers", "runtime/VMTraps runtime/VMTrapsSignals")
