@@ -26,10 +26,8 @@ engine/quickjs.c	js_mark_names	2	own
 engine/quickjs.c	JS_ComputeMemoryUsage	3	table
 engine/quickjs.c	js_is_es_module_atom	1	reads
 engine/quickjs.c	JS_CopyDataProperties	1	reads
-engine/quickjs.c	JS_WriteObjectAtoms	1	reads
-engine/quickjs.c	JS_ReadObjectRec	1	reads
-engine/quickjs.c	find_atom	1	reads
-engine/quickjs.c	js_list_plain_object	1	reads, own
+engine/doors_objects_today.h	js_name_text	1	reads
+engine/doors_objects_today.h	js_name_letters	1	reads, own
 jit/t2_build.h	t2_new_ic	1	key
 jit/t2_build.h	t2_instruction	1	reads, own
 jit/t2_looks.h	t2_evaluate	2	reads, own, made
@@ -47,12 +45,10 @@ glue/json.c	json_member	1	reads
 glue/json.c	json_put_key	1	reads
 glue/json.c	json_is_plain_shape	1	reads
 glue/json.c	json_put_shape	1	reads
-glue/module.c	module_drop_old_metas	1	reads
 glue/native_modules.c	native_modules_is_mark	1	reads
 glue/node_sqlite.c	node_sqlite_limit_of	1	reads
 glue/profiler.c	profiler_put_atom	1	reads
 glue/profiler.c	profiler_property_edges	2	reads
-glue/test_runner.c	test_runner_compare_nodes	1	reads
 glue/value.c	value_is_napi_external	1	reads
 glue/value.c	JSC__JSValue__getClassInfoName	1	reads
 jit2/answers.h	j2_count_listed	1	reads

@@ -49,7 +49,7 @@ static inline bool lk_is_plain_function(LkValue v)
 {
     if (!lk_is_heap(v) || (v & LK_KIND_MASK) != LK_KIND_OBJECT)
         return false;
-    return JS_VALUE_GET_OBJ(lk_decode(v))->class_id == JS_CLASS_BYTECODE_FUNCTION;
+    return js_class_of(JS_VALUE_GET_OBJ(lk_decode(v))) == JS_CLASS_BYTECODE_FUNCTION;
 }
 
 LkValue lk_call_with_async_context(JSContext *ctx, LkValue function, LkValue this_value, uint32_t argc, const LkValue *argv);

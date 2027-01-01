@@ -73,9 +73,10 @@ enum {
 #define TEST_RUNNER_ENUMERABLE (JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK | JS_GPN_ENUM_ONLY)
 
 typedef struct TestRunnerRealm {
-    JSValue matcher_utils;
-    JSValue module;
-    JSValue vitest_module;
+    bool is_ready;
+    WriteBarrier matcher_utils;
+    WriteBarrier module;
+    WriteBarrier vitest_module;
 } TestRunnerRealm;
 
 typedef struct TestRunnerAtoms {
@@ -130,18 +131,21 @@ static int test_runner_compare(JSContext *ctx, const TestRunnerMode *mode, TestR
 static void test_runner_realm_mark(JSRuntime *rt, void *opaque, JS_MarkFunc *mark)
 {
     TestRunnerRealm *realm = opaque;
-    JS_MarkValue(rt, realm->matcher_utils, mark);
-    JS_MarkValue(rt, realm->module, mark);
-    JS_MarkValue(rt, realm->vitest_module, mark);
+    if (!realm->is_ready)
+        return;
+    WriteBarrier_mark(rt, &realm->matcher_utils, mark);
+    WriteBarrier_mark(rt, &realm->module, mark);
+    WriteBarrier_mark(rt, &realm->vitest_module, mark);
 }
 
 static void test_runner_realm_release(JSRuntime *rt, void *opaque)
 {
     TestRunnerRealm *realm = opaque;
-    JS_FreeValueRT(rt, realm->matcher_utils);
-    JS_FreeValueRT(rt, realm->module);
-    JS_FreeValueRT(rt, realm->vitest_module);
-    *realm = (TestRunnerRealm){ JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED };
+    if (!realm->is_ready)
+        return;
+    lk_field_clear(rt, &realm->matcher_utils);
+    lk_field_clear(rt, &realm->module);
+    lk_field_clear(rt, &realm->vitest_module);
 }
 
 static const LkStateOps test_runner_realm_ops = {
@@ -152,7 +156,14 @@ static const LkStateOps test_runner_realm_ops = {
 
 static TestRunnerRealm *test_runner_realm(JSContext *ctx)
 {
-    return lk_state(lk_realm_default(ctx), LK_UNIT_TEST, &test_runner_realm_ops);
+    TestRunnerRealm *realm = lk_state(lk_realm_default(ctx), LK_UNIT_TEST, &test_runner_realm_ops);
+    if (!realm->is_ready) {
+        WriteBarrier_initialize(&realm->matcher_utils, JS_UNDEFINED);
+        WriteBarrier_initialize(&realm->module, JS_UNDEFINED);
+        WriteBarrier_initialize(&realm->vitest_module, JS_UNDEFINED);
+        realm->is_ready = true;
+    }
+    return realm;
 }
 
 static void test_runner_atoms_release(JSRuntime *rt, void *opaque)
@@ -269,7 +280,7 @@ static JSValueConst test_runner_value(JSObject *object)
 static bool test_runner_has_class(JSValueConst v, JSClassID id)
 {
     JSObject *object = test_runner_object(v);
-    return object && object->class_id == id;
+    return object && js_class_of(object) == id;
 }
 
 /// The answer, or that an exception is pending.
@@ -281,7 +292,7 @@ static int test_runner_unless_threw(JSContext *ctx, int answer)
 /// Drops what is pending, unless it ends the program.
 static void test_runner_swallow(JSContext *ctx)
 {
-    if (JS_HasException(ctx) && !JS_IsUncatchableError(ctx->rt->current_exception))
+    if (JS_HasException(ctx) && !JS_IsUncatchableError(js_exception_get(ctx->rt)))
         JS_FreeValue(ctx, JS_GetException(ctx));
 }
 
@@ -304,7 +315,7 @@ static LkValue test_runner_field(LkValue instance, const BindgenClass *type, uin
 /// A function of the program or of the engine, not an object of Bun that can be called.
 static bool test_runner_is_function(JSContext *ctx, JSObject *object)
 {
-    return object->class_id != JS_CLASS_PROXY && JS_IsFunction(ctx, test_runner_value(object)) && !test_runner_class_of(test_runner_value(object));
+    return js_class_of(object) != JS_CLASS_PROXY && JS_IsFunction(ctx, test_runner_value(object)) && !test_runner_class_of(test_runner_value(object));
 }
 
 enum {
@@ -313,26 +324,33 @@ enum {
     TEST_RUNNER_ACCESSOR,
 };
 
+static no_inline int test_runner_peek_binding(JSBinding binding, JSValue *value)
+{
+    if (js_binding_is_live(binding))
+        return TEST_RUNNER_ACCESSOR;
+    if (JS_IsUninitialized(js_binding_get(binding)))
+        return TEST_RUNNER_ABSENT;
+    *value = js_dup(js_binding_get(binding));
+    return TEST_RUNNER_DATA;
+}
+
 /// What `object` has itself under `name`, without running a getter or a trap. The caller owns `*value`.
 static int test_runner_peek_own(JSContext *ctx, JSObject *object, JSAtom name, JSValue *value)
 {
     *value = JS_UNDEFINED;
-    if (object->class_id == JS_CLASS_PROXY)
+    if (js_class_of(object) == JS_CLASS_PROXY)
         return TEST_RUNNER_ABSENT;
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, object, name);
-    if (!shape)
+    JSBinding binding;
+    if (js_hidden_export(object, name, &binding))
+        return test_runner_peek_binding(binding, value);
+    JSPlace place;
+    if (!js_find_own(ctx, object, name, &place))
         return TEST_RUNNER_ABSENT;
-    switch (shape->flags & JS_PROP_TMASK) {
+    switch (place.attributes & JS_PROP_TMASK) {
     case JS_PROP_GETSET:
         return TEST_RUNNER_ACCESSOR;
     case JS_PROP_VARREF:
-        if (js_is_live_binding(property->u.var_ref))
-            return TEST_RUNNER_ACCESSOR;
-        if (JS_IsUninitialized(*property->u.var_ref->pvalue))
-            return TEST_RUNNER_ABSENT;
-        *value = js_dup(*property->u.var_ref->pvalue);
-        return TEST_RUNNER_DATA;
+        return test_runner_peek_binding(js_place_binding(place), value);
     case JS_PROP_AUTOINIT:
         *value = JS_GetProperty(ctx, test_runner_value(object), name);
         if (!JS_IsException(*value))
@@ -341,7 +359,7 @@ static int test_runner_peek_own(JSContext *ctx, JSObject *object, JSAtom name, J
         *value = JS_UNDEFINED;
         return TEST_RUNNER_ABSENT;
     default:
-        *value = js_dup(property->u.value);
+        *value = js_dup(js_place_get(object, place));
         return TEST_RUNNER_DATA;
     }
 }
@@ -350,7 +368,7 @@ static int test_runner_peek_own(JSContext *ctx, JSObject *object, JSAtom name, J
 static int test_runner_peek(JSContext *ctx, JSObject *object, JSAtom name, JSValue *value)
 {
     *value = JS_UNDEFINED;
-    for (; object && object->class_id != JS_CLASS_PROXY; object = object->shape->proto) {
+    for (; object && js_class_of(object) != JS_CLASS_PROXY; object = js_proto_of(object)) {
         int found = test_runner_peek_own(ctx, object, name, value);
         if (found != TEST_RUNNER_ABSENT)
             return found;
@@ -387,26 +405,26 @@ static JSContext *test_runner_realm_of(JSRuntime *rt, JSObject *object)
 {
     LkRuntime *runtime = lk_runtime_of(rt);
     for (int steps = 0; object && steps <= TEST_RUNNER_LONGEST_CHAIN; steps++) {
-        if (object->class_id == JS_CLASS_PROXY) {
-            const JSProxyData *proxy = object->u.proxy_data;
-            object = proxy->is_revoked ? NULL : test_runner_object(proxy->target);
+        if (js_class_of(object) == JS_CLASS_PROXY) {
+            const JSProxyData *proxy = js_fields(object, proxy_data);
+            object = proxy->is_revoked ? NULL : test_runner_object(WriteBarrier_get(&proxy->target));
             continue;
         }
-        if (object->class_id == JS_CLASS_BOUND_FUNCTION) {
-            object = test_runner_object(object->u.bound_function->func_obj);
+        if (js_class_of(object) == JS_CLASS_BOUND_FUNCTION) {
+            object = test_runner_object(WriteBarrier_get(&js_fields(object, bound_function)->func_obj));
             continue;
         }
-        if (object->class_id == JS_CLASS_C_FUNCTION)
-            return object->u.cfunc.realm;
-        if (object->class_id == runtime->host_function_class)
-            return ((LkHostFunctionData *)object->u.opaque)->realm;
-        JSFunctionBytecode *code = JS_GetFunctionBytecode(test_runner_value(object));
+        if (js_class_of(object) == JS_CLASS_C_FUNCTION)
+            return js_fields(object, cfunc).realm;
+        if (js_class_of(object) == runtime->host_function_class)
+            return ((LkHostFunctionData *)js_fields(object, opaque))->realm;
+        JSCode *code = js_function_code(test_runner_value(object));
         if (code)
-            return code->realm;
+            return js_code_realm(code);
         JSContext *realm = test_runner_realm_of_object_prototype(rt, object);
         if (realm)
             return realm;
-        object = object->shape->proto;
+        object = js_proto_of(object);
     }
     return NULL;
 }
@@ -447,7 +465,7 @@ static bool test_runner_is_array_prototype(JSRuntime *rt, const JSObject *object
 /// Whether `object` or what it inherits from, up to a proxy, is the `Array.prototype` of a realm.
 static bool test_runner_inherits_array_prototype(JSRuntime *rt, const JSObject *object)
 {
-    for (; object && object->class_id != JS_CLASS_PROXY; object = object->shape->proto)
+    for (; object && js_class_of(object) != JS_CLASS_PROXY; object = js_proto_of(object))
         if (test_runner_is_array_prototype(rt, object))
             return true;
     return false;
@@ -480,25 +498,27 @@ static int test_runner_list_all(JSContext *ctx, JSValueConst object, int flags, 
     return test_runner_list_chain(ctx, object, flags, names, NULL);
 }
 
+static bool test_runner_is_listed(JSContext *ctx, const JSOwnWalk *walk, int at)
+{
+    JSAtom name = js_own_walk_name(walk, at);
+    return name != JS_ATOM_NULL && (js_own_walk_attributes(walk, at) & JS_PROP_ENUMERABLE) && JS_AtomGetKind(ctx, name) != JS_ATOM_KIND_PRIVATE;
+}
+
 /// The enumerable names of an array or a buffer that are no index.
 static void test_runner_list_own_without_indexes(JSContext *ctx, JSObject *object, TestRunnerNames *names)
 {
-    JSShape *shape = object->shape;
-    const JSShapeProperty *property = get_shape_prop(shape);
-    for (int i = 0; i < shape->prop_count; i++, property++) {
+    const JSOwnWalk walk = js_own_walk(object);
+    for (int i = 0; i < js_own_walk_end(&walk); i++) {
         uint32_t index;
-        if (property->atom != JS_ATOM_NULL && (property->flags & JS_PROP_ENUMERABLE) && JS_AtomGetKind(ctx, property->atom) != JS_ATOM_KIND_PRIVATE
-            && !JS_AtomIsArrayIndex(ctx, &index, property->atom))
-            test_runner_push_name(ctx, names, property->atom);
+        if (test_runner_is_listed(ctx, &walk, i) && !JS_AtomIsArrayIndex(ctx, &index, js_own_walk_name(&walk, i)))
+            test_runner_push_name(ctx, names, js_own_walk_name(&walk, i));
     }
 }
 
 /// Whether the object has properties beside the characters of a boxed string or the elements of a typed array.
 static bool test_runner_has_extra_properties(const JSObject *object)
 {
-    const JSShape *shape = object->shape;
-    int own = shape->prop_count - shape->deleted_prop_count;
-    return own > (object->class_id == JS_CLASS_STRING ? 1 : 0);
+    return js_count_own(object) > (js_class_of(object) == JS_CLASS_STRING ? 1 : 0);
 }
 
 /// Like `JSObject::getIfPropertyExists`: asks a proxy with `has` first and then with `get`. A proxy hides private names.
@@ -547,20 +567,20 @@ static bool test_runner_is_text(JSValueConst v)
 
 /// The name in the text of a class. The engine keeps it nowhere else once a static member is called `name`. Undefined for
 /// any other function, and for a class without one.
-static JSValue test_runner_declared_class_name(JSContext *ctx, const JSFunctionBytecode *code)
+static JSValue test_runner_declared_class_name(JSContext *ctx, const JSCode *code)
 {
     static const char keyword[] = "class", heritage[] = "extends";
     size_t start = sizeof(keyword) - 1;
-    if (!code || !code->source || code->source_len <= start || memcmp(code->source, keyword, start) || !lre_is_space((uint8_t)code->source[start]))
+    if (!code || !js_code_text(code) || js_code_text_length(code) <= start || memcmp(js_code_text(code), keyword, start) || !lre_is_space((uint8_t)js_code_text(code)[start]))
         return JS_UNDEFINED;
-    while (start < code->source_len && lre_is_space((uint8_t)code->source[start]))
+    while (start < js_code_text_length(code) && lre_is_space((uint8_t)js_code_text(code)[start]))
         start++;
     size_t end = start;
-    while (end < code->source_len && ((uint8_t)code->source[end] >= 0x80 || lre_is_id_continue_byte(code->source[end])))
+    while (end < js_code_text_length(code) && ((uint8_t)js_code_text(code)[end] >= 0x80 || lre_is_id_continue_byte(js_code_text(code)[end])))
         end++;
-    if (end == start || (end - start == sizeof(heritage) - 1 && !memcmp(code->source + start, heritage, end - start)))
+    if (end == start || (end - start == sizeof(heritage) - 1 && !memcmp(js_code_text(code) + start, heritage, end - start)))
         return JS_UNDEFINED;
-    return lk_new_utf8(ctx, code->source + start, end - start);
+    return lk_new_utf8(ctx, js_code_text(code) + start, end - start);
 }
 
 /// The name that a function shows in an inspector: `displayName`, or the one that it was declared with. A static member `name`,
@@ -576,15 +596,14 @@ static JSValue test_runner_function_name(JSContext *ctx, JSObject *function)
     if (test_runner_is_text(name))
         return name;
     JS_FreeValue(ctx, name);
-    const JSFunctionBytecode *code = JS_GetFunctionBytecode(test_runner_value(function));
-    if (code && code->func_name != JS_ATOM_NULL && code->func_name != JS_ATOM_empty_string)
-        return JS_AtomToString(ctx, code->func_name);
+    const JSCode *code = js_function_code(test_runner_value(function));
+    if (code && js_code_name(code) != JS_ATOM_NULL && js_code_name(code) != JS_ATOM_empty_string)
+        return JS_AtomToString(ctx, js_code_name(code));
     name = test_runner_declared_class_name(ctx, code);
     if (!JS_IsUndefined(name))
         return name;
-    JSProperty *property;
-    const JSShapeProperty *shape = find_own_property(&property, function, JS_ATOM_name);
-    if (!shape || (shape->flags & JS_PROP_ENUMERABLE))
+    JSPlace place;
+    if (!js_find_own(ctx, function, JS_ATOM_name, &place) || (place.attributes & JS_PROP_ENUMERABLE))
         return JS_UNDEFINED;
     test_runner_peek_own(ctx, function, JS_ATOM_name, &name);
     if (test_runner_is_text(name))
@@ -601,7 +620,7 @@ static bool test_runner_may_name_class(JSContext *ctx, JSValueConst constructor)
 /// `JSObject::calculatedClassName`. Runs no JavaScript.
 static JSValue test_runner_class_name(JSContext *ctx, JSObject *object)
 {
-    if (object->class_id == JS_CLASS_PROXY)
+    if (js_class_of(object) == JS_CLASS_PROXY)
         return JS_NewString(ctx, "ProxyObject");
     if (test_runner_realm_of_global(ctx->rt, object))
         return JS_NewString(ctx, "GlobalObject");
@@ -609,7 +628,7 @@ static JSValue test_runner_class_name(JSContext *ctx, JSObject *object)
     test_runner_peek_own(ctx, object, JS_ATOM_constructor, &constructor);
     if (!test_runner_may_name_class(ctx, constructor)) {
         JS_FreeValue(ctx, constructor);
-        test_runner_peek(ctx, object->shape->proto, JS_ATOM_constructor, &constructor);
+        test_runner_peek(ctx, js_proto_of(object), JS_ATOM_constructor, &constructor);
     }
     if (test_runner_may_name_class(ctx, constructor))
         name = test_runner_function_name(ctx, JS_VALUE_GET_OBJ(constructor));
@@ -629,7 +648,7 @@ static JSValue test_runner_class_name(JSContext *ctx, JSObject *object)
     if (JS_IsString(tag))
         return tag;
     JS_FreeValue(ctx, tag);
-    return JS_AtomToString(ctx, ctx->rt->class_array[object->class_id].class_name);
+    return JS_AtomToString(ctx, js_class_name(ctx->rt, js_class_of(object)));
 }
 
 static int test_runner_same_class_name(JSContext *ctx, JSObject *a, JSObject *b)
@@ -648,7 +667,7 @@ static bool test_runner_is_vitest(JSContext *ctx)
 /// Whether `expect.addEqualityTesters()` added any. The singleton is not made for the question.
 static bool test_runner_has_testers(JSContext *ctx)
 {
-    JSValueConst utils = test_runner_realm(ctx)->matcher_utils;
+    JSValueConst utils = WriteBarrier_get(&test_runner_realm(ctx)->matcher_utils);
     if (!JS_IsObject(utils))
         return false;
     LkRuntime *runtime = lk_runtime(ctx);
@@ -749,7 +768,7 @@ static int test_runner_match_any(JSContext *ctx, LkValue matcher, uint8_t constr
 
 static uint32_t test_runner_array_length(JSObject *array)
 {
-    JSValueConst length = array->prop[0].u.value;
+    JSValueConst length = js_array_length(array);
     return JS_VALUE_GET_TAG(length) == JS_TAG_INT ? (uint32_t)JS_VALUE_GET_INT(length) : (uint32_t)JS_VALUE_GET_FLOAT64(length);
 }
 
@@ -879,9 +898,10 @@ static int test_runner_match(JSContext *ctx, JSValueConst matcher, JSValueConst 
 }
 
 /// The classes whose instances JavaScriptCore has under the types `FinalObjectType` and `ObjectType`.
-static bool test_runner_is_ordinary(const JSObject *object)
+static bool test_runner_is_ordinary(JSValueConst value)
 {
-    switch (object->class_id) {
+    const JSObject *object = JS_VALUE_GET_OBJ(value);
+    switch (js_class_of(object)) {
     case JS_CLASS_OBJECT:
     case JS_CLASS_SYMBOL:
     case JS_CLASS_BIG_INT:
@@ -891,9 +911,9 @@ static bool test_runner_is_ordinary(const JSObject *object)
     case JS_CLASS_ASYNC_DISPOSABLE_STACK:
         return true;
     }
-    if (object->class_id < JS_CLASS_INIT_COUNT || object->class_id == lk_thread_runtime->host_function_class)
+    if (js_class_of(object) < JS_CLASS_INIT_COUNT || js_class_of(object) == lk_thread_runtime->host_function_class)
         return false;
-    const BindgenClass *type = bindgen_class_of((uintptr_t)object | LK_KIND_OBJECT);
+    const BindgenClass *type = test_runner_class_of(value);
     return !type || type->type == BINDGEN_TYPE_OBJECT;
 }
 
@@ -903,7 +923,7 @@ static bool test_runner_find_match_method(JSContext *ctx, JSValueConst value, JS
     *method = JS_UNDEFINED;
     JSAtom name = test_runner_atoms(ctx)->asymmetric_match;
     JSObject *end = test_runner_object(ctx->class_proto[JS_CLASS_OBJECT]);
-    for (JSObject *object = test_runner_object(value); object && object != end && test_runner_is_ordinary(object); object = object->shape->proto) {
+    for (JSObject *object = test_runner_object(value); object && object != end && test_runner_is_ordinary(test_runner_value(object)); object = js_proto_of(object)) {
         int found = test_runner_peek_own(ctx, object, name, method);
         if (found == TEST_RUNNER_ABSENT)
             continue;
@@ -920,15 +940,15 @@ static bool test_runner_find_match_method(JSContext *ctx, JSValueConst value, JS
 static bool test_runner_same_layout(JSValueConst a, JSValueConst b)
 {
     const JSObject *first = test_runner_object(a), *second = test_runner_object(b);
-    if (!first || !second || first->class_id != second->class_id || first->shape->proto != second->shape->proto)
+    if (!first || !second || js_class_of(first) != js_class_of(second) || js_proto_of(first) != js_proto_of(second))
         return false;
-    if (first->shape == second->shape)
+    if (js_same_structure(first, second))
         return true;
-    if (first->shape->prop_count != second->shape->prop_count)
+    const JSOwnWalk p = js_own_walk(first), q = js_own_walk(second);
+    if (js_own_walk_end(&p) != js_own_walk_end(&q))
         return false;
-    const JSShapeProperty *p = get_shape_prop(first->shape), *q = get_shape_prop(second->shape);
-    for (int i = 0; i < first->shape->prop_count; i++)
-        if (p[i].atom != q[i].atom || p[i].flags != q[i].flags)
+    for (int i = 0; i < js_own_walk_end(&p); i++)
+        if (js_own_walk_name(&p, i) != js_own_walk_name(&q, i) || js_own_walk_attributes(&p, i) != js_own_walk_attributes(&q, i))
             return false;
     return true;
 }
@@ -965,9 +985,9 @@ static int test_runner_match_either(JSContext *ctx, JSValueConst received, JSVal
 
 static bool test_runner_may_be_node(JSContext *ctx, const JSObject *object)
 {
-    if (object->class_id == JS_CLASS_PROXY)
+    if (js_class_of(object) == JS_CLASS_PROXY)
         return true;
-    return object->class_id == JS_CLASS_OBJECT && object->shape->proto != test_runner_object(ctx->class_proto[JS_CLASS_OBJECT]);
+    return js_class_of(object) == JS_CLASS_OBJECT && js_proto_of(object) != test_runner_object(ctx->class_proto[JS_CLASS_OBJECT]);
 }
 
 /// `isDomNode` of Jest and Vitest. Nothing of the object runs unless it has an `isEqualNode`. The caller owns `*is_equal_node`.
@@ -978,10 +998,10 @@ static int test_runner_is_node(JSContext *ctx, JSObject *object, JSValue *is_equ
     if (!test_runner_may_be_node(ctx, object))
         return false;
     JSObject *target = object;
-    while (target && target->class_id == JS_CLASS_PROXY) {
-        if (target->u.proxy_data->is_revoked)
+    while (target && js_class_of(target) == JS_CLASS_PROXY) {
+        if (js_fields(target, proxy_data)->is_revoked)
             return false;
-        target = test_runner_object(target->u.proxy_data->target);
+        target = test_runner_object(WriteBarrier_get(&js_fields(target, proxy_data)->target));
     }
     JSValue found;
     int has = target ? test_runner_peek(ctx, target, atoms->is_equal_node, &found) : TEST_RUNNER_ABSENT;
@@ -1026,7 +1046,7 @@ static int test_runner_same_property(JSContext *ctx, JSValueConst a, JSValueCons
 
 static int test_runner_compare_nodes(JSContext *ctx, JSObject *a, JSObject *b, int kind)
 {
-    if (JS_REF_COUNT(ctx->rt->atom_array[test_runner_atoms(ctx)->is_equal_node]) == 1)
+    if (js_is_only_mine(js_name_text(ctx, test_runner_atoms(ctx)->is_equal_node)))
         return TEST_RUNNER_UNDECIDED;
     JSValue method, other_method = JS_UNDEFINED;
     int result = TEST_RUNNER_UNDECIDED;
@@ -1078,7 +1098,7 @@ static int test_runner_match_unlisted(JSContext *ctx, TestRunnerPairs *stack, JS
 
 static bool test_runner_is_error_stack(const JSObject *object, JSAtom name)
 {
-    return name == JS_ATOM_stack && object->class_id == JS_CLASS_ERROR;
+    return name == JS_ATOM_stack && js_class_of(object) == JS_CLASS_ERROR;
 }
 
 static int test_runner_compare_paired(JSContext *ctx, const TestRunnerMode *mode, TestRunnerPairs *stack, JSObject *a, JSObject *b, JSAtom name)
@@ -1108,7 +1128,7 @@ static int test_runner_compare_unpaired(JSContext *ctx, const TestRunnerMode *mo
     if (JS_IsUndefined(value))
         return true;
     int same;
-    if (a->class_id != JS_CLASS_ERROR || name == JS_ATOM___proto__) {
+    if (js_class_of(a) != JS_CLASS_ERROR || name == JS_ATOM___proto__) {
         same = mode->has_matchers && is_in_first ? test_runner_match_unlisted(ctx, stack, value, another, name) : false;
     } else {
         JSValue other;
@@ -1237,7 +1257,7 @@ static int test_runner_compare_beside_indexes(JSContext *ctx, const TestRunnerMo
 
 static JSMapState *test_runner_map(JSObject *object)
 {
-    return object->u.map_state;
+    return js_fields(object, map_state);
 }
 
 /// Goes through the records of a Map or a Set while the program can change it. The record that it stands on is held.
@@ -1274,8 +1294,8 @@ static int test_runner_find_equal_key(JSContext *ctx, const TestRunnerMode *mode
     TestRunnerRecords records = { ctx, map };
     int found = false;
     while (!found && test_runner_next_record(&records)) {
-        JSValue other = js_dup(records.current->key);
-        JSValue value = js_dup(records.current->value);
+        JSValue other = js_dup(WriteBarrier_get(&records.current->key));
+        JSValue value = js_dup(WriteBarrier_get(&records.current->value));
         found = test_runner_compare(ctx, mode, stack, key, other, false);
         JS_FreeValue(ctx, other);
         if (found > 0 && found_value)
@@ -1295,9 +1315,9 @@ static int test_runner_compare_sets(JSContext *ctx, const TestRunnerMode *mode, 
     TestRunnerRecords records = { ctx, first };
     int same = true;
     while (same > 0 && test_runner_next_record(&records)) {
-        if (map_find_record(ctx, second, records.current->key))
+        if (map_find_record(ctx, second, WriteBarrier_get(&records.current->key)))
             continue;
-        JSValue key = js_dup(records.current->key);
+        JSValue key = js_dup(WriteBarrier_get(&records.current->key));
         same = test_runner_find_equal_key(ctx, mode, stack, key, second, NULL);
         JS_FreeValue(ctx, key);
     }
@@ -1313,10 +1333,10 @@ static int test_runner_compare_maps(JSContext *ctx, const TestRunnerMode *mode, 
     TestRunnerRecords records = { ctx, first };
     int same = true;
     while (same > 0 && test_runner_next_record(&records)) {
-        JSValue key = js_dup(records.current->key);
-        JSValue value = js_dup(records.current->value);
+        JSValue key = js_dup(WriteBarrier_get(&records.current->key));
+        JSValue value = js_dup(WriteBarrier_get(&records.current->value));
         const JSMapRecord *match = map_find_record(ctx, second, key);
-        JSValue other = match ? js_dup(match->value) : JS_UNDEFINED;
+        JSValue other = match ? js_dup(WriteBarrier_get(&match->value)) : JS_UNDEFINED;
         if (JS_IsUndefined(other))
             same = test_runner_find_equal_key(ctx, mode, stack, key, second, &other);
         if (same > 0)
@@ -1331,7 +1351,7 @@ static int test_runner_compare_maps(JSContext *ctx, const TestRunnerMode *mode, 
 
 static int test_runner_compare_array_buffers(JSContext *ctx, const TestRunnerMode *mode, JSObject *a, JSObject *b)
 {
-    const JSArrayBuffer *first = a->u.array_buffer, *second = b->u.array_buffer;
+    const JSArrayBuffer *first = js_fields(a, array_buffer), *second = js_fields(b, array_buffer);
     if (first->byte_length != second->byte_length || first->shared != second->shared)
         return false;
     if (first->detached || second->detached) {
@@ -1347,16 +1367,16 @@ static int test_runner_compare_array_buffers(JSContext *ctx, const TestRunnerMod
 
 static size_t test_runner_view_length(JSObject *view)
 {
-    const JSTypedArray *data = view->u.typed_array;
+    const JSTypedArray *data = js_fields(view, typed_array);
     if (dataview_is_oob(view))
         return 0;
-    return data->track_rab ? data->buffer->u.array_buffer->byte_length - data->offset : data->length;
+    return data->track_rab ? js_fields(data->buffer, array_buffer)->byte_length - data->offset : data->length;
 }
 
 static int test_runner_compare_data_views(JSContext *ctx, const TestRunnerMode *mode, TestRunnerPairs *stack, JSObject *a, JSObject *b)
 {
-    const JSTypedArray *first = a->u.typed_array, *second = b->u.typed_array;
-    const JSArrayBuffer *first_buffer = first->buffer->u.array_buffer, *second_buffer = second->buffer->u.array_buffer;
+    const JSTypedArray *first = js_fields(a, typed_array), *second = js_fields(b, typed_array);
+    const JSArrayBuffer *first_buffer = js_fields(first->buffer, array_buffer), *second_buffer = js_fields(second->buffer, array_buffer);
     if (first_buffer->detached || second_buffer->detached) {
         JS_ThrowTypeError(ctx, "Cannot perform get DataView.prototype.byteLength on a detached or out-of-bounds ArrayBuffer");
         return TEST_RUNNER_THREW;
@@ -1371,7 +1391,7 @@ static int test_runner_compare_data_views(JSContext *ctx, const TestRunnerMode *
 
 static int test_runner_compare_dates(const TestRunnerMode *mode, JSObject *a, JSObject *b)
 {
-    double first = test_runner_number(a->u.object_data), second = test_runner_number(b->u.object_data);
+    double first = test_runner_number(WriteBarrier_get(&js_fields(a, object_data))), second = test_runner_number(WriteBarrier_get(&js_fields(b, object_data)));
     if (!mode->is_node)
         return first == second;
     return first == second || (isnan(first) && isnan(second)) ? TEST_RUNNER_UNDECIDED : TEST_RUNNER_DIFFERENT;
@@ -1379,7 +1399,7 @@ static int test_runner_compare_dates(const TestRunnerMode *mode, JSObject *a, JS
 
 static int test_runner_compare_regexps(JSContext *ctx, const TestRunnerMode *mode, JSObject *a, JSObject *b)
 {
-    const JSRegExp *first = &a->u.regexp, *second = &b->u.regexp;
+    const JSRegExp *first = &js_fields(a, regexp), *second = &js_fields(b, regexp);
     if (!js_string_eq(first->pattern, second->pattern) || lre_get_flags(str8(first->bytecode)) != lre_get_flags(str8(second->bytecode)))
         return false;
     if (!mode->is_node)
@@ -1396,7 +1416,7 @@ static int test_runner_compare_regexps(JSContext *ctx, const TestRunnerMode *mod
 /// Which of the built-in errors it is: the first of their prototypes that it inherits from. -1 is a plain `Error`.
 static int test_runner_error_type(JSRuntime *rt, const JSObject *error)
 {
-    for (const JSObject *object = error->shape->proto; object; object = object->shape->proto) {
+    for (const JSObject *object = js_proto_of(error); object; object = js_proto_of(object)) {
         struct list_head *el;
         list_for_each(el, &rt->context_list) {
             JSContext *realm = list_entry(el, JSContext, link);
@@ -1413,7 +1433,7 @@ static int test_runner_error_type(JSRuntime *rt, const JSObject *error)
 static JSValue test_runner_error_name(JSContext *ctx, JSObject *error)
 {
     JSObject *object = error;
-    for (int depth = 0; object && depth < 2; depth++, object = object->shape->proto) {
+    for (int depth = 0; object && depth < 2; depth++, object = js_proto_of(object)) {
         JSValue name;
         if (test_runner_peek_own(ctx, object, JS_ATOM_name, &name) != TEST_RUNNER_DATA)
             continue;
@@ -1491,17 +1511,17 @@ static int test_runner_compare_errors(JSContext *ctx, const TestRunnerMode *mode
 
 static bool test_runner_same_floats(const JSObject *a, const JSObject *b)
 {
-    for (uint32_t i = 0; i < a->u.array.count; i++) {
+    for (uint32_t i = 0; i < js_elements_length(a); i++) {
         double first, second;
-        if (a->class_id == JS_CLASS_FLOAT16_ARRAY) {
-            first = fromfp16(a->u.array.u.fp16_ptr[i]);
-            second = fromfp16(b->u.array.u.fp16_ptr[i]);
-        } else if (a->class_id == JS_CLASS_FLOAT32_ARRAY) {
-            first = a->u.array.u.float_ptr[i];
-            second = b->u.array.u.float_ptr[i];
+        if (js_class_of(a) == JS_CLASS_FLOAT16_ARRAY) {
+            first = fromfp16(((uint16_t *)js_view_memory(a))[i]);
+            second = fromfp16(((uint16_t *)js_view_memory(b))[i]);
+        } else if (js_class_of(a) == JS_CLASS_FLOAT32_ARRAY) {
+            first = ((float *)js_view_memory(a))[i];
+            second = ((float *)js_view_memory(b))[i];
         } else {
-            first = a->u.array.u.double_ptr[i];
-            second = b->u.array.u.double_ptr[i];
+            first = ((double *)js_view_memory(a))[i];
+            second = ((double *)js_view_memory(b))[i];
         }
         if (first != second)
             return false;
@@ -1511,7 +1531,7 @@ static bool test_runner_same_floats(const JSObject *a, const JSObject *b)
 
 static int test_runner_compare_elements(JSContext *ctx, const TestRunnerMode *mode, TestRunnerPairs *stack, JSObject *a, JSObject *b)
 {
-    uint32_t length = a->u.array.count;
+    uint32_t length = js_elements_length(a);
     int same = true;
     for (uint32_t i = 0; i < length && same > 0; i++) {
         JSValue first = JS_GetPropertyUint32(ctx, test_runner_value(a), i);
@@ -1527,20 +1547,20 @@ static int test_runner_compare_elements(JSContext *ctx, const TestRunnerMode *mo
 
 static int test_runner_compare_typed_arrays(JSContext *ctx, const TestRunnerMode *mode, TestRunnerPairs *stack, JSObject *a, JSObject *b)
 {
-    if (a->u.array.count != b->u.array.count)
+    if (js_elements_length(a) != js_elements_length(b))
         return false;
     bool has_extra = mode->is_strict && (test_runner_has_extra_properties(a) || test_runner_has_extra_properties(b));
-    if (a->u.array.count) {
-        bool is_float = a->class_id == JS_CLASS_FLOAT16_ARRAY || a->class_id == JS_CLASS_FLOAT32_ARRAY || a->class_id == JS_CLASS_FLOAT64_ARRAY;
+    if (js_elements_length(a)) {
+        bool is_float = js_class_of(a) == JS_CLASS_FLOAT16_ARRAY || js_class_of(a) == JS_CLASS_FLOAT32_ARRAY || js_class_of(a) == JS_CLASS_FLOAT64_ARRAY;
         int same = true;
         if (mode->has_matchers && test_runner_has_testers(ctx))
             same = test_runner_compare_elements(ctx, mode, stack, a, b);
-        else if (a->u.array.u.ptr == b->u.array.u.ptr)
+        else if (js_view_memory(a) == js_view_memory(b))
             same = true;
         else if (is_float && !mode->is_strict)
             same = test_runner_same_floats(a, b);
         else
-            same = !memcmp(a->u.array.u.ptr, b->u.array.u.ptr, (size_t)a->u.array.count << typed_array_size_log2(a->class_id));
+            same = !memcmp(js_view_memory(a), js_view_memory(b), (size_t)js_elements_length(a) << typed_array_size_log2(js_class_of(a)));
         if (same <= 0)
             return same;
     }
@@ -1564,7 +1584,7 @@ static int test_runner_compare_string_objects(JSContext *ctx, const TestRunnerMo
     if (test_runner_is_string_prototype(ctx->rt, a))
         return TEST_RUNNER_UNDECIDED;
     bool ignores_class = mode->is_strict && mode->skips_prototype;
-    if (b->class_id != JS_CLASS_STRING || (test_runner_is_string_prototype(ctx->rt, b) && !ignores_class))
+    if (js_class_of(b) != JS_CLASS_STRING || (test_runner_is_string_prototype(ctx->rt, b) && !ignores_class))
         return false;
     if (!mode->is_node && !mode->skips_prototype) {
         int same = test_runner_same_class_name(ctx, a, b);
@@ -1583,7 +1603,7 @@ static int test_runner_compare_string_objects(JSContext *ctx, const TestRunnerMo
 /// Boxed primitives other than strings.
 static int test_runner_compare_boxes(JSContext *ctx, JSObject *a, JSObject *b)
 {
-    if (a->class_id != b->class_id || !js_same_value(ctx, a->u.object_data, b->u.object_data))
+    if (js_class_of(a) != js_class_of(b) || !js_same_value(ctx, WriteBarrier_get(&js_fields(a, object_data)), WriteBarrier_get(&js_fields(b, object_data))))
         return false;
     return TEST_RUNNER_UNDECIDED;
 }
@@ -1631,7 +1651,7 @@ static int test_runner_compare_wrappers(JSContext *ctx, const TestRunnerMode *mo
 
 static bool test_runner_is_opaque(const JSObject *object)
 {
-    return object->class_id == JS_CLASS_WEAKMAP || object->class_id == JS_CLASS_WEAKSET || object->class_id == JS_CLASS_PROMISE;
+    return js_class_of(object) == JS_CLASS_WEAKMAP || js_class_of(object) == JS_CLASS_WEAKSET || js_class_of(object) == JS_CLASS_PROMISE;
 }
 
 /// Rust, in `src/temporal/hooks.rs`.
@@ -1640,9 +1660,9 @@ int Bun__Temporal__deepEquals(LkValue one, LkValue two);
 /// What the class of `a` says about the two. Undecided: compare the properties.
 static int test_runner_compare_by_class(JSContext *ctx, const TestRunnerMode *mode, TestRunnerPairs *stack, JSObject *a, JSObject *b)
 {
-    bool is_same_class = a->class_id == b->class_id;
+    bool is_same_class = js_class_of(a) == js_class_of(b);
     int result = TEST_RUNNER_UNDECIDED;
-    switch (a->class_id) {
+    switch (js_class_of(a)) {
     case JS_CLASS_SET:
         result = is_same_class ? test_runner_compare_sets(ctx, mode, stack, a, b) : false;
         break;
@@ -1651,7 +1671,7 @@ static int test_runner_compare_by_class(JSContext *ctx, const TestRunnerMode *mo
         break;
     case JS_CLASS_ARRAY_BUFFER:
     case JS_CLASS_SHARED_ARRAY_BUFFER:
-        if (b->class_id != JS_CLASS_ARRAY_BUFFER && b->class_id != JS_CLASS_SHARED_ARRAY_BUFFER)
+        if (js_class_of(b) != JS_CLASS_ARRAY_BUFFER && js_class_of(b) != JS_CLASS_SHARED_ARRAY_BUFFER)
             return false;
         result = test_runner_compare_array_buffers(ctx, mode, a, b);
         break;
@@ -1678,12 +1698,12 @@ static int test_runner_compare_by_class(JSContext *ctx, const TestRunnerMode *mo
         result = test_runner_compare_boxes(ctx, a, b);
         break;
     default:
-        if (is_typed_array(a->class_id)) {
+        if (is_typed_array(js_class_of(a))) {
             result = is_same_class ? test_runner_compare_typed_arrays(ctx, mode, stack, a, b) : false;
         } else if (test_runner_is_function(ctx, a)) {
             result = false;
         } else {
-            int temporal = a->class_id < JS_CLASS_INIT_COUNT && b->class_id < JS_CLASS_INIT_COUNT ? -1
+            int temporal = js_class_of(a) < JS_CLASS_INIT_COUNT && js_class_of(b) < JS_CLASS_INIT_COUNT ? -1
                 : Bun__Temporal__deepEquals(lk_peek(test_runner_value(a)), lk_peek(test_runner_value(b)));
             if (temporal >= 0)
                 return temporal ? TEST_RUNNER_EQUAL : TEST_RUNNER_DIFFERENT;
@@ -1691,7 +1711,7 @@ static int test_runner_compare_by_class(JSContext *ctx, const TestRunnerMode *mo
             JSContext *realm = type ? NULL : test_runner_realm_of_global(ctx->rt, a);
             if (realm && lk_realm_default(realm) == realm)
                 result = false;
-            else if (a->class_id >= JS_CLASS_INIT_COUNT && !lk_crypto_keys_equal(lk_peek(test_runner_value(a)), lk_peek(test_runner_value(b))))
+            else if (js_class_of(a) >= JS_CLASS_INIT_COUNT && !lk_crypto_keys_equal(lk_peek(test_runner_value(a)), lk_peek(test_runner_value(b))))
                 result = false;
             else if (type && other && type->type == other->type && (type->type == BINDGEN_TYPE_DOM_WRAPPER || type->type == BINDGEN_TYPE_AS_JSON))
                 result = test_runner_compare_wrappers(ctx, mode, lk_peek(test_runner_value(a)), lk_peek(test_runner_value(b)));
@@ -1715,10 +1735,10 @@ static bool test_runner_is_asked_both_ways(JSObject *a, JSObject *b)
 static bool test_runner_is_well_known_constructor(JSValueConst v)
 {
     const JSObject *object = test_runner_object(v);
-    if (!object || object->class_id != JS_CLASS_C_FUNCTION)
+    if (!object || js_class_of(object) != JS_CLASS_C_FUNCTION)
         return false;
-    JSCFunctionType function = object->u.cfunc.c_function;
-    int magic = object->u.cfunc.magic;
+    JSCFunctionType function = js_fields(object, cfunc).c_function;
+    int magic = js_fields(object, cfunc).magic;
     return function.constructor_or_func == js_object_constructor || function.constructor_or_func == js_array_constructor
         || function.constructor_or_func == js_regexp_constructor || function.constructor_or_func == js_promise_constructor
         || function.constructor_or_func == js_string_constructor || function.constructor_or_func == js_symbol_constructor
@@ -1772,7 +1792,7 @@ static int test_runner_same_origin(JSContext *ctx, JSValueConst a, JSValueConst 
 static JSValue test_runner_element(JSContext *ctx, JSObject *array, uint32_t index)
 {
     JSValue value;
-    if (array->fast_array)
+    if (js_has_fast_elements(array))
         return js_get_fast_array_element(ctx, array, index, &value) ? value : JS_UNINITIALIZED;
     JSAtom name = JS_NewAtomUInt32(ctx, index);
     if (name == JS_ATOM_NULL)
@@ -1837,47 +1857,41 @@ static int test_runner_compare_arrays(JSContext *ctx, const TestRunnerMode *mode
 /// compared, and not what the prototypes list.
 static bool test_runner_is_plain(JSContext *ctx, JSObject *object)
 {
-    if (object->is_exotic || object->class_id == JS_CLASS_REGEXP || object->class_id == JS_CLASS_ERROR || test_runner_is_function(ctx, object))
+    if (js_is_exotic(object) || js_class_of(object) == JS_CLASS_REGEXP || js_class_of(object) == JS_CLASS_ERROR || test_runner_is_function(ctx, object))
         return false;
-    const JSShapeProperty *property = get_shape_prop(object->shape);
-    for (int i = 0; i < object->shape->prop_count; i++, property++) {
+    const JSOwnWalk walk = js_own_walk(object);
+    for (int i = 0; i < js_own_walk_end(&walk); i++) {
         uint32_t index;
-        if (property->atom == JS_ATOM_NULL)
+        JSAtom name = js_own_walk_name(&walk, i);
+        if (name == JS_ATOM_NULL)
             continue;
-        if ((property->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || property->atom == JS_ATOM___proto__ || JS_AtomIsArrayIndex(ctx, &index, property->atom))
+        if ((js_own_walk_attributes(&walk, i) & JS_PROP_TMASK) != JS_PROP_NORMAL || name == JS_ATOM___proto__ || JS_AtomIsArrayIndex(ctx, &index, name))
             return false;
     }
     return true;
-}
-
-static bool test_runner_is_listed(JSContext *ctx, const JSShapeProperty *property)
-{
-    return property->atom != JS_ATOM_NULL && (property->flags & JS_PROP_ENUMERABLE) && JS_AtomGetKind(ctx, property->atom) != JS_ATOM_KIND_PRIVATE;
 }
 
 /// Collects what has to be compared before any of it is, because comparing runs code of the program. False if a name is missing.
 static bool test_runner_pair_plain(JSContext *ctx, const TestRunnerMode *mode, JSObject *a, JSObject *b, TestRunnerValues *values)
 {
     size_t paired = 0;
-    const JSShapeProperty *property = get_shape_prop(a->shape);
-    for (int i = 0; i < a->shape->prop_count; i++, property++) {
-        if (!test_runner_is_listed(ctx, property))
+    const JSOwnWalk of_a = js_own_walk(a), of_b = js_own_walk(b);
+    for (int i = 0; i < js_own_walk_end(&of_a); i++) {
+        if (!test_runner_is_listed(ctx, &of_a, i))
             continue;
-        JSValueConst value = a->prop[i].u.value;
-        JSProperty *found;
-        const JSShapeProperty *other = find_own_property(&found, b, property->atom);
-        if (!other || !(other->flags & JS_PROP_ENUMERABLE)) {
+        JSValueConst value = js_own_walk_value(&of_a, i);
+        JSPlace found;
+        if (!js_find_own(ctx, b, js_own_walk_name(&of_a, i), &found) || !(found.attributes & JS_PROP_ENUMERABLE)) {
             if (!mode->is_strict && JS_IsUndefined(value))
                 continue;
             return false;
         }
-        paired += mode->is_strict || !JS_IsUndefined(found->u.value);
+        paired += mode->is_strict || !JS_IsUndefined(js_place_get(b, found));
         test_runner_push_value(values, js_dup(value));
-        test_runner_push_value(values, js_dup(found->u.value));
+        test_runner_push_value(values, js_dup(js_place_get(b, found)));
     }
-    property = get_shape_prop(b->shape);
-    for (int i = 0; i < b->shape->prop_count; i++, property++) {
-        if (!test_runner_is_listed(ctx, property) || (!mode->is_strict && JS_IsUndefined(b->prop[i].u.value)))
+    for (int i = 0; i < js_own_walk_end(&of_b); i++) {
+        if (!test_runner_is_listed(ctx, &of_b, i) || (!mode->is_strict && JS_IsUndefined(js_own_walk_value(&of_b, i))))
             continue;
         if (!paired)
             return false;
@@ -1919,7 +1933,7 @@ static int test_runner_compare_objects(JSContext *ctx, const TestRunnerMode *mod
         return TEST_RUNNER_THREW;
     if (is_array != other_is_array)
         return false;
-    if (is_array && a->class_id == JS_CLASS_ARRAY && b->class_id == JS_CLASS_ARRAY)
+    if (is_array && js_class_of(a) == JS_CLASS_ARRAY && js_class_of(b) == JS_CLASS_ARRAY)
         return test_runner_compare_arrays(ctx, mode, stack, a, b);
     if (mode->has_matchers && (test_runner_may_be_node(ctx, a) || test_runner_may_be_node(ctx, b))) {
         int same = test_runner_compare_nodes(ctx, a, b, mode->is_strict ? TEST_RUNNER_NODES_STRICT : TEST_RUNNER_NODES_EQUAL);
@@ -2298,10 +2312,10 @@ static JSValue test_runner_shallow_copy(JSContext *ctx, JSValueConst object)
 {
     JSObject *source = JS_VALUE_GET_OBJ(object);
     JSValue copy;
-    if (source->class_id == JS_CLASS_ARRAY)
+    if (js_class_of(source) == JS_CLASS_ARRAY)
         copy = JS_NewArray(ctx);
-    else if (source->class_id == JS_CLASS_OBJECT)
-        copy = JS_NewObjectProto(ctx, source->shape->proto ? test_runner_value(source->shape->proto) : JS_NULL);
+    else if (js_class_of(source) == JS_CLASS_OBJECT)
+        copy = JS_NewObjectProto(ctx, js_proto_of(source) ? test_runner_value(js_proto_of(source)) : JS_NULL);
     else
         return JS_UNDEFINED;
     if (JS_IsException(copy))
@@ -2309,7 +2323,7 @@ static JSValue test_runner_shallow_copy(JSContext *ctx, JSValueConst object)
     TestRunnerNames names = { 0 };
     int result = test_runner_list_own(ctx, object, JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK, &names);
     for (size_t i = 0; i < names.length && result >= 0; i++) {
-        if (source->class_id == JS_CLASS_ARRAY && names.items[i] == JS_ATOM_length)
+        if (js_class_of(source) == JS_CLASS_ARRAY && names.items[i] == JS_ATOM_length)
             continue;
         JSPropertyDescriptor found;
         result = JS_GetOwnProperty(ctx, &found, object, names.items[i]);
@@ -2324,7 +2338,7 @@ static JSValue test_runner_shallow_copy(JSContext *ctx, JSValueConst object)
         js_free_desc(ctx, &found);
     }
     test_runner_names_free(ctx, &names);
-    if (result >= 0 && source->class_id == JS_CLASS_ARRAY)
+    if (result >= 0 && js_class_of(source) == JS_CLASS_ARRAY)
         result = JS_SetProperty(ctx, copy, JS_ATOM_length, js_uint32(test_runner_array_length(source)));
     if (result >= 0)
         return copy;
@@ -2408,7 +2422,7 @@ bool JSC__JSValue__toMatch(LkValue regexp, JSContext *ctx, LkValue value)
 /// Whether `object` is that built-in function of this realm, whatever the program did to its properties.
 static bool test_runner_is_intrinsic(JSContext *ctx, const JSObject *object, JSCFunctionType function)
 {
-    return object->class_id == JS_CLASS_C_FUNCTION && object->u.cfunc.realm == ctx && object->u.cfunc.c_function.generic == function.generic;
+    return js_class_of(object) == JS_CLASS_C_FUNCTION && js_fields(object, cfunc).realm == ctx && js_fields(object, cfunc).c_function.generic == function.generic;
 }
 
 /// Whether `constructor` is what the prototype of the class has as its `constructor`.
@@ -2505,13 +2519,13 @@ LkValue Bun__JSWrappingFunction__getWrappedFunction(LkValue value, JSContext *ct
 LkValue ExpectMatcherUtils__getSingleton(JSContext *ctx)
 {
     TestRunnerRealm *realm = test_runner_realm(ctx);
-    if (!JS_IsObject(realm->matcher_utils)) {
+    if (!JS_IsObject(WriteBarrier_get(&realm->matcher_utils))) {
         LkValue made = ExpectMatcherUtils_createSigleton(lk_realm_default(ctx));
         if (made == LK_EMPTY)
             return LK_EMPTY;
-        realm->matcher_utils = lk_dup(made);
+        WriteBarrier_setOwned(ctx->rt, &realm->matcher_utils, lk_realm_default(ctx), lk_dup(made));
     }
-    return lk_own(ctx, js_dup(realm->matcher_utils));
+    return lk_own(ctx, js_dup(WriteBarrier_get(&realm->matcher_utils)));
 }
 
 LkValue Expect__getPrototype(JSContext *ctx)
@@ -2528,7 +2542,7 @@ LkValue ExpectStatic__getPrototype(JSContext *ctx)
 LkValue Bun__Jest__testModuleObject(JSContext *ctx)
 {
     TestRunnerRealm *realm = test_runner_realm(ctx);
-    if (!JS_IsObject(realm->module)) {
+    if (!JS_IsObject(WriteBarrier_get(&realm->module))) {
         LkValue made = Bun__Jest__createTestModuleObject(lk_realm_default(ctx));
         if (made == LK_EMPTY) {
             JSValue thrown = JS_GetException(ctx);
@@ -2536,25 +2550,25 @@ LkValue Bun__Jest__testModuleObject(JSContext *ctx)
             if (JS_IsException(empty))
                 JS_FreeValue(ctx, JS_GetException(ctx));
             else
-                realm->module = empty;
+                WriteBarrier_setOwned(ctx->rt, &realm->module, lk_realm_default(ctx), empty);
             JS_Throw(ctx, thrown);
             return LK_EMPTY;
         }
-        realm->module = lk_dup(made);
+        WriteBarrier_setOwned(ctx->rt, &realm->module, lk_realm_default(ctx), lk_dup(made));
     }
-    return lk_own(ctx, js_dup(realm->module));
+    return lk_own(ctx, js_dup(WriteBarrier_get(&realm->module)));
 }
 
 LkValue Bun__Jest__vitestModuleObject(JSContext *ctx)
 {
     TestRunnerRealm *realm = test_runner_realm(ctx);
-    if (!JS_IsObject(realm->vitest_module)) {
+    if (!JS_IsObject(WriteBarrier_get(&realm->vitest_module))) {
         LkValue made = Bun__Jest__createVitestModuleObject(lk_realm_default(ctx));
         if (made == LK_EMPTY)
             return LK_EMPTY;
-        realm->vitest_module = lk_dup(made);
+        WriteBarrier_setOwned(ctx->rt, &realm->vitest_module, lk_realm_default(ctx), lk_dup(made));
     }
-    return lk_own(ctx, js_dup(realm->vitest_module));
+    return lk_own(ctx, js_dup(WriteBarrier_get(&realm->vitest_module)));
 }
 
 /// `import "bun:test"`. Its named exports are the properties of this object.
@@ -2619,9 +2633,9 @@ LkValue ExpectDeferred__then(JSContext *ctx, LkValue promise, LkValue on_fulfill
 
 LkValue ExpectDeferred__takeThrown(JSContext *ctx)
 {
-    if (!JS_HasException(ctx) || !JS_IsObject(ctx->rt->current_exception))
+    if (!JS_HasException(ctx) || !JS_IsObject(js_exception_get(ctx->rt)))
         return LK_EMPTY;
-    if (!bindgen_is_instance(lk_peek(ctx->rt->current_exception), &bindgen_class_ExpectDeferred))
+    if (!bindgen_is_instance(lk_peek(js_exception_get(ctx->rt)), &bindgen_class_ExpectDeferred))
         return LK_EMPTY;
     return lk_own(ctx, JS_GetException(ctx));
 }
@@ -2717,7 +2731,7 @@ static uint8_t test_runner_kind_by_prototype(JSContext *ctx, LkValue object)
     JSValue current = lk_dup(object);
     int proxies = 0;
     while (JS_IsObject(current)) {
-        if (JS_VALUE_GET_OBJ(current)->class_id == JS_CLASS_PROXY && ++proxies > TEST_RUNNER_MOST_PROXIES) {
+        if (js_class_of(JS_VALUE_GET_OBJ(current)) == JS_CLASS_PROXY && ++proxies > TEST_RUNNER_MOST_PROXIES) {
             JS_FreeValue(ctx, current);
             JS_ThrowStackOverflow(ctx);
             return TEST_RUNNER_KIND_OBJECT;
@@ -3013,17 +3027,17 @@ LkValue SnapshotFormat__toRegExp(JSContext *ctx, LkValue pattern)
 /// Whether `method` is the built-in `Map.prototype.entries` for a Map, or `Set.prototype.values` for a Set.
 static bool test_runner_iterates(const JSObject *collection, const JSObject *method)
 {
-    if (!method || method->class_id != JS_CLASS_C_FUNCTION || method->u.cfunc.c_function.generic_magic != js_create_map_iterator)
+    if (!method || js_class_of(method) != JS_CLASS_C_FUNCTION || js_fields(method, cfunc).c_function.generic_magic != js_create_map_iterator)
         return false;
-    if (collection->class_id == JS_CLASS_MAP)
-        return method->u.cfunc.magic == JS_ITERATOR_KIND_KEY_AND_VALUE << 2;
-    return method->u.cfunc.magic == ((JS_ITERATOR_KIND_KEY << 2) | MAGIC_SET);
+    if (js_class_of(collection) == JS_CLASS_MAP)
+        return js_fields(method, cfunc).magic == JS_ITERATOR_KIND_KEY_AND_VALUE << 2;
+    return js_fields(method, cfunc).magic == ((JS_ITERATOR_KIND_KEY << 2) | MAGIC_SET);
 }
 
 bool SnapshotFormat__forEachOfCollection(JSContext *ctx, LkValue value, LkValue method, uint32_t max_width, void *context, TestRunnerEach *each)
 {
     JSObject *collection = test_runner_object(lk_decode(value));
-    if (!collection || (collection->class_id != JS_CLASS_MAP && collection->class_id != JS_CLASS_SET))
+    if (!collection || (js_class_of(collection) != JS_CLASS_MAP && js_class_of(collection) != JS_CLASS_SET))
         return false;
     if (!test_runner_iterates(collection, test_runner_object(lk_decode(method))))
         return false;
@@ -3032,8 +3046,8 @@ bool SnapshotFormat__forEachOfCollection(JSContext *ctx, LkValue value, LkValue 
     bool goes_on = true;
     for (uint32_t shown = 0; goes_on && test_runner_next_record(&records); shown++) {
         size_t mark = lk_scope_open(runtime);
-        LkValue first = lk_own(ctx, js_dup(records.current->key));
-        LkValue second = lk_own(ctx, js_dup(records.current->value));
+        LkValue first = lk_own(ctx, js_dup(WriteBarrier_get(&records.current->key)));
+        LkValue second = lk_own(ctx, js_dup(WriteBarrier_get(&records.current->value)));
         bool is_too_wide = shown == max_width;
         goes_on = each(context, is_too_wide ? LK_EMPTY : first, second) && !is_too_wide && !JS_HasException(ctx);
         lk_scope_close(runtime, mark);
@@ -3088,34 +3102,37 @@ LkValue jsFunctionHasReadOnlyBuiltins(JSContext *ctx, LkCallFrame *frame)
 /// not tell whether the object has changed.
 static bool test_runner_describe(JSContext *ctx, JSObject *object, TestRunnerValues *values)
 {
-    if (object->is_exotic)
+    if (js_is_exotic(object))
         return false;
-    JSShape *shape = object->shape;
-    test_runner_push_value(values, shape->proto ? js_dup(test_runner_value(shape->proto)) : JS_NULL);
-    test_runner_push_value(values, js_bool(object->extensible));
-    const JSShapeProperty *entry = get_shape_prop(shape);
-    for (int i = 0; i < shape->prop_count; i++, entry++) {
-        if (entry->atom == JS_ATOM_NULL)
-            continue;
-        const JSProperty *property = &object->prop[i];
+    JSObject *prototype = js_proto_of(object);
+    test_runner_push_value(values, prototype ? js_dup(test_runner_value(prototype)) : JS_NULL);
+    test_runner_push_value(values, js_bool(js_is_extensible(object)));
+    uint32_t cursor = 0;
+    JSAtom name;
+    JSPlace place;
+    while (js_next_own(object, &cursor, &name, &place)) {
         JSValue first = JS_UNDEFINED, second = JS_UNDEFINED;
-        switch (entry->flags & JS_PROP_TMASK) {
+        JSBinding binding;
+        JSObject *getter, *setter;
+        switch (place.attributes & JS_PROP_TMASK) {
         case JS_PROP_NORMAL:
-            first = js_dup(property->u.value);
+            first = js_dup(js_place_get(object, place));
             break;
         case JS_PROP_VARREF:
-            if (!JS_IsUninitialized(*property->u.var_ref->pvalue))
-                first = js_dup(*property->u.var_ref->pvalue);
+            binding = js_place_binding(place);
+            if (!JS_IsUninitialized(js_binding_get(binding)))
+                first = js_dup(js_binding_get(binding));
             break;
         case JS_PROP_GETSET:
-            if (property->u.getset.getter)
-                first = js_dup(test_runner_value(property->u.getset.getter));
-            if (property->u.getset.setter)
-                second = js_dup(test_runner_value(property->u.getset.setter));
+            js_place_get_accessor(object, place, &getter, &setter);
+            if (getter)
+                first = js_dup(test_runner_value(getter));
+            if (setter)
+                second = js_dup(test_runner_value(setter));
             break;
         }
-        test_runner_push_value(values, __JS_AtomIsTaggedInt(entry->atom) ? js_uint32(__JS_AtomToUInt32(entry->atom)) : JS_AtomToValue(ctx, entry->atom));
-        test_runner_push_value(values, js_int32(entry->flags));
+        test_runner_push_value(values, __JS_AtomIsTaggedInt(name) ? js_uint32(__JS_AtomToUInt32(name)) : JS_AtomToValue(ctx, name));
+        test_runner_push_value(values, js_int32(place.attributes));
         test_runner_push_value(values, first);
         test_runner_push_value(values, second);
     }
@@ -3158,9 +3175,9 @@ static bool test_runner_has_changed(JSContext *ctx, JSValueConst object, JSValue
         return true;
     const JSObject *before = JS_VALUE_GET_OBJ(shape);
     TestRunnerValues values = { 0 };
-    bool is_same = test_runner_describe(ctx, JS_VALUE_GET_OBJ(object), &values) && values.length == before->u.array.count;
+    bool is_same = test_runner_describe(ctx, JS_VALUE_GET_OBJ(object), &values) && values.length == js_elements_length(before);
     for (size_t i = 0; i < values.length && is_same; i++)
-        is_same = lk_peek(values.items[i]) == lk_peek(before->u.array.u.values[i]);
+        is_same = lk_peek(values.items[i]) == lk_peek(js_elements_as_values(before)[i]);
     test_runner_values_free(ctx, &values);
     return !is_same;
 }
@@ -3190,14 +3207,10 @@ LkValue jsFunctionDeleteOwnProperty(JSContext *ctx, LkCallFrame *frame)
     JSAtom name = JS_ValueToAtom(ctx, lk_decode(bindgen_argument(frame, 1)));
     if (name == JS_ATOM_NULL)
         return LK_EMPTY;
-    JSProperty *property;
-    JSShapeProperty *shape = object->class_id == JS_CLASS_PROXY ? NULL : find_own_property(&property, object, name);
+    JSPlace place;
     int result = 0;
-    if (shape && !(shape->flags & JS_PROP_CONFIGURABLE)) {
-        result = js_shape_prepare_update(ctx, object, &shape);
-        if (!result)
-            shape->flags |= JS_PROP_CONFIGURABLE;
-    }
+    if (js_class_of(object) != JS_CLASS_PROXY && js_find_own(ctx, object, name, &place) && !(place.attributes & JS_PROP_CONFIGURABLE))
+        result = js_change_attributes(ctx, object, place, place.attributes | JS_PROP_CONFIGURABLE);
     if (!result)
         result = JS_DeleteProperty(ctx, test_runner_value(object), name, 0);
     JS_FreeAtom(ctx, name);
