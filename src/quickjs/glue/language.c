@@ -138,7 +138,7 @@ static JSValue language_throw_across(JSContext *ctx, bool is_of_evaluate)
         }
     }
     JS_FreeValue(ctx, thrown);
-    if (is_found && !is_of_evaluate && JS_IsString(message) && !JS_VALUE_GET_STRING(message)->len) {
+    if (is_found && !is_of_evaluate && JS_IsString(message) && !js_text_length(JS_VALUE_GET_STRING(message))) {
         JS_FreeValue(ctx, message);
         is_found = false;
     }
@@ -498,8 +498,7 @@ static JSValue language_keyed_finish(JSContext *ctx, JSValueConst this_value, in
 /// it uses, so that only the first call of the two counts.
 static JSValue language_keyed_reject_element(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
 {
-    JSCFunctionDataRecord *element = JS_GetOpaque(data[0], JS_CLASS_C_FUNCTION_DATA);
-    return js_promise_all_resolve_element(ctx, this_value, argc, argv, magic, vc(element->data));
+    return js_call_c_function_data_magic(ctx, data[0], this_value, argc, argv, 0, magic);
 }
 
 /// Takes one property of the argument: `data` is that of the engine's element function of `Promise.all()`.

@@ -56,7 +56,7 @@ static bool streams_then_is_original(JSContext *ctx, JSObject *prototype)
     if ((shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || !JS_IsObject(property->u.value))
         return false;
     JSObject *then = JS_VALUE_GET_OBJ(property->u.value);
-    return then->class_id == JS_CLASS_C_FUNCTION && then->u.cfunc.c_function.generic == js_promise_then;
+    return js_class_of(then) == JS_CLASS_C_FUNCTION && js_fields(then, cfunc).c_function.generic == js_promise_then;
 }
 
 static JSValue streams_is_plain_promise(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)

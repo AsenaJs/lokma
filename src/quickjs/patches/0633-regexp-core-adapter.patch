@@ -1,0 +1,203 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -60482,6 +60482,19 @@
+ }
+ 
+ /* return < 0 if exception or true/false */
++#ifdef LOKMA_CORE
++/// What the pattern, the flags and the compiled pattern of an expression are, and whether `RegExp` remembers a match of this expression on this text.
++static JSValueConst js_regexp_pattern_of(const JSRegExp *re) { return JS_MKPTR(JS_TAG_STRING, re->pattern); }
++static JSValueConst js_regexp_compiled_of(const JSRegExp *re) { return JS_MKPTR(JS_TAG_STRING, re->bytecode); }
++static int js_regexp_flags_of(const JSRegExp *re) { return lre_get_flags(str8(re->bytecode)); }
++static bool js_regexp_was_last(JSContext *ctx, JSValueConst rx, JSValueConst text)
++{
++    const JSRegExp *re = js_get_regexp(ctx, rx, false);
++    return re && JS_VALUE_GET_TAG(ctx->legacy_bytecode) == JS_TAG_STRING && JS_VALUE_GET_STRING(ctx->legacy_bytecode) == re->bytecode
++        && JS_VALUE_GET_STRING(ctx->legacy_input) == JS_VALUE_GET_STRING(text);
++}
++
++#endif
+ static int js_is_regexp(JSContext *ctx, JSValueConst obj)
+ {
+     JSValue m;
+@@ -60493,7 +60506,11 @@
+         return -1;
+     if (!JS_IsUndefined(m))
+         return JS_ToBoolFree(ctx, m);
++#ifndef LOKMA_CORE
+     return js_get_regexp(ctx, obj, false) != NULL;
++#else
++    return js_class_of(JS_VALUE_GET_OBJ(obj)) == JS_CLASS_REGEXP;
++#endif
+ }
+ 
+ static JSValue js_regexp_constructor(JSContext *ctx, JSValueConst new_target,
+@@ -60526,9 +60543,15 @@
+     }
+     re = js_get_regexp(ctx, pat, false);
+     if (re) {
++#ifndef LOKMA_CORE
+         pattern = js_dup(JS_MKPTR(JS_TAG_STRING, re->pattern));
+         if (JS_IsUndefined(flags1)) {
+             bc = js_dup(JS_MKPTR(JS_TAG_STRING, re->bytecode));
++#else
++        pattern = js_dup(js_regexp_pattern_of(re));
++        if (JS_IsUndefined(flags1)) {
++            bc = js_dup(js_regexp_compiled_of(re));
++#endif
+             goto no_compilation;
+         } else {
+             flags = JS_ToString(ctx, flags1);
+@@ -60635,7 +60658,11 @@
+     if (!re)
+         return JS_ThrowTypeError(ctx, "The RegExp.prototype.source getter can only be called on a RegExp object");
+ 
++#ifndef LOKMA_CORE
+     p = re->pattern;
++#else
++    p = JS_VALUE_GET_STRING(js_regexp_pattern_of(re));
++#endif
+ 
+     if (js_text_length(p) == 0) {
+     empty_regex:
+@@ -60709,7 +60736,11 @@
+         }
+     }
+ 
++#ifndef LOKMA_CORE
+     flags = lre_get_flags(str8(re->bytecode));
++#else
++    flags = js_regexp_flags_of(re);
++#endif
+     return js_bool(flags & mask);
+ }
+ 
+@@ -61706,6 +61737,19 @@
+         JS_ThrowInternalError(ctx, "corrupted bytecode in regexp execution");
+ }
+ 
++#ifdef LOKMA_CORE
++/// For the host (`glue/`), which matches letters of its own: `compiled` is js_regexp_compiled_of(). js_regexp_run: 1, 0, or -1 with an exception; `capture` has js_regexp_registers_of() words.
++static int js_regexp_groups_of(JSValueConst compiled) { return lre_get_capture_count(str8(JS_VALUE_GET_STRING(compiled))); }
++static int js_regexp_registers_of(JSValueConst compiled) { return lre_get_alloc_count(str8(JS_VALUE_GET_STRING(compiled))); }
++static int js_regexp_run(JSContext *ctx, uint8_t **capture, JSValueConst compiled, const void *letters, int start, int length, int shift)
++{
++    int result = lre_exec(capture, str8(JS_VALUE_GET_STRING(compiled)), letters, start, length, shift, ctx);
++    if (result < 0)
++        js_regexp_throw(ctx, result);
++    return result < 0 ? -1 : result;
++}
++
++#endif
+ /// Whether reading `flags` of this expression and matching with it run nothing but the engine. The layouts say that every property is where
+ /// it was and of the same kind, but nothing about values: those are compared at each call.
+ static bool js_regexp_matches_plainly(JSContext *ctx, JSObject *p)
+@@ -61854,6 +61898,11 @@
+     return start;
+ }
+ 
++#ifdef LOKMA_CORE
++/// `replace` with a function, when no script can see how the matches are found. Otherwise `JS_UNINITIALIZED`: here always.
++static JSValue js_regexp_replace_by_function(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by) { return JS_UNINITIALIZED; }
++
++#endif
+ static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
+                                         int argc, JSValueConst *argv)
+ {
+@@ -61894,6 +61943,12 @@
+         if (JS_IsException(rep_val))
+             goto exception;
+         rp = JS_VALUE_GET_STRING(rep_val);
++#ifdef LOKMA_CORE
++    } else {
++        res = js_regexp_replace_by_function(ctx, str, rx, rep);
++        if (!JS_IsUninitialized(res))
++            goto done;
++#endif
+     }
+ 
+     flags = JS_GetProperty(ctx, rx, JS_ATOM_flags);
+@@ -61949,12 +62004,17 @@
+     }
+     if (functionalReplace && is_global) {
+         JSRegExp *re = js_get_regexp(ctx, rx, false);
++#ifndef LOKMA_CORE
+         if (re && js_regexp_has_own_matches(ctx, rx) &&
+             JS_VALUE_GET_TAG(ctx->legacy_bytecode) == JS_TAG_STRING &&
+             JS_VALUE_GET_STRING(ctx->legacy_bytecode) == re->bytecode &&
+             JS_VALUE_GET_STRING(ctx->legacy_input) == sp) {
+             pattern = js_dup(ctx->legacy_bytecode);
+         }
++#else
++        if (re && js_regexp_has_own_matches(ctx, rx) && js_regexp_was_last(ctx, rx, str))
++            pattern = js_dup(js_regexp_compiled_of(re));
++#endif
+     }
+     nextSourcePosition = 0;
+     for(j = 0; j < results->len; j++) {
+@@ -62573,6 +62633,7 @@
+                                    countof(js_regexp_funcs))) {
+         return -1;
+     }
++#ifndef LOKMA_CORE
+     static const JSShapeProperty regexp_props[] = {
+         {.atom=JS_ATOM_lastIndex, .flags=JS_PROP_WRITABLE},
+     };
+@@ -62591,6 +62652,7 @@
+                           countof(regexp_result_props), regexp_result_props)) {
+         return -1;
+     }
++#endif
+     proto = ctx->class_proto[JS_CLASS_REGEXP_STRING_ITERATOR] =
+         JS_NewObjectProto(ctx, ctx->class_proto[JS_CLASS_ITERATOR]);
+     if (JS_IsException(proto))
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -53,25 +53,25 @@
+ library/string.c	shared	57654
+ library/math.c	shared	59615
+ library/regexp.c	shared	60287
+-library/json.c	shared	62607
+-library/reflect.c	shared	63670
+-library/proxy.c	shared	63849
+-library/symbol.c	shared	64944
+-core/weak_keys.c	core	65075
+-library/map.c	shared	65250
+-library/generator.c	shared	66876
+-library/promise.c	shared	67568
+-library/async.c	shared	69221
+-library/uri.c	shared	69578
+-library/date.c	shared	69869
+-library/bigint_object.c	shared	71120
+-library/base_objects.c	shared	71381
+-library/typed_array.c	shared	71779
+-library/atomics.c	shared	75149
+-library/performance.c	shared	75703
+-library/weak.c	shared	75853
+-core/weak_dead.c	core	76273
+-library/callsite.c	shared	76583
+-library/domexception.c	shared	76779
+-library/base64.c	shared	77011
+-library/end.c	shared	78059
++library/json.c	shared	62669
++library/reflect.c	shared	63732
++library/proxy.c	shared	63911
++library/symbol.c	shared	65006
++core/weak_keys.c	core	65137
++library/map.c	shared	65312
++library/generator.c	shared	66938
++library/promise.c	shared	67630
++library/async.c	shared	69283
++library/uri.c	shared	69640
++library/date.c	shared	69931
++library/bigint_object.c	shared	71182
++library/base_objects.c	shared	71443
++library/typed_array.c	shared	71841
++library/atomics.c	shared	75211
++library/performance.c	shared	75765
++library/weak.c	shared	75915
++core/weak_dead.c	core	76335
++library/callsite.c	shared	76645
++library/domexception.c	shared	76841
++library/base64.c	shared	77073
++library/end.c	shared	78121
