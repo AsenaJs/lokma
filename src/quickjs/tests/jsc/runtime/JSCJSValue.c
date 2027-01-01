@@ -1,8 +1,9 @@
-#include "quickjs.h"
+#include "../../../jsc/runtime/JSCJSValue.h"
 #include "../../../jsc/borders/doors.h"
 #include <assert.h>
 #include <math.h>
 
+#ifdef LOKMA_CORE
 const ClassInfo JSModuleRecord_info = { .className = "ModuleRecord" };
 static const ClassInfo ordinary = { .className = "Object" };
 
@@ -12,12 +13,16 @@ const ClassInfo *JSCell_classInfo(const JSCell *cell)
     assert(cell->structureID == 1 || cell->structureID == 2);
     return cell->structureID == 1 ? &JSModuleRecord_info : &ordinary;
 }
+#endif
 
 static void check(JSValue value, int tag)
 {
-    assert(JS_VALUE_GET_TAG(value) == tag);
-    assert(JS_VALUE_GET_NORM_TAG(value) == tag);
-    assert(js_is_string(value) == (tag == JS_TAG_STRING));
+    assert(JSValue_tag(value) == tag);
+    if (!JSValue_isCell(value)) {
+        assert(JS_VALUE_GET_TAG(value) == tag);
+        assert(JS_VALUE_GET_NORM_TAG(value) == tag);
+    }
+    assert(js_is_string(value) == (tag == JS_TAG_STRING || tag == JS_TAG_STRING_ROPE));
     assert(js_is_symbol(value) == (tag == JS_TAG_SYMBOL));
     assert(js_is_big_int(value) == (tag == JS_TAG_BIG_INT || tag == JS_TAG_SHORT_BIG_INT));
     assert(js_is_object(value) == (tag == JS_TAG_OBJECT));
@@ -27,6 +32,7 @@ static void check(JSValue value, int tag)
 
 static void checkCells(void)
 {
+#ifdef LOKMA_CORE
     _Alignas(16) JSCell cells[2];
     const struct {
         JSType type;
@@ -44,7 +50,7 @@ static void checkCells(void)
     for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
         for (unsigned j = 0; j < 2; ++j) {
             cells[j] = (JSCell){ .type = cases[i].type, .structureID = cases[i].id };
-            JSValue value = JS_MKPTR(cases[i].tag, &cells[j]);
+            JSValue value = JSValue_fromCell(&cells[j]);
             assert(JS_VALUE_GET_PTR(value) == &cells[j]);
             check(value, cases[i].tag);
         }
@@ -53,6 +59,15 @@ static void checkCells(void)
         cells[0] = (JSCell){ .type = type };
         check(JSValue_fromCell(cells), JS_TAG_OBJECT);
     }
+#else
+    _Alignas(16) uint8_t allocation[32] = { 0 };
+    const int tags[] = { JS_TAG_OBJECT, JS_TAG_MODULE, JS_TAG_FUNCTION_BYTECODE, JS_TAG_STRING,
+        JS_TAG_STRING_ROPE, JS_TAG_SYMBOL, JS_TAG_BIG_INT };
+    for (unsigned i = 0; i < sizeof tags / sizeof *tags; ++i) {
+        allocation[16 + JS_CELL_KIND_AT] = -1 - tags[i];
+        check(JS_MKPTR(tags[i], allocation + 16), tags[i]);
+    }
+#endif
 }
 
 static void checkPayloads(void)
@@ -82,11 +97,11 @@ static void checkDouble(uint64_t bits)
     double input;
     memcpy(&input, &bits, sizeof input);
     JSValue value = JS_NewFloat64(NULL, input);
-    assert(JS_VALUE_GET_TAG(value) == JS_TAG_FLOAT64);
+    assert(JSValue_tag(value) == JS_TAG_FLOAT64);
     double output = JS_VALUE_GET_FLOAT64(value);
     uint64_t result;
     memcpy(&result, &output, sizeof result);
-    assert(result == (isnan(input) ? PNaN_BITS : bits));
+    assert(result == (isnan(input) && bits != UINT64_C(0xfff8000000000000) ? PNaN_BITS : bits));
 }
 
 int main(void)
@@ -103,7 +118,7 @@ int main(void)
     checkPayloads();
     const uint64_t bits[] = { 0, 1, UINT64_C(0x8000000000000000), UINT64_C(0x7fefffffffffffff),
         UINT64_C(0x7ff0000000000000), UINT64_C(0xfff0000000000000), UINT64_C(0x7ff0000000000001),
-        UINT64_C(0xfffc000000000000), UINT64_C(0xfffe000000000000), UINT64_MAX };
+        UINT64_C(0xfff8000000000000), UINT64_C(0xfffc000000000000), UINT64_C(0xfffe000000000000), UINT64_MAX };
     for (unsigned i = 0; i < sizeof bits / sizeof *bits; ++i)
         checkDouble(bits[i]);
     uint64_t state = 1;
