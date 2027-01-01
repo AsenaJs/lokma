@@ -26,12 +26,12 @@ _Noreturn void crashBecauseMemoryIsExhausted(const char *what)
 int main(void)
 {
     PropertyTable source = { 0 }, ordered = { 0 };
-    allocateIndexVector(&source, false, 4);
-    allocateIndexVector(&ordered, true, 4);
-    reinsert(&source, (PropertyTableEntry){ 2, 0, ReadOnly });
-    reinsert(&source, (PropertyTableEntry){ 3, 1, DontEnum });
-    reinsert(&source, (PropertyTableEntry){ 1, 300, DontDelete });
-    reinsert(&source, (PropertyTableEntry){ 4, 2, 0 });
+    PropertyTable_allocateIndexVector(&source, false, 4);
+    PropertyTable_allocateIndexVector(&ordered, true, 4);
+    PropertyTable_reinsert(&source, (PropertyTableEntry){ 2, 0, ReadOnly });
+    PropertyTable_reinsert(&source, (PropertyTableEntry){ 3, 1, DontEnum });
+    PropertyTable_reinsert(&source, (PropertyTableEntry){ 1, 300, DontDelete });
+    PropertyTable_reinsert(&source, (PropertyTableEntry){ 4, 2, 0 });
     PropertyTable_addDeletedOffset(&source, 3);
     StaticOrder order = { NULL, &source, &ordered };
     appendStaticKey(&order, 1, NULL);
@@ -48,6 +48,6 @@ int main(void)
     assert(PropertyTable_nextOffset(&ordered, 0) == 3);
     free(source.deletedOffsets);
     free(ordered.deletedOffsets);
-    free(indexOf(&source));
-    free(indexOf(&ordered));
+    free(PropertyTable_indexOf(&source));
+    free(PropertyTable_indexOf(&ordered));
 }
