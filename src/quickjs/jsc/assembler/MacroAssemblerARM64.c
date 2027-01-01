@@ -2173,7 +2173,7 @@ static JumpList branchWeakCAS(J *jit, U log, bool isRelaxed, StatusCondition con
 }
 static void needsLSE(void) { assert(CPUFeatures_supported() & CPU_ARM64_LSE); }
 
-static GPRReg prepareCASAddress(J *jit, U log, Address a, GPRReg expected)
+static GPRReg MacroAssemblerARM64_prepareCASAddress(J *jit, U log, Address a, GPRReg expected)
 {
     if (a.base == expected) {
         GPRReg addr = simpleAddress(jit, a);
@@ -2188,7 +2188,7 @@ static GPRReg prepareCASAddress(J *jit, U log, Address a, GPRReg expected)
     zeroExtendSized(jit, log, expected);
     return simpleAddress(jit, a);
 }
-static GPRReg prepareCASIndex(J *jit, U log, BaseIndex a, GPRReg expected)
+static GPRReg MacroAssemblerARM64_prepareCASIndex(J *jit, U log, BaseIndex a, GPRReg expected)
 {
     if (a.base == expected || a.index == expected) {
         GPRReg addr = simpleIndex(jit, a);
@@ -2229,8 +2229,8 @@ static GPRReg prepareCASIndex(J *jit, U log, BaseIndex a, GPRReg expected)
         A(atomic, op, log, src, dest, simpleAddress(jit, a)); \
     }
 #define ATOMIC(size, log) \
-    ATOMIC_ADDRESS(size, log, Address, m, simpleAddress, prepareCASAddress) \
-    ATOMIC_ADDRESS(size, log, BaseIndex, x, simpleIndex, prepareCASIndex) \
+    ATOMIC_ADDRESS(size, log, Address, m, simpleAddress, MacroAssemblerARM64_prepareCASAddress) \
+    ATOMIC_ADDRESS(size, log, BaseIndex, x, simpleIndex, MacroAssemblerARM64_prepareCASIndex) \
     void atomicStrongCAS##size##_rrm(J *jit, GPRReg expectedAndResult, GPRReg newValue, Address a) \
     { \
         needsLSE(); \
