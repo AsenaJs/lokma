@@ -66,6 +66,7 @@ static bool trySeed(uint64_t seed)
         Arena arena;
         Arena_begin(&arena);
         B3Procedure *p = B3Random_procedure(&arena, seed);
+        AirCode_new(p);
         if (!way) {
             B3_validate(p, NULL);
             runAll(p, seed, before, getenv("VERBOSE"));
