@@ -2,6 +2,7 @@
 /// processes begin with has print, $262, assert.js and sta.js already; SUITE is the folder of test262. The answer is `ok`, or what was wrong.
 static char Test262_said[256];
 static const char *Test262_suite;
+static bool Test262_loadingDependency;
 
 #include "test262_host.c"
 
@@ -102,7 +103,7 @@ static void Test262_run(JSContext *ctx, const char *file, char *line, FILE *to)
         return;
     }
     fputc(0, to);
-    JS_SetModuleLoaderFunc2(JS_GetRuntime(ctx), NULL, Test262_load, NULL, NULL);
+    JS_SetModuleLoaderFunc2(JS_GetRuntime(ctx), NULL, Test262_load, NULL, &Test262_loadingDependency);
     Test262_suite = getenv("SUITE");
     CHECK(Test262_suite);
     Test262_begin(ctx, strchr(letters, 'r') != NULL);
@@ -123,8 +124,14 @@ static void Test262_run(JSContext *ctx, const char *file, char *line, FILE *to)
     free(text);
     int type = strchr(letters, 'm') ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
     bool checkPhase = strpbrk(letters, "pt") != NULL;
+    Test262_loadingDependency = false;
     JSValue v = JS_Eval(ctx, source, before + length, path, type | (checkPhase ? JS_EVAL_FLAG_COMPILE_ONLY : 0));
     free(source);
+    if (strchr(letters, 'p') && Test262_loadingDependency && JS_IsException(v)) {
+        Test262_thrown(ctx, name, sizeof name, whole, sizeof whole);
+        fprintf(to, "dependency failed after parsing: %s", whole);
+        return;
+    }
     if (checkPhase && strchr(letters, 't')) {
         if (JS_IsException(v)) {
             Test262_thrown(ctx, name, sizeof name, whole, sizeof whole);
@@ -132,6 +139,11 @@ static void Test262_run(JSContext *ctx, const char *file, char *line, FILE *to)
             return;
         }
         v = JS_EvalFunction(ctx, v);
+        if (type == JS_EVAL_TYPE_MODULE && JS_IsException(v)) {
+            Test262_thrown(ctx, name, sizeof name, whole, sizeof whole);
+            fprintf(to, "module failed before evaluation: %s", whole);
+            return;
+        }
     }
     bool isThrown = v == JS_EXCEPTION;
     if (isThrown)

@@ -126,6 +126,10 @@ int main(int argc, char **argv)
                                           rows, said, errors, doors, self.root / "programs"], text=True)
         self.assertIn("ALL\t3\t1\t0\t1\t0\t0\t1", result)
         self.assertIn("operation\t1.N4\tbuilt-ins/RegExp/prototype/test/b.js", result)
+        rows.write_text(rows.read_text().replace("/suite/test/", "/repo/test/test262/test/"))
+        result = subprocess.check_output([sys.executable, "-I", HERE / "test262.py", "table",
+                                          rows, said, errors, doors, self.root / "programs"], text=True)
+        self.assertIn("operation\t1.N4\tbuilt-ins/RegExp/prototype/test/b.js", result)
 
     def test_raw(self):
         suite = self.root / "suite"

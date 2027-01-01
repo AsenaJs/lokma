@@ -227,6 +227,8 @@ static ModuleKind Host_kindOf(JSContext *ctx, JSValueConst attributes)
 static int Host_initializeValue(JSContext *ctx, JSModuleDef *m) { return JS_SetModuleExport(ctx, m, "default", JS_GetModulePrivateValue(ctx, m)); }
 static JSModuleDef *Test262_load(JSContext *ctx, const char *path, void *opaque, JSValueConst attributes)
 {
+    if (opaque)
+        *(bool *)opaque = true;
     ModuleKind kind = Host_kindOf(ctx, attributes);
     if (kind == Module_Unknown)
         return JS_ThrowTypeError(ctx, "a type of module that is not known"), NULL;

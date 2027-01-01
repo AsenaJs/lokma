@@ -48,7 +48,11 @@ def table(rows_file, said_file, errors_file, doors, programs, suite=None):
     known = set(re.findall(r"^test262/test/([^:]+):", Path(errors_file).read_text(), re.M))
     by_folder, causes, kept = collections.defaultdict(collections.Counter), collections.defaultdict(list), []
     for i, (_, _, _, path) in enumerate(tests, 1):
-        root = Path(suite).resolve() / "test" if suite else next(parent for parent in reversed(Path(path).parents) if parent.name == "test")
+        if suite:
+            root = Path(suite).resolve() / "test"
+        else:
+            candidates = [parent for parent in reversed(Path(path).parents) if parent.name == "test"]
+            root = next((parent for parent in candidates if parent.parent.name == "test262"), candidates[0])
         name = str(Path(path).relative_to(root))
         how, text = said.get(i, ("not run", ""))
         if how == "ran":
