@@ -501,8 +501,10 @@ JSValue ArrayPrototype_fill(JSGlobalObject *ctx, JSObject *o, uint32_t argc, con
     end = length;
     if (argc > 2 && argv[2] != ValueUndefined && !toRelativeIndex(ctx, argv[2], length, &end))
         return ValueException;
+    if (begin >= end)
+        return JSValue_fromCell(o);
     const uint8_t shape = JSObject_indexingShape(o);
-    if (begin <= end && JSObject_isJSArray(o) && shape >= UndecidedShape && shape < ArrayStorageShape && !answersByItself(o) && length <= Butterfly_indexingHeader(o->butterfly)->publicLength) {
+    if (JSObject_isJSArray(o) && shape >= UndecidedShape && shape < ArrayStorageShape && !answersByItself(o) && length <= Butterfly_indexingHeader(o->butterfly)->publicLength && !JSObject_holesMustForwardToPrototype(o)) {
         JSValue v = argc ? argv[0] : ValueUndefined;
         const double d = JSValue_isInt32(v) ? JSValue_asInt32(v) : JSValue_isDouble(v) ? JSValue_asDouble(v) : 0;
         if (!JSObject_convertToIndexingType(ctx, o, JSValue_isInt32(v) ? Int32Shape : JSValue_isDouble(v) && d == d ? DoubleShape : ContiguousShape))
@@ -630,16 +632,27 @@ static bool appendValue(JSGlobalObject *ctx, JSObject *result, uint32_t at, JSVa
     return appendPlaces(ctx, result, at, shape, &v, 1);
 }
 /// An ArrayStorage goes into a list that is born with its length, place by place.
-static JSObject *concatStorage(JSGlobalObject *ctx, JSObject *o, uint32_t length, uint8_t shape)
+static JSObject *concatStorage(JSGlobalObject *ctx, JSObject *o, uint32_t length)
 {
-    JSObject *result = JSArray_tryCreate(vmOf(o), JSGlobalObject_arrayStructureForIndexingTypeDuringAllocation(ctx, IsArray | shape), length);
+    JSObject *result = JSArray_tryCreate(vmOf(o), JSGlobalObject_arrayStructureForIndexingTypeDuringAllocation(ctx, IsArray | ArrayStorageShape), length);
     if (!result)
         return throwOutOfMemoryError(ctx), NULL;
-    for (uint32_t k = 0; k < JSArray_length(o); k++) {
-        JSValue v = getProperty(ctx, o, k);
-        if (v == ValueException || (v != ValueEmpty && !accept(ctx, JSObject_putDirectIndex(ctx, result, k, v, 0))))
+    ArrayStorage *storage = Butterfly_arrayStorage(o->butterfly);
+    const uint32_t vectorLength = Butterfly_indexingHeader(o->butterfly)->vectorLength;
+    const uint32_t count = JSArray_length(o);
+    for (uint32_t k = 0; k < vectorLength && k < count; k++) {
+        JSValue v = storage->vector[k];
+        if (v != ValueEmpty && !accept(ctx, JSObject_putDirectIndex(ctx, result, k, v, 0)))
             return NULL;
     }
+    if (storage->sparseMap) {
+        uint32_t cursor = 0;
+        for (SparseArrayEntry *e; (e = SparseArrayValueMap_next(storage->sparseMap, &cursor));) {
+            if (e->index < count && !accept(ctx, JSObject_putDirectIndex(ctx, result, e->index, e->value, 0)))
+                return NULL;
+        }
+    }
+    ensureStillAlive(o);
     return result;
 }
 /// The ways that ask no property of anybody. ValueEmpty: none of them fits, nothing was done.
@@ -647,12 +660,17 @@ JSValue ArrayPrototype_tryFastConcat(JSGlobalObject *ctx, JSObject *o, uint32_t 
 {
     if (!JSObject_isJSArray(o) || !arraySpeciesWatchpointIsValid(o) || !arrayMissingIsConcatSpreadable(o))
         return ValueEmpty;
-    const bool isStorage = JSObject_indexingShape(o) == ArrayStorageShape && !JSObject_holesMustForwardToPrototype(o);
+    const bool isStorage = JSObject_indexingShape(o) == ArrayStorageShape;
+    if (isStorage) {
+        SparseArrayValueMap *map = Butterfly_arrayStorage(o->butterfly)->sparseMap;
+        if (answersByItself(o) || JSObject_holesMustForwardToPrototype(o) || (map && map->hasAnyKindOfGetterSetterProperties))
+            return ValueEmpty;
+    }
     const uint8_t shape = shapeOfPlainList(o);
     const uint32_t length = JSArray_length(o);
     JSObject *result;
     if (!argc && isStorage)
-        return (result = concatStorage(ctx, o, length, UndecidedShape)) ? JSValue_fromCell(result) : ValueException;
+        return (result = concatStorage(ctx, o, length)) ? JSValue_fromCell(result) : ValueException;
     if (!shape && !(isStorage && argc == 1))
         return ValueEmpty;
     uint64_t sum = length;
@@ -675,7 +693,7 @@ JSValue ArrayPrototype_tryFastConcat(JSGlobalObject *ctx, JSObject *o, uint32_t 
     if (isStorage) {
         if (!isOneValue)
             return ValueEmpty;
-        result = concatStorage(ctx, o, (uint32_t)sum, ArrayStorageShape);
+        result = concatStorage(ctx, o, (uint32_t)sum);
         return result && accept(ctx, JSObject_putDirectIndex(ctx, result, length, argv[0], 0)) ? JSValue_fromCell(result) : ValueException;
     }
     if (argc && !sum)
@@ -726,7 +744,7 @@ JSValue ArrayPrototype_concat(JSGlobalObject *ctx, JSObject *o, uint32_t argc, c
             return ValueException;
         if (n + length > maxSafeInteger)
             return JS_ThrowTypeError(ctx, "Length exceeded the maximum array length");
-        const int whole = isSpread && JSObject_isJSArray(result) ? tryAppendList(ctx, result, n, (JSObject *)JSValue_asCell(each)) : 0;
+        const int whole = isSpread && species == Species_FastPath ? tryAppendList(ctx, result, n, (JSObject *)JSValue_asCell(each)) : 0;
         if (whole < 0)
             return ValueException;
         if (whole) {
