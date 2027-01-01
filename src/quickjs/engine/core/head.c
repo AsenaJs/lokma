@@ -1210,6 +1210,12 @@ typedef struct JSVarScope {
     uint8_t in_loop : 1;
     int using_label_catch; /* label for catch handler (-1 if none) */
     int using_label_end;   /* label for end of disposal block (-1 if none) */
+#ifdef LOKMA_REGISTERS
+    /// The scope is a `try` with a `finally`: the label of that block, and the place of its mark.
+    int using_label_finally, using_mark;
+    /// Lent by whoever reads the statements of the scope. The first `using` puts it on the list, NULL where none may stand.
+    struct BlockEnv *using_entry;
+#endif
 } JSVarScope;
 
 typedef enum {
@@ -1229,6 +1235,10 @@ typedef enum {
     JS_VAR_USING_METHOD, /* hidden local holding the cached dispose method
                             for the preceding JS_VAR_USING var (always
                             allocated immediately after it). */
+#ifdef LOKMA_REGISTERS
+    /// Whether an `await using` was reached. Lies behind the JS_VAR_USING_METHOD.
+    JS_VAR_USING_REACHED,
+#endif
 } JSVarKindEnum;
 
 /* XXX: could use a different structure in bytecode functions to save

@@ -257,6 +257,10 @@ static void var_object_test(JSContext *ctx, JSFunctionDef *s,
 
 static inline void capture_var(JSFunctionDef *s, JSVarDef *vd)
 {
+#ifdef LOKMA_REGISTERS
+    if (vd->var_name == JS_ATOM__using_dispose_)
+        return;
+#endif
     if (!vd->is_captured) {
         // the variable reference indexes and their count are stored on
         // 16 bits. Arguments and variables are limited separately, so
@@ -1083,6 +1087,12 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
         scope_idx = fd->scopes[scope_level].first;
         while (scope_idx >= 0) {
             vd = &fd->vars[scope_idx];
+#ifdef LOKMA_REGISTERS
+            if (vd->var_name == JS_ATOM__using_dispose_) {
+                scope_idx = vd->scope_next;
+                continue;
+            }
+#endif
             capture_var(fd, vd);
             get_closure_var(ctx, s, fd, JS_CLOSURE_LOCAL, scope_idx,
                             vd->var_name, vd->is_const, vd->is_lexical, vd->var_kind);
@@ -1190,6 +1200,12 @@ static __exception int add_closure_variables(JSContext *ctx, JSFunctionDef *s,
     /* Add lexical variables in scope at the point of evaluation */
     for (i = scope_idx; i >= 0;) {
         vd = &b->vardefs[b->arg_count + i];
+#ifdef LOKMA_REGISTERS
+        if (vd->var_name == JS_ATOM__using_dispose_) {
+            i = vd->scope_next;
+            continue;
+        }
+#endif
         if (vd->scope_level > 0) {
             JSClosureVar *cv = &s->closure_var[s->closure_var_count++];
             set_closure_from_var(ctx, cv, vd, i);
@@ -2004,6 +2020,12 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
                                 dbuf_put_u32(&bc_out, vd->func_pool_idx);
                                 dbuf_putc(&bc_out, OP_put_loc);
                                 dbuf_put_u16(&bc_out, scope_idx);
+#ifdef LOKMA_REGISTERS
+                            } else if (vd->var_name == JS_ATOM__using_dispose_) {
+                                dbuf_putc(&bc_out, vd->var_kind == JS_VAR_USING_REACHED ? OP_push_false : OP_undefined);
+                                dbuf_putc(&bc_out, OP_put_loc);
+                                dbuf_put_u16(&bc_out, scope_idx);
+#endif
                             } else {
                                 /* XXX: should check if variable can be used
                                    before initialization */
@@ -2048,6 +2070,20 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
 
         case OP_dispose_scope:
             {
+#ifdef LOKMA_REGISTERS
+                int scope = get_u16(bc_buf + pos + 1);
+
+                dbuf_putc(&bc_out, OP_using_dispose_init);
+                dbuf_putc(&bc_out, s->scopes[scope].is_await_using);
+                for (int idx = s->scopes[scope].first; idx >= 0 && s->vars[idx].scope_level == scope; idx = s->vars[idx].scope_next) {
+                    if (s->vars[idx].var_name != JS_ATOM__using_dispose_ || s->vars[idx].var_kind != JS_VAR_USING)
+                        continue;
+                    bool is_async = idx + 2 < s->var_count && s->vars[idx + 2].var_name == JS_ATOM__using_dispose_ && s->vars[idx + 2].var_kind == JS_VAR_USING_REACHED;
+                    dbuf_putc(&bc_out, is_async ? OP_using_dispose_async : OP_using_dispose);
+                    dbuf_put_u16(&bc_out, idx);
+                }
+                dbuf_putc(&bc_out, OP_using_dispose_end);
+#else
                 int scope_idx, scope = get_u16(bc_buf + pos + 1);
                 bool is_async = s->scopes[scope].is_await_using;
 
@@ -2099,6 +2135,7 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
                         break;
                     }
                 }
+#endif
             }
             break;
 
@@ -4722,11 +4759,15 @@ static __exception int js_parse_function_decl2(JSParseState *s,
         BlockEnv using_be;
         int has_using_be = 0;
 
+#ifdef LOKMA_REGISTERS
+        fd->scopes[fd->body_scope].using_entry = &using_be;
+#endif
         JSCountedList list = js_count_list_begin(s);
         while (s->token.val != '}') {
             if (js_parse_source_element(s))
                 goto fail;
             js_count_after_statement(s, &list);
+#ifndef LOKMA_REGISTERS
             /* Check if a 'using' was encountered in the body scope */
             if (!has_using_be && fd->scopes[fd->body_scope].has_using) {
                 has_using_be = 1;
@@ -4734,6 +4775,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
                 using_be.has_using = true;
                 using_be.using_scope_level = fd->body_scope;
             }
+#endif
         }
 
         js_count_list_end(s, &list, s->token.ptr);
@@ -4748,7 +4790,16 @@ static __exception int js_parse_function_decl2(JSParseState *s,
             goto fail;
         }
 
+#ifdef LOKMA_REGISTERS
+        has_using_be = fd->scopes[fd->body_scope].has_using;
+#endif
         if (has_using_be) {
+#ifdef LOKMA_REGISTERS
+            bool goes_on = js_is_live_code(s);
+            js_end_using_scope(s, fd->body_scope);
+            if (goes_on)
+                emit_return(s, false);
+#else
             int label_catch = fd->scopes[fd->body_scope].using_label_catch;
             int label_end = fd->scopes[fd->body_scope].using_label_end;
 
@@ -4770,6 +4821,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
             emit_op(s, OP_throw);
 
             emit_label(s, label_end);
+#endif
         } else {
             if (js_is_live_code(s)) {
                 emit_return(s, false);
@@ -4932,6 +4984,9 @@ static __exception int js_parse_statements_of_program(JSParseState *s)
             return -1;
     }
 
+#ifdef LOKMA_REGISTERS
+    fd->scopes[fd->body_scope].using_entry = &using_be;
+#endif
     int program = js_count_block(s, s->buf_start, JS_COUNTED_BLOCK);
     js_count_end(s, program, s->buf_end);
     JSCountedList list = js_count_list_begin(s);
@@ -4939,6 +4994,7 @@ static __exception int js_parse_statements_of_program(JSParseState *s)
         if (js_parse_source_element(s))
             return -1;
         js_count_after_statement(s, &list);
+#ifndef LOKMA_REGISTERS
         /* Check if a 'using' was encountered at the body scope level */
         if (!has_using_be && fd->scopes[fd->body_scope].has_using) {
             has_using_be = 1;
@@ -4946,9 +5002,14 @@ static __exception int js_parse_statements_of_program(JSParseState *s)
             using_be.has_using = true;
             using_be.using_scope_level = fd->body_scope;
         }
+#endif
     }
     js_count_list_end(s, &list, s->token.ptr);
 
+#ifdef LOKMA_REGISTERS
+    if (fd->scopes[fd->body_scope].has_using)
+        js_end_using_scope(s, fd->body_scope);
+#endif
     if (has_using_be) {
         int label_catch = fd->scopes[fd->body_scope].using_label_catch;
         int label_end = fd->scopes[fd->body_scope].using_label_end;

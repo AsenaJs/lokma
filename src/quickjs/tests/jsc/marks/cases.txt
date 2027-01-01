@@ -32,3 +32,6 @@ function f(g) { throw 1; g(2); } => enter1
 function f(g) { for (let i = 0; i < 1; i++) { return; g(1); } } => enter1 enter2 copy2 loop2 test tested body enter3 leave3 copy2 step looped leave2
 function f(g, a) { g(a() = 1); } => enter1 call0
 function f(g, a, b) { g(b ? (a() = 1) : 2); } => enter1 call1 call0
+function f(a) { using x = a(); return x } => enter1 try6 call0 rethrow finally tried
+async function f(a) { await using x = a(); using y = a(); throw y } => enter1 try6 call0 call0 rethrow finally tried
+function f(a) { { using x = a; } } => enter1 enter2 try6 rethrow finally tried leave2

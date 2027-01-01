@@ -622,6 +622,9 @@ static JSFunctionDef *js_new_function_def(JSContext *ctx,
     fd->scopes[0].in_loop = 0;
     fd->scopes[0].using_label_catch = -1;
     fd->scopes[0].using_label_end = -1;
+#ifdef LOKMA_REGISTERS
+    fd->scopes[0].using_entry = NULL;
+#endif
     fd->scope_level = 0;  /* 0: var/arg scope */
     fd->scope_first = -1;
     fd->body_scope = -1;

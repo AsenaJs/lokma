@@ -264,12 +264,23 @@ DEF(     strict_neq, 1, 2, 1, none)
 DEF(is_undefined_or_null, 1, 1, 1, none)
 DEF(     private_in, 1, 2, 1, none)
 DEF(push_bigint_i32, 5, 0, 1, i32)
+#ifdef LOKMA_REGISTERS
+/// The `finally` of a scope with `using`: whether one of them is `await using`, then each resource from the last one to the first, by the place of its value.
+/// Behind the value lie the method and whether an `await using` was reached. Only the generator of registers reads them.
+DEF( using_dispose_init, 2, 0, 0, u8)
+DEF(      using_dispose, 3, 0, 0, loc)
+DEF(using_dispose_async, 3, 0, 0, loc)
+DEF(using_dispose_merge, 1, 0, 0, none)
+DEF(  using_dispose_end, 1, 0, 0, none)
+DEF(        using_check, 2, 1, 1, u8)
+#else
 DEF( using_dispose_init, 1, 0, 1, none)
 DEF(      using_dispose, 3, 1, 1, loc)
 DEF(using_dispose_async, 3, 0, 1, loc)
 DEF(using_dispose_merge, 1, 2, 1, none)
 DEF(  using_dispose_end, 1, 1, 0, none)
 DEF(        using_check, 2, 1, 2, u8)
+#endif
 /* must be the last non short and non temporary opcode */
 DEF(            nop, 1, 0, 0, none)
 
