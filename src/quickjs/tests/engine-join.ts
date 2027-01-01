@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -68,6 +68,10 @@ try {
   writeFileSync(change, '--- a/quickjs.c\n+++ b/quickjs.c\n@@ -1 +1 @@\n-int a;\n+#include "table.inc"\n--- /dev/null\n+++ b/table.inc\n@@ -0,0 +1 @@\n+int a;\n');
   assert.match(run("patch", change).stderr.toString(), /unsupported.*table\.inc/);
   assert.equal(get("core/a.c"), "int a;\nint x;\nint aa;\n");
+  const bom = "\uFEFF#include <dir//file.h> /*\n#endif\n*/\n";
+  put("core/a.c", bom);
+  succeeds("check");
+  put("core/a.c", "int a;\nint x;\nint aa;\n");
   const spaced = `  # include "quickjs.h"\n\t#\tinclude"local.h"\n#include "/absolute.h"\n#include /* JIT */ \\\n"../jit/t2.h"\n#undef malloc\n`;
   writeFileSync(join(root, "spaced.c"), spaced);
   succeeds("split", "spaced.c");
@@ -93,12 +97,78 @@ try {
   const duplicate = '--- a/quickjs.c\n+++ b/quickjs.c\n@@ -1 +1 @@\n-  # include "quickjs.h"\n+#include "core/new.c"\n';
   const duplicateTail = '--- a/quickjs.c\n+++ b/quickjs.c\n@@ -6 +6,2 @@\n #undef malloc\n+#include "core/new.c"\n';
   const spliced = duplicateTail.replace("+6,2", "+6,3").replace("#include", "#inc\\\n+lude");
+  for (const whitespace of ["\f", "\v"]) {
+    put("quickjs.c", driver + "// example \\" + whitespace + "\n%:include \"core/a.c\"\n");
+    succeeds("check");
+  }
+  for (const prefix of ["%:", "\f#", "\v#"]) {
+    put("quickjs.c", driver + prefix + 'include "core/a.c"\n');
+    assert.match(run("check").stderr.toString(), /included twice/);
+  }
+  put("quickjs.c", driver + '#include "core/A.c"\n');
+  const ignoresCase = existsSync(join(engine, "core/A.c"));
+  if (ignoresCase) assert.match(run("check").stderr.toString(), /included twice/);
+  else {
+    succeeds("check");
+    linkSync(join(engine, "core/a.c"), join(engine, "core/A.C"));
+    put("quickjs.c", driver + '#include "core/A.C"\n');
+    assert.match(run("check").stderr.toString(), /included twice/);
+    rmSync(join(engine, "core/A.C"));
+    symlinkSync("a.c", join(engine, "core/A.C"));
+    assert.match(run("check").stderr.toString(), /included twice/);
+    rmSync(join(engine, "core/A.C"));
+  }
+  put("quickjs.c", driver);
   const angle = duplicateTail.replace('"core/new.c"', `<core${"/".repeat(2)}new.c>`);
-  for (const patch of [duplicate, duplicateTail, spliced, angle]) {
+  const aliases = ["%:", "\f#", "\v#"].map(prefix => duplicateTail.replace("#include", prefix + "include"));
+  if (ignoresCase && process.platform !== "win32") symlinkSync("missing", join(engine, "core/A-link"));
+  if (ignoresCase) aliases.push(duplicateTail.replace("core/new.c", "core/New.c"));
+  if (existsSync(join(engine, "Core"))) aliases.push(duplicateTail.replace("core/new.c", "Core/new.c"));
+  for (const patch of [duplicate, duplicateTail, spliced, angle, angle.replace("#include", "%:include"), ...aliases]) {
     writeFileSync(change, patch + addPiece);
     assert.match(run("patch", change).stderr.toString(), /included twice/);
     assert.equal(get("core/a.c"), original);
     assert.equal(get("quickjs.c"), driver);
+  }
+  if (!ignoresCase) {
+    symlinkSync("new.c", join(engine, "core/New.C"));
+    writeFileSync(change, duplicateTail.replace("core/new.c", "core/New.C") + addPiece);
+    assert.match(run("patch", change).stderr.toString(), /included twice/);
+    assert.equal(existsSync(join(engine, "core/new.c")), false);
+    assert.equal(get("quickjs.c"), driver);
+    rmSync(join(engine, "core/New.C"));
+    symlinkSync("core", join(engine, "alias"));
+    symlinkSync("../alias/new.c", join(engine, "core/New.C"));
+    assert.match(run("patch", change).stderr.toString(), /included twice/);
+    assert.equal(existsSync(join(engine, "core/new.c")), false);
+    rmSync(join(engine, "core/New.C"));
+    rmSync(join(engine, "alias"));
+    if (!existsSync(join(engine, "Core"))) {
+      mkdirSync(join(engine, "Fresh"));
+      symlinkSync("../fresh/new.c", join(engine, "Fresh/New.C"));
+      writeFileSync(change, duplicateTail.replace("core/new.c", "Fresh/New.C") + addPiece.replace("core/new.c", "fresh/new.c"));
+      assert.match(run("patch", change).stderr.toString(), /unresolved include alias/);
+      assert.equal(existsSync(join(engine, "fresh")), false);
+      rmSync(join(engine, "Fresh"), { recursive: true });
+    }
+    const twoPieces = addPiece.replace("+2,3", "+2,4").replace(" shared/b.c", "+extra/b.c\tcore\t3\n shared/b.c");
+    writeFileSync(change, duplicateTail.replace("core/new.c", "core/New.C") + twoPieces);
+    symlinkSync("../extra/../core/new.c", join(engine, "core/New.C"));
+    assert.match(run("patch", change).stderr.toString(), /unresolved include alias/);
+    assert.equal(existsSync(join(engine, "core/new.c")), false);
+    rmSync(join(engine, "core/New.C"));
+    writeFileSync(change, duplicateTail.replace("core/new.c", "core/New.C") + addPiece);
+    mkdirSync(join(root, "other/sub"), { recursive: true });
+    writeFileSync(join(root, "other/new.c"), "int other;\n");
+    symlinkSync(join(root, "other/sub"), join(engine, "core/sub"));
+    symlinkSync("sub/../new.c", join(engine, "core/New.C"));
+    succeeds("patch", change);
+    rmSync(join(engine, "core/New.C"));
+    rmSync(join(engine, "core/sub"));
+    put("core/a.c", original);
+    rmSync(join(engine, "core/new.c"));
+    put("cut.tsv", manifest.replace("\t3\n", "\t4\n"));
+    put("quickjs.c", driver);
   }
   const example = spaced.match(/[/]\*.*?\*[/]/)![0].replace("JIT", '\n#include "core/new.c"\n') + "\n";
   const literal = 'const char *s = "\u2028#endif\u2029#include <core/new.c>";\n';
@@ -111,6 +181,34 @@ try {
   succeeds("join", "joined.c");
   assert.equal(readFileSync(join(root, "joined.c"), "utf8"), spaced + example + literal);
   put("quickjs.c", get("quickjs.c").slice(0, -example.length - literal.length));
+  put("shared/b.c", '%:include "../local.h"\n');
+  succeeds("join", "digraph.c");
+  assert.ok(readFileSync(join(root, "digraph.c"), "utf8").includes('%:include "local.h"\n'));
+  succeeds("split", "digraph.c");
+  assert.equal(get("shared/b.c"), '%:include "../local.h"\n');
+  const examples = `/*\n%:include "local.h"\n*/\n#define X \\\n%:include "local.h"\n// x \\\n#include "../local.h"\n`;
+  put("shared/b.c", examples + '#inc\\\nlude "../real.h"\n');
+  succeeds("check");
+  succeeds("join", "examples.c");
+  assert.ok(readFileSync(join(root, "examples.c"), "utf8").includes(examples + '#inc\\\nlude "real.h"\n'));
+  put("shared/b.c", '#include "..\\\n/local.h"\n');
+  succeeds("join", "prefix.c");
+  assert.ok(readFileSync(join(root, "prefix.c"), "utf8").includes('#include "\\\nlocal.h"\n'));
+  put("shared/b.c", '#include "../\\\nlocal.h"\n');
+  succeeds("check");
+  const gapInclude = "#include /*\n#endif\n*/ <stdio.h>\n";
+  const stringize = "#define STR(include) #include <x /* >\n#endif\n*/\n";
+  const slashHeader = "#include <dir//file.h> /*\n#endif\n*/\n";
+  for (const source of [gapInclude, stringize, "\f" + slashHeader, "\v" + slashHeader]) {
+    put("shared/b.c", source);
+    succeeds("join", "directives.c");
+    succeeds("split", "directives.c");
+    assert.equal(get("shared/b.c"), source);
+    put("shared/b.c", source + "#endif\n");
+    assert.match(run("check").stderr.toString(), /unmatched conditional/);
+  }
+  put("shared/b.c", "\f/* leading */ # /* gap */ include /*\n#endif\n*/ <core//a.c>\n");
+  assert.match(run("check").stderr.toString(), /included twice/);
   const guarded = "#if'A' == 65\nint feature;\n#endif\n" + literal;
   put("shared/b.c", guarded);
   succeeds("check");
