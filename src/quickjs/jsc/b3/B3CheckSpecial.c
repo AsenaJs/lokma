@@ -1,6 +1,7 @@
 /// JavaScriptCore: b3/B3CheckSpecial.h, B3CheckSpecial.cpp (BSD, two clauses). Written anew in C. The operands of the Patch: the special, those of the hidden branch, the children of the stackmap
 /// behind the ones that the check itself works on.
 #include "B3StackmapSpecial.h"
+#include "air/AirInternal.h"
 #include "AssemblyHelpers.h"
 #if defined(__x86_64__) || defined(_M_X64)
 #include "X86Assembler.h"
@@ -239,7 +240,7 @@ static const AirSpecialType B3CheckSpecial_checkSpecialType = {
 
 AirSpecial *AirCode_checkSpecial(AirCode *c, AirOpcode branchOpcode, bool branchEffects, uint32_t numArgs, B3StackmapSpecialRoleMode role)
 {
-    B3_check(Air_isDefinitelyTerminal(branchOpcode), "a check has to hide a branch");
+    B3_check((unsigned)branchOpcode < AirOpcode_count && (airOpcodeAttributes[branchOpcode] & AirAttribute_branch), "a check has to hide a branch");
     uint64_t key = (uint64_t)branchOpcode | (uint64_t)branchEffects << 16 | (uint64_t)role << 24 | (uint64_t)numArgs << 32;
     uint64_t *known = HashMap_find(&c->checkSpecials, key);
     if (known)
