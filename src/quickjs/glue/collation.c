@@ -149,10 +149,10 @@ static bool collation_read(JSContext *ctx, JSValueConst locales, JSValueConst op
 
 static bool collation_is_ascii(JSString *text)
 {
-    if (text->is_wide_char)
+    if (js_text_is_wide(text))
         return false;
     uint8_t bits = 0;
-    for (uint32_t i = 0; i < text->len; i++)
+    for (uint32_t i = 0; i < js_text_length(text); i++)
         bits |= str8(text)[i];
     return bits < 0x80;
 }
@@ -161,11 +161,11 @@ static bool collation_is_ascii(JSString *text)
 static const uint16_t *collation_utf16(JSContext *ctx, JSString *text, uint16_t **copy)
 {
     *copy = NULL;
-    if (text->is_wide_char)
+    if (js_text_is_wide(text))
         return str16(text);
-    *copy = js_malloc(ctx, max_int(1, text->len) * sizeof(**copy));
+    *copy = js_malloc(ctx, max_int(1, js_text_length(text)) * sizeof(**copy));
     if (*copy)
-        for (uint32_t i = 0; i < text->len; i++)
+        for (uint32_t i = 0; i < js_text_length(text); i++)
             (*copy)[i] = str8(text)[i];
     return *copy;
 }
@@ -173,12 +173,12 @@ static const uint16_t *collation_utf16(JSContext *ctx, JSString *text, uint16_t 
 static JSValue collation_compare(JSContext *ctx, uint32_t settings, JSString *a, JSString *b)
 {
     if (collation_is_ascii(a) && collation_is_ascii(b))
-        return js_int32(Bun__collatorCompareUTF8(settings, str8(a), a->len, str8(b), b->len));
+        return js_int32(Bun__collatorCompareUTF8(settings, str8(a), js_text_length(a), str8(b), js_text_length(b)));
     uint16_t *a_copy;
     uint16_t *b_copy = NULL;
     const uint16_t *a_units = collation_utf16(ctx, a, &a_copy);
     const uint16_t *b_units = a_units ? collation_utf16(ctx, b, &b_copy) : NULL;
-    JSValue result = b_units ? js_int32(Bun__collatorCompareUTF16(settings, a_units, a->len, b_units, b->len)) : JS_EXCEPTION;
+    JSValue result = b_units ? js_int32(Bun__collatorCompareUTF16(settings, a_units, js_text_length(a), b_units, js_text_length(b))) : JS_EXCEPTION;
     js_free(ctx, a_copy);
     js_free(ctx, b_copy);
     return result;
