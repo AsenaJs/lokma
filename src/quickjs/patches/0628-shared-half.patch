@@ -1,0 +1,4255 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -109,29 +109,6 @@
+ #undef STRINFIGY_
+ #undef STRINGIFY
+ 
+-static inline JSValueConst *vc(JSValue *vals)
+-{
+-    return (JSValueConst *)vals;
+-}
+-
+-static inline JSValue unsafe_unconst(JSValueConst v)
+-{
+-#ifdef JS_CHECK_JSVALUE
+-    return (JSValue)v;
+-#else
+-    return v;
+-#endif
+-}
+-
+-static inline JSValueConst safe_const(JSValue v)
+-{
+-#ifdef JS_CHECK_JSVALUE
+-    return (JSValueConst)v;
+-#else
+-    return v;
+-#endif
+-}
+-
+ enum {
+     /* classid tag        */    /* union usage   | properties */
+     JS_CLASS_OBJECT = 1,        /* must be first */
+@@ -1959,11 +1936,6 @@
+ // Its contents are never read.
+ static const char builtin[JS_ATOM_END];
+ 
+-static inline bool is_builtin_name(const char *name)
+-{
+-    return (uintptr_t)name - (uintptr_t)builtin < JS_ATOM_END;
+-}
+-
+ static const char js_atom_init[] =
+ #define DEF(name, str) str "\0"
+ #include "quickjs-atom.h"
+@@ -2380,6 +2352,48 @@
+ static void js_thrown_finalizer(JSRuntime *rt, JSValueConst val);
+ static void js_thrown_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func);
+ 
++#include "shared/api.h"
++/// What of `core/head.c` touches no layout: one body for both cores. It asks for the rest through functions that each core has its own of.
++
++static inline JSValueConst *vc(JSValue *vals)
++{
++    return (JSValueConst *)vals;
++}
++
++static inline JSValue unsafe_unconst(JSValueConst v)
++{
++#ifdef JS_CHECK_JSVALUE
++    return (JSValue)v;
++#else
++    return v;
++#endif
++}
++
++static inline JSValueConst safe_const(JSValue v)
++{
++#ifdef JS_CHECK_JSVALUE
++    return (JSValueConst)v;
++#else
++    return v;
++#endif
++}
++
++static inline bool is_builtin_name(const char *name)
++{
++    return (uintptr_t)name - (uintptr_t)builtin < JS_ATOM_END;
++}
++
++static JSValue js_dup(JSValueConst v)
++{
++    if (JS_VALUE_HAS_REF_COUNT(v)) {
++        void *p = JS_VALUE_GET_PTR(v);
++        JS_REF_COUNT_INC(p);
++    }
++    return unsafe_unconst(v);
++}
++
++/// What of `core/values.c` touches no layout: one body for both cores. It asks for the rest through functions that each core has its own of.
++
+ static inline bool double_is_int32(double d)
+ {
+     uint64_t u, e;
+@@ -2467,15 +2481,6 @@
+     return JS_MKVAL(JS_TAG_BOOL, (v != 0));
+ }
+ 
+-static JSValue js_dup(JSValueConst v)
+-{
+-    if (JS_VALUE_HAS_REF_COUNT(v)) {
+-        void *p = JS_VALUE_GET_PTR(v);
+-        JS_REF_COUNT_INC(p);
+-    }
+-    return unsafe_unconst(v);
+-}
+-
+ JSValue JS_DupValue(JSContext *ctx, JSValueConst v)
+ {
+     return js_dup(v);
+@@ -2485,7 +2490,6 @@
+ {
+     return js_dup(v);
+ }
+-
+ static no_inline bool js_collect_young(JSRuntime *rt);
+ static void js_plan_young(JSRuntime *rt);
+ 
+@@ -2575,13 +2579,6 @@
+     rt->collection_hook = hook;
+ }
+ 
+-static void js_free_counted_script(JSRuntime *rt, JSCountedScript *script)
+-{
+-    js_free_rt(rt, script->filename);
+-    js_free_rt(rt, script->ranges);
+-    js_free_rt(rt, script);
+-}
+-
+ void JS_SetBlockCounting(JSRuntime *rt, bool is_on)
+ {
+     if (is_on)
+@@ -2714,28 +2711,6 @@
+ /// A block of its own. The small sizes come from js_malloc_batch().
+ static void js_count_steps_done(JSRuntime *rt, size_t steps);
+ 
+-/// Counts work that is done, where no error can be given: the next place that asks the host does it sooner, in every context. A step is about as
+-/// long as a turn of a loop in a script. This is the one means for a pass over a long value, so it stands where all of them come by: at a large
+-/// block of memory, at the C string of a text, at its hash, and at the search with an expression. It is a call, so a short function that runs often
+-/// counts with js_count_quietly().
+-static inline void js_count_steps(JSRuntime *rt, size_t steps)
+-{
+-    if (unlikely(steps >= 16))
+-        js_count_steps_done(rt, steps);
+-}
+-
+-/// The steps for bytes that are written, copied, compared or cleared once.
+-static inline size_t js_steps_of_bytes(size_t size)
+-{
+-    return size / 256;
+-}
+-
+-/// The steps for letters that are read one by one.
+-static inline size_t js_steps_of_letters(size_t length)
+-{
+-    return length / 32;
+-}
+-
+ static void *js_arena_malloc(JSRuntime *rt, size_t size)
+ {
+     if (unlikely(size == 0))
+@@ -3213,6 +3188,102 @@
+     return js_arena_usable_size(rt, ptr);
+ }
+ 
++static inline int string_get(JSString *p, int idx) {
++    return p->is_wide_char ? str16(p)[idx] : str8(p)[idx];
++}
++
++typedef struct JSClassShortDef {
++    JSAtom class_name;
++    JSClassFinalizer *finalizer;
++    JSClassGCMark *gc_mark;
++} JSClassShortDef;
++
++static JSClassShortDef const js_std_class_def[] = {
++    { JS_ATOM_Object, NULL, NULL },                             /* JS_CLASS_OBJECT */
++    { JS_ATOM_Array, js_array_finalizer, js_array_mark },       /* JS_CLASS_ARRAY */
++    { JS_ATOM_Error, js_object_data_finalizer, js_object_data_mark }, /* JS_CLASS_ERROR */
++    { JS_ATOM_Number, js_object_data_finalizer, js_object_data_mark }, /* JS_CLASS_NUMBER */
++    { JS_ATOM_String, js_object_data_finalizer, js_object_data_mark }, /* JS_CLASS_STRING */
++    { JS_ATOM_Boolean, js_object_data_finalizer, js_object_data_mark }, /* JS_CLASS_BOOLEAN */
++    { JS_ATOM_Symbol, js_object_data_finalizer, js_object_data_mark }, /* JS_CLASS_SYMBOL */
++    { JS_ATOM_Arguments, js_array_finalizer, js_array_mark },   /* JS_CLASS_ARGUMENTS */
++    { JS_ATOM_Arguments, js_mapped_arguments_finalizer, js_mapped_arguments_mark }, /* JS_CLASS_MAPPED_ARGUMENTS */
++    { JS_ATOM_Date, js_object_data_finalizer, js_object_data_mark }, /* JS_CLASS_DATE */
++    { JS_ATOM_Object, NULL, NULL },                             /* JS_CLASS_MODULE_NS */
++    { JS_ATOM_Object, js_deferred_module_ns_finalizer, NULL },
++    { JS_ATOM_Object, js_thrown_finalizer, js_thrown_mark },
++    { JS_ATOM_Function, js_c_function_finalizer, js_c_function_mark }, /* JS_CLASS_C_FUNCTION */
++    { JS_ATOM_Function, js_bytecode_function_finalizer, js_bytecode_function_mark }, /* JS_CLASS_BYTECODE_FUNCTION */
++    { JS_ATOM_Function, js_bound_function_finalizer, js_bound_function_mark }, /* JS_CLASS_BOUND_FUNCTION */
++    { JS_ATOM_Function, js_c_function_data_finalizer, js_c_function_data_mark }, /* JS_CLASS_C_FUNCTION_DATA */
++    { JS_ATOM_Function, js_c_closure_finalizer, NULL},                           /* JS_CLASS_C_CLOSURE */
++    { JS_ATOM_GeneratorFunction, js_bytecode_function_finalizer, js_bytecode_function_mark },  /* JS_CLASS_GENERATOR_FUNCTION */
++    { JS_ATOM_ForInIterator, js_for_in_iterator_finalizer, js_for_in_iterator_mark },      /* JS_CLASS_FOR_IN_ITERATOR */
++    { JS_ATOM_RegExp, js_regexp_finalizer, NULL },                              /* JS_CLASS_REGEXP */
++    { JS_ATOM_ArrayBuffer, js_array_buffer_finalizer, NULL },                   /* JS_CLASS_ARRAY_BUFFER */
++    { JS_ATOM_SharedArrayBuffer, js_array_buffer_finalizer, NULL },             /* JS_CLASS_SHARED_ARRAY_BUFFER */
++    { JS_ATOM_Uint8ClampedArray, js_typed_array_finalizer, js_typed_array_mark }, /* JS_CLASS_UINT8C_ARRAY */
++    { JS_ATOM_Int8Array, js_typed_array_finalizer, js_typed_array_mark },       /* JS_CLASS_INT8_ARRAY */
++    { JS_ATOM_Uint8Array, js_typed_array_finalizer, js_typed_array_mark },      /* JS_CLASS_UINT8_ARRAY */
++    { JS_ATOM_Int16Array, js_typed_array_finalizer, js_typed_array_mark },      /* JS_CLASS_INT16_ARRAY */
++    { JS_ATOM_Uint16Array, js_typed_array_finalizer, js_typed_array_mark },     /* JS_CLASS_UINT16_ARRAY */
++    { JS_ATOM_Int32Array, js_typed_array_finalizer, js_typed_array_mark },      /* JS_CLASS_INT32_ARRAY */
++    { JS_ATOM_Uint32Array, js_typed_array_finalizer, js_typed_array_mark },     /* JS_CLASS_UINT32_ARRAY */
++    { JS_ATOM_BigInt64Array, js_typed_array_finalizer, js_typed_array_mark },   /* JS_CLASS_BIG_INT64_ARRAY */
++    { JS_ATOM_BigUint64Array, js_typed_array_finalizer, js_typed_array_mark },  /* JS_CLASS_BIG_UINT64_ARRAY */
++    { JS_ATOM_Float16Array, js_typed_array_finalizer, js_typed_array_mark },    /* JS_CLASS_FLOAT16_ARRAY */
++    { JS_ATOM_Float32Array, js_typed_array_finalizer, js_typed_array_mark },    /* JS_CLASS_FLOAT32_ARRAY */
++    { JS_ATOM_Float64Array, js_typed_array_finalizer, js_typed_array_mark },    /* JS_CLASS_FLOAT64_ARRAY */
++    { JS_ATOM_DataView, js_typed_array_finalizer, js_typed_array_mark },        /* JS_CLASS_DATAVIEW */
++    { JS_ATOM_BigInt, js_object_data_finalizer, js_object_data_mark },      /* JS_CLASS_BIG_INT */
++    { JS_ATOM_Map, js_map_finalizer, js_map_mark },             /* JS_CLASS_MAP */
++    { JS_ATOM_Set, js_map_finalizer, js_map_mark },             /* JS_CLASS_SET */
++    { JS_ATOM_WeakMap, js_map_finalizer, NULL },         /* JS_CLASS_WEAKMAP */
++    { JS_ATOM_WeakSet, js_map_finalizer, NULL },         /* JS_CLASS_WEAKSET */
++    { JS_ATOM_Iterator, NULL, NULL },                           /* JS_CLASS_ITERATOR */
++    { JS_ATOM_IteratorConcat, js_iterator_concat_finalizer, js_iterator_concat_mark }, /* JS_CLASS_ITERATOR_CONCAT */
++    { JS_ATOM_IteratorHelper, js_iterator_helper_finalizer, js_iterator_helper_mark }, /* JS_CLASS_ITERATOR_HELPER */
++    { JS_ATOM_IteratorWrap, js_iterator_wrap_finalizer, js_iterator_wrap_mark }, /* JS_CLASS_ITERATOR_WRAP */
++    { JS_ATOM_Map_Iterator, js_map_iterator_finalizer, js_map_iterator_mark }, /* JS_CLASS_MAP_ITERATOR */
++    { JS_ATOM_Set_Iterator, js_map_iterator_finalizer, js_map_iterator_mark }, /* JS_CLASS_SET_ITERATOR */
++    { JS_ATOM_Array_Iterator, js_array_iterator_finalizer, js_array_iterator_mark }, /* JS_CLASS_ARRAY_ITERATOR */
++    { JS_ATOM_String_Iterator, js_array_iterator_finalizer, js_array_iterator_mark }, /* JS_CLASS_STRING_ITERATOR */
++    { JS_ATOM_RegExp_String_Iterator, js_regexp_string_iterator_finalizer, js_regexp_string_iterator_mark }, /* JS_CLASS_REGEXP_STRING_ITERATOR */
++    { JS_ATOM_Generator, js_generator_finalizer, js_generator_mark }, /* JS_CLASS_GENERATOR */
++    { JS_ATOM_DisposableStack, js_disposable_stack_finalizer, js_disposable_stack_mark }, /* JS_CLASS_DISPOSABLE_STACK */
++};
++
++/// What of `core/memory.c` touches no layout: one body for both cores. It asks for the rest through functions that each core has its own of.
++
++static void js_free_counted_script(JSRuntime *rt, JSCountedScript *script)
++{
++    js_free_rt(rt, script->filename);
++    js_free_rt(rt, script->ranges);
++    js_free_rt(rt, script);
++}
++
++/// Counts work that is done, where no error can be given: the next place that asks the host does it sooner, in every context. A step is about as
++/// long as a turn of a loop in a script. This is the one means for a pass over a long value, so it stands where all of them come by: at a large
++/// block of memory, at the C string of a text, at its hash, and at the search with an expression. It is a call, so a short function that runs often
++/// counts with js_count_quietly().
++static inline void js_count_steps(JSRuntime *rt, size_t steps)
++{
++    if (unlikely(steps >= 16))
++        js_count_steps_done(rt, steps);
++}
++
++/// The steps for bytes that are written, copied, compared or cleared once.
++static inline size_t js_steps_of_bytes(size_t size)
++{
++    return size / 256;
++}
++
++/// The steps for letters that are read one by one.
++static inline size_t js_steps_of_letters(size_t length)
++{
++    return length / 32;
++}
++
+ /**
+  * This used to be implemented as malloc + memset, but using calloc
+  * yields better performance in initial, bursty allocations, something useful
+@@ -3340,71 +3411,6 @@
+     return c >= '0' && c <= '9';
+ }
+ 
+-static inline int string_get(JSString *p, int idx) {
+-    return p->is_wide_char ? str16(p)[idx] : str8(p)[idx];
+-}
+-
+-typedef struct JSClassShortDef {
+-    JSAtom class_name;
+-    JSClassFinalizer *finalizer;
+-    JSClassGCMark *gc_mark;
+-} JSClassShortDef;
+-
+-static JSClassShortDef const js_std_class_def[] = {
+-    { JS_ATOM_Object, NULL, NULL },                             /* JS_CLASS_OBJECT */
+-    { JS_ATOM_Array, js_array_finalizer, js_array_mark },       /* JS_CLASS_ARRAY */
+-    { JS_ATOM_Error, js_object_data_finalizer, js_object_data_mark }, /* JS_CLASS_ERROR */
+-    { JS_ATOM_Number, js_object_data_finalizer, js_object_data_mark }, /* JS_CLASS_NUMBER */
+-    { JS_ATOM_String, js_object_data_finalizer, js_object_data_mark }, /* JS_CLASS_STRING */
+-    { JS_ATOM_Boolean, js_object_data_finalizer, js_object_data_mark }, /* JS_CLASS_BOOLEAN */
+-    { JS_ATOM_Symbol, js_object_data_finalizer, js_object_data_mark }, /* JS_CLASS_SYMBOL */
+-    { JS_ATOM_Arguments, js_array_finalizer, js_array_mark },   /* JS_CLASS_ARGUMENTS */
+-    { JS_ATOM_Arguments, js_mapped_arguments_finalizer, js_mapped_arguments_mark }, /* JS_CLASS_MAPPED_ARGUMENTS */
+-    { JS_ATOM_Date, js_object_data_finalizer, js_object_data_mark }, /* JS_CLASS_DATE */
+-    { JS_ATOM_Object, NULL, NULL },                             /* JS_CLASS_MODULE_NS */
+-    { JS_ATOM_Object, js_deferred_module_ns_finalizer, NULL },
+-    { JS_ATOM_Object, js_thrown_finalizer, js_thrown_mark },
+-    { JS_ATOM_Function, js_c_function_finalizer, js_c_function_mark }, /* JS_CLASS_C_FUNCTION */
+-    { JS_ATOM_Function, js_bytecode_function_finalizer, js_bytecode_function_mark }, /* JS_CLASS_BYTECODE_FUNCTION */
+-    { JS_ATOM_Function, js_bound_function_finalizer, js_bound_function_mark }, /* JS_CLASS_BOUND_FUNCTION */
+-    { JS_ATOM_Function, js_c_function_data_finalizer, js_c_function_data_mark }, /* JS_CLASS_C_FUNCTION_DATA */
+-    { JS_ATOM_Function, js_c_closure_finalizer, NULL},                           /* JS_CLASS_C_CLOSURE */
+-    { JS_ATOM_GeneratorFunction, js_bytecode_function_finalizer, js_bytecode_function_mark },  /* JS_CLASS_GENERATOR_FUNCTION */
+-    { JS_ATOM_ForInIterator, js_for_in_iterator_finalizer, js_for_in_iterator_mark },      /* JS_CLASS_FOR_IN_ITERATOR */
+-    { JS_ATOM_RegExp, js_regexp_finalizer, NULL },                              /* JS_CLASS_REGEXP */
+-    { JS_ATOM_ArrayBuffer, js_array_buffer_finalizer, NULL },                   /* JS_CLASS_ARRAY_BUFFER */
+-    { JS_ATOM_SharedArrayBuffer, js_array_buffer_finalizer, NULL },             /* JS_CLASS_SHARED_ARRAY_BUFFER */
+-    { JS_ATOM_Uint8ClampedArray, js_typed_array_finalizer, js_typed_array_mark }, /* JS_CLASS_UINT8C_ARRAY */
+-    { JS_ATOM_Int8Array, js_typed_array_finalizer, js_typed_array_mark },       /* JS_CLASS_INT8_ARRAY */
+-    { JS_ATOM_Uint8Array, js_typed_array_finalizer, js_typed_array_mark },      /* JS_CLASS_UINT8_ARRAY */
+-    { JS_ATOM_Int16Array, js_typed_array_finalizer, js_typed_array_mark },      /* JS_CLASS_INT16_ARRAY */
+-    { JS_ATOM_Uint16Array, js_typed_array_finalizer, js_typed_array_mark },     /* JS_CLASS_UINT16_ARRAY */
+-    { JS_ATOM_Int32Array, js_typed_array_finalizer, js_typed_array_mark },      /* JS_CLASS_INT32_ARRAY */
+-    { JS_ATOM_Uint32Array, js_typed_array_finalizer, js_typed_array_mark },     /* JS_CLASS_UINT32_ARRAY */
+-    { JS_ATOM_BigInt64Array, js_typed_array_finalizer, js_typed_array_mark },   /* JS_CLASS_BIG_INT64_ARRAY */
+-    { JS_ATOM_BigUint64Array, js_typed_array_finalizer, js_typed_array_mark },  /* JS_CLASS_BIG_UINT64_ARRAY */
+-    { JS_ATOM_Float16Array, js_typed_array_finalizer, js_typed_array_mark },    /* JS_CLASS_FLOAT16_ARRAY */
+-    { JS_ATOM_Float32Array, js_typed_array_finalizer, js_typed_array_mark },    /* JS_CLASS_FLOAT32_ARRAY */
+-    { JS_ATOM_Float64Array, js_typed_array_finalizer, js_typed_array_mark },    /* JS_CLASS_FLOAT64_ARRAY */
+-    { JS_ATOM_DataView, js_typed_array_finalizer, js_typed_array_mark },        /* JS_CLASS_DATAVIEW */
+-    { JS_ATOM_BigInt, js_object_data_finalizer, js_object_data_mark },      /* JS_CLASS_BIG_INT */
+-    { JS_ATOM_Map, js_map_finalizer, js_map_mark },             /* JS_CLASS_MAP */
+-    { JS_ATOM_Set, js_map_finalizer, js_map_mark },             /* JS_CLASS_SET */
+-    { JS_ATOM_WeakMap, js_map_finalizer, NULL },         /* JS_CLASS_WEAKMAP */
+-    { JS_ATOM_WeakSet, js_map_finalizer, NULL },         /* JS_CLASS_WEAKSET */
+-    { JS_ATOM_Iterator, NULL, NULL },                           /* JS_CLASS_ITERATOR */
+-    { JS_ATOM_IteratorConcat, js_iterator_concat_finalizer, js_iterator_concat_mark }, /* JS_CLASS_ITERATOR_CONCAT */
+-    { JS_ATOM_IteratorHelper, js_iterator_helper_finalizer, js_iterator_helper_mark }, /* JS_CLASS_ITERATOR_HELPER */
+-    { JS_ATOM_IteratorWrap, js_iterator_wrap_finalizer, js_iterator_wrap_mark }, /* JS_CLASS_ITERATOR_WRAP */
+-    { JS_ATOM_Map_Iterator, js_map_iterator_finalizer, js_map_iterator_mark }, /* JS_CLASS_MAP_ITERATOR */
+-    { JS_ATOM_Set_Iterator, js_map_iterator_finalizer, js_map_iterator_mark }, /* JS_CLASS_SET_ITERATOR */
+-    { JS_ATOM_Array_Iterator, js_array_iterator_finalizer, js_array_iterator_mark }, /* JS_CLASS_ARRAY_ITERATOR */
+-    { JS_ATOM_String_Iterator, js_array_iterator_finalizer, js_array_iterator_mark }, /* JS_CLASS_STRING_ITERATOR */
+-    { JS_ATOM_RegExp_String_Iterator, js_regexp_string_iterator_finalizer, js_regexp_string_iterator_mark }, /* JS_CLASS_REGEXP_STRING_ITERATOR */
+-    { JS_ATOM_Generator, js_generator_finalizer, js_generator_mark }, /* JS_CLASS_GENERATOR */
+-    { JS_ATOM_DisposableStack, js_disposable_stack_finalizer, js_disposable_stack_mark }, /* JS_CLASS_DISPOSABLE_STACK */
+-};
+-
+ static int init_class_range(JSRuntime *rt, JSClassShortDef const *tab,
+                             int start, int count)
+ {
+@@ -3421,7 +3427,6 @@
+     }
+     return 0;
+ }
+-
+ /* Uses code from LLVM project. */
+ static inline uintptr_t js_get_stack_pointer(void)
+ {
+@@ -3599,16 +3604,6 @@
+     return NULL;
+ }
+ 
+-void *JS_GetRuntimeOpaque(JSRuntime *rt)
+-{
+-    return rt->user_opaque;
+-}
+-
+-void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque)
+-{
+-    rt->user_opaque = opaque;
+-}
+-
+ void JS_SetLocaleSupport(JSRuntime *rt, JSTimeZoneNameFunc *func)
+ {
+     rt->time_zone_name = func;
+@@ -3740,11 +3735,6 @@
+ };
+ #endif // QJS_FREERTOS
+ 
+-JSRuntime *JS_NewRuntime(void)
+-{
+-    return JS_NewRuntime3(NULL);
+-}
+-
+ JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque)
+ {
+     JSRuntimeOptions options = {
+@@ -3914,16 +3904,6 @@
+     return 0;
+ }
+ 
+-static int js_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
+-                          int argc, JSValueConst *argv,
+-                          JSValueConst async_context)
+-{
+-    if (likely(js_try_enqueue_job(ctx, job_func, argc, argv, async_context) == 0))
+-        return 0;
+-    JS_ThrowOutOfMemory(ctx);
+-    return -1;
+-}
+-
+ /// Puts the oldest job that `ctx` holds in front of all that wait. False if it holds none.
+ static bool js_release_held_job(JSContext *ctx)
+ {
+@@ -3949,24 +3929,11 @@
+     ctx->rt->has_held_jobs = true;
+ }
+ 
+-int JS_EnqueueJob(JSContext *ctx, JSJobFunc *job_func,
+-                  int argc, JSValueConst *argv)
+-{
+-    return js_enqueue_job(ctx, job_func, argc, argv, ctx->rt->async_context);
+-}
+-
+ JSValue JS_GetAsyncContext(JSRuntime *rt)
+ {
+     return js_dup(rt->async_context);
+ }
+ 
+-void JS_SetAsyncContext(JSRuntime *rt, JSValue async_context)
+-{
+-    JSValue previous = rt->async_context;
+-    rt->async_context = async_context;
+-    JS_FreeValueRT(rt, previous);
+-}
+-
+ bool JS_IsJobPending(JSRuntime *rt)
+ {
+     return !list_empty(&rt->job_list);
+@@ -4038,6 +4005,45 @@
+     return ret;
+ }
+ 
++/// What of `core/runtime.c` touches no layout: one body for both cores. It asks for the rest through functions that each core has its own of.
++
++void *JS_GetRuntimeOpaque(JSRuntime *rt)
++{
++    return rt->user_opaque;
++}
++
++void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque)
++{
++    rt->user_opaque = opaque;
++}
++
++JSRuntime *JS_NewRuntime(void)
++{
++    return JS_NewRuntime3(NULL);
++}
++
++static int js_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
++                          int argc, JSValueConst *argv,
++                          JSValueConst async_context)
++{
++    if (likely(js_try_enqueue_job(ctx, job_func, argc, argv, async_context) == 0))
++        return 0;
++    JS_ThrowOutOfMemory(ctx);
++    return -1;
++}
++
++int JS_EnqueueJob(JSContext *ctx, JSJobFunc *job_func,
++                  int argc, JSValueConst *argv)
++{
++    return js_enqueue_job(ctx, job_func, argc, argv, ctx->rt->async_context);
++}
++
++void JS_SetAsyncContext(JSRuntime *rt, JSValue async_context)
++{
++    JSValue previous = rt->async_context;
++    rt->async_context = async_context;
++    JS_FreeValueRT(rt, previous);
++}
+ static inline uint32_t atom_get_free(const JSAtomStruct *p)
+ {
+     return (uintptr_t)p >> 1;
+@@ -4421,21 +4427,6 @@
+         abort();
+ }
+ 
+-/// What the makers of the objects of a context answer at their end: -1 when memory ran out since `count` was read, so that something is missing.
+-static int js_made_all(JSContext *ctx, uint32_t count)
+-{
+-    return ctx->rt->out_of_memory_count == count ? 0 : -1;
+-}
+-
+-/// Frees a context that could not be made as a whole, and the error of out of memory that came of it.
+-static JSContext *js_abandon_context(JSContext *ctx, uint32_t out_of_memory_count)
+-{
+-    if (ctx->rt->out_of_memory_count != out_of_memory_count)
+-        JS_FreeValue(ctx, JS_GetException(ctx));
+-    JS_FreeContext(ctx);
+-    return NULL;
+-}
+-
+ JSContext *JS_NewContextRaw(JSRuntime *rt)
+ {
+     uint32_t count = rt->out_of_memory_count;
+@@ -4486,45 +4477,6 @@
+     return ctx;
+ }
+ 
+-JSContext *JS_NewContext(JSRuntime *rt)
+-{
+-    uint32_t count = rt->out_of_memory_count;
+-    JSContext *ctx;
+-    ctx = JS_NewContextRaw(rt);
+-    if (!ctx)
+-        return NULL;
+-
+-    if (JS_AddIntrinsicBaseObjects(ctx) ||
+-        JS_AddIntrinsicDate(ctx) ||
+-        JS_AddIntrinsicEval(ctx) ||
+-        JS_AddIntrinsicRegExp(ctx) ||
+-        JS_AddIntrinsicJSON(ctx) ||
+-        JS_AddIntrinsicProxy(ctx) ||
+-        JS_AddIntrinsicMapSet(ctx) ||
+-        JS_AddIntrinsicTypedArrays(ctx) ||
+-        JS_AddIntrinsicPromise(ctx) ||
+-        JS_AddIntrinsicWeakRef(ctx) ||
+-        JS_AddIntrinsicAToB(ctx) ||
+-#if defined(LOKMA_WASM) && !defined(LOKMA_WASM_HOSTED)
+-        JS_AddIntrinsicWebAssembly(ctx) ||
+-#endif
+-        JS_AddPerformance(ctx) ||
+-        js_made_all(ctx, count))
+-        return js_abandon_context(ctx, count);
+-
+-    return ctx;
+-}
+-
+-void *JS_GetContextOpaque(JSContext *ctx)
+-{
+-    return ctx->user_opaque;
+-}
+-
+-void JS_SetContextOpaque(JSContext *ctx, void *opaque)
+-{
+-    ctx->user_opaque = opaque;
+-}
+-
+ /* set the new value and free the old value after (freeing the value
+    can reallocate the object data) */
+ static inline void set_value(JSContext *ctx, JSValue *pval, JSValue new_val)
+@@ -4592,11 +4544,6 @@
+     return js_dup(ctx->class_proto[class_id]);
+ }
+ 
+-JSValue JS_GetFunctionProto(JSContext *ctx)
+-{
+-    return js_dup(ctx->function_proto);
+-}
+-
+ typedef enum JSFreeModuleEnum {
+     JS_FREE_MODULE_ALL,
+     JS_FREE_MODULE_NOT_RESOLVED,
+@@ -4795,11 +4742,6 @@
+     js_free_rt(ctx->rt, ctx);
+ }
+ 
+-JSRuntime *JS_GetRuntime(JSContext *ctx)
+-{
+-    return ctx->rt;
+-}
+-
+ static void update_stack_limit(JSRuntime *rt)
+ {
+     if (rt->stack_size == 0 || rt->stack_top < rt->stack_size) {
+@@ -4849,6 +4791,71 @@
+     return sf && sf->is_strict_mode;
+ }
+ 
++/// What of `core/contexts.c` touches no layout: one body for both cores. It asks for the rest through functions that each core has its own of.
++
++/// What the makers of the objects of a context answer at their end: -1 when memory ran out since `count` was read, so that something is missing.
++static int js_made_all(JSContext *ctx, uint32_t count)
++{
++    return ctx->rt->out_of_memory_count == count ? 0 : -1;
++}
++
++/// Frees a context that could not be made as a whole, and the error of out of memory that came of it.
++static JSContext *js_abandon_context(JSContext *ctx, uint32_t out_of_memory_count)
++{
++    if (ctx->rt->out_of_memory_count != out_of_memory_count)
++        JS_FreeValue(ctx, JS_GetException(ctx));
++    JS_FreeContext(ctx);
++    return NULL;
++}
++
++JSContext *JS_NewContext(JSRuntime *rt)
++{
++    uint32_t count = rt->out_of_memory_count;
++    JSContext *ctx;
++    ctx = JS_NewContextRaw(rt);
++    if (!ctx)
++        return NULL;
++
++    if (JS_AddIntrinsicBaseObjects(ctx) ||
++        JS_AddIntrinsicDate(ctx) ||
++        JS_AddIntrinsicEval(ctx) ||
++        JS_AddIntrinsicRegExp(ctx) ||
++        JS_AddIntrinsicJSON(ctx) ||
++        JS_AddIntrinsicProxy(ctx) ||
++        JS_AddIntrinsicMapSet(ctx) ||
++        JS_AddIntrinsicTypedArrays(ctx) ||
++        JS_AddIntrinsicPromise(ctx) ||
++        JS_AddIntrinsicWeakRef(ctx) ||
++        JS_AddIntrinsicAToB(ctx) ||
++#if defined(LOKMA_WASM) && !defined(LOKMA_WASM_HOSTED)
++        JS_AddIntrinsicWebAssembly(ctx) ||
++#endif
++        JS_AddPerformance(ctx) ||
++        js_made_all(ctx, count))
++        return js_abandon_context(ctx, count);
++
++    return ctx;
++}
++
++void *JS_GetContextOpaque(JSContext *ctx)
++{
++    return ctx->user_opaque;
++}
++
++void JS_SetContextOpaque(JSContext *ctx, void *opaque)
++{
++    ctx->user_opaque = opaque;
++}
++
++JSValue JS_GetFunctionProto(JSContext *ctx)
++{
++    return js_dup(ctx->function_proto);
++}
++
++JSRuntime *JS_GetRuntime(JSContext *ctx)
++{
++    return ctx->rt;
++}
+ /* JSAtom support */
+ 
+ #define JS_ATOM_TAG_INT (1U << 31)
+@@ -6425,6 +6432,8 @@
+     return 0;
+ }
+ 
++/// What of `core/classes.c` touches no layout: one body for both cores. It asks for the rest through functions that each core has its own of.
++
+ int JS_NewClass(JSRuntime *rt, JSClassID class_id, const JSClassDef *class_def)
+ {
+     int ret, len;
+@@ -6442,7 +6451,6 @@
+     JS_FreeAtomRT(rt, name);
+     return ret;
+ }
+-
+ static inline JSValue js_empty_string(JSRuntime *rt)
+ {
+     JSAtomStruct *p = rt->atom_array[JS_ATOM_empty_string];
+@@ -7210,28 +7218,6 @@
+     return js_free_cstring(rt, ptr);
+ }
+ 
+-static int memcmp16_8(const uint16_t *src1, const uint8_t *src2, int len)
+-{
+-    int c, i;
+-    for(i = 0; i < len; i++) {
+-        c = src1[i] - src2[i];
+-        if (c != 0)
+-            return c;
+-    }
+-    return 0;
+-}
+-
+-static int memcmp16(const uint16_t *src1, const uint16_t *src2, int len)
+-{
+-    int c, i;
+-    for(i = 0; i < len; i++) {
+-        c = src1[i] - src2[i];
+-        if (c != 0)
+-            return c;
+-    }
+-    return 0;
+-}
+-
+ static int js_string_memcmp(JSString *p1, JSString *p2, int len)
+ {
+     int res;
+@@ -7781,6 +7767,29 @@
+     return js_new_string_rope(ctx, op1, op2);
+ }
+ 
++/// What of `core/texts.c` touches no layout: one body for both cores. It asks for the rest through functions that each core has its own of.
++
++static int memcmp16_8(const uint16_t *src1, const uint8_t *src2, int len)
++{
++    int c, i;
++    for(i = 0; i < len; i++) {
++        c = src1[i] - src2[i];
++        if (c != 0)
++            return c;
++    }
++    return 0;
++}
++
++static int memcmp16(const uint16_t *src1, const uint16_t *src2, int len)
++{
++    int c, i;
++    for(i = 0; i < len; i++) {
++        c = src1[i] - src2[i];
++        if (c != 0)
++            return c;
++    }
++    return 0;
++}
+ /* Shape support */
+ 
+ static inline size_t get_shape_size(size_t hash_size, size_t prop_size)
+@@ -8084,13 +8093,6 @@
+                          JS_PROP_INITIAL_SIZE);
+ }
+ 
+-static JSObject *object_or_null(JSValueConst val)
+-{
+-    if (JS_TAG_OBJECT == JS_VALUE_GET_TAG(val))
+-        return JS_VALUE_GET_OBJ(val);
+-    return NULL;
+-}
+-
+ static int add_shape_property(JSContext *ctx, JSShape **psh,
+                               JSObject *p, JSAtom atom, int prop_flags);
+ 
+@@ -8579,6 +8581,14 @@
+ 
+ _Static_assert(offsetof(JSObject, class_id) == sizeof(JSGCObjectHeader) + sizeof(uint16_t), "the flags and the class of an object fill one word");
+ 
++/// What of `core/shapes.c` touches no layout: one body for both cores. It asks for the rest through functions that each core has its own of.
++
++static JSObject *object_or_null(JSValueConst val)
++{
++    if (JS_TAG_OBJECT == JS_VALUE_GET_TAG(val))
++        return JS_VALUE_GET_OBJ(val);
++    return NULL;
++}
+ /// Writes the flags and the class of a new object with one store: extensible, every other flag off. Flag by flag the compiler
+ /// reads the word back that it has just written a part of, and the processor has to wait until that part is in the cache.
+ static inline void js_init_object_head(JSObject *p, JSClassID class_id)
+@@ -8832,29 +8842,6 @@
+     return JS_NewObjectFromShape(ctx, sh, class_id, NULL);
+ }
+ 
+-/* WARNING: the shape is not hashed. It is used for objects where
+-   factorizing the shape is not relevant (prototypes, constructors) */
+-static JSValue JS_NewObjectProtoClassAlloc(JSContext *ctx, JSValueConst proto_val,
+-                                           JSClassID class_id, int n_alloc_props)
+-{
+-    JSShape *sh;
+-    JSObject *proto;
+-    int hash_size, hash_bits;
+-
+-    if (n_alloc_props <= JS_PROP_INITIAL_SIZE) {
+-        n_alloc_props = JS_PROP_INITIAL_SIZE;
+-        hash_size = JS_PROP_INITIAL_HASH_SIZE;
+-    } else {
+-        hash_bits = 32 - clz32(n_alloc_props - 1); /* ceil(log2(radix)) */
+-        hash_size = 1 << hash_bits;
+-    }
+-    proto = object_or_null(proto_val);
+-    sh = js_new_shape_nohash(ctx, proto, hash_size, n_alloc_props);
+-    if (!sh)
+-        return JS_EXCEPTION;
+-    return JS_NewObjectFromShape(ctx, sh, class_id, NULL);
+-}
+-
+ static int JS_SetObjectData(JSContext *ctx, JSValueConst obj, JSValue val)
+ {
+     JSObject *p;
+@@ -8878,79 +8865,6 @@
+     return -1;
+ }
+ 
+-JSValue JS_NewObjectClass(JSContext *ctx, JSClassID class_id)
+-{
+-    return JS_NewObjectProtoClass(ctx, ctx->class_proto[class_id], class_id);
+-}
+-
+-JSValue JS_NewObjectProto(JSContext *ctx, JSValueConst proto)
+-{
+-    return JS_NewObjectProtoClass(ctx, proto, JS_CLASS_OBJECT);
+-}
+-
+-JSValue JS_NewObjectFrom(JSContext *ctx, int count, const JSAtom *props,
+-                         const JSValue *values)
+-{
+-    JSValue obj;
+-    int i;
+-
+-    obj = JS_NewObject(ctx);
+-    if (JS_IsException(obj))
+-        return JS_EXCEPTION;
+-    for (i = 0; i < count; i++)
+-        if (JS_SetProperty(ctx, obj, props[i], values[i]) < 0)
+-            goto fail;
+-    return obj;
+-fail:
+-    for (/*empty*/; i < count; i++)
+-        JS_FreeValue(ctx, values[i]);
+-    JS_FreeValue(ctx, obj);
+-    return JS_EXCEPTION;
+-}
+-
+-JSValue JS_NewObjectFromStr(JSContext *ctx, int count, const char **props,
+-                            const JSValue *values)
+-{
+-    JSAtom atoms_s[16], *atoms = atoms_s;
+-    JSValue ret;
+-    int i;
+-
+-    i = 0;
+-    ret = JS_EXCEPTION;
+-    if (count < 1)
+-        goto out;
+-    if (count > (int)countof(atoms_s)) {
+-        atoms = js_malloc(ctx, count * sizeof(*atoms));
+-        if (!atoms)
+-            return JS_EXCEPTION;
+-    }
+-    for (i = 0; i < count; i++) {
+-        atoms[i] = JS_NewAtom(ctx, props[i]);
+-        if (atoms[i] == JS_ATOM_NULL)
+-            goto out;
+-    }
+-    ret = JS_NewObjectFrom(ctx, count, atoms, values);
+-out:
+-    while (i-- > 0)
+-        JS_FreeAtom(ctx, atoms[i]);
+-    if (atoms != atoms_s)
+-        js_free(ctx, atoms);
+-    return ret;
+-}
+-
+-JSValue JS_NewArray(JSContext *ctx)
+-{
+-    return JS_NewArrayFrom(ctx, 0, NULL);
+-}
+-
+-/// Moves values into a block that nobody else has seen. Without a loop for two at once, because most have one to four.
+-static inline __attribute__((always_inline)) void js_move_values(JSValue *to, const JSValue *from, int count)
+-{
+-    #pragma clang loop unroll(disable) vectorize(disable)
+-    for (const JSValue *end = from + count; from != end; from++, to++)
+-        *to = *from;
+-}
+-
+ static inline __attribute__((always_inline)) JSValue js_new_array_of_values(JSContext *ctx, int count, const JSValue *values)
+ {
+     JSValue *arr = NULL;
+@@ -9004,12 +8918,6 @@
+     return list;
+ }
+ 
+-// note: takes ownership of |values|, unlike js_create_array
+-JSValue JS_NewArrayFrom(JSContext *ctx, int count, const JSValue *values)
+-{
+-    return js_new_array_of_values(ctx, count, values);
+-}
+-
+ /// An object with the shape `sh`, whose properties are all values, and `values` in this order, which it takes over, also when it fails.
+ static inline __attribute__((always_inline)) JSValue js_new_object_of_values(JSContext *ctx, JSShape *sh, const JSValue *values)
+ {
+@@ -9095,14 +9003,6 @@
+                                   JS_AtomToString(ctx, name), JS_PROP_CONFIGURABLE);
+ }
+ 
+-static bool js_class_has_bytecode(JSClassID class_id)
+-{
+-    return (class_id == JS_CLASS_BYTECODE_FUNCTION ||
+-            class_id == JS_CLASS_GENERATOR_FUNCTION ||
+-            class_id == JS_CLASS_ASYNC_FUNCTION ||
+-            class_id == JS_CLASS_ASYNC_GENERATOR_FUNCTION);
+-}
+-
+ /* return NULL without exception if not a function or no bytecode */
+ static JSFunctionBytecode *JS_GetFunctionBytecode(JSValueConst val)
+ {
+@@ -9230,30 +9130,6 @@
+     return JS_AtomToString(ctx, name);
+ }
+ 
+-/* Modify the name of a method according to the atom and
+-   'flags'. 'flags' is a bitmask of JS_PROP_HAS_GET and
+-   JS_PROP_HAS_SET. Also set the home object of the method.
+-   Return < 0 if exception. */
+-static int js_method_set_properties(JSContext *ctx, JSValue func_obj,
+-                                    JSAtom name, int flags, JSValue home_obj)
+-{
+-    JSValue name_str;
+-
+-    name_str = js_get_function_name(ctx, name);
+-    if (flags & JS_PROP_HAS_GET) {
+-        name_str = JS_ConcatString3(ctx, "get ", name_str, "");
+-    } else if (flags & JS_PROP_HAS_SET) {
+-        name_str = JS_ConcatString3(ctx, "set ", name_str, "");
+-    }
+-    if (JS_IsException(name_str))
+-        return -1;
+-    if (JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name, name_str,
+-                               JS_PROP_CONFIGURABLE) < 0)
+-        return -1;
+-    js_method_set_home_object(ctx, func_obj, home_obj);
+-    return 0;
+-}
+-
+ static uint8_t t2_answer_of(JSCFunction *func, int magic);
+ 
+ /// Puts another function of the same kind into an object that the engine made. Only this and JS_NewCFunction4() write a function there, so
+@@ -9316,37 +9192,6 @@
+     return func_obj;
+ }
+ 
+-/* Note: at least 'length' arguments will be readable in 'argv' */
+-/* `name` may be NULL, pure ASCII or UTF-8 encoded */
+-JSValue JS_NewCFunction3(JSContext *ctx, JSCFunction *func,
+-                         const char *name,
+-                         int length, JSCFunctionEnum cproto, int magic,
+-                         JSValueConst proto_val, int n_fields)
+-{
+-    JSValue func_obj;
+-    JSAtom name_atom;
+-
+-    name_atom = JS_ATOM_empty_string;
+-    if (name && *name) {
+-        name_atom = JS_NewAtom(ctx, name);
+-        if (name_atom == JS_ATOM_NULL)
+-            return JS_EXCEPTION;
+-    }
+-    func_obj = JS_NewCFunction4(ctx, func, name_atom, length, cproto, magic,
+-                                proto_val, n_fields);
+-    JS_FreeAtom(ctx, name_atom);
+-    return func_obj;
+-}
+-
+-/* Note: at least 'length' arguments will be readable in 'argv' */
+-JSValue JS_NewCFunction2(JSContext *ctx, JSCFunction *func,
+-                         const char *name,
+-                         int length, JSCFunctionEnum cproto, int magic)
+-{
+-    return JS_NewCFunction3(ctx, func, name, length, cproto, magic,
+-                            ctx->function_proto, 0);
+-}
+-
+ typedef struct JSCFunctionDataRecord {
+     JSCFunctionData *func;
+     int data_len;
+@@ -9651,6 +9496,172 @@
+     return func_obj;
+ }
+ 
++/// What of `core/objects.c` touches no layout: one body for both cores. It asks for the rest through functions that each core has its own of.
++
++/* WARNING: the shape is not hashed. It is used for objects where
++   factorizing the shape is not relevant (prototypes, constructors) */
++static JSValue JS_NewObjectProtoClassAlloc(JSContext *ctx, JSValueConst proto_val,
++                                           JSClassID class_id, int n_alloc_props)
++{
++    JSShape *sh;
++    JSObject *proto;
++    int hash_size, hash_bits;
++
++    if (n_alloc_props <= JS_PROP_INITIAL_SIZE) {
++        n_alloc_props = JS_PROP_INITIAL_SIZE;
++        hash_size = JS_PROP_INITIAL_HASH_SIZE;
++    } else {
++        hash_bits = 32 - clz32(n_alloc_props - 1); /* ceil(log2(radix)) */
++        hash_size = 1 << hash_bits;
++    }
++    proto = object_or_null(proto_val);
++    sh = js_new_shape_nohash(ctx, proto, hash_size, n_alloc_props);
++    if (!sh)
++        return JS_EXCEPTION;
++    return JS_NewObjectFromShape(ctx, sh, class_id, NULL);
++}
++
++JSValue JS_NewObjectClass(JSContext *ctx, JSClassID class_id)
++{
++    return JS_NewObjectProtoClass(ctx, ctx->class_proto[class_id], class_id);
++}
++
++JSValue JS_NewObjectProto(JSContext *ctx, JSValueConst proto)
++{
++    return JS_NewObjectProtoClass(ctx, proto, JS_CLASS_OBJECT);
++}
++
++JSValue JS_NewObjectFrom(JSContext *ctx, int count, const JSAtom *props,
++                         const JSValue *values)
++{
++    JSValue obj;
++    int i;
++
++    obj = JS_NewObject(ctx);
++    if (JS_IsException(obj))
++        return JS_EXCEPTION;
++    for (i = 0; i < count; i++)
++        if (JS_SetProperty(ctx, obj, props[i], values[i]) < 0)
++            goto fail;
++    return obj;
++fail:
++    for (/*empty*/; i < count; i++)
++        JS_FreeValue(ctx, values[i]);
++    JS_FreeValue(ctx, obj);
++    return JS_EXCEPTION;
++}
++
++JSValue JS_NewObjectFromStr(JSContext *ctx, int count, const char **props,
++                            const JSValue *values)
++{
++    JSAtom atoms_s[16], *atoms = atoms_s;
++    JSValue ret;
++    int i;
++
++    i = 0;
++    ret = JS_EXCEPTION;
++    if (count < 1)
++        goto out;
++    if (count > (int)countof(atoms_s)) {
++        atoms = js_malloc(ctx, count * sizeof(*atoms));
++        if (!atoms)
++            return JS_EXCEPTION;
++    }
++    for (i = 0; i < count; i++) {
++        atoms[i] = JS_NewAtom(ctx, props[i]);
++        if (atoms[i] == JS_ATOM_NULL)
++            goto out;
++    }
++    ret = JS_NewObjectFrom(ctx, count, atoms, values);
++out:
++    while (i-- > 0)
++        JS_FreeAtom(ctx, atoms[i]);
++    if (atoms != atoms_s)
++        js_free(ctx, atoms);
++    return ret;
++}
++
++JSValue JS_NewArray(JSContext *ctx)
++{
++    return JS_NewArrayFrom(ctx, 0, NULL);
++}
++
++/// Moves values into a block that nobody else has seen. Without a loop for two at once, because most have one to four.
++static inline __attribute__((always_inline)) void js_move_values(JSValue *to, const JSValue *from, int count)
++{
++    #pragma clang loop unroll(disable) vectorize(disable)
++    for (const JSValue *end = from + count; from != end; from++, to++)
++        *to = *from;
++}
++
++// note: takes ownership of |values|, unlike js_create_array
++JSValue JS_NewArrayFrom(JSContext *ctx, int count, const JSValue *values)
++{
++    return js_new_array_of_values(ctx, count, values);
++}
++
++static bool js_class_has_bytecode(JSClassID class_id)
++{
++    return (class_id == JS_CLASS_BYTECODE_FUNCTION ||
++            class_id == JS_CLASS_GENERATOR_FUNCTION ||
++            class_id == JS_CLASS_ASYNC_FUNCTION ||
++            class_id == JS_CLASS_ASYNC_GENERATOR_FUNCTION);
++}
++
++/* Modify the name of a method according to the atom and
++   'flags'. 'flags' is a bitmask of JS_PROP_HAS_GET and
++   JS_PROP_HAS_SET. Also set the home object of the method.
++   Return < 0 if exception. */
++static int js_method_set_properties(JSContext *ctx, JSValue func_obj,
++                                    JSAtom name, int flags, JSValue home_obj)
++{
++    JSValue name_str;
++
++    name_str = js_get_function_name(ctx, name);
++    if (flags & JS_PROP_HAS_GET) {
++        name_str = JS_ConcatString3(ctx, "get ", name_str, "");
++    } else if (flags & JS_PROP_HAS_SET) {
++        name_str = JS_ConcatString3(ctx, "set ", name_str, "");
++    }
++    if (JS_IsException(name_str))
++        return -1;
++    if (JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name, name_str,
++                               JS_PROP_CONFIGURABLE) < 0)
++        return -1;
++    js_method_set_home_object(ctx, func_obj, home_obj);
++    return 0;
++}
++
++/* Note: at least 'length' arguments will be readable in 'argv' */
++/* `name` may be NULL, pure ASCII or UTF-8 encoded */
++JSValue JS_NewCFunction3(JSContext *ctx, JSCFunction *func,
++                         const char *name,
++                         int length, JSCFunctionEnum cproto, int magic,
++                         JSValueConst proto_val, int n_fields)
++{
++    JSValue func_obj;
++    JSAtom name_atom;
++
++    name_atom = JS_ATOM_empty_string;
++    if (name && *name) {
++        name_atom = JS_NewAtom(ctx, name);
++        if (name_atom == JS_ATOM_NULL)
++            return JS_EXCEPTION;
++    }
++    func_obj = JS_NewCFunction4(ctx, func, name_atom, length, cproto, magic,
++                                proto_val, n_fields);
++    JS_FreeAtom(ctx, name_atom);
++    return func_obj;
++}
++
++/* Note: at least 'length' arguments will be readable in 'argv' */
++JSValue JS_NewCFunction2(JSContext *ctx, JSCFunction *func,
++                         const char *name,
++                         int length, JSCFunctionEnum cproto, int magic)
++{
++    return JS_NewCFunction3(ctx, func, name, length, cproto, magic,
++                            ctx->function_proto, 0);
++}
+ static void free_property(JSRuntime *rt, JSProperty *pr, int prop_flags)
+ {
+     if (unlikely(prop_flags & JS_PROP_TMASK)) {
+@@ -10191,11 +10202,6 @@
+     }
+ }
+ 
+-void JS_FreeValue(JSContext *ctx, JSValue v)
+-{
+-    JS_FreeValueRT(ctx->rt, v);
+-}
+-
+ /* garbage collection */
+ 
+ static void add_gc_object(JSRuntime *rt, JSGCObjectHeader *h,
+@@ -11198,9 +11204,11 @@
+     }
+ }
+ 
+-JSValue JS_GetGlobalObject(JSContext *ctx)
++/// What of `core/collector.c` touches no layout: one body for both cores. It asks for the rest through functions that each core has its own of.
++
++void JS_FreeValue(JSContext *ctx, JSValue v)
+ {
+-    return js_dup(ctx->global_obj);
++    JS_FreeValueRT(ctx->rt, v);
+ }
+ 
+ /* WARNING: obj is freed */
+@@ -11217,19 +11225,6 @@
+     return JS_EXCEPTION;
+ }
+ 
+-JSValue JS_GetExceptionAsyncContext(JSRuntime *rt)
+-{
+-    return js_dup(rt->exception_async_context);
+-}
+-
+-/// Throws on what was thrown in another async context, which stays the one of the error.
+-static JSValue js_throw_from(JSContext *ctx, JSValue obj, JSValue async_context)
+-{
+-    JS_Throw(ctx, obj);
+-    set_value(ctx, &ctx->rt->exception_async_context, async_context);
+-    return JS_EXCEPTION;
+-}
+-
+ typedef struct JSThrown {
+     WriteBarrier value;
+     WriteBarrier async_context;
+@@ -11324,101 +11319,6 @@
+     return !JS_IsUninitialized(ctx->rt->current_exception);
+ }
+ 
+-static void dbuf_put_leb128(DynBuf *s, uint32_t v)
+-{
+-    uint32_t a;
+-    for(;;) {
+-        a = v & 0x7f;
+-        v >>= 7;
+-        if (v != 0) {
+-            dbuf_putc(s, a | 0x80);
+-        } else {
+-            dbuf_putc(s, a);
+-            break;
+-        }
+-    }
+-}
+-
+-static void dbuf_put_sleb128(DynBuf *s, int32_t v1)
+-{
+-    uint32_t v = v1;
+-    dbuf_put_leb128(s, (2 * v) ^ -(v >> 31));
+-}
+-
+-static int get_leb128(uint32_t *pval, const uint8_t *buf,
+-                      const uint8_t *buf_end)
+-{
+-    const uint8_t *ptr = buf;
+-    uint32_t v, a, i;
+-    v = 0;
+-    for(i = 0; i < 5; i++) {
+-        if (unlikely(ptr >= buf_end))
+-            break;
+-        a = *ptr++;
+-        v |= (a & 0x7f) << (i * 7);
+-        if (!(a & 0x80)) {
+-            *pval = v;
+-            return ptr - buf;
+-        }
+-    }
+-    *pval = 0;
+-    return -1;
+-}
+-
+-static int get_sleb128(int32_t *pval, const uint8_t *buf,
+-                       const uint8_t *buf_end)
+-{
+-    int ret;
+-    uint32_t val;
+-    ret = get_leb128(&val, buf, buf_end);
+-    if (ret < 0) {
+-        *pval = 0;
+-        return -1;
+-    }
+-    *pval = (val >> 1) ^ -(val & 1);
+-    return ret;
+-}
+-
+-/// `is_lent`: the text is not copied. `buf` outlives the runtime's last function and has a zero behind the text.
+-static JSSourceText *js_new_source_text2(JSContext *ctx, const char *buf,
+-                                         size_t len, bool is_lent)
+-{
+-    JSSourceText *text;
+-
+-    if (len > INT32_MAX) {
+-        JS_ThrowOutOfMemory(ctx);
+-        return NULL;
+-    }
+-    text = js_malloc(ctx, sizeof(*text) + (is_lent ? 0 : len + 1));
+-    if (!text)
+-        return NULL;
+-    text->ref_count = 1;
+-    text->len = len;
+-    text->script = JS_ATOM_NULL;
+-    text->buf = buf;
+-    if (!is_lent) {
+-        char *own = (char *)(text + 1);
+-        memcpy(own, buf, len);
+-        own[len] = '\0';
+-        text->buf = own;
+-    }
+-    return text;
+-}
+-
+-static JSSourceText *js_new_source_text(JSContext *ctx, const char *buf,
+-                                        size_t len)
+-{
+-    return js_new_source_text2(ctx, buf, len, false);
+-}
+-
+-static void js_free_source_text(JSRuntime *rt, JSSourceText *text)
+-{
+-    if (text && --text->ref_count == 0) {
+-        JS_FreeAtomRT(rt, text->script);
+-        js_free_rt(rt, text);
+-    }
+-}
+-
+ /// The position of an instruction. What comes before the first position of a function has that one, as in JavaScriptCore.
+ static int find_line_num(JSContext *ctx, JSFunctionBytecode *b,
+                          uint32_t pc_value, int *col)
+@@ -11925,50 +11825,6 @@
+     rt->in_build_stack_trace = false;
+ }
+ 
+-JSValue JS_NewError(JSContext *ctx)
+-{
+-    JSValue obj = JS_NewObjectClass(ctx, JS_CLASS_ERROR);
+-    if (JS_IsException(obj))
+-        return JS_EXCEPTION;
+-    if (build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, 0)) {
+-        JS_FreeValue(ctx, obj);
+-        return JS_EXCEPTION;
+-    }
+-    return obj;
+-}
+-
+-static JSValue js_make_error_len(JSContext *ctx, JSErrorEnum error_num,
+-                                 bool add_backtrace, const char *message,
+-                                 size_t len)
+-{
+-    JSValue obj, msg;
+-
+-    if (error_num == JS_PLAIN_ERROR) {
+-        obj = JS_NewObjectClass(ctx, JS_CLASS_ERROR);
+-    } else {
+-        obj = JS_NewObjectProtoClass(ctx, ctx->native_error_proto[error_num],
+-                                     JS_CLASS_ERROR);
+-    }
+-    if (JS_IsException(obj))
+-        return JS_EXCEPTION;
+-    msg = JS_NewStringLen(ctx, message, len);
+-    if (JS_IsException(msg)
+-    ||  JS_DefinePropertyValue(ctx, obj, JS_ATOM_message, msg,
+-                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0
+-    ||  (add_backtrace && build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, 0))) {
+-        JS_FreeValue(ctx, obj);
+-        return JS_EXCEPTION;
+-    }
+-    return obj;
+-}
+-
+-static JSValue JS_MakeError2(JSContext *ctx, JSErrorEnum error_num,
+-                             bool add_backtrace, const char *message)
+-{
+-    return js_make_error_len(ctx, error_num, add_backtrace, message,
+-                             strlen(message));
+-}
+-
+ #include "error-texts.h"
+ 
+ static JSValue JS_PRINTF_FORMAT_ATTR(4, 0)
+@@ -12075,27 +11931,6 @@
+     }
+ }
+ 
+-#if defined(__GNUC__) || defined(__clang__)
+-#pragma GCC diagnostic push
+-#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+-#endif // __GNUC__
+-static JSValue JS_ThrowTypeErrorAtom(JSContext *ctx, const char *fmt, JSAtom atom)
+-{
+-    char buf[ATOM_GET_STR_BUF_SIZE];
+-    JS_AtomGetStr(ctx, buf, sizeof(buf), atom);
+-    return JS_ThrowTypeError(ctx, fmt, buf);
+-}
+-
+-static JSValue JS_ThrowSyntaxErrorAtom(JSContext *ctx, const char *fmt, JSAtom atom)
+-{
+-    char buf[ATOM_GET_STR_BUF_SIZE];
+-    JS_AtomGetStr(ctx, buf, sizeof(buf), atom);
+-    return JS_ThrowSyntaxError(ctx, fmt, buf);
+-}
+-#if defined(__GNUC__) || defined(__clang__)
+-#pragma GCC diagnostic pop // ignored "-Wformat-nonliteral"
+-#endif // __GNUC__
+-
+ /// For the text of an error. Running out of memory stays pending, and JS_ThrowError2() keeps it.
+ static void js_copy_function_name(JSContext *ctx, JSValueConst func, char *buf, size_t size)
+ {
+@@ -12122,57 +11957,6 @@
+     js_copy_function_name(ctx, sf ? sf->cur_func : JS_UNDEFINED, buf, size);
+ }
+ 
+-static JSValue js_throw_in_builtin(JSContext *ctx, const char *prefix,
+-                                   const char *text)
+-{
+-    char name[64];
+-    js_get_builtin_name(ctx, name, sizeof(name));
+-    return JS_ThrowTypeError(ctx, "%s.%s %s", prefix, name, text);
+-}
+-
+-static JSValue js_throw_without_new(JSContext *ctx)
+-{
+-    char name[64];
+-    js_get_builtin_name(ctx, name, sizeof(name));
+-    if (!strcmp(name, "Promise"))
+-        return JS_ThrowTypeError(ctx, "Cannot call a constructor Promise without |new|");
+-    return JS_ThrowTypeError(ctx, "calling %s constructor without new is invalid",
+-                             strcmp(name, "SharedArrayBuffer") ? name : "ArrayBuffer");
+-}
+-
+-static int JS_ThrowTypeErrorReadOnly(JSContext *ctx, int flags, JSAtom atom)
+-{
+-    if ((flags & JS_PROP_THROW) ||
+-        ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
+-        JS_ThrowTypeError(ctx, "Attempted to assign to readonly property.");
+-        return -1;
+-    } else {
+-        return false;
+-    }
+-}
+-
+-JSValue JS_ThrowOutOfMemory(JSContext *ctx)
+-{
+-    JSRuntime *rt = ctx->rt;
+-    rt->out_of_memory_count++;
+-    if (!rt->in_out_of_memory) {
+-        rt->in_out_of_memory = true;
+-        JS_ThrowRangeError(ctx, "Out of memory");
+-        rt->in_out_of_memory = false;
+-    }
+-    return JS_EXCEPTION;
+-}
+-
+-static JSValue JS_ThrowStringTooLong(JSContext *ctx)
+-{
+-    return JS_ThrowRangeError(ctx, "Out of memory");
+-}
+-
+-static JSValue JS_ThrowStackOverflow(JSContext *ctx)
+-{
+-    return JS_ThrowRangeError(ctx, "Maximum call stack size exceeded");
+-}
+-
+ static JSValue JS_ThrowTypeErrorNotAConstructor(JSContext *ctx,
+                                                 JSValueConst func_obj);
+ static JSValue JS_ThrowTypeErrorNotAFunction(JSContext *ctx, JSValueConst func);
+@@ -12188,34 +11972,6 @@
+ static JSValue js_throw_invalid_right_side(JSContext *ctx, JSValueConst val,
+                                            const char *word, const char *text);
+ 
+-static JSValue JS_ThrowTypeErrorNotAnObject(JSContext *ctx)
+-{
+-    return JS_ThrowTypeError(ctx, "not an object");
+-}
+-
+-static JSValue JS_ThrowTypeErrorNotASymbol(JSContext *ctx)
+-{
+-    return JS_ThrowTypeError(ctx, "not a symbol");
+-}
+-
+-static JSValue JS_ThrowReferenceErrorNotDefined(JSContext *ctx, JSAtom name)
+-{
+-    char buf[ATOM_GET_STR_BUF_SIZE];
+-    return JS_ThrowReferenceError(ctx, "%s is not defined",
+-                                  JS_AtomGetStr(ctx, buf, sizeof(buf), name));
+-}
+-
+-static JSValue JS_ThrowReferenceErrorUninitialized(JSContext *ctx, JSAtom name)
+-{
+-    char buf[ATOM_GET_STR_BUF_SIZE];
+-    if (name == JS_ATOM_this)
+-        return JS_ThrowReferenceError(ctx, "'super()' must be called in derived constructor before accessing |this| or returning non-object.");
+-    if (name == JS_ATOM_NULL)
+-        return JS_ThrowReferenceError(ctx, "Cannot access uninitialized variable.");
+-    return JS_ThrowReferenceError(ctx, "Cannot access '%s' before initialization.",
+-                                  JS_AtomGetStr(ctx, buf, sizeof(buf), name));
+-}
+-
+ /// In a second listing the variable without a value can belong to a function that stands in place of its call. Names that function and its variable, and
+ /// gives the realm that has called it: for such a one it is the realm of the listing. The instruction ends at `cur_pc` of the frame that runs. The callback
+ /// of a loop reads the variables of the function around it where they lie, so one of those can be the one.
+@@ -12536,6 +12292,264 @@
+     return unlikely((letter & 0xffff) == 0xffff || ctx->interrupt_counter <= 0) ? js_count_work(ctx, js_steps_of_letters(0x10000)) : 0;
+ }
+ 
++/// What of `core/errors.c` touches no layout: one body for both cores. It asks for the rest through functions that each core has its own of.
++
++JSValue JS_GetGlobalObject(JSContext *ctx)
++{
++    return js_dup(ctx->global_obj);
++}
++
++JSValue JS_GetExceptionAsyncContext(JSRuntime *rt)
++{
++    return js_dup(rt->exception_async_context);
++}
++
++/// Throws on what was thrown in another async context, which stays the one of the error.
++static JSValue js_throw_from(JSContext *ctx, JSValue obj, JSValue async_context)
++{
++    JS_Throw(ctx, obj);
++    set_value(ctx, &ctx->rt->exception_async_context, async_context);
++    return JS_EXCEPTION;
++}
++
++static void dbuf_put_leb128(DynBuf *s, uint32_t v)
++{
++    uint32_t a;
++    for(;;) {
++        a = v & 0x7f;
++        v >>= 7;
++        if (v != 0) {
++            dbuf_putc(s, a | 0x80);
++        } else {
++            dbuf_putc(s, a);
++            break;
++        }
++    }
++}
++
++static void dbuf_put_sleb128(DynBuf *s, int32_t v1)
++{
++    uint32_t v = v1;
++    dbuf_put_leb128(s, (2 * v) ^ -(v >> 31));
++}
++
++static int get_leb128(uint32_t *pval, const uint8_t *buf,
++                      const uint8_t *buf_end)
++{
++    const uint8_t *ptr = buf;
++    uint32_t v, a, i;
++    v = 0;
++    for(i = 0; i < 5; i++) {
++        if (unlikely(ptr >= buf_end))
++            break;
++        a = *ptr++;
++        v |= (a & 0x7f) << (i * 7);
++        if (!(a & 0x80)) {
++            *pval = v;
++            return ptr - buf;
++        }
++    }
++    *pval = 0;
++    return -1;
++}
++
++static int get_sleb128(int32_t *pval, const uint8_t *buf,
++                       const uint8_t *buf_end)
++{
++    int ret;
++    uint32_t val;
++    ret = get_leb128(&val, buf, buf_end);
++    if (ret < 0) {
++        *pval = 0;
++        return -1;
++    }
++    *pval = (val >> 1) ^ -(val & 1);
++    return ret;
++}
++
++/// `is_lent`: the text is not copied. `buf` outlives the runtime's last function and has a zero behind the text.
++static JSSourceText *js_new_source_text2(JSContext *ctx, const char *buf,
++                                         size_t len, bool is_lent)
++{
++    JSSourceText *text;
++
++    if (len > INT32_MAX) {
++        JS_ThrowOutOfMemory(ctx);
++        return NULL;
++    }
++    text = js_malloc(ctx, sizeof(*text) + (is_lent ? 0 : len + 1));
++    if (!text)
++        return NULL;
++    text->ref_count = 1;
++    text->len = len;
++    text->script = JS_ATOM_NULL;
++    text->buf = buf;
++    if (!is_lent) {
++        char *own = (char *)(text + 1);
++        memcpy(own, buf, len);
++        own[len] = '\0';
++        text->buf = own;
++    }
++    return text;
++}
++
++static JSSourceText *js_new_source_text(JSContext *ctx, const char *buf,
++                                        size_t len)
++{
++    return js_new_source_text2(ctx, buf, len, false);
++}
++
++static void js_free_source_text(JSRuntime *rt, JSSourceText *text)
++{
++    if (text && --text->ref_count == 0) {
++        JS_FreeAtomRT(rt, text->script);
++        js_free_rt(rt, text);
++    }
++}
++
++JSValue JS_NewError(JSContext *ctx)
++{
++    JSValue obj = JS_NewObjectClass(ctx, JS_CLASS_ERROR);
++    if (JS_IsException(obj))
++        return JS_EXCEPTION;
++    if (build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, 0)) {
++        JS_FreeValue(ctx, obj);
++        return JS_EXCEPTION;
++    }
++    return obj;
++}
++
++static JSValue js_make_error_len(JSContext *ctx, JSErrorEnum error_num,
++                                 bool add_backtrace, const char *message,
++                                 size_t len)
++{
++    JSValue obj, msg;
++
++    if (error_num == JS_PLAIN_ERROR) {
++        obj = JS_NewObjectClass(ctx, JS_CLASS_ERROR);
++    } else {
++        obj = JS_NewObjectProtoClass(ctx, ctx->native_error_proto[error_num],
++                                     JS_CLASS_ERROR);
++    }
++    if (JS_IsException(obj))
++        return JS_EXCEPTION;
++    msg = JS_NewStringLen(ctx, message, len);
++    if (JS_IsException(msg)
++    ||  JS_DefinePropertyValue(ctx, obj, JS_ATOM_message, msg,
++                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0
++    ||  (add_backtrace && build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, 0))) {
++        JS_FreeValue(ctx, obj);
++        return JS_EXCEPTION;
++    }
++    return obj;
++}
++
++static JSValue JS_MakeError2(JSContext *ctx, JSErrorEnum error_num,
++                             bool add_backtrace, const char *message)
++{
++    return js_make_error_len(ctx, error_num, add_backtrace, message,
++                             strlen(message));
++}
++
++#if defined(__GNUC__) || defined(__clang__)
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Wformat-nonliteral"
++#endif // __GNUC__
++static JSValue JS_ThrowTypeErrorAtom(JSContext *ctx, const char *fmt, JSAtom atom)
++{
++    char buf[ATOM_GET_STR_BUF_SIZE];
++    JS_AtomGetStr(ctx, buf, sizeof(buf), atom);
++    return JS_ThrowTypeError(ctx, fmt, buf);
++}
++
++static JSValue JS_ThrowSyntaxErrorAtom(JSContext *ctx, const char *fmt, JSAtom atom)
++{
++    char buf[ATOM_GET_STR_BUF_SIZE];
++    JS_AtomGetStr(ctx, buf, sizeof(buf), atom);
++    return JS_ThrowSyntaxError(ctx, fmt, buf);
++}
++#if defined(__GNUC__) || defined(__clang__)
++#pragma GCC diagnostic pop // ignored "-Wformat-nonliteral"
++#endif // __GNUC__
++
++static JSValue js_throw_in_builtin(JSContext *ctx, const char *prefix,
++                                   const char *text)
++{
++    char name[64];
++    js_get_builtin_name(ctx, name, sizeof(name));
++    return JS_ThrowTypeError(ctx, "%s.%s %s", prefix, name, text);
++}
++
++static JSValue js_throw_without_new(JSContext *ctx)
++{
++    char name[64];
++    js_get_builtin_name(ctx, name, sizeof(name));
++    if (!strcmp(name, "Promise"))
++        return JS_ThrowTypeError(ctx, "Cannot call a constructor Promise without |new|");
++    return JS_ThrowTypeError(ctx, "calling %s constructor without new is invalid",
++                             strcmp(name, "SharedArrayBuffer") ? name : "ArrayBuffer");
++}
++
++static int JS_ThrowTypeErrorReadOnly(JSContext *ctx, int flags, JSAtom atom)
++{
++    if ((flags & JS_PROP_THROW) ||
++        ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
++        JS_ThrowTypeError(ctx, "Attempted to assign to readonly property.");
++        return -1;
++    } else {
++        return false;
++    }
++}
++
++JSValue JS_ThrowOutOfMemory(JSContext *ctx)
++{
++    JSRuntime *rt = ctx->rt;
++    rt->out_of_memory_count++;
++    if (!rt->in_out_of_memory) {
++        rt->in_out_of_memory = true;
++        JS_ThrowRangeError(ctx, "Out of memory");
++        rt->in_out_of_memory = false;
++    }
++    return JS_EXCEPTION;
++}
++
++static JSValue JS_ThrowStringTooLong(JSContext *ctx)
++{
++    return JS_ThrowRangeError(ctx, "Out of memory");
++}
++
++static JSValue JS_ThrowStackOverflow(JSContext *ctx)
++{
++    return JS_ThrowRangeError(ctx, "Maximum call stack size exceeded");
++}
++
++static JSValue JS_ThrowTypeErrorNotAnObject(JSContext *ctx)
++{
++    return JS_ThrowTypeError(ctx, "not an object");
++}
++
++static JSValue JS_ThrowTypeErrorNotASymbol(JSContext *ctx)
++{
++    return JS_ThrowTypeError(ctx, "not a symbol");
++}
++
++static JSValue JS_ThrowReferenceErrorNotDefined(JSContext *ctx, JSAtom name)
++{
++    char buf[ATOM_GET_STR_BUF_SIZE];
++    return JS_ThrowReferenceError(ctx, "%s is not defined",
++                                  JS_AtomGetStr(ctx, buf, sizeof(buf), name));
++}
++
++static JSValue JS_ThrowReferenceErrorUninitialized(JSContext *ctx, JSAtom name)
++{
++    char buf[ATOM_GET_STR_BUF_SIZE];
++    if (name == JS_ATOM_this)
++        return JS_ThrowReferenceError(ctx, "'super()' must be called in derived constructor before accessing |this| or returning non-object.");
++    if (name == JS_ATOM_NULL)
++        return JS_ThrowReferenceError(ctx, "Cannot access uninitialized variable.");
++    return JS_ThrowReferenceError(ctx, "Cannot access '%s' before initialization.",
++                                  JS_AtomGetStr(ctx, buf, sizeof(buf), name));
++}
+ /// `finally()`, `Promise.all()` and its like take a shorter way while `then`, `constructor`, `Symbol.species` and `resolve` of the
+ /// built-in promise are what they were at the start. Whoever wrote to one of them has lost that for good, also when the old value comes
+ /// back, as in Bun.
+@@ -12702,12 +12716,6 @@
+     return true;
+ }
+ 
+-/* return -1 (exception) or true/false */
+-int JS_SetPrototype(JSContext *ctx, JSValueConst obj, JSValueConst proto_val)
+-{
+-    return JS_SetPrototypeInternal(ctx, obj, proto_val, true);
+-}
+-
+ /* Only works for primitive types, otherwise return JS_NULL. */
+ static JSValueConst JS_GetPrototypePrimitive(JSContext *ctx, JSValueConst val)
+ {
+@@ -12763,22 +12771,6 @@
+     return val;
+ }
+ 
+-static JSValue JS_GetPrototypeFree(JSContext *ctx, JSValue obj)
+-{
+-    JSValue obj1;
+-    obj1 = JS_GetPrototype(ctx, obj);
+-    JS_FreeValue(ctx, obj);
+-    return obj1;
+-}
+-
+-int JS_GetLength(JSContext *ctx, JSValueConst obj, int64_t *pres) {
+-    return js_get_length64(ctx, pres, obj);
+-}
+-
+-int JS_SetLength(JSContext *ctx, JSValueConst obj, int64_t len) {
+-    return js_set_length64(ctx, obj, len);
+-}
+-
+ /* return true, false or (-1) in case of exception */
+ static int JS_OrdinaryIsInstanceOf(JSContext *ctx, JSValueConst val,
+                                    JSValueConst obj)
+@@ -12905,43 +12897,6 @@
+ #include "builtin-iterator-zip-keyed.h"
+ #include "builtin-iterator-zip.h"
+ 
+-// like Function.prototype.call but monkey patch-proof
+-static JSValue js_call_function(JSContext *ctx, JSValueConst this_val,
+-                                int argc, JSValueConst *argv)
+-{
+-    return JS_Call(ctx, argv[1], argv[0], argc-2, argv+2);
+-}
+-
+-// returns enumerable and non-enumerable strings *and* symbols
+-static JSValue js_getOwnPropertyKeys(JSContext *ctx, JSValueConst this_val,
+-                                     int argc, JSValueConst *argv)
+-{
+-    int flags = JS_GPN_STRING_MASK|JS_GPN_SYMBOL_MASK;
+-    return JS_GetOwnPropertyNames2(ctx, argv[0], flags, JS_ITERATOR_KIND_KEY);
+-}
+-
+-static JSValue js_hasOwnEnumProperty(JSContext *ctx, JSValueConst this_val,
+-                                     int argc, JSValueConst *argv)
+-{
+-    JSObject *p;
+-    JSAtom key;
+-    int flags, res;
+-
+-    if (JS_TAG_OBJECT != JS_VALUE_GET_TAG(argv[0]))
+-        return JS_ThrowTypeErrorNotAnObject(ctx);
+-    p = JS_VALUE_GET_OBJ(argv[0]);
+-    key = JS_ValueToAtomInternal(ctx, argv[1], JS_TO_STRING_NO_SIDE_EFFECTS);
+-    if (key == JS_ATOM_NULL)
+-        return JS_EXCEPTION;
+-    res = JS_GetOwnPropertyFlagsInternal(ctx, &flags, p, key);
+-    JS_FreeAtom(ctx, key);
+-    if (res < 0)
+-        return JS_EXCEPTION;
+-    if (res > 0 && (flags & JS_PROP_ENUMERABLE))
+-        return JS_TRUE;
+-    return JS_FALSE;
+-}
+-
+ // note: takes ownership of |argv|
+ static JSValue js_bytecode_eval(JSContext *ctx, const uint8_t *bytecode,
+                                 size_t len, int argc, JSValue *argv)
+@@ -13415,11 +13370,6 @@
+     }
+ }
+ 
+-JSValue JS_GetProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop)
+-{
+-    return JS_GetPropertyInternal(ctx, this_obj, prop, this_obj, false);
+-}
+-
+ void JS_InvalidatePropertyCaches(JSRuntime *rt)
+ {
+ #ifdef LOKMA_JIT
+@@ -13430,11 +13380,6 @@
+ #endif
+ }
+ 
+-static JSValue JS_ThrowTypeErrorPrivateNotFound(JSContext *ctx, JSAtom atom)
+-{
+-    return js_throw_evaluating(ctx, "Cannot access invalid private field");
+-}
+-
+ #ifndef JS_PRIVATE_ON_NON_EXTENSIBLE
+ #define JS_PRIVATE_ON_NON_EXTENSIBLE false
+ #endif
+@@ -13480,13 +13425,6 @@
+     return 0;
+ }
+ 
+-static JSValue js_throw_no_private_field(JSContext *ctx, JSValueConst obj)
+-{
+-    if (JS_IsNull(obj) || JS_IsUndefined(obj))
+-        return js_throw_not_an_object(ctx, obj, JS_ATOM_NULL);
+-    return JS_ThrowTypeErrorPrivateNotFound(ctx, JS_ATOM_NULL);
+-}
+-
+ static JSValue JS_GetPrivateField(JSContext *ctx, JSValueConst obj,
+                                   JSValueConst name)
+ {
+@@ -13654,35 +13592,6 @@
+     return len;
+ }
+ 
+-static int num_keys_cmp(const void *p1, const void *p2, void *opaque)
+-{
+-    JSContext *ctx = opaque;
+-    JSAtom atom1 = ((const JSPropertyEnum *)p1)->atom;
+-    JSAtom atom2 = ((const JSPropertyEnum *)p2)->atom;
+-    uint32_t v1, v2;
+-    bool atom1_is_integer, atom2_is_integer;
+-
+-    atom1_is_integer = JS_AtomIsArrayIndex(ctx, &v1, atom1);
+-    atom2_is_integer = JS_AtomIsArrayIndex(ctx, &v2, atom2);
+-    assert(atom1_is_integer && atom2_is_integer);
+-    if (v1 < v2)
+-        return -1;
+-    else if (v1 == v2)
+-        return 0;
+-    else
+-        return 1;
+-}
+-
+-static void js_free_prop_enum(JSContext *ctx, JSPropertyEnum *tab, uint32_t len)
+-{
+-    uint32_t i;
+-    if (tab) {
+-        for(i = 0; i < len; i++)
+-            JS_FreeAtom(ctx, tab[i].atom);
+-        js_free(ctx, tab);
+-    }
+-}
+-
+ /* return < 0 in case if exception, 0 if OK. ptab and its atoms must
+    be freed by the user. */
+ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
+@@ -13893,17 +13802,6 @@
+     return 0;
+ }
+ 
+-int JS_GetOwnPropertyNames(JSContext *ctx, JSPropertyEnum **ptab,
+-                           uint32_t *plen, JSValueConst obj, int flags)
+-{
+-    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT) {
+-        JS_ThrowTypeErrorNotAnObject(ctx);
+-        return -1;
+-    }
+-    return JS_GetOwnPropertyNamesInternal(ctx, ptab, plen,
+-                                          JS_VALUE_GET_OBJ(obj), flags);
+-}
+-
+ /* Return -1 if exception,
+    false if the property does not exist, true if it exists. If true is
+    returned, the property descriptor 'desc' is filled present. */
+@@ -14016,35 +13914,6 @@
+     return false;
+ }
+ 
+-static int JS_GetOwnPropertyInternal(JSContext *ctx, JSPropertyDescriptor *desc,
+-                                     JSObject *p, JSAtom prop)
+-{
+-    return JS_GetOwnPropertyInternal2(ctx, desc, p, prop, NULL);
+-}
+-
+-// like JS_GetOwnPropertyInternal() but only returns the flags
+-static int JS_GetOwnPropertyFlagsInternal(JSContext *ctx, int *pflags,
+-                                          JSObject *p, JSAtom prop)
+-{
+-    return JS_GetOwnPropertyInternal2(ctx, NULL, p, prop, pflags);
+-}
+-
+-int JS_GetOwnProperty(JSContext *ctx, JSPropertyDescriptor *desc,
+-                      JSValueConst obj, JSAtom prop)
+-{
+-    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT) {
+-        JS_ThrowTypeErrorNotAnObject(ctx);
+-        return -1;
+-    }
+-    return JS_GetOwnPropertyInternal(ctx, desc, JS_VALUE_GET_OBJ(obj), prop);
+-}
+-
+-void JS_FreePropertyEnum(JSContext *ctx, JSPropertyEnum *tab,
+-                         uint32_t len)
+-{
+-    js_free_prop_enum(ctx, tab, len);
+-}
+-
+ /* return -1 if exception (Proxy object only) or true/false */
+ int JS_IsExtensible(JSContext *ctx, JSValueConst obj)
+ {
+@@ -14141,46 +14010,6 @@
+     return false;
+ }
+ 
+-/* val must be a symbol */
+-static JSAtom js_symbol_to_atom(JSContext *ctx, JSValueConst val)
+-{
+-    JSAtomStruct *p = JS_VALUE_GET_PTR(val);
+-    return js_get_atom_index(ctx->rt, p);
+-}
+-
+-/* return JS_ATOM_NULL in case of exception */
+-static JSAtom JS_ValueToAtomInternal(JSContext *ctx, JSValueConst val,
+-                                     int flags)
+-{
+-    JSAtom atom;
+-    uint32_t tag;
+-    tag = JS_VALUE_GET_TAG(val);
+-    if (tag == JS_TAG_INT &&
+-        (uint32_t)JS_VALUE_GET_INT(val) <= JS_ATOM_MAX_INT) {
+-        /* fast path for integer values */
+-        atom = __JS_AtomFromUInt32(JS_VALUE_GET_INT(val));
+-    } else if (tag == JS_TAG_SYMBOL) {
+-        JSAtomStruct *p = JS_VALUE_GET_PTR(val);
+-        atom = JS_DupAtom(ctx, js_get_atom_index(ctx->rt, p));
+-    } else {
+-        JSValue str;
+-        str = JS_ToPropertyKeyInternal(ctx, val, flags);
+-        if (JS_IsException(str))
+-            return JS_ATOM_NULL;
+-        if (JS_VALUE_GET_TAG(str) == JS_TAG_SYMBOL) {
+-            atom = js_symbol_to_atom(ctx, str);
+-        } else {
+-            atom = JS_NewAtomStr(ctx, JS_VALUE_GET_STRING(str));
+-        }
+-    }
+-    return atom;
+-}
+-
+-JSAtom JS_ValueToAtom(JSContext *ctx, JSValueConst val)
+-{
+-    return JS_ValueToAtomInternal(ctx, val, /*flags*/0);
+-}
+-
+ /// Reads an element that the list holds itself, or answers false. An element of a BigInt list is made new, and without memory that fails: then the answer is true and the value
+ /// an exception, so whoever asks here has to look at both.
+ static bool js_get_fast_array_element(JSContext *ctx, JSObject *p,
+@@ -14246,121 +14075,6 @@
+     }
+ }
+ 
+-JSValue JS_GetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+-                            JSValue prop)
+-{
+-    JSAtom atom;
+-    JSValue ret;
+-    uint32_t tag;
+-
+-    tag = JS_VALUE_GET_TAG(this_obj);
+-    if (likely(tag == JS_TAG_OBJECT)) {
+-        if (JS_VALUE_GET_TAG(prop) == JS_TAG_INT) {
+-            JSObject *p = JS_VALUE_GET_OBJ(this_obj);
+-            uint32_t idx = JS_VALUE_GET_INT(prop);
+-            JSValue val;
+-            /* fast path for array and typed array access */
+-            if (js_get_fast_array_element(ctx, p, idx, &val))
+-                return val;
+-        }
+-    } else if (unlikely(tag == JS_TAG_NULL || tag == JS_TAG_UNDEFINED)) {
+-        // per spec: not allowed to call ToPropertyKey before ToObject
+-        // so we must ensure to not invoke JS anything that's observable
+-        // from JS code
+-        atom = JS_ValueToAtomInternal(ctx, prop, JS_TO_STRING_NO_SIDE_EFFECTS);
+-        JS_FreeValue(ctx, prop);
+-        if (unlikely(atom == JS_ATOM_NULL))
+-            return JS_EXCEPTION;
+-        js_throw_not_an_object(ctx, this_obj, atom);
+-        JS_FreeAtom(ctx, atom);
+-        return JS_EXCEPTION;
+-    }
+-    atom = JS_ValueToAtom(ctx, prop);
+-    JS_FreeValue(ctx, prop);
+-    if (unlikely(atom == JS_ATOM_NULL))
+-        return JS_EXCEPTION;
+-    ret = JS_GetProperty(ctx, this_obj, atom);
+-    JS_FreeAtom(ctx, atom);
+-    return ret;
+-}
+-
+-JSValue JS_GetPropertyUint32(JSContext *ctx, JSValueConst this_obj,
+-                             uint32_t idx)
+-{
+-    return JS_GetPropertyInt64(ctx, this_obj, idx);
+-}
+-
+-/* Check if an object has a generalized numeric property. Return value:
+-   -1 for exception, *pval set to JS_EXCEPTION
+-   true if property exists, stored into *pval,
+-   false if property does not exist. *pval set to JS_UNDEFINED.
+- */
+-static int JS_TryGetPropertyInt64(JSContext *ctx, JSValueConst obj, int64_t idx, JSValue *pval)
+-{
+-    JSValue val;
+-    JSAtom prop;
+-    int present;
+-
+-    if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
+-               (uint64_t)idx <= INT32_MAX)) {
+-        /* fast path for array and typed array access */
+-        JSObject *p = JS_VALUE_GET_OBJ(obj);
+-        if (js_get_fast_array_element(ctx, p, idx, pval))
+-            return unlikely(JS_IsException(*pval)) ? -1 : true;
+-    }
+-    val = JS_EXCEPTION;
+-    present = -1;
+-    prop = JS_NewAtomInt64(ctx, idx);
+-    if (likely(prop != JS_ATOM_NULL)) {
+-        present = JS_HasProperty(ctx, obj, prop);
+-        if (present > 0) {
+-            val = JS_GetProperty(ctx, obj, prop);
+-            if (unlikely(JS_IsException(val)))
+-                present = -1;
+-        } else if (present == false) {
+-            val = JS_UNDEFINED;
+-        }
+-        JS_FreeAtom(ctx, prop);
+-    }
+-    *pval = val;
+-    return present;
+-}
+-
+-JSValue JS_GetPropertyInt64(JSContext *ctx, JSValueConst obj, int64_t idx)
+-{
+-    JSAtom prop;
+-    JSValue val;
+-
+-    if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
+-               (uint64_t)idx <= INT32_MAX)) {
+-        /* fast path for array and typed array access */
+-        JSObject *p = JS_VALUE_GET_OBJ(obj);
+-        if (js_get_fast_array_element(ctx, p, idx, &val))
+-            return val;
+-    }
+-    prop = JS_NewAtomInt64(ctx, idx);
+-    if (prop == JS_ATOM_NULL)
+-        return JS_EXCEPTION;
+-
+-    val = JS_GetProperty(ctx, obj, prop);
+-    JS_FreeAtom(ctx, prop);
+-    return val;
+-}
+-
+-/* `prop` may be pure ASCII or UTF-8 encoded */
+-JSValue JS_GetPropertyStr(JSContext *ctx, JSValueConst this_obj,
+-                          const char *prop)
+-{
+-    JSAtom atom;
+-    JSValue ret;
+-    atom = JS_NewAtom(ctx, prop);
+-    if (atom == JS_ATOM_NULL)
+-        return JS_EXCEPTION;
+-    ret = JS_GetProperty(ctx, this_obj, atom);
+-    JS_FreeAtom(ctx, atom);
+-    return ret;
+-}
+-
+ /// An object has outgrown the room for its properties and holds its new shape already. Counts the steps that it took, for
+ /// js_judge_births(). Only what is born with the same room as the next one counts.
+ static no_inline void js_count_growth(JSRuntime *rt, const JSObject *p, int old_size)
+@@ -14666,31 +14380,6 @@
+     return true;
+ }
+ 
+-static int call_setter(JSContext *ctx, JSObject *setter,
+-                       JSValueConst this_obj, JSValue val, int flags)
+-{
+-    JSValue ret, func;
+-    if (likely(setter)) {
+-        func = JS_MKPTR(JS_TAG_OBJECT, setter);
+-        /* Note: the field could be removed in the setter */
+-        func = js_dup(func);
+-        ret = JS_CallFree(ctx, func, this_obj, 1, vc(&val));
+-        JS_FreeValue(ctx, val);
+-        if (JS_IsException(ret))
+-            return -1;
+-        JS_FreeValue(ctx, ret);
+-        return true;
+-    } else {
+-        JS_FreeValue(ctx, val);
+-        if ((flags & JS_PROP_THROW) ||
+-            ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
+-            JS_ThrowTypeError(ctx, "Attempted to assign to readonly property.");
+-            return -1;
+-        }
+-        return false;
+-    }
+-}
+-
+ static int set_accessor(JSContext *ctx, int prop_flags, JSObject *setter,
+                         JSValueConst this_obj, JSValue val, int flags)
+ {
+@@ -14887,13 +14576,6 @@
+     return arr;
+ }
+ 
+-static void js_free_desc(JSContext *ctx, JSPropertyDescriptor *desc)
+-{
+-    JS_FreeValue(ctx, desc->getter);
+-    JS_FreeValue(ctx, desc->setter);
+-    JS_FreeValue(ctx, desc->value);
+-}
+-
+ static bool js_is_module_ns(JSObject *p)
+ {
+     return p->class_id == JS_CLASS_MODULE_NS ||
+@@ -15224,27 +14906,6 @@
+     return -1;
+ }
+ 
+-static int JS_SetPropertyInternal(JSContext *ctx, JSValueConst obj, JSAtom prop,
+-                                  JSValue val, int flags)
+-{
+-    return JS_SetPropertyInternal2(ctx, obj, prop, val, obj, flags);
+-}
+-
+-int JS_SetProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValue val)
+-{
+-    return JS_SetPropertyInternal(ctx, this_obj, prop, val, JS_PROP_THROW);
+-}
+-
+-/// `null[key] = value` and `delete null[key]` throw before an object that is the key is asked for its name. Throws and
+-/// returns true for such a use of `key` on `base`.
+-static bool js_key_of_nothing(JSContext *ctx, JSValueConst base, JSValueConst key)
+-{
+-    if (!JS_IsObject(key) || !(JS_IsNull(base) || JS_IsUndefined(base)))
+-        return false;
+-    js_throw_not_an_object(ctx, base, JS_ATOM_NULL);
+-    return true;
+-}
+-
+ /* flags can be JS_PROP_THROW or JS_PROP_THROW_STRICT */
+ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+                         JSValue prop, JSValue val, int flags)
+@@ -15402,50 +15063,6 @@
+     }
+ }
+ 
+-int JS_SetPropertyUint32(JSContext *ctx, JSValueConst this_obj,
+-                         uint32_t idx, JSValue val)
+-{
+-    return JS_SetPropertyValue(ctx, this_obj, js_uint32(idx), val,
+-                               JS_PROP_THROW);
+-}
+-
+-int JS_SetPropertyInt64(JSContext *ctx, JSValueConst this_obj,
+-                        int64_t idx, JSValue val)
+-{
+-    JSAtom prop;
+-    int res;
+-
+-    if ((uint64_t)idx <= INT32_MAX) {
+-        /* fast path for fast arrays */
+-        return JS_SetPropertyValue(ctx, this_obj, js_int32(idx), val,
+-                                   JS_PROP_THROW);
+-    }
+-    prop = JS_NewAtomInt64(ctx, idx);
+-    if (prop == JS_ATOM_NULL) {
+-        JS_FreeValue(ctx, val);
+-        return -1;
+-    }
+-    res = JS_SetProperty(ctx, this_obj, prop, val);
+-    JS_FreeAtom(ctx, prop);
+-    return res;
+-}
+-
+-/* `prop` may be pure ASCII or UTF-8 encoded */
+-int JS_SetPropertyStr(JSContext *ctx, JSValueConst this_obj,
+-                      const char *prop, JSValue val)
+-{
+-    JSAtom atom;
+-    int ret;
+-    atom = JS_NewAtom(ctx, prop);
+-    if (atom == JS_ATOM_NULL) {
+-        JS_FreeValue(ctx, val);
+-        return -1;
+-    }
+-    ret = JS_SetPropertyInternal(ctx, this_obj, atom, val, JS_PROP_THROW);
+-    JS_FreeAtom(ctx, atom);
+-    return ret;
+-}
+-
+ /* compute the property flags. For each flag: (JS_PROP_HAS_x forces
+    it, otherwise def_flags is used)
+    Note: makes assumption about the bit pattern of the flags
+@@ -15581,53 +15198,6 @@
+     return true;
+ }
+ 
+-/* return false if not OK */
+-static bool check_define_prop_flags(int prop_flags, int flags)
+-{
+-    bool has_accessor, is_getset;
+-
+-    if (!(prop_flags & JS_PROP_CONFIGURABLE)) {
+-        if ((flags & (JS_PROP_HAS_CONFIGURABLE | JS_PROP_CONFIGURABLE)) ==
+-            (JS_PROP_HAS_CONFIGURABLE | JS_PROP_CONFIGURABLE)) {
+-            return false;
+-        }
+-        if ((flags & JS_PROP_HAS_ENUMERABLE) &&
+-            (flags & JS_PROP_ENUMERABLE) != (prop_flags & JS_PROP_ENUMERABLE))
+-            return false;
+-    }
+-    if (flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE |
+-                 JS_PROP_HAS_GET | JS_PROP_HAS_SET)) {
+-        if (!(prop_flags & JS_PROP_CONFIGURABLE)) {
+-            has_accessor = ((flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) != 0);
+-            is_getset = ((prop_flags & JS_PROP_TMASK) == JS_PROP_GETSET);
+-            if (has_accessor != is_getset)
+-                return false;
+-            if (!has_accessor && !is_getset && !(prop_flags & JS_PROP_WRITABLE)) {
+-                /* not writable: cannot set the writable bit */
+-                if ((flags & (JS_PROP_HAS_WRITABLE | JS_PROP_WRITABLE)) ==
+-                    (JS_PROP_HAS_WRITABLE | JS_PROP_WRITABLE))
+-                    return false;
+-            }
+-        }
+-    }
+-    return true;
+-}
+-
+-/// What a definition would change of a property that is not configurable. The getter and the setter are compared by the caller.
+-static const char *js_refused_definition(int prop_flags, int flags)
+-{
+-    bool is_accessor = (prop_flags & JS_PROP_TMASK) == JS_PROP_GETSET;
+-    if ((flags & JS_PROP_HAS_CONFIGURABLE) && (flags & JS_PROP_CONFIGURABLE))
+-        return "Attempting to change configurable attribute of unconfigurable property.";
+-    if ((flags & JS_PROP_HAS_ENUMERABLE) && ((flags ^ prop_flags) & JS_PROP_ENUMERABLE))
+-        return "Attempting to change enumerable attribute of unconfigurable property.";
+-    if (is_accessor ? flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE) : flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET))
+-        return "Attempting to change access mechanism for an unconfigurable property.";
+-    if ((flags & JS_PROP_HAS_WRITABLE) && (flags & JS_PROP_WRITABLE))
+-        return "Attempting to change writable attribute of unconfigurable property.";
+-    return "Attempting to change value of a readonly property.";
+-}
+-
+ /* ensure that the shape can be safely modified */
+ static int js_shape_prepare_update(JSContext *ctx, JSObject *p,
+                                    JSShapeProperty **pprs)
+@@ -16021,25 +15591,6 @@
+     return true;
+ }
+ 
+-/* Like JS_DefinePropertyValue but borrows val (does not free it) */
+-static int JS_DefinePropertyValueConst(JSContext *ctx, JSValueConst this_obj,
+-                                       JSAtom prop, JSValueConst val, int flags)
+-{
+-    return JS_DefineProperty(ctx, this_obj, prop, val, JS_UNDEFINED, JS_UNDEFINED,
+-                             flags | JS_PROP_HAS_VALUE | JS_PROP_HAS_CONFIGURABLE |
+-                             JS_PROP_HAS_WRITABLE | JS_PROP_HAS_ENUMERABLE);
+-}
+-
+-/* shortcut to add or redefine a new property value */
+-int JS_DefinePropertyValue(JSContext *ctx, JSValueConst this_obj,
+-                           JSAtom prop, JSValue val, int flags)
+-{
+-    int ret;
+-    ret = JS_DefinePropertyValueConst(ctx, this_obj, prop, val, flags);
+-    JS_FreeValue(ctx, val);
+-    return ret;
+-}
+-
+ /// Whether the definition of an ordinary element at `idx` only puts it behind the last one, as when the engine fills a list that it has
+ /// just made. A definition asks no prototype and no setter, so add_fast_array_element() is all that is left of it. An array that is a
+ /// prototype goes the general way, and so does whatever ends in an error.
+@@ -16065,102 +15616,6 @@
+     return expand_fast_array(ctx, p, count);
+ }
+ 
+-int JS_DefinePropertyValueValue(JSContext *ctx, JSValueConst this_obj,
+-                                JSValue prop, JSValue val, int flags)
+-{
+-    JSAtom atom;
+-    int ret;
+-    if (JS_VALUE_GET_TAG(prop) == JS_TAG_INT && js_can_append(this_obj, JS_VALUE_GET_INT(prop), flags))
+-        return add_fast_array_element(ctx, JS_VALUE_GET_OBJ(this_obj), val, flags);
+-    atom = JS_ValueToAtom(ctx, prop);
+-    JS_FreeValue(ctx, prop);
+-    if (unlikely(atom == JS_ATOM_NULL)) {
+-        JS_FreeValue(ctx, val);
+-        return -1;
+-    }
+-    ret = JS_DefinePropertyValue(ctx, this_obj, atom, val, flags);
+-    JS_FreeAtom(ctx, atom);
+-    return ret;
+-}
+-
+-int JS_DefinePropertyValueUint32(JSContext *ctx, JSValueConst this_obj,
+-                                 uint32_t idx, JSValue val, int flags)
+-{
+-    return JS_DefinePropertyValueValue(ctx, this_obj, js_uint32(idx),
+-                                       val, flags);
+-}
+-
+-int JS_DefinePropertyValueInt64(JSContext *ctx, JSValueConst this_obj,
+-                                int64_t idx, JSValue val, int flags)
+-{
+-    return JS_DefinePropertyValueValue(ctx, this_obj, js_int64(idx),
+-                                       val, flags);
+-}
+-
+-/* `prop` may be pure ASCII or UTF-8 encoded */
+-int JS_DefinePropertyValueStr(JSContext *ctx, JSValueConst this_obj,
+-                              const char *prop, JSValue val, int flags)
+-{
+-    JSAtom atom;
+-    int ret;
+-    atom = JS_NewAtom(ctx, prop);
+-    if (atom == JS_ATOM_NULL) {
+-        JS_FreeValue(ctx, val);
+-        return -1;
+-    }
+-    ret = JS_DefinePropertyValue(ctx, this_obj, atom, val, flags);
+-    JS_FreeAtom(ctx, atom);
+-    return ret;
+-}
+-
+-/* shortcut to add getter & setter */
+-int JS_DefinePropertyGetSet(JSContext *ctx, JSValueConst this_obj,
+-                            JSAtom prop, JSValue getter, JSValue setter,
+-                            int flags)
+-{
+-    int ret;
+-    ret = JS_DefineProperty(ctx, this_obj, prop, JS_UNDEFINED, getter, setter,
+-                            flags | JS_PROP_HAS_GET | JS_PROP_HAS_SET |
+-                            JS_PROP_HAS_CONFIGURABLE | JS_PROP_HAS_ENUMERABLE);
+-    JS_FreeValue(ctx, getter);
+-    JS_FreeValue(ctx, setter);
+-    return ret;
+-}
+-
+-static int JS_CreateDataPropertyUint32(JSContext *ctx, JSValueConst this_obj,
+-                                       int64_t idx, JSValue val, int flags)
+-{
+-    return JS_DefinePropertyValueValue(ctx, this_obj, js_int64(idx),
+-                                       val, flags | JS_PROP_CONFIGURABLE |
+-                                       JS_PROP_ENUMERABLE | JS_PROP_WRITABLE);
+-}
+-
+-/* Like JS_DefinePropertyValueInt64 but borrows val (does not free it) */
+-static int JS_DefinePropertyValueInt64Const(JSContext *ctx, JSValueConst this_obj,
+-                                            int64_t idx, JSValueConst val, int flags)
+-{
+-    JSAtom atom;
+-    int ret;
+-    if (js_can_append(this_obj, idx, flags))
+-        return add_fast_array_element(ctx, JS_VALUE_GET_OBJ(this_obj), js_dup(val), flags);
+-    atom = JS_ValueToAtom(ctx, js_int64(idx));
+-    if (unlikely(atom == JS_ATOM_NULL))
+-        return -1;
+-    ret = JS_DefinePropertyValueConst(ctx, this_obj, atom, val, flags);
+-    JS_FreeAtom(ctx, atom);
+-    return ret;
+-}
+-
+-/* Like JS_CreateDataPropertyUint32 but borrows val (does not free it) */
+-static int JS_CreateDataPropertyUint32Const(JSContext *ctx, JSValueConst this_obj,
+-                                            int64_t idx, JSValueConst val, int flags)
+-{
+-    return JS_DefinePropertyValueInt64Const(ctx, this_obj, idx, val,
+-                                            flags | JS_PROP_CONFIGURABLE |
+-                                            JS_PROP_ENUMERABLE | JS_PROP_WRITABLE);
+-}
+-
+-
+ /* return true if 'obj' has a non empty 'name' string */
+ static bool js_object_has_name(JSContext *ctx, JSValue obj)
+ {
+@@ -16181,46 +15636,9 @@
+     return (p->len != 0);
+ }
+ 
+-static int JS_DefineObjectName(JSContext *ctx, JSValue obj,
+-                               JSAtom name, int flags)
+-{
+-    if (name != JS_ATOM_NULL
+-    &&  JS_IsObject(obj)
+-    &&  !js_object_has_name(ctx, obj)
+-    &&  JS_DefinePropertyValue(ctx, obj, JS_ATOM_name, JS_AtomToString(ctx, name), flags) < 0) {
+-        return -1;
+-    }
+-    return 0;
+-}
+-
+-static int JS_DefineObjectNameComputed(JSContext *ctx, JSValue obj,
+-                                       JSValue str, int flags)
+-{
+-    if (JS_IsObject(obj) &&
+-        !js_object_has_name(ctx, obj)) {
+-        JSAtom prop;
+-        JSValue name_str;
+-        prop = JS_ValueToAtom(ctx, str);
+-        if (prop == JS_ATOM_NULL)
+-            return -1;
+-        name_str = js_get_function_name(ctx, prop);
+-        JS_FreeAtom(ctx, prop);
+-        if (JS_IsException(name_str))
+-            return -1;
+-        if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_name, name_str, flags) < 0)
+-            return -1;
+-    }
+-    return 0;
+-}
+-
+ #define DEFINE_GLOBAL_LEX_VAR (1 << 7)
+ #define DEFINE_GLOBAL_FUNC_VAR (1 << 6)
+ 
+-static JSValue JS_ThrowSyntaxErrorVarRedeclaration(JSContext *ctx, JSAtom prop)
+-{
+-    return JS_ThrowSyntaxErrorAtom(ctx, "Can't create duplicate variable: '%s'", prop);
+-}
+-
+ /* flags is 0, DEFINE_GLOBAL_LEX_VAR or DEFINE_GLOBAL_FUNC_VAR */
+ /* XXX: could support exotic global object. */
+ static int JS_CheckDefineGlobalVar(JSContext *ctx, JSAtom prop, int flags)
+@@ -16489,48 +15907,6 @@
+     return delete_property(ctx, p, prop);
+ }
+ 
+-/* return -1, false or true. return false if not configurable or
+-   invalid object. return -1 in case of exception.
+-   flags can be 0, JS_PROP_THROW or JS_PROP_THROW_STRICT */
+-int JS_DeleteProperty(JSContext *ctx, JSValueConst obj, JSAtom prop, int flags)
+-{
+-    JSValue obj1;
+-    JSObject *p;
+-    int res;
+-
+-    obj1 = JS_ToObject(ctx, obj);
+-    if (JS_IsException(obj1))
+-        return -1;
+-    p = JS_VALUE_GET_OBJ(obj1);
+-    res = delete_property(ctx, p, prop);
+-    JS_FreeValue(ctx, obj1);
+-    if (res != false)
+-        return res;
+-    if ((flags & JS_PROP_THROW) ||
+-        ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
+-        JS_ThrowTypeError(ctx, "Unable to delete property.");
+-        return -1;
+-    }
+-    return false;
+-}
+-
+-int JS_DeletePropertyInt64(JSContext *ctx, JSValueConst obj, int64_t idx, int flags)
+-{
+-    JSAtom prop;
+-    int res;
+-
+-    if ((uint64_t)idx <= JS_ATOM_MAX_INT) {
+-        /* fast path for fast arrays */
+-        return JS_DeleteProperty(ctx, obj, __JS_AtomFromUInt32(idx), flags);
+-    }
+-    prop = JS_NewAtomInt64(ctx, idx);
+-    if (prop == JS_ATOM_NULL)
+-        return -1;
+-    res = JS_DeleteProperty(ctx, obj, prop, flags);
+-    JS_FreeAtom(ctx, prop);
+-    return res;
+-}
+-
+ bool JS_IsFunction(JSContext *ctx, JSValueConst val)
+ {
+     JSObject *p;
+@@ -16547,11 +15923,6 @@
+     }
+ }
+ 
+-bool JS_IsAsyncFunction(JSValueConst val)
+-{
+-    return JS_CLASS_ASYNC_FUNCTION == JS_GetClassID(val);
+-}
+-
+ static bool JS_IsCFunction(JSContext *ctx, JSValueConst val, JSCFunction *func,
+                            int magic)
+ {
+@@ -16586,46 +15957,6 @@
+     return true;
+ }
+ 
+-bool JS_IsRegExp(JSValueConst val)
+-{
+-    return JS_CLASS_REGEXP == JS_GetClassID(val);
+-}
+-
+-bool JS_IsMap(JSValueConst val)
+-{
+-    return JS_CLASS_MAP == JS_GetClassID(val);
+-}
+-
+-bool JS_IsSet(JSValueConst val)
+-{
+-    return JS_CLASS_SET == JS_GetClassID(val);
+-}
+-
+-bool JS_IsWeakRef(JSValueConst val)
+-{
+-    return JS_CLASS_WEAK_REF == JS_GetClassID(val);
+-}
+-
+-bool JS_IsWeakSet(JSValueConst val)
+-{
+-    return JS_CLASS_WEAKSET == JS_GetClassID(val);
+-}
+-
+-bool JS_IsWeakMap(JSValueConst val)
+-{
+-    return JS_CLASS_WEAKMAP == JS_GetClassID(val);
+-}
+-
+-bool JS_IsDataView(JSValueConst val)
+-{
+-    return JS_CLASS_DATAVIEW == JS_GetClassID(val);
+-}
+-
+-bool JS_IsError(JSValueConst val)
+-{
+-    return JS_CLASS_ERROR == JS_GetClassID(val);
+-}
+-
+ /* used to avoid catching interrupt exceptions */
+ bool JS_IsUncatchableError(JSValueConst val)
+ {
+@@ -16725,88 +16056,688 @@
+     return p->u.opaque;
+ }
+ 
+-static JSValue JS_ToPrimitiveFree(JSContext *ctx, JSValue val, int hint)
++/// What of `core/properties.c` touches no layout: one body for both cores. It asks for the rest through functions that each core has its own of.
++
++/* return -1 (exception) or true/false */
++int JS_SetPrototype(JSContext *ctx, JSValueConst obj, JSValueConst proto_val)
+ {
+-    int i;
+-    bool force_ordinary;
++    return JS_SetPrototypeInternal(ctx, obj, proto_val, true);
++}
+ 
+-    JSAtom method_name;
+-    JSValue method, ret;
+-    if (JS_VALUE_GET_TAG(val) != JS_TAG_OBJECT)
+-        return val;
+-    force_ordinary = hint & HINT_FORCE_ORDINARY;
+-    hint &= ~HINT_FORCE_ORDINARY;
+-    if (!force_ordinary) {
+-        method = JS_GetProperty(ctx, val, JS_ATOM_Symbol_toPrimitive);
+-        if (JS_IsException(method))
+-            goto exception;
+-        /* ECMA says *If exoticToPrim is not undefined* but tests in
+-           test262 use null as a non callable converter */
+-        if (!JS_IsUndefined(method) && !JS_IsNull(method)) {
+-            JSAtom atom;
+-            JSValue arg;
+-            if (!JS_IsFunction(ctx, method)) {
+-                JS_FreeValue(ctx, method);
+-                JS_ThrowTypeError(ctx, "Symbol.toPrimitive is not a function, undefined, or null");
+-                goto exception;
+-            }
+-            switch(hint) {
+-            case HINT_STRING:
+-                atom = JS_ATOM_string;
+-                break;
+-            case HINT_NUMBER:
+-                atom = JS_ATOM_number;
+-                break;
+-            default:
+-            case HINT_NONE:
+-                atom = JS_ATOM_default;
+-                break;
+-            }
+-            arg = JS_AtomToString(ctx, atom);
+-            ret = JS_CallFree(ctx, method, val, 1, vc(&arg));
+-            JS_FreeValue(ctx, arg);
+-            if (JS_IsException(ret))
+-                goto exception;
+-            JS_FreeValue(ctx, val);
+-            if (JS_VALUE_GET_TAG(ret) != JS_TAG_OBJECT)
+-                return ret;
+-            JS_FreeValue(ctx, ret);
+-            return JS_ThrowTypeError(ctx, "Symbol.toPrimitive returned an object");
+-        }
++static JSValue JS_GetPrototypeFree(JSContext *ctx, JSValue obj)
++{
++    JSValue obj1;
++    obj1 = JS_GetPrototype(ctx, obj);
++    JS_FreeValue(ctx, obj);
++    return obj1;
++}
++
++int JS_GetLength(JSContext *ctx, JSValueConst obj, int64_t *pres) {
++    return js_get_length64(ctx, pres, obj);
++}
++
++int JS_SetLength(JSContext *ctx, JSValueConst obj, int64_t len) {
++    return js_set_length64(ctx, obj, len);
++}
++
++// like Function.prototype.call but monkey patch-proof
++static JSValue js_call_function(JSContext *ctx, JSValueConst this_val,
++                                int argc, JSValueConst *argv)
++{
++    return JS_Call(ctx, argv[1], argv[0], argc-2, argv+2);
++}
++
++// returns enumerable and non-enumerable strings *and* symbols
++static JSValue js_getOwnPropertyKeys(JSContext *ctx, JSValueConst this_val,
++                                     int argc, JSValueConst *argv)
++{
++    int flags = JS_GPN_STRING_MASK|JS_GPN_SYMBOL_MASK;
++    return JS_GetOwnPropertyNames2(ctx, argv[0], flags, JS_ITERATOR_KIND_KEY);
++}
++
++static JSValue js_hasOwnEnumProperty(JSContext *ctx, JSValueConst this_val,
++                                     int argc, JSValueConst *argv)
++{
++    JSObject *p;
++    JSAtom key;
++    int flags, res;
++
++    if (JS_TAG_OBJECT != JS_VALUE_GET_TAG(argv[0]))
++        return JS_ThrowTypeErrorNotAnObject(ctx);
++    p = JS_VALUE_GET_OBJ(argv[0]);
++    key = JS_ValueToAtomInternal(ctx, argv[1], JS_TO_STRING_NO_SIDE_EFFECTS);
++    if (key == JS_ATOM_NULL)
++        return JS_EXCEPTION;
++    res = JS_GetOwnPropertyFlagsInternal(ctx, &flags, p, key);
++    JS_FreeAtom(ctx, key);
++    if (res < 0)
++        return JS_EXCEPTION;
++    if (res > 0 && (flags & JS_PROP_ENUMERABLE))
++        return JS_TRUE;
++    return JS_FALSE;
++}
++
++JSValue JS_GetProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop)
++{
++    return JS_GetPropertyInternal(ctx, this_obj, prop, this_obj, false);
++}
++
++static JSValue JS_ThrowTypeErrorPrivateNotFound(JSContext *ctx, JSAtom atom)
++{
++    return js_throw_evaluating(ctx, "Cannot access invalid private field");
++}
++
++static JSValue js_throw_no_private_field(JSContext *ctx, JSValueConst obj)
++{
++    if (JS_IsNull(obj) || JS_IsUndefined(obj))
++        return js_throw_not_an_object(ctx, obj, JS_ATOM_NULL);
++    return JS_ThrowTypeErrorPrivateNotFound(ctx, JS_ATOM_NULL);
++}
++
++static int num_keys_cmp(const void *p1, const void *p2, void *opaque)
++{
++    JSContext *ctx = opaque;
++    JSAtom atom1 = ((const JSPropertyEnum *)p1)->atom;
++    JSAtom atom2 = ((const JSPropertyEnum *)p2)->atom;
++    uint32_t v1, v2;
++    bool atom1_is_integer, atom2_is_integer;
++
++    atom1_is_integer = JS_AtomIsArrayIndex(ctx, &v1, atom1);
++    atom2_is_integer = JS_AtomIsArrayIndex(ctx, &v2, atom2);
++    assert(atom1_is_integer && atom2_is_integer);
++    if (v1 < v2)
++        return -1;
++    else if (v1 == v2)
++        return 0;
++    else
++        return 1;
++}
++
++static void js_free_prop_enum(JSContext *ctx, JSPropertyEnum *tab, uint32_t len)
++{
++    uint32_t i;
++    if (tab) {
++        for(i = 0; i < len; i++)
++            JS_FreeAtom(ctx, tab[i].atom);
++        js_free(ctx, tab);
+     }
+-    if (hint != HINT_STRING)
+-        hint = HINT_NUMBER;
+-    for(i = 0; i < 2; i++) {
+-        if ((i ^ hint) == 0) {
+-            method_name = JS_ATOM_toString;
++}
++
++int JS_GetOwnPropertyNames(JSContext *ctx, JSPropertyEnum **ptab,
++                           uint32_t *plen, JSValueConst obj, int flags)
++{
++    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT) {
++        JS_ThrowTypeErrorNotAnObject(ctx);
++        return -1;
++    }
++    return JS_GetOwnPropertyNamesInternal(ctx, ptab, plen,
++                                          JS_VALUE_GET_OBJ(obj), flags);
++}
++
++static int JS_GetOwnPropertyInternal(JSContext *ctx, JSPropertyDescriptor *desc,
++                                     JSObject *p, JSAtom prop)
++{
++    return JS_GetOwnPropertyInternal2(ctx, desc, p, prop, NULL);
++}
++
++// like JS_GetOwnPropertyInternal() but only returns the flags
++static int JS_GetOwnPropertyFlagsInternal(JSContext *ctx, int *pflags,
++                                          JSObject *p, JSAtom prop)
++{
++    return JS_GetOwnPropertyInternal2(ctx, NULL, p, prop, pflags);
++}
++
++int JS_GetOwnProperty(JSContext *ctx, JSPropertyDescriptor *desc,
++                      JSValueConst obj, JSAtom prop)
++{
++    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT) {
++        JS_ThrowTypeErrorNotAnObject(ctx);
++        return -1;
++    }
++    return JS_GetOwnPropertyInternal(ctx, desc, JS_VALUE_GET_OBJ(obj), prop);
++}
++
++void JS_FreePropertyEnum(JSContext *ctx, JSPropertyEnum *tab,
++                         uint32_t len)
++{
++    js_free_prop_enum(ctx, tab, len);
++}
++
++/* val must be a symbol */
++static JSAtom js_symbol_to_atom(JSContext *ctx, JSValueConst val)
++{
++    JSAtomStruct *p = JS_VALUE_GET_PTR(val);
++    return js_get_atom_index(ctx->rt, p);
++}
++
++/* return JS_ATOM_NULL in case of exception */
++static JSAtom JS_ValueToAtomInternal(JSContext *ctx, JSValueConst val,
++                                     int flags)
++{
++    JSAtom atom;
++    uint32_t tag;
++    tag = JS_VALUE_GET_TAG(val);
++    if (tag == JS_TAG_INT &&
++        (uint32_t)JS_VALUE_GET_INT(val) <= JS_ATOM_MAX_INT) {
++        /* fast path for integer values */
++        atom = __JS_AtomFromUInt32(JS_VALUE_GET_INT(val));
++    } else if (tag == JS_TAG_SYMBOL) {
++        JSAtomStruct *p = JS_VALUE_GET_PTR(val);
++        atom = JS_DupAtom(ctx, js_get_atom_index(ctx->rt, p));
++    } else {
++        JSValue str;
++        str = JS_ToPropertyKeyInternal(ctx, val, flags);
++        if (JS_IsException(str))
++            return JS_ATOM_NULL;
++        if (JS_VALUE_GET_TAG(str) == JS_TAG_SYMBOL) {
++            atom = js_symbol_to_atom(ctx, str);
+         } else {
+-            method_name = JS_ATOM_valueOf;
++            atom = JS_NewAtomStr(ctx, JS_VALUE_GET_STRING(str));
+         }
+-        method = JS_GetProperty(ctx, val, method_name);
+-        if (JS_IsException(method))
+-            goto exception;
+-        if (JS_IsFunction(ctx, method)) {
+-            ret = JS_CallFree(ctx, method, val, 0, NULL);
+-            if (JS_IsException(ret))
+-                goto exception;
+-            if (JS_VALUE_GET_TAG(ret) != JS_TAG_OBJECT) {
+-                JS_FreeValue(ctx, val);
+-                return ret;
++    }
++    return atom;
++}
++
++JSAtom JS_ValueToAtom(JSContext *ctx, JSValueConst val)
++{
++    return JS_ValueToAtomInternal(ctx, val, /*flags*/0);
++}
++
++JSValue JS_GetPropertyValue(JSContext *ctx, JSValueConst this_obj,
++                            JSValue prop)
++{
++    JSAtom atom;
++    JSValue ret;
++    uint32_t tag;
++
++    tag = JS_VALUE_GET_TAG(this_obj);
++    if (likely(tag == JS_TAG_OBJECT)) {
++        if (JS_VALUE_GET_TAG(prop) == JS_TAG_INT) {
++            JSObject *p = JS_VALUE_GET_OBJ(this_obj);
++            uint32_t idx = JS_VALUE_GET_INT(prop);
++            JSValue val;
++            /* fast path for array and typed array access */
++            if (js_get_fast_array_element(ctx, p, idx, &val))
++                return val;
++        }
++    } else if (unlikely(tag == JS_TAG_NULL || tag == JS_TAG_UNDEFINED)) {
++        // per spec: not allowed to call ToPropertyKey before ToObject
++        // so we must ensure to not invoke JS anything that's observable
++        // from JS code
++        atom = JS_ValueToAtomInternal(ctx, prop, JS_TO_STRING_NO_SIDE_EFFECTS);
++        JS_FreeValue(ctx, prop);
++        if (unlikely(atom == JS_ATOM_NULL))
++            return JS_EXCEPTION;
++        js_throw_not_an_object(ctx, this_obj, atom);
++        JS_FreeAtom(ctx, atom);
++        return JS_EXCEPTION;
++    }
++    atom = JS_ValueToAtom(ctx, prop);
++    JS_FreeValue(ctx, prop);
++    if (unlikely(atom == JS_ATOM_NULL))
++        return JS_EXCEPTION;
++    ret = JS_GetProperty(ctx, this_obj, atom);
++    JS_FreeAtom(ctx, atom);
++    return ret;
++}
++
++JSValue JS_GetPropertyUint32(JSContext *ctx, JSValueConst this_obj,
++                             uint32_t idx)
++{
++    return JS_GetPropertyInt64(ctx, this_obj, idx);
++}
++
++/* Check if an object has a generalized numeric property. Return value:
++   -1 for exception, *pval set to JS_EXCEPTION
++   true if property exists, stored into *pval,
++   false if property does not exist. *pval set to JS_UNDEFINED.
++ */
++static int JS_TryGetPropertyInt64(JSContext *ctx, JSValueConst obj, int64_t idx, JSValue *pval)
++{
++    JSValue val;
++    JSAtom prop;
++    int present;
++
++    if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
++               (uint64_t)idx <= INT32_MAX)) {
++        /* fast path for array and typed array access */
++        JSObject *p = JS_VALUE_GET_OBJ(obj);
++        if (js_get_fast_array_element(ctx, p, idx, pval))
++            return unlikely(JS_IsException(*pval)) ? -1 : true;
++    }
++    val = JS_EXCEPTION;
++    present = -1;
++    prop = JS_NewAtomInt64(ctx, idx);
++    if (likely(prop != JS_ATOM_NULL)) {
++        present = JS_HasProperty(ctx, obj, prop);
++        if (present > 0) {
++            val = JS_GetProperty(ctx, obj, prop);
++            if (unlikely(JS_IsException(val)))
++                present = -1;
++        } else if (present == false) {
++            val = JS_UNDEFINED;
++        }
++        JS_FreeAtom(ctx, prop);
++    }
++    *pval = val;
++    return present;
++}
++
++JSValue JS_GetPropertyInt64(JSContext *ctx, JSValueConst obj, int64_t idx)
++{
++    JSAtom prop;
++    JSValue val;
++
++    if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
++               (uint64_t)idx <= INT32_MAX)) {
++        /* fast path for array and typed array access */
++        JSObject *p = JS_VALUE_GET_OBJ(obj);
++        if (js_get_fast_array_element(ctx, p, idx, &val))
++            return val;
++    }
++    prop = JS_NewAtomInt64(ctx, idx);
++    if (prop == JS_ATOM_NULL)
++        return JS_EXCEPTION;
++
++    val = JS_GetProperty(ctx, obj, prop);
++    JS_FreeAtom(ctx, prop);
++    return val;
++}
++
++/* `prop` may be pure ASCII or UTF-8 encoded */
++JSValue JS_GetPropertyStr(JSContext *ctx, JSValueConst this_obj,
++                          const char *prop)
++{
++    JSAtom atom;
++    JSValue ret;
++    atom = JS_NewAtom(ctx, prop);
++    if (atom == JS_ATOM_NULL)
++        return JS_EXCEPTION;
++    ret = JS_GetProperty(ctx, this_obj, atom);
++    JS_FreeAtom(ctx, atom);
++    return ret;
++}
++
++static int call_setter(JSContext *ctx, JSObject *setter,
++                       JSValueConst this_obj, JSValue val, int flags)
++{
++    JSValue ret, func;
++    if (likely(setter)) {
++        func = JS_MKPTR(JS_TAG_OBJECT, setter);
++        /* Note: the field could be removed in the setter */
++        func = js_dup(func);
++        ret = JS_CallFree(ctx, func, this_obj, 1, vc(&val));
++        JS_FreeValue(ctx, val);
++        if (JS_IsException(ret))
++            return -1;
++        JS_FreeValue(ctx, ret);
++        return true;
++    } else {
++        JS_FreeValue(ctx, val);
++        if ((flags & JS_PROP_THROW) ||
++            ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
++            JS_ThrowTypeError(ctx, "Attempted to assign to readonly property.");
++            return -1;
++        }
++        return false;
++    }
++}
++
++static void js_free_desc(JSContext *ctx, JSPropertyDescriptor *desc)
++{
++    JS_FreeValue(ctx, desc->getter);
++    JS_FreeValue(ctx, desc->setter);
++    JS_FreeValue(ctx, desc->value);
++}
++
++static int JS_SetPropertyInternal(JSContext *ctx, JSValueConst obj, JSAtom prop,
++                                  JSValue val, int flags)
++{
++    return JS_SetPropertyInternal2(ctx, obj, prop, val, obj, flags);
++}
++
++int JS_SetProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValue val)
++{
++    return JS_SetPropertyInternal(ctx, this_obj, prop, val, JS_PROP_THROW);
++}
++
++/// `null[key] = value` and `delete null[key]` throw before an object that is the key is asked for its name. Throws and
++/// returns true for such a use of `key` on `base`.
++static bool js_key_of_nothing(JSContext *ctx, JSValueConst base, JSValueConst key)
++{
++    if (!JS_IsObject(key) || !(JS_IsNull(base) || JS_IsUndefined(base)))
++        return false;
++    js_throw_not_an_object(ctx, base, JS_ATOM_NULL);
++    return true;
++}
++
++int JS_SetPropertyUint32(JSContext *ctx, JSValueConst this_obj,
++                         uint32_t idx, JSValue val)
++{
++    return JS_SetPropertyValue(ctx, this_obj, js_uint32(idx), val,
++                               JS_PROP_THROW);
++}
++
++int JS_SetPropertyInt64(JSContext *ctx, JSValueConst this_obj,
++                        int64_t idx, JSValue val)
++{
++    JSAtom prop;
++    int res;
++
++    if ((uint64_t)idx <= INT32_MAX) {
++        /* fast path for fast arrays */
++        return JS_SetPropertyValue(ctx, this_obj, js_int32(idx), val,
++                                   JS_PROP_THROW);
++    }
++    prop = JS_NewAtomInt64(ctx, idx);
++    if (prop == JS_ATOM_NULL) {
++        JS_FreeValue(ctx, val);
++        return -1;
++    }
++    res = JS_SetProperty(ctx, this_obj, prop, val);
++    JS_FreeAtom(ctx, prop);
++    return res;
++}
++
++/* `prop` may be pure ASCII or UTF-8 encoded */
++int JS_SetPropertyStr(JSContext *ctx, JSValueConst this_obj,
++                      const char *prop, JSValue val)
++{
++    JSAtom atom;
++    int ret;
++    atom = JS_NewAtom(ctx, prop);
++    if (atom == JS_ATOM_NULL) {
++        JS_FreeValue(ctx, val);
++        return -1;
++    }
++    ret = JS_SetPropertyInternal(ctx, this_obj, atom, val, JS_PROP_THROW);
++    JS_FreeAtom(ctx, atom);
++    return ret;
++}
++
++/* return false if not OK */
++static bool check_define_prop_flags(int prop_flags, int flags)
++{
++    bool has_accessor, is_getset;
++
++    if (!(prop_flags & JS_PROP_CONFIGURABLE)) {
++        if ((flags & (JS_PROP_HAS_CONFIGURABLE | JS_PROP_CONFIGURABLE)) ==
++            (JS_PROP_HAS_CONFIGURABLE | JS_PROP_CONFIGURABLE)) {
++            return false;
++        }
++        if ((flags & JS_PROP_HAS_ENUMERABLE) &&
++            (flags & JS_PROP_ENUMERABLE) != (prop_flags & JS_PROP_ENUMERABLE))
++            return false;
++    }
++    if (flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE |
++                 JS_PROP_HAS_GET | JS_PROP_HAS_SET)) {
++        if (!(prop_flags & JS_PROP_CONFIGURABLE)) {
++            has_accessor = ((flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) != 0);
++            is_getset = ((prop_flags & JS_PROP_TMASK) == JS_PROP_GETSET);
++            if (has_accessor != is_getset)
++                return false;
++            if (!has_accessor && !is_getset && !(prop_flags & JS_PROP_WRITABLE)) {
++                /* not writable: cannot set the writable bit */
++                if ((flags & (JS_PROP_HAS_WRITABLE | JS_PROP_WRITABLE)) ==
++                    (JS_PROP_HAS_WRITABLE | JS_PROP_WRITABLE))
++                    return false;
+             }
+-            JS_FreeValue(ctx, ret);
+-        } else {
+-            JS_FreeValue(ctx, method);
+         }
+     }
+-    JS_ThrowTypeError(ctx, "No default value");
+-exception:
++    return true;
++}
++
++/// What a definition would change of a property that is not configurable. The getter and the setter are compared by the caller.
++static const char *js_refused_definition(int prop_flags, int flags)
++{
++    bool is_accessor = (prop_flags & JS_PROP_TMASK) == JS_PROP_GETSET;
++    if ((flags & JS_PROP_HAS_CONFIGURABLE) && (flags & JS_PROP_CONFIGURABLE))
++        return "Attempting to change configurable attribute of unconfigurable property.";
++    if ((flags & JS_PROP_HAS_ENUMERABLE) && ((flags ^ prop_flags) & JS_PROP_ENUMERABLE))
++        return "Attempting to change enumerable attribute of unconfigurable property.";
++    if (is_accessor ? flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE) : flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET))
++        return "Attempting to change access mechanism for an unconfigurable property.";
++    if ((flags & JS_PROP_HAS_WRITABLE) && (flags & JS_PROP_WRITABLE))
++        return "Attempting to change writable attribute of unconfigurable property.";
++    return "Attempting to change value of a readonly property.";
++}
++
++/* Like JS_DefinePropertyValue but borrows val (does not free it) */
++static int JS_DefinePropertyValueConst(JSContext *ctx, JSValueConst this_obj,
++                                       JSAtom prop, JSValueConst val, int flags)
++{
++    return JS_DefineProperty(ctx, this_obj, prop, val, JS_UNDEFINED, JS_UNDEFINED,
++                             flags | JS_PROP_HAS_VALUE | JS_PROP_HAS_CONFIGURABLE |
++                             JS_PROP_HAS_WRITABLE | JS_PROP_HAS_ENUMERABLE);
++}
++
++/* shortcut to add or redefine a new property value */
++int JS_DefinePropertyValue(JSContext *ctx, JSValueConst this_obj,
++                           JSAtom prop, JSValue val, int flags)
++{
++    int ret;
++    ret = JS_DefinePropertyValueConst(ctx, this_obj, prop, val, flags);
+     JS_FreeValue(ctx, val);
+-    return JS_EXCEPTION;
++    return ret;
+ }
+ 
+-static JSValue JS_ToPrimitive(JSContext *ctx, JSValueConst val, int hint)
++int JS_DefinePropertyValueValue(JSContext *ctx, JSValueConst this_obj,
++                                JSValue prop, JSValue val, int flags)
+ {
+-    return JS_ToPrimitiveFree(ctx, js_dup(val), hint);
++    JSAtom atom;
++    int ret;
++    if (JS_VALUE_GET_TAG(prop) == JS_TAG_INT && js_can_append(this_obj, JS_VALUE_GET_INT(prop), flags))
++        return add_fast_array_element(ctx, JS_VALUE_GET_OBJ(this_obj), val, flags);
++    atom = JS_ValueToAtom(ctx, prop);
++    JS_FreeValue(ctx, prop);
++    if (unlikely(atom == JS_ATOM_NULL)) {
++        JS_FreeValue(ctx, val);
++        return -1;
++    }
++    ret = JS_DefinePropertyValue(ctx, this_obj, atom, val, flags);
++    JS_FreeAtom(ctx, atom);
++    return ret;
++}
++
++int JS_DefinePropertyValueUint32(JSContext *ctx, JSValueConst this_obj,
++                                 uint32_t idx, JSValue val, int flags)
++{
++    return JS_DefinePropertyValueValue(ctx, this_obj, js_uint32(idx),
++                                       val, flags);
++}
++
++int JS_DefinePropertyValueInt64(JSContext *ctx, JSValueConst this_obj,
++                                int64_t idx, JSValue val, int flags)
++{
++    return JS_DefinePropertyValueValue(ctx, this_obj, js_int64(idx),
++                                       val, flags);
++}
++
++/* `prop` may be pure ASCII or UTF-8 encoded */
++int JS_DefinePropertyValueStr(JSContext *ctx, JSValueConst this_obj,
++                              const char *prop, JSValue val, int flags)
++{
++    JSAtom atom;
++    int ret;
++    atom = JS_NewAtom(ctx, prop);
++    if (atom == JS_ATOM_NULL) {
++        JS_FreeValue(ctx, val);
++        return -1;
++    }
++    ret = JS_DefinePropertyValue(ctx, this_obj, atom, val, flags);
++    JS_FreeAtom(ctx, atom);
++    return ret;
++}
++
++/* shortcut to add getter & setter */
++int JS_DefinePropertyGetSet(JSContext *ctx, JSValueConst this_obj,
++                            JSAtom prop, JSValue getter, JSValue setter,
++                            int flags)
++{
++    int ret;
++    ret = JS_DefineProperty(ctx, this_obj, prop, JS_UNDEFINED, getter, setter,
++                            flags | JS_PROP_HAS_GET | JS_PROP_HAS_SET |
++                            JS_PROP_HAS_CONFIGURABLE | JS_PROP_HAS_ENUMERABLE);
++    JS_FreeValue(ctx, getter);
++    JS_FreeValue(ctx, setter);
++    return ret;
++}
++
++static int JS_CreateDataPropertyUint32(JSContext *ctx, JSValueConst this_obj,
++                                       int64_t idx, JSValue val, int flags)
++{
++    return JS_DefinePropertyValueValue(ctx, this_obj, js_int64(idx),
++                                       val, flags | JS_PROP_CONFIGURABLE |
++                                       JS_PROP_ENUMERABLE | JS_PROP_WRITABLE);
++}
++
++/* Like JS_DefinePropertyValueInt64 but borrows val (does not free it) */
++static int JS_DefinePropertyValueInt64Const(JSContext *ctx, JSValueConst this_obj,
++                                            int64_t idx, JSValueConst val, int flags)
++{
++    JSAtom atom;
++    int ret;
++    if (js_can_append(this_obj, idx, flags))
++        return add_fast_array_element(ctx, JS_VALUE_GET_OBJ(this_obj), js_dup(val), flags);
++    atom = JS_ValueToAtom(ctx, js_int64(idx));
++    if (unlikely(atom == JS_ATOM_NULL))
++        return -1;
++    ret = JS_DefinePropertyValueConst(ctx, this_obj, atom, val, flags);
++    JS_FreeAtom(ctx, atom);
++    return ret;
++}
++
++/* Like JS_CreateDataPropertyUint32 but borrows val (does not free it) */
++static int JS_CreateDataPropertyUint32Const(JSContext *ctx, JSValueConst this_obj,
++                                            int64_t idx, JSValueConst val, int flags)
++{
++    return JS_DefinePropertyValueInt64Const(ctx, this_obj, idx, val,
++                                            flags | JS_PROP_CONFIGURABLE |
++                                            JS_PROP_ENUMERABLE | JS_PROP_WRITABLE);
++}
++
++static int JS_DefineObjectName(JSContext *ctx, JSValue obj,
++                               JSAtom name, int flags)
++{
++    if (name != JS_ATOM_NULL
++    &&  JS_IsObject(obj)
++    &&  !js_object_has_name(ctx, obj)
++    &&  JS_DefinePropertyValue(ctx, obj, JS_ATOM_name, JS_AtomToString(ctx, name), flags) < 0) {
++        return -1;
++    }
++    return 0;
++}
++
++static int JS_DefineObjectNameComputed(JSContext *ctx, JSValue obj,
++                                       JSValue str, int flags)
++{
++    if (JS_IsObject(obj) &&
++        !js_object_has_name(ctx, obj)) {
++        JSAtom prop;
++        JSValue name_str;
++        prop = JS_ValueToAtom(ctx, str);
++        if (prop == JS_ATOM_NULL)
++            return -1;
++        name_str = js_get_function_name(ctx, prop);
++        JS_FreeAtom(ctx, prop);
++        if (JS_IsException(name_str))
++            return -1;
++        if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_name, name_str, flags) < 0)
++            return -1;
++    }
++    return 0;
++}
++
++static JSValue JS_ThrowSyntaxErrorVarRedeclaration(JSContext *ctx, JSAtom prop)
++{
++    return JS_ThrowSyntaxErrorAtom(ctx, "Can't create duplicate variable: '%s'", prop);
++}
++
++/* return -1, false or true. return false if not configurable or
++   invalid object. return -1 in case of exception.
++   flags can be 0, JS_PROP_THROW or JS_PROP_THROW_STRICT */
++int JS_DeleteProperty(JSContext *ctx, JSValueConst obj, JSAtom prop, int flags)
++{
++    JSValue obj1;
++    JSObject *p;
++    int res;
++
++    obj1 = JS_ToObject(ctx, obj);
++    if (JS_IsException(obj1))
++        return -1;
++    p = JS_VALUE_GET_OBJ(obj1);
++    res = delete_property(ctx, p, prop);
++    JS_FreeValue(ctx, obj1);
++    if (res != false)
++        return res;
++    if ((flags & JS_PROP_THROW) ||
++        ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
++        JS_ThrowTypeError(ctx, "Unable to delete property.");
++        return -1;
++    }
++    return false;
++}
++
++int JS_DeletePropertyInt64(JSContext *ctx, JSValueConst obj, int64_t idx, int flags)
++{
++    JSAtom prop;
++    int res;
++
++    if ((uint64_t)idx <= JS_ATOM_MAX_INT) {
++        /* fast path for fast arrays */
++        return JS_DeleteProperty(ctx, obj, __JS_AtomFromUInt32(idx), flags);
++    }
++    prop = JS_NewAtomInt64(ctx, idx);
++    if (prop == JS_ATOM_NULL)
++        return -1;
++    res = JS_DeleteProperty(ctx, obj, prop, flags);
++    JS_FreeAtom(ctx, prop);
++    return res;
++}
++
++bool JS_IsAsyncFunction(JSValueConst val)
++{
++    return JS_CLASS_ASYNC_FUNCTION == JS_GetClassID(val);
++}
++
++bool JS_IsRegExp(JSValueConst val)
++{
++    return JS_CLASS_REGEXP == JS_GetClassID(val);
++}
++
++bool JS_IsMap(JSValueConst val)
++{
++    return JS_CLASS_MAP == JS_GetClassID(val);
++}
++
++bool JS_IsSet(JSValueConst val)
++{
++    return JS_CLASS_SET == JS_GetClassID(val);
++}
++
++bool JS_IsWeakRef(JSValueConst val)
++{
++    return JS_CLASS_WEAK_REF == JS_GetClassID(val);
++}
++
++bool JS_IsWeakSet(JSValueConst val)
++{
++    return JS_CLASS_WEAKSET == JS_GetClassID(val);
++}
++
++bool JS_IsWeakMap(JSValueConst val)
++{
++    return JS_CLASS_WEAKMAP == JS_GetClassID(val);
++}
++
++bool JS_IsDataView(JSValueConst val)
++{
++    return JS_CLASS_DATAVIEW == JS_GetClassID(val);
++}
++
++bool JS_IsError(JSValueConst val)
++{
++    return JS_CLASS_ERROR == JS_GetClassID(val);
+ }
+ 
+ void JS_SetIsHTMLDDA(JSContext *ctx, JSValueConst obj)
+@@ -16891,6 +16822,94 @@
+     }
+ }
+ 
++#include "doors.h"
++
++/// What of `core/convert.c` touches no layout: one body for both cores. It asks for the rest through functions that each core has its own of.
++
++static JSValue JS_ToPrimitiveFree(JSContext *ctx, JSValue val, int hint)
++{
++    int i;
++    bool force_ordinary;
++
++    JSAtom method_name;
++    JSValue method, ret;
++    if (JS_VALUE_GET_TAG(val) != JS_TAG_OBJECT)
++        return val;
++    force_ordinary = hint & HINT_FORCE_ORDINARY;
++    hint &= ~HINT_FORCE_ORDINARY;
++    if (!force_ordinary) {
++        method = JS_GetProperty(ctx, val, JS_ATOM_Symbol_toPrimitive);
++        if (JS_IsException(method))
++            goto exception;
++        /* ECMA says *If exoticToPrim is not undefined* but tests in
++           test262 use null as a non callable converter */
++        if (!JS_IsUndefined(method) && !JS_IsNull(method)) {
++            JSAtom atom;
++            JSValue arg;
++            if (!JS_IsFunction(ctx, method)) {
++                JS_FreeValue(ctx, method);
++                JS_ThrowTypeError(ctx, "Symbol.toPrimitive is not a function, undefined, or null");
++                goto exception;
++            }
++            switch(hint) {
++            case HINT_STRING:
++                atom = JS_ATOM_string;
++                break;
++            case HINT_NUMBER:
++                atom = JS_ATOM_number;
++                break;
++            default:
++            case HINT_NONE:
++                atom = JS_ATOM_default;
++                break;
++            }
++            arg = JS_AtomToString(ctx, atom);
++            ret = JS_CallFree(ctx, method, val, 1, vc(&arg));
++            JS_FreeValue(ctx, arg);
++            if (JS_IsException(ret))
++                goto exception;
++            JS_FreeValue(ctx, val);
++            if (JS_VALUE_GET_TAG(ret) != JS_TAG_OBJECT)
++                return ret;
++            JS_FreeValue(ctx, ret);
++            return JS_ThrowTypeError(ctx, "Symbol.toPrimitive returned an object");
++        }
++    }
++    if (hint != HINT_STRING)
++        hint = HINT_NUMBER;
++    for(i = 0; i < 2; i++) {
++        if ((i ^ hint) == 0) {
++            method_name = JS_ATOM_toString;
++        } else {
++            method_name = JS_ATOM_valueOf;
++        }
++        method = JS_GetProperty(ctx, val, method_name);
++        if (JS_IsException(method))
++            goto exception;
++        if (JS_IsFunction(ctx, method)) {
++            ret = JS_CallFree(ctx, method, val, 0, NULL);
++            if (JS_IsException(ret))
++                goto exception;
++            if (JS_VALUE_GET_TAG(ret) != JS_TAG_OBJECT) {
++                JS_FreeValue(ctx, val);
++                return ret;
++            }
++            JS_FreeValue(ctx, ret);
++        } else {
++            JS_FreeValue(ctx, method);
++        }
++    }
++    JS_ThrowTypeError(ctx, "No default value");
++exception:
++    JS_FreeValue(ctx, val);
++    return JS_EXCEPTION;
++}
++
++static JSValue JS_ToPrimitive(JSContext *ctx, JSValueConst val, int hint)
++{
++    return JS_ToPrimitiveFree(ctx, js_dup(val), hint);
++}
++
+ int JS_ToBool(JSContext *ctx, JSValueConst val)
+ {
+     return JS_ToBoolFree(ctx, js_dup(val));
+@@ -16934,9 +16953,6 @@
+     else
+         return 36;
+ }
+-
+-#include "doors.h"
+-
+ /* bigint support */
+ 
+ #include "doors_operators_today.h"
+@@ -21524,55 +21540,6 @@
+     return 0;
+ }
+ 
+-static JSValue JS_GetIterator2(JSContext *ctx, JSValueConst obj,
+-                               JSValueConst method)
+-{
+-    JSValue enum_obj;
+-
+-    enum_obj = JS_Call(ctx, method, obj, 0, NULL);
+-    if (JS_IsException(enum_obj))
+-        return enum_obj;
+-    if (!JS_IsObject(enum_obj)) {
+-        JS_FreeValue(ctx, enum_obj);
+-        return JS_ThrowTypeError(ctx, "Iterator result interface is not an object.");
+-    }
+-    return enum_obj;
+-}
+-
+-static JSValue JS_GetIterator(JSContext *ctx, JSValueConst obj, bool is_async)
+-{
+-    JSValue method, ret, sync_iter;
+-
+-    if (is_async) {
+-        method = JS_GetProperty(ctx, obj, JS_ATOM_Symbol_asyncIterator);
+-        if (JS_IsException(method))
+-            return method;
+-        if (JS_IsUndefined(method) || JS_IsNull(method)) {
+-            method = JS_GetProperty(ctx, obj, JS_ATOM_Symbol_iterator);
+-            if (JS_IsException(method))
+-                return method;
+-            sync_iter = JS_GetIterator2(ctx, obj, method);
+-            JS_FreeValue(ctx, method);
+-            if (JS_IsException(sync_iter))
+-                return sync_iter;
+-            ret = JS_CreateAsyncFromSyncIterator(ctx, sync_iter);
+-            JS_FreeValue(ctx, sync_iter);
+-            return ret;
+-        }
+-    } else {
+-        method = JS_GetProperty(ctx, obj, JS_ATOM_Symbol_iterator);
+-        if (JS_IsException(method))
+-            return method;
+-    }
+-    if (!JS_IsFunction(ctx, method)) {
+-        JS_FreeValue(ctx, method);
+-        return js_throw_not_iterable(ctx, obj);
+-    }
+-    ret = JS_GetIterator2(ctx, obj, method);
+-    JS_FreeValue(ctx, method);
+-    return ret;
+-}
+-
+ /* return *pdone = 2 if the iterator object is not parsed */
+ static JSValue JS_IteratorNext2(JSContext *ctx, JSValueConst enum_obj,
+                                 JSValueConst method,
+@@ -21616,51 +21583,6 @@
+ 
+ enum { JS_ITERATOR_NEXT_DROP_VALUE = 1 };
+ 
+-static JSValue JS_IteratorNext1(JSContext *ctx, JSValueConst enum_obj,
+-                                JSValueConst method,
+-                                int argc, JSValueConst *argv,
+-                                int *pdone, int flags)
+-{
+-    JSValue obj, value, done_val;
+-    int done;
+-
+-    obj = JS_IteratorNext2(ctx, enum_obj, method, argc, argv, &done);
+-    if (JS_IsException(obj))
+-        goto fail;
+-    if (likely(done == 0)) {
+-        *pdone = false;
+-        return obj;
+-    } else if (done != 2) {
+-        JS_FreeValue(ctx, obj);
+-        *pdone = true;
+-        return JS_UNDEFINED;
+-    } else {
+-        done_val = JS_GetProperty(ctx, obj, JS_ATOM_done);
+-        if (JS_IsException(done_val))
+-            goto fail;
+-        *pdone = JS_ToBoolFree(ctx, done_val);
+-        value = JS_UNDEFINED;
+-        if (!*pdone && !(flags & JS_ITERATOR_NEXT_DROP_VALUE)) {
+-            value = JS_GetProperty(ctx, obj, JS_ATOM_value);
+-        }
+-        JS_FreeValue(ctx, obj);
+-        return value;
+-    }
+- fail:
+-    JS_FreeValue(ctx, obj);
+-    *pdone = false;
+-    return JS_EXCEPTION;
+-}
+-
+-/// A loop of a built-in function over an iterator asks nothing itself. The function of a script counts as a call, and an iterator of the engine
+-/// lets itself be stopped (js_array_iterator_next) or counts its steps at its end.
+-static JSValue JS_IteratorNext(JSContext *ctx, JSValueConst enum_obj,
+-                               JSValueConst method,
+-                               int argc, JSValueConst *argv, int *pdone)
+-{
+-    return JS_IteratorNext1(ctx, enum_obj, method, argc, argv, pdone, 0);
+-}
+-
+ /// Whether a stop is on its way out. It is thrown once, so who takes the exception to reject a promise with it asks this first:
+ /// what is left of the jobs would run on otherwise, and nothing would stop it again.
+ static bool js_is_stopped(JSContext *ctx)
+@@ -21786,24 +21708,6 @@
+     }
+ }
+ 
+-/* obj -> enum_rec (3 slots) */
+-static __exception int js_for_of_start(JSContext *ctx, JSValue *sp,
+-                                       bool is_async)
+-{
+-    JSValue op1, obj, method;
+-    op1 = sp[-1];
+-    obj = JS_GetIterator(ctx, op1, is_async);
+-    if (JS_IsException(obj))
+-        return -1;
+-    JS_FreeValue(ctx, op1);
+-    sp[-1] = obj;
+-    method = JS_GetProperty(ctx, obj, JS_ATOM_next);
+-    if (JS_IsException(method))
+-        return -1;
+-    sp[0] = method;
+-    return 0;
+-}
+-
+ /// The start of a loop over anything but an ordinary array. The iterator that `entries()`, `keys()` and `values()` of a list give is its own
+ /// iterator and has the `next` of the engine while `std_array_iterator` holds, so nobody is asked. A function of its own, because the start for
+ /// ordinary arrays is part of its callers.
+@@ -21892,25 +21796,6 @@
+     return 0;
+ }
+ 
+-static JSValue JS_IteratorGetCompleteValue(JSContext *ctx, JSValue obj,
+-                                           int *pdone)
+-{
+-    JSValue done_val, value;
+-    int done;
+-    done_val = JS_GetProperty(ctx, obj, JS_ATOM_done);
+-    if (JS_IsException(done_val))
+-        goto fail;
+-    done = JS_ToBoolFree(ctx, done_val);
+-    value = JS_GetProperty(ctx, obj, JS_ATOM_value);
+-    if (JS_IsException(value))
+-        goto fail;
+-    *pdone = done;
+-    return value;
+- fail:
+-    *pdone = false;
+-    return JS_EXCEPTION;
+-}
+-
+ static JSValue js_sync_dispose_wrapper(JSContext *ctx, JSValueConst this_val,
+                                        int argc, JSValueConst *argv,
+                                        int magic, JSValueConst *func_data);
+@@ -21968,53 +21853,6 @@
+     return 0;
+ }
+ 
+-static __exception int js_iterator_get_value_done(JSContext *ctx, JSValue *sp)
+-{
+-    JSValue obj, value;
+-    int done;
+-    obj = sp[-1];
+-    if (!JS_IsObject(obj)) {
+-        JS_ThrowTypeError(ctx, "iterator must return an object");
+-        return -1;
+-    }
+-    value = JS_IteratorGetCompleteValue(ctx, obj, &done);
+-    if (JS_IsException(value))
+-        return -1;
+-    JS_FreeValue(ctx, obj);
+-    sp[-1] = value;
+-    sp[0] = js_bool(done);
+-    if (done) {
+-        // stack: iter_obj next catch_offset result. Clear iter_obj so
+-        // OP_iterator_close doesn't call return() on normal completion.
+-        JS_FreeValue(ctx, sp[-4]);
+-        sp[-4] = JS_UNDEFINED;
+-    }
+-    return 0;
+-}
+-
+-static JSValue js_create_iterator_result(JSContext *ctx,
+-                                         JSValue val,
+-                                         bool done)
+-{
+-    JSValue obj;
+-    obj = JS_NewObject(ctx);
+-    if (JS_IsException(obj)) {
+-        JS_FreeValue(ctx, val);
+-        return obj;
+-    }
+-    if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_value,
+-                               val, JS_PROP_C_W_E) < 0) {
+-        goto fail;
+-    }
+-    if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_done,
+-                               js_bool(done), JS_PROP_C_W_E) < 0) {
+-    fail:
+-        JS_FreeValue(ctx, obj);
+-        return JS_EXCEPTION;
+-    }
+-    return obj;
+-}
+-
+ static JSValue js_array_iterator_next(JSContext *ctx, JSValueConst this_val,
+                                       int argc, JSValueConst *argv,
+                                       int *pdone, int magic);
+@@ -22499,22 +22337,6 @@
+     return (JSVarRef **)((uint8_t *)p + JS_PROPS_AT + 2 * sizeof(JSProperty));
+ }
+ 
+-static void js_set_variable_kind(JSClosureVar *cv, uint32_t flags)
+-{
+-    cv->closure_type = flags & 7;
+-    cv->is_const = flags >> 3 & 1;
+-    cv->is_lexical = flags >> 4 & 1;
+-    cv->var_kind = flags >> 5 & 15;
+-}
+-
+-/// Steps over a number in an image.
+-static uint32_t js_next_number(const uint8_t **at)
+-{
+-    uint32_t number = 0;
+-    *at += get_leb128(&number, *at, *at + 5);
+-    return number;
+-}
+-
+ /// The variable that a new closure of the running function captures, with a count for the caller.
+ static inline __attribute__((always_inline)) JSVarRef *js_capture(JSContext *ctx, const JSClosureVar *cv, const JSFunctionBytecode *outer,
+                                                                   JSVarRef **cur_var_refs, JSStackFrame *sf)
+@@ -22807,6 +22629,201 @@
+     return -1;
+ }
+ 
++/// What of `arguments/arguments.c` touches no layout: one body for both cores. It asks for the rest through functions that each core has its own of.
++
++static JSValue JS_GetIterator2(JSContext *ctx, JSValueConst obj,
++                               JSValueConst method)
++{
++    JSValue enum_obj;
++
++    enum_obj = JS_Call(ctx, method, obj, 0, NULL);
++    if (JS_IsException(enum_obj))
++        return enum_obj;
++    if (!JS_IsObject(enum_obj)) {
++        JS_FreeValue(ctx, enum_obj);
++        return JS_ThrowTypeError(ctx, "Iterator result interface is not an object.");
++    }
++    return enum_obj;
++}
++
++static JSValue JS_GetIterator(JSContext *ctx, JSValueConst obj, bool is_async)
++{
++    JSValue method, ret, sync_iter;
++
++    if (is_async) {
++        method = JS_GetProperty(ctx, obj, JS_ATOM_Symbol_asyncIterator);
++        if (JS_IsException(method))
++            return method;
++        if (JS_IsUndefined(method) || JS_IsNull(method)) {
++            method = JS_GetProperty(ctx, obj, JS_ATOM_Symbol_iterator);
++            if (JS_IsException(method))
++                return method;
++            sync_iter = JS_GetIterator2(ctx, obj, method);
++            JS_FreeValue(ctx, method);
++            if (JS_IsException(sync_iter))
++                return sync_iter;
++            ret = JS_CreateAsyncFromSyncIterator(ctx, sync_iter);
++            JS_FreeValue(ctx, sync_iter);
++            return ret;
++        }
++    } else {
++        method = JS_GetProperty(ctx, obj, JS_ATOM_Symbol_iterator);
++        if (JS_IsException(method))
++            return method;
++    }
++    if (!JS_IsFunction(ctx, method)) {
++        JS_FreeValue(ctx, method);
++        return js_throw_not_iterable(ctx, obj);
++    }
++    ret = JS_GetIterator2(ctx, obj, method);
++    JS_FreeValue(ctx, method);
++    return ret;
++}
++
++static JSValue JS_IteratorNext1(JSContext *ctx, JSValueConst enum_obj,
++                                JSValueConst method,
++                                int argc, JSValueConst *argv,
++                                int *pdone, int flags)
++{
++    JSValue obj, value, done_val;
++    int done;
++
++    obj = JS_IteratorNext2(ctx, enum_obj, method, argc, argv, &done);
++    if (JS_IsException(obj))
++        goto fail;
++    if (likely(done == 0)) {
++        *pdone = false;
++        return obj;
++    } else if (done != 2) {
++        JS_FreeValue(ctx, obj);
++        *pdone = true;
++        return JS_UNDEFINED;
++    } else {
++        done_val = JS_GetProperty(ctx, obj, JS_ATOM_done);
++        if (JS_IsException(done_val))
++            goto fail;
++        *pdone = JS_ToBoolFree(ctx, done_val);
++        value = JS_UNDEFINED;
++        if (!*pdone && !(flags & JS_ITERATOR_NEXT_DROP_VALUE)) {
++            value = JS_GetProperty(ctx, obj, JS_ATOM_value);
++        }
++        JS_FreeValue(ctx, obj);
++        return value;
++    }
++ fail:
++    JS_FreeValue(ctx, obj);
++    *pdone = false;
++    return JS_EXCEPTION;
++}
++
++/// A loop of a built-in function over an iterator asks nothing itself. The function of a script counts as a call, and an iterator of the engine
++/// lets itself be stopped (js_array_iterator_next) or counts its steps at its end.
++static JSValue JS_IteratorNext(JSContext *ctx, JSValueConst enum_obj,
++                               JSValueConst method,
++                               int argc, JSValueConst *argv, int *pdone)
++{
++    return JS_IteratorNext1(ctx, enum_obj, method, argc, argv, pdone, 0);
++}
++
++/* obj -> enum_rec (3 slots) */
++static __exception int js_for_of_start(JSContext *ctx, JSValue *sp,
++                                       bool is_async)
++{
++    JSValue op1, obj, method;
++    op1 = sp[-1];
++    obj = JS_GetIterator(ctx, op1, is_async);
++    if (JS_IsException(obj))
++        return -1;
++    JS_FreeValue(ctx, op1);
++    sp[-1] = obj;
++    method = JS_GetProperty(ctx, obj, JS_ATOM_next);
++    if (JS_IsException(method))
++        return -1;
++    sp[0] = method;
++    return 0;
++}
++
++static JSValue JS_IteratorGetCompleteValue(JSContext *ctx, JSValue obj,
++                                           int *pdone)
++{
++    JSValue done_val, value;
++    int done;
++    done_val = JS_GetProperty(ctx, obj, JS_ATOM_done);
++    if (JS_IsException(done_val))
++        goto fail;
++    done = JS_ToBoolFree(ctx, done_val);
++    value = JS_GetProperty(ctx, obj, JS_ATOM_value);
++    if (JS_IsException(value))
++        goto fail;
++    *pdone = done;
++    return value;
++ fail:
++    *pdone = false;
++    return JS_EXCEPTION;
++}
++
++static __exception int js_iterator_get_value_done(JSContext *ctx, JSValue *sp)
++{
++    JSValue obj, value;
++    int done;
++    obj = sp[-1];
++    if (!JS_IsObject(obj)) {
++        JS_ThrowTypeError(ctx, "iterator must return an object");
++        return -1;
++    }
++    value = JS_IteratorGetCompleteValue(ctx, obj, &done);
++    if (JS_IsException(value))
++        return -1;
++    JS_FreeValue(ctx, obj);
++    sp[-1] = value;
++    sp[0] = js_bool(done);
++    if (done) {
++        // stack: iter_obj next catch_offset result. Clear iter_obj so
++        // OP_iterator_close doesn't call return() on normal completion.
++        JS_FreeValue(ctx, sp[-4]);
++        sp[-4] = JS_UNDEFINED;
++    }
++    return 0;
++}
++
++static JSValue js_create_iterator_result(JSContext *ctx,
++                                         JSValue val,
++                                         bool done)
++{
++    JSValue obj;
++    obj = JS_NewObject(ctx);
++    if (JS_IsException(obj)) {
++        JS_FreeValue(ctx, val);
++        return obj;
++    }
++    if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_value,
++                               val, JS_PROP_C_W_E) < 0) {
++        goto fail;
++    }
++    if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_done,
++                               js_bool(done), JS_PROP_C_W_E) < 0) {
++    fail:
++        JS_FreeValue(ctx, obj);
++        return JS_EXCEPTION;
++    }
++    return obj;
++}
++
++static void js_set_variable_kind(JSClosureVar *cv, uint32_t flags)
++{
++    cv->closure_type = flags & 7;
++    cv->is_const = flags >> 3 & 1;
++    cv->is_lexical = flags >> 4 & 1;
++    cv->var_kind = flags >> 5 & 15;
++}
++
++/// Steps over a number in an image.
++static uint32_t js_next_number(const uint8_t **at)
++{
++    uint32_t number = 0;
++    *at += get_leb128(&number, *at, *at + 5);
++    return number;
++}
+ /// The frame leaves a captured variable behind: it takes its value along if somebody still holds it.
+ static inline void close_var_ref(JSRuntime *rt, JSVarRef *var_ref)
+ {
+@@ -23113,11 +23130,6 @@
+ static void print_func_name(JSFunctionBytecode *b);
+ #endif
+ 
+-static bool needs_backtrace(JSValue exc)
+-{
+-    return can_store_error_stack(exc) || can_add_backtrace(exc);
+-}
+-
+ #define js_poll_jump(ctx, sf, pc) \
+     (unlikely(--(ctx)->interrupt_counter <= 0) && ((sf)->cur_pc = (uint8_t *)(pc) + 1, js_counter_is_out(ctx)))
+ 
+@@ -26348,6 +26360,12 @@
+     return ret_val;
+ }
+ 
++/// What of `interpreter/interpreter.c` touches no layout: one body for both cores. It asks for the rest through functions that each core has its own of.
++
++static bool needs_backtrace(JSValue exc)
++{
++    return can_store_error_stack(exc) || can_add_backtrace(exc);
++}
+ /// The interpreter holds nothing that it runs: whoever calls it from C comes here. An object whose class can be called, as a function of the
+ /// host, needs no interpreter: it would only ask for an interrupt and go to the class.
+ static no_inline JSValue js_call_held(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj, int argc, JSValueConst *argv)
+@@ -26387,20 +26405,6 @@
+     return js_call_held(ctx, func_obj, this_obj, argc, argv);
+ }
+ 
+-JSValue JS_Call(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
+-                int argc, JSValueConst *argv)
+-{
+-    return js_call_directly(ctx, func_obj, this_obj, argc, argv);
+-}
+-
+-static JSValue JS_CallFree(JSContext *ctx, JSValue func_obj, JSValueConst this_obj,
+-                           int argc, JSValueConst *argv)
+-{
+-    JSValue res = JS_Call(ctx, func_obj, this_obj, argc, argv);
+-    JS_FreeValue(ctx, func_obj);
+-    return res;
+-}
+-
+ /* warning: the refcount of the context is not incremented. Return
+    NULL in case of exception (case of revoked proxy only) */
+ static JSContext *JS_GetFunctionRealm(JSContext *ctx, JSValueConst func_obj)
+@@ -26523,6 +26527,22 @@
+     }
+ }
+ 
++/// What of `calls/calls.c` touches no layout: one body for both cores. It asks for the rest through functions that each core has its own of.
++
++JSValue JS_Call(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
++                int argc, JSValueConst *argv)
++{
++    return js_call_directly(ctx, func_obj, this_obj, argc, argv);
++}
++
++static JSValue JS_CallFree(JSContext *ctx, JSValue func_obj, JSValueConst this_obj,
++                           int argc, JSValueConst *argv)
++{
++    JSValue res = JS_Call(ctx, func_obj, this_obj, argc, argv);
++    JS_FreeValue(ctx, func_obj);
++    return res;
++}
++
+ JSValue JS_CallConstructor2(JSContext *ctx, JSValueConst func_obj,
+                             JSValueConst new_target,
+                             int argc, JSValueConst *argv)
+@@ -26558,7 +26578,6 @@
+     JS_FreeValue(ctx, this_val);
+     return res;
+ }
+-
+ /* JSAsyncFunctionState (used by generator and async functions) */
+ /// The frame stays with the listing that it is made for, the second one if there is one by now, however often the function waits.
+ static __exception int async_func_init(JSContext *ctx, JSAsyncFunctionState *s,
+@@ -42210,7 +42229,9 @@
+     printf("\n");
+ }
+ #endif
++#ifndef LOKMA_CORE
+ #include "doors_listing_today.h"
++#endif
+ #ifndef QJS_DISABLE_PARSER
+ 
+ static int add_closure_var(JSContext *ctx, JSFunctionDef *s,
+@@ -50367,9 +50388,11 @@
+ 
+ /*******************************************************************/
+ /* runtime functions & objects */
++#ifndef LOKMA_CORE
+ #include "doors_objects_today.h"
+ #include "doors_lists_today.h"
+ #include "doors_texts_today.h"
++#endif
+ 
+ static JSValue js_string_constructor(JSContext *ctx, JSValueConst this_val,
+                                      int argc, JSValueConst *argv);
+--- /dev/null
++++ b/shared/api.h
+@@ -0,0 +1,178 @@
++/// The functions of `shared/`, for the pieces in front of it. Both cores include this behind their own types.
++#ifndef LOKMA_ENGINE_SHARED_API_H
++#define LOKMA_ENGINE_SHARED_API_H
++typedef struct JSClassShortDef JSClassShortDef;
++typedef struct StringBuffer StringBuffer;
++static inline JSValueConst *vc(JSValue *vals);
++static inline JSValue unsafe_unconst(JSValueConst v);
++static inline JSValueConst safe_const(JSValue v);
++static inline bool is_builtin_name(const char *name);
++static inline bool double_is_int32(double d);
++static JSValue js_float64(double d);
++static int compare_u32(uint32_t a, uint32_t b);
++static JSValue js_int32(int32_t v);
++static JSValue js_uint32(uint32_t v);
++static JSValue js_int64(int64_t v);
++static JSValue js_number(double d);
++static inline bool js_arith_to_float64(JSValue v, double *pd);
++static JSValue __JS_NewShortBigInt(JSContext *ctx, int32_t d);
++JSValue JS_NewNumber(JSContext *ctx, double d);
++static JSValue js_bool(bool v);
++JSValue JS_DupValue(JSContext *ctx, JSValueConst v);
++JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v);
++static void js_free_counted_script(JSRuntime *rt, JSCountedScript *script);
++static inline void js_count_steps(JSRuntime *rt, size_t steps);
++static inline size_t js_steps_of_bytes(size_t size);
++static inline size_t js_steps_of_letters(size_t length);
++void *js_mallocz_rt(JSRuntime *rt, size_t size);
++void *js_calloc(JSContext *ctx, size_t count, size_t size);
++void *js_malloc(JSContext *ctx, size_t size);
++void *js_mallocz(JSContext *ctx, size_t size);
++void js_free(JSContext *ctx, void *ptr);
++void *js_realloc(JSContext *ctx, void *ptr, size_t size);
++size_t js_malloc_usable_size(JSContext *ctx, const void *ptr);
++char *js_strndup(JSContext *ctx, const char *s, size_t n);
++char *js_strdup(JSContext *ctx, const char *str);
++static no_inline int js_realloc_array(JSContext *ctx, void **parray, int elem_size, int *psize, int req_size);
++static inline int js_resize_array(JSContext *ctx, void **parray, int elem_size, int *psize, int req_size);
++static void *js_dbuf_realloc(void *ctx, void *ptr, size_t size);
++static inline void js_dbuf_init(JSContext *ctx, DynBuf *s);
++static inline int is_digit(int c);
++static int init_class_range(JSRuntime *rt, JSClassShortDef const *tab, int start, int count);
++void *JS_GetRuntimeOpaque(JSRuntime *rt);
++void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque);
++JSRuntime *JS_NewRuntime(void);
++static int js_enqueue_job(JSContext *ctx, JSJobFunc *job_func, int argc, JSValueConst *argv, JSValueConst async_context);
++int JS_EnqueueJob(JSContext *ctx, JSJobFunc *job_func, int argc, JSValueConst *argv);
++void JS_SetAsyncContext(JSRuntime *rt, JSValue async_context);
++static int js_made_all(JSContext *ctx, uint32_t count);
++static JSContext *js_abandon_context(JSContext *ctx, uint32_t out_of_memory_count);
++JSContext *JS_NewContext(JSRuntime *rt);
++void *JS_GetContextOpaque(JSContext *ctx);
++void JS_SetContextOpaque(JSContext *ctx, void *opaque);
++JSValue JS_GetFunctionProto(JSContext *ctx);
++JSRuntime *JS_GetRuntime(JSContext *ctx);
++int JS_NewClass(JSRuntime *rt, JSClassID class_id, const JSClassDef *class_def);
++static int memcmp16_8(const uint16_t *src1, const uint8_t *src2, int len);
++static int memcmp16(const uint16_t *src1, const uint16_t *src2, int len);
++static JSObject *object_or_null(JSValueConst val);
++static JSValue JS_NewObjectProtoClassAlloc(JSContext *ctx, JSValueConst proto_val, JSClassID class_id, int n_alloc_props);
++JSValue JS_NewObjectClass(JSContext *ctx, JSClassID class_id);
++JSValue JS_NewObjectProto(JSContext *ctx, JSValueConst proto);
++JSValue JS_NewObjectFrom(JSContext *ctx, int count, const JSAtom *props, const JSValue *values);
++JSValue JS_NewObjectFromStr(JSContext *ctx, int count, const char **props, const JSValue *values);
++JSValue JS_NewArray(JSContext *ctx);
++static inline __attribute__((always_inline)) void js_move_values(JSValue *to, const JSValue *from, int count);
++JSValue JS_NewArrayFrom(JSContext *ctx, int count, const JSValue *values);
++static bool js_class_has_bytecode(JSClassID class_id);
++static int js_method_set_properties(JSContext *ctx, JSValue func_obj, JSAtom name, int flags, JSValue home_obj);
++JSValue JS_NewCFunction3(JSContext *ctx, JSCFunction *func, const char *name, int length, JSCFunctionEnum cproto, int magic, JSValueConst proto_val, int n_fields);
++JSValue JS_NewCFunction2(JSContext *ctx, JSCFunction *func, const char *name, int length, JSCFunctionEnum cproto, int magic);
++void JS_FreeValue(JSContext *ctx, JSValue v);
++JSValue JS_GetGlobalObject(JSContext *ctx);
++JSValue JS_GetExceptionAsyncContext(JSRuntime *rt);
++static JSValue js_throw_from(JSContext *ctx, JSValue obj, JSValue async_context);
++static void dbuf_put_leb128(DynBuf *s, uint32_t v);
++static void dbuf_put_sleb128(DynBuf *s, int32_t v1);
++static int get_leb128(uint32_t *pval, const uint8_t *buf, const uint8_t *buf_end);
++static int get_sleb128(int32_t *pval, const uint8_t *buf, const uint8_t *buf_end);
++static JSSourceText *js_new_source_text2(JSContext *ctx, const char *buf, size_t len, bool is_lent);
++static JSSourceText *js_new_source_text(JSContext *ctx, const char *buf, size_t len);
++static void js_free_source_text(JSRuntime *rt, JSSourceText *text);
++JSValue JS_NewError(JSContext *ctx);
++static JSValue js_make_error_len(JSContext *ctx, JSErrorEnum error_num, bool add_backtrace, const char *message, size_t len);
++static JSValue JS_MakeError2(JSContext *ctx, JSErrorEnum error_num, bool add_backtrace, const char *message);
++static JSValue JS_ThrowTypeErrorAtom(JSContext *ctx, const char *fmt, JSAtom atom);
++static JSValue JS_ThrowSyntaxErrorAtom(JSContext *ctx, const char *fmt, JSAtom atom);
++static JSValue js_throw_in_builtin(JSContext *ctx, const char *prefix, const char *text);
++static JSValue js_throw_without_new(JSContext *ctx);
++static int JS_ThrowTypeErrorReadOnly(JSContext *ctx, int flags, JSAtom atom);
++JSValue JS_ThrowOutOfMemory(JSContext *ctx);
++static JSValue JS_ThrowStringTooLong(JSContext *ctx);
++static JSValue JS_ThrowStackOverflow(JSContext *ctx);
++static JSValue JS_ThrowTypeErrorNotAnObject(JSContext *ctx);
++static JSValue JS_ThrowTypeErrorNotASymbol(JSContext *ctx);
++static JSValue JS_ThrowReferenceErrorNotDefined(JSContext *ctx, JSAtom name);
++static JSValue JS_ThrowReferenceErrorUninitialized(JSContext *ctx, JSAtom name);
++int JS_SetPrototype(JSContext *ctx, JSValueConst obj, JSValueConst proto_val);
++static JSValue JS_GetPrototypeFree(JSContext *ctx, JSValue obj);
++int JS_GetLength(JSContext *ctx, JSValueConst obj, int64_t *pres);
++int JS_SetLength(JSContext *ctx, JSValueConst obj, int64_t len);
++static JSValue js_call_function(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
++static JSValue js_getOwnPropertyKeys(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
++static JSValue js_hasOwnEnumProperty(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
++JSValue JS_GetProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop);
++static JSValue JS_ThrowTypeErrorPrivateNotFound(JSContext *ctx, JSAtom atom);
++static JSValue js_throw_no_private_field(JSContext *ctx, JSValueConst obj);
++static int num_keys_cmp(const void *p1, const void *p2, void *opaque);
++static void js_free_prop_enum(JSContext *ctx, JSPropertyEnum *tab, uint32_t len);
++int JS_GetOwnPropertyNames(JSContext *ctx, JSPropertyEnum **ptab, uint32_t *plen, JSValueConst obj, int flags);
++static int JS_GetOwnPropertyInternal(JSContext *ctx, JSPropertyDescriptor *desc, JSObject *p, JSAtom prop);
++static int JS_GetOwnPropertyFlagsInternal(JSContext *ctx, int *pflags, JSObject *p, JSAtom prop);
++int JS_GetOwnProperty(JSContext *ctx, JSPropertyDescriptor *desc, JSValueConst obj, JSAtom prop);
++void JS_FreePropertyEnum(JSContext *ctx, JSPropertyEnum *tab, uint32_t len);
++static JSAtom js_symbol_to_atom(JSContext *ctx, JSValueConst val);
++static JSAtom JS_ValueToAtomInternal(JSContext *ctx, JSValueConst val, int flags);
++JSAtom JS_ValueToAtom(JSContext *ctx, JSValueConst val);
++JSValue JS_GetPropertyValue(JSContext *ctx, JSValueConst this_obj, JSValue prop);
++JSValue JS_GetPropertyUint32(JSContext *ctx, JSValueConst this_obj, uint32_t idx);
++static int JS_TryGetPropertyInt64(JSContext *ctx, JSValueConst obj, int64_t idx, JSValue *pval);
++JSValue JS_GetPropertyInt64(JSContext *ctx, JSValueConst obj, int64_t idx);
++JSValue JS_GetPropertyStr(JSContext *ctx, JSValueConst this_obj, const char *prop);
++static int call_setter(JSContext *ctx, JSObject *setter, JSValueConst this_obj, JSValue val, int flags);
++static void js_free_desc(JSContext *ctx, JSPropertyDescriptor *desc);
++static int JS_SetPropertyInternal(JSContext *ctx, JSValueConst obj, JSAtom prop, JSValue val, int flags);
++int JS_SetProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValue val);
++static bool js_key_of_nothing(JSContext *ctx, JSValueConst base, JSValueConst key);
++int JS_SetPropertyUint32(JSContext *ctx, JSValueConst this_obj, uint32_t idx, JSValue val);
++int JS_SetPropertyInt64(JSContext *ctx, JSValueConst this_obj, int64_t idx, JSValue val);
++int JS_SetPropertyStr(JSContext *ctx, JSValueConst this_obj, const char *prop, JSValue val);
++static bool check_define_prop_flags(int prop_flags, int flags);
++static const char *js_refused_definition(int prop_flags, int flags);
++static int JS_DefinePropertyValueConst(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValueConst val, int flags);
++int JS_DefinePropertyValue(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValue val, int flags);
++int JS_DefinePropertyValueValue(JSContext *ctx, JSValueConst this_obj, JSValue prop, JSValue val, int flags);
++int JS_DefinePropertyValueUint32(JSContext *ctx, JSValueConst this_obj, uint32_t idx, JSValue val, int flags);
++int JS_DefinePropertyValueInt64(JSContext *ctx, JSValueConst this_obj, int64_t idx, JSValue val, int flags);
++int JS_DefinePropertyValueStr(JSContext *ctx, JSValueConst this_obj, const char *prop, JSValue val, int flags);
++int JS_DefinePropertyGetSet(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValue getter, JSValue setter, int flags);
++static int JS_CreateDataPropertyUint32(JSContext *ctx, JSValueConst this_obj, int64_t idx, JSValue val, int flags);
++static int JS_DefinePropertyValueInt64Const(JSContext *ctx, JSValueConst this_obj, int64_t idx, JSValueConst val, int flags);
++static int JS_CreateDataPropertyUint32Const(JSContext *ctx, JSValueConst this_obj, int64_t idx, JSValueConst val, int flags);
++static int JS_DefineObjectName(JSContext *ctx, JSValue obj, JSAtom name, int flags);
++static int JS_DefineObjectNameComputed(JSContext *ctx, JSValue obj, JSValue str, int flags);
++static JSValue JS_ThrowSyntaxErrorVarRedeclaration(JSContext *ctx, JSAtom prop);
++int JS_DeleteProperty(JSContext *ctx, JSValueConst obj, JSAtom prop, int flags);
++int JS_DeletePropertyInt64(JSContext *ctx, JSValueConst obj, int64_t idx, int flags);
++bool JS_IsAsyncFunction(JSValueConst val);
++bool JS_IsRegExp(JSValueConst val);
++bool JS_IsMap(JSValueConst val);
++bool JS_IsSet(JSValueConst val);
++bool JS_IsWeakRef(JSValueConst val);
++bool JS_IsWeakSet(JSValueConst val);
++bool JS_IsWeakMap(JSValueConst val);
++bool JS_IsDataView(JSValueConst val);
++bool JS_IsError(JSValueConst val);
++static JSValue JS_ToPrimitiveFree(JSContext *ctx, JSValue val, int hint);
++static JSValue JS_ToPrimitive(JSContext *ctx, JSValueConst val, int hint);
++int JS_ToBool(JSContext *ctx, JSValueConst val);
++static __exception int js_skip_spaces(JSContext *ctx, const char **pp);
++static inline int js_to_digit(int c);
++static JSValue JS_GetIterator2(JSContext *ctx, JSValueConst obj, JSValueConst method);
++static JSValue JS_GetIterator(JSContext *ctx, JSValueConst obj, bool is_async);
++static JSValue JS_IteratorNext1(JSContext *ctx, JSValueConst enum_obj, JSValueConst method, int argc, JSValueConst *argv, int *pdone, int flags);
++static JSValue JS_IteratorNext(JSContext *ctx, JSValueConst enum_obj, JSValueConst method, int argc, JSValueConst *argv, int *pdone);
++static __exception int js_for_of_start(JSContext *ctx, JSValue *sp, bool is_async);
++static JSValue JS_IteratorGetCompleteValue(JSContext *ctx, JSValue obj, int *pdone);
++static __exception int js_iterator_get_value_done(JSContext *ctx, JSValue *sp);
++static JSValue js_create_iterator_result(JSContext *ctx, JSValue val, bool done);
++static void js_set_variable_kind(JSClosureVar *cv, uint32_t flags);
++static uint32_t js_next_number(const uint8_t **at);
++static bool needs_backtrace(JSValue exc);
++JSValue JS_Call(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj, int argc, JSValueConst *argv);
++static JSValue JS_CallFree(JSContext *ctx, JSValue func_obj, JSValueConst this_obj, int argc, JSValueConst *argv);
++JSValue JS_CallConstructor2(JSContext *ctx, JSValueConst func_obj, JSValueConst new_target, int argc, JSValueConst *argv);
++JSValue JS_CallConstructor(JSContext *ctx, JSValueConst func_obj, int argc, JSValueConst *argv);
++JSValue JS_Invoke(JSContext *ctx, JSValueConst this_val, JSAtom atom, int argc, JSValueConst *argv);
++static JSValue JS_InvokeFree(JSContext *ctx, JSValue this_val, JSAtom atom, int argc, JSValueConst *argv);
++#endif
+--- a/cut.tsv
++++ b/cut.tsv
+@@ -1,61 +1,77 @@
+ file	half	first_line
+ core/head.c	core	1
+-core/values.c	core	2383
+-core/memory.c	core	2489
+-core/runtime.c	core	3425
+-core/texts_make.c	core	4041
+-core/contexts.c	core	4154
+-core/names.c	core	4852
+-core/classes.c	core	6340
+-core/texts.c	core	6446
+-core/shapes.c	core	7784
+-core/objects.c	core	8582
+-core/collector.c	core	9654
+-core/errors.c	core	11201
+-core/properties.c	core	12539
+-core/convert.c	core	16728
+-operators/bigint.c	shared	16940
+-operators/numbers.c	shared	18775
+-operators/operators.c	shared	19604
+-arguments/arguments.c	core	21174
+-interpreter/interpreter.c	core	22810
+-calls/calls.c	core	26351
+-calls/coroutines.c	core	26562
+-parser/parser.c	shared	27637
+-parser/modules.c	shared	38043
+-parser/functions.c	shared	40981
+-parser/code.c	shared	42214
+-image/eval.c	shared	47160
+-image/image.c	shared	47543
+-library/lists.c	shared	50368
+-library/object.c	shared	50834
+-library/function.c	shared	52352
+-library/error.c	shared	52840
+-library/array.c	shared	53150
+-library/iterator.c	shared	55342
+-library/number.c	shared	56937
+-library/string.c	shared	57300
+-library/math.c	shared	59261
+-library/regexp.c	shared	59933
+-library/json.c	shared	62253
+-library/reflect.c	shared	63316
+-library/proxy.c	shared	63495
+-library/symbol.c	shared	64590
+-core/weak_keys.c	core	64721
+-library/map.c	shared	64896
+-library/generator.c	shared	66522
+-library/promise.c	shared	67214
+-library/async.c	shared	68867
+-library/uri.c	shared	69224
+-library/date.c	shared	69515
+-library/bigint_object.c	shared	70766
+-library/base_objects.c	shared	71027
+-library/typed_array.c	shared	71425
+-library/atomics.c	shared	74795
+-library/performance.c	shared	75349
+-library/weak.c	shared	75499
+-core/weak_dead.c	core	75919
+-library/callsite.c	shared	76229
+-library/domexception.c	shared	76425
+-library/base64.c	shared	76657
+-library/end.c	shared	77705
++shared/head.c	shared	2356
++core/values.c	core	2385
++shared/values.c	shared	2395
++core/memory.c	core	2493
++shared/memory.c	shared	3256
++core/runtime.c	core	3430
++shared/runtime.c	shared	4008
++core/texts_make.c	core	4047
++core/contexts.c	core	4160
++shared/contexts.c	shared	4794
++core/names.c	core	4859
++core/classes.c	core	6347
++shared/classes.c	shared	6435
++core/texts.c	core	6454
++shared/texts.c	shared	7770
++core/shapes.c	core	7793
++shared/shapes.c	shared	8584
++core/objects.c	core	8592
++shared/objects.c	shared	9499
++core/collector.c	core	9665
++shared/collector.c	shared	11207
++core/errors.c	core	11213
++shared/errors.c	shared	12295
++core/properties.c	core	12553
++shared/properties.c	shared	16059
++core/convert.c	core	16742
++shared/convert.c	shared	16827
++operators/bigint.c	shared	16956
++operators/numbers.c	shared	18791
++operators/operators.c	shared	19620
++arguments/arguments.c	core	21190
++shared/arguments.c	shared	22632
++interpreter/interpreter.c	core	22827
++shared/interpreter.c	shared	26363
++calls/calls.c	core	26369
++shared/calls.c	shared	26530
++calls/coroutines.c	core	26581
++parser/parser.c	shared	27656
++parser/modules.c	shared	38062
++parser/functions.c	shared	41000
++parser/code.c	shared	42235
++image/eval.c	shared	47181
++image/image.c	shared	47564
++library/lists.c	shared	50389
++library/object.c	shared	50857
++library/function.c	shared	52375
++library/error.c	shared	52863
++library/array.c	shared	53173
++library/iterator.c	shared	55365
++library/number.c	shared	56960
++library/string.c	shared	57323
++library/math.c	shared	59284
++library/regexp.c	shared	59956
++library/json.c	shared	62276
++library/reflect.c	shared	63339
++library/proxy.c	shared	63518
++library/symbol.c	shared	64613
++core/weak_keys.c	core	64744
++library/map.c	shared	64919
++library/generator.c	shared	66545
++library/promise.c	shared	67237
++library/async.c	shared	68890
++library/uri.c	shared	69247
++library/date.c	shared	69538
++library/bigint_object.c	shared	70789
++library/base_objects.c	shared	71050
++library/typed_array.c	shared	71448
++library/atomics.c	shared	74818
++library/performance.c	shared	75372
++library/weak.c	shared	75522
++core/weak_dead.c	core	75942
++library/callsite.c	shared	76252
++library/domexception.c	shared	76448
++library/base64.c	shared	76680
++library/end.c	shared	77728

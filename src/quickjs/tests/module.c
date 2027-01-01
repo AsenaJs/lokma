@@ -1567,6 +1567,24 @@ static void names_the_export_that_is_missing(void)
     CHECK(holds("error instanceof SyntaxError"));
 }
 
+static void synthetic_default_has_no_capture(void)
+{
+    const char source[] = "export const original = 7";
+    JSValue value = JS_Eval(ctx, source, sizeof(source) - 1, "added-default", JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    CHECK(JS_VALUE_GET_TAG(value) == JS_TAG_MODULE);
+    if (JS_VALUE_GET_TAG(value) != JS_TAG_MODULE)
+        return;
+    JSModuleDef *definition = JS_VALUE_GET_PTR(value);
+    JSAtom name = JS_NewAtom(ctx, "original");
+    JSExportEntry *entry = add_export_entry2(ctx, NULL, definition, name, JS_ATOM_default, JS_EXPORT_TYPE_LOCAL);
+    CHECK(entry);
+    if (entry)
+        entry->u.local.var_idx = -1;
+    CHECK(!module_default_is_named(definition, name));
+    JS_FreeAtom(ctx, name);
+    JS_FreeValue(ctx, value);
+}
+
 static void words_link_errors_as_bun_does(void)
 {
     reset();
@@ -4392,6 +4410,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "an evicted module still arrives", an_evicted_module_still_arrives },
     { "reports what fails", reports_what_fails },
     { "names the export that is missing", names_the_export_that_is_missing },
+    { "synthetic default has no capture", synthetic_default_has_no_capture },
     { "words link errors as Bun does", words_link_errors_as_bun_does },
     { "words a missing name that is passed on as an export", words_a_missing_name_that_is_passed_on_as_an_export },
     { "survives what a program does to promises", survives_what_a_program_does_to_promises },

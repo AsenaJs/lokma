@@ -107,13 +107,13 @@ static JSValue compiled_attributes(JSContext *ctx, const JSModuleDef *definition
 {
     int count = definition->req_module_entries_count;
     int first = 0;
-    while (first < count && !JS_IsObject(definition->req_module_entries[first].attributes))
+    while (first < count && !JS_IsObject(WriteBarrier_get(&definition->req_module_entries[first].attributes)))
         first++;
     if (first == count)
         return JS_UNDEFINED;
     JSValue list = JS_NewArray(ctx);
     for (int i = 0; !JS_IsException(list) && i < count; i++) {
-        if (JS_DefinePropertyValueUint32(ctx, list, i, js_dup(definition->req_module_entries[i].attributes), JS_PROP_C_W_E) < 0) {
+        if (JS_DefinePropertyValueUint32(ctx, list, i, js_dup(WriteBarrier_get(&definition->req_module_entries[i].attributes)), JS_PROP_C_W_E) < 0) {
             JS_FreeValue(ctx, list);
             return JS_EXCEPTION;
         }
@@ -265,15 +265,14 @@ bool lk_compiled_fits(JSContext *ctx, const uint8_t *bytes, size_t length, const
     return header.magic == COMPILED_MAGIC && header.engine == compiled_engine() && (!compares_text || compiled_made_from(ctx, header.source, text));
 }
 
-void lk_compiled_rename(JSContext *ctx, JSFunctionBytecode *bytecode, JSAtom from, JSAtom to)
+void lk_compiled_rename(JSContext *ctx, JSCode *bytecode, JSAtom from, JSAtom to)
 {
-    if (bytecode->filename != from)
+    if (js_code_file(bytecode) != from)
         return;
-    JS_FreeAtom(ctx, bytecode->filename);
-    bytecode->filename = JS_DupAtom(ctx, to);
-    for (int i = 0; i < bytecode->cpool_count; i++)
-        if (JS_VALUE_GET_TAG(bytecode->cpool[i]) == JS_TAG_FUNCTION_BYTECODE)
-            lk_compiled_rename(ctx, JS_VALUE_GET_PTR(bytecode->cpool[i]), from, to);
+    js_code_set_file(ctx, bytecode, to);
+    uint32_t cursor = 0;
+    for (JSCode *inner; (inner = js_code_next_inner(bytecode, &cursor));)
+        lk_compiled_rename(ctx, inner, from, to);
 }
 
 static bool compiled_restore_attributes(JSContext *ctx, JSModuleDef *definition, const uint8_t *bytes, size_t length)
@@ -288,7 +287,7 @@ static bool compiled_restore_attributes(JSContext *ctx, JSModuleDef *definition,
         JSValue attributes = JS_GetPropertyUint32(ctx, list, i);
         succeeded = !JS_IsException(attributes) && (!JS_IsObject(attributes) || JS_SetPrototype(ctx, attributes, JS_NULL) >= 0);
         if (succeeded && JS_IsObject(attributes))
-            set_value(ctx, &definition->req_module_entries[i].attributes, attributes);
+            WriteBarrier_setOwned(ctx->rt, &definition->req_module_entries[i].attributes, definition, attributes);
         else
             JS_FreeValue(ctx, attributes);
     }
@@ -372,8 +371,8 @@ JSValue lk_compiled_script(JSContext *ctx, const uint8_t *bytes, size_t length, 
         JS_FreeValue(ctx, read);
         return JS_EXCEPTION;
     }
-    JSFunctionBytecode *script = JS_VALUE_GET_PTR(read);
-    JSAtom compiled_as = JS_DupAtom(ctx, script->filename);
+    JSCode *script = JS_VALUE_GET_PTR(read);
+    JSAtom compiled_as = JS_DupAtom(ctx, js_code_file(script));
     lk_compiled_rename(ctx, script, compiled_as, renamed);
     JS_FreeAtom(ctx, compiled_as);
     JS_FreeAtom(ctx, renamed);

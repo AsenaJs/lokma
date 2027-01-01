@@ -32,8 +32,8 @@ static const JSCFunctionListEntry js_async_iterator_proto_funcs[] = {
 /* AsyncFromSyncIteratorPrototype */
 
 typedef struct JSAsyncFromSyncIteratorData {
-    JSValue sync_iter;
-    JSValue next_method;
+    WriteBarrier sync_iter;
+    WriteBarrier next_method;
 } JSAsyncFromSyncIteratorData;
 
 static void js_async_from_sync_iterator_finalizer(JSRuntime *rt,
@@ -42,8 +42,8 @@ static void js_async_from_sync_iterator_finalizer(JSRuntime *rt,
     JSAsyncFromSyncIteratorData *s =
         JS_GetOpaque(val, JS_CLASS_ASYNC_FROM_SYNC_ITERATOR);
     if (s) {
-        JS_FreeValueRT(rt, s->sync_iter);
-        JS_FreeValueRT(rt, s->next_method);
+        WriteBarrier_destroy(rt, &s->sync_iter);
+        WriteBarrier_destroy(rt, &s->next_method);
         js_free_rt(rt, s);
     }
 }
@@ -54,8 +54,8 @@ static void js_async_from_sync_iterator_mark(JSRuntime *rt, JSValueConst val,
     JSAsyncFromSyncIteratorData *s =
         JS_GetOpaque(val, JS_CLASS_ASYNC_FROM_SYNC_ITERATOR);
     if (s) {
-        JS_MarkValue(rt, s->sync_iter, mark_func);
-        JS_MarkValue(rt, s->next_method, mark_func);
+        WriteBarrier_mark(rt, &s->sync_iter, mark_func);
+        WriteBarrier_mark(rt, &s->next_method, mark_func);
     }
 }
 
@@ -79,8 +79,8 @@ static JSValue JS_CreateAsyncFromSyncIterator(JSContext *ctx,
         JS_FreeValue(ctx, next_method);
         return JS_EXCEPTION;
     }
-    s->sync_iter = js_dup(sync_iter);
-    s->next_method = next_method;
+    WriteBarrier_set(ctx->rt, &s->sync_iter, JS_VALUE_GET_OBJ(async_iter), sync_iter);
+    WriteBarrier_setOwned(ctx->rt, &s->next_method, JS_VALUE_GET_OBJ(async_iter), next_method);
     JS_SetOpaqueInternal(async_iter, s);
     return async_iter;
 }
@@ -114,9 +114,9 @@ static JSValue js_async_from_sync_iterator_next(JSContext *ctx, JSValueConst thi
     }
 
     if (magic == GEN_MAGIC_NEXT) {
-        method = js_dup(s->next_method);
+        method = js_dup(WriteBarrier_get(&s->next_method));
     } else {
-        method = JS_GetProperty(ctx, s->sync_iter,
+        method = JS_GetProperty(ctx, WriteBarrier_get(&s->sync_iter),
                                 magic == GEN_MAGIC_RETURN ? JS_ATOM_return :
                                 JS_ATOM_throw);
         if (JS_IsException(method))
@@ -125,7 +125,7 @@ static JSValue js_async_from_sync_iterator_next(JSContext *ctx, JSValueConst thi
             if (magic == GEN_MAGIC_RETURN) {
                 err = js_create_iterator_result(ctx, js_dup(argv[0]), true);
                 is_reject = 0;
-            } else if (JS_IteratorClose(ctx, s->sync_iter, false)) {
+            } else if (JS_IteratorClose(ctx, WriteBarrier_get(&s->sync_iter), false)) {
                 goto reject;
             } else {
                 err = JS_MakeError2(ctx, JS_TYPE_ERROR, /*add_backtrace*/true,
@@ -135,7 +135,7 @@ static JSValue js_async_from_sync_iterator_next(JSContext *ctx, JSValueConst thi
             goto done_resolve;
         }
     }
-    value = JS_IteratorNext2(ctx, s->sync_iter, method,
+    value = JS_IteratorNext2(ctx, WriteBarrier_get(&s->sync_iter), method,
                              argc >= 1 ? 1 : 0, argv, &done);
     JS_FreeValue(ctx, method);
     if (JS_IsException(value))
@@ -176,7 +176,7 @@ static JSValue js_async_from_sync_iterator_next(JSContext *ctx, JSValueConst thi
         if (JS_IsException(value_wrapper_promise)) {
             JS_FreeValue(ctx, value);
             if (closes)
-                JS_IteratorClose(ctx, s->sync_iter, true);
+                JS_IteratorClose(ctx, WriteBarrier_get(&s->sync_iter), true);
             goto reject;
         }
 
@@ -190,7 +190,7 @@ static JSValue js_async_from_sync_iterator_next(JSContext *ctx, JSValueConst thi
         if (closes) {
             resolve_reject[1] =
                 JS_NewCFunctionData(ctx, js_async_from_sync_iterator_close,
-                                    1, 0, 1, vc(&s->sync_iter));
+                                    1, 0, 1, vc(WriteBarrier_values(&s->sync_iter)));
             if (JS_IsException(resolve_reject[1])) {
                 JS_FreeValue(ctx, resolve_reject[0]);
                 JS_FreeValue(ctx, value_wrapper_promise);
@@ -266,12 +266,12 @@ int JS_AddIntrinsicPromise(JSContext *ctx)
         if (init_class_range(rt, js_async_class_def, JS_CLASS_PROMISE,
                              countof(js_async_class_def)))
             return -1;
-        rt->class_array[JS_CLASS_PROMISE_RESOLVE_FUNCTION].call = js_promise_resolve_function_call;
-        rt->class_array[JS_CLASS_PROMISE_REJECT_FUNCTION].call = js_promise_resolve_function_call;
-        rt->class_array[JS_CLASS_ASYNC_FUNCTION].call = js_async_function_call;
-        rt->class_array[JS_CLASS_ASYNC_FUNCTION_RESOLVE].call = js_async_function_resolve_call;
-        rt->class_array[JS_CLASS_ASYNC_FUNCTION_REJECT].call = js_async_function_resolve_call;
-        rt->class_array[JS_CLASS_ASYNC_GENERATOR_FUNCTION].call = js_async_generator_function_call;
+        js_class_set_call(rt, JS_CLASS_PROMISE_RESOLVE_FUNCTION, js_promise_resolve_function_call);
+        js_class_set_call(rt, JS_CLASS_PROMISE_REJECT_FUNCTION, js_promise_resolve_function_call);
+        js_class_set_call(rt, JS_CLASS_ASYNC_FUNCTION, js_async_function_call);
+        js_class_set_call(rt, JS_CLASS_ASYNC_FUNCTION_RESOLVE, js_async_function_resolve_call);
+        js_class_set_call(rt, JS_CLASS_ASYNC_FUNCTION_REJECT, js_async_function_resolve_call);
+        js_class_set_call(rt, JS_CLASS_ASYNC_GENERATOR_FUNCTION, js_async_generator_function_call);
     }
 
     /* Promise */
@@ -286,11 +286,9 @@ int JS_AddIntrinsicPromise(JSContext *ctx)
     ctx->promise_ctor = obj1;
     if (JS_SetPropertyFunctionList(ctx, obj1, js_promise_late_funcs, countof(js_promise_late_funcs)))
         return -1;
-    JS_VALUE_GET_OBJ(obj1)->is_prototype = true;
-    JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE])->is_prototype = true;
-    ctx->std_promise_then = true;
-    ctx->std_promise_species = true;
-    ctx->std_promise_resolve = true;
+    js_set_flag(JS_VALUE_GET_OBJ(obj1), JSObjectFlag_prototype, true);
+    js_set_flag(JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE]), JSObjectFlag_prototype, true);
+    js_promise_intrinsics_ready(ctx);
 
     /* AsyncFunction */
     ft.generic_magic = js_function_constructor;
