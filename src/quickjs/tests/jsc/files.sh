@@ -58,7 +58,9 @@ if [ -s "$out/failed" ]; then
   exit 1
 fi
 cd "$out"
-for each in program tests; do
+awk -F '\t' '$2 == "-"' program.tsv > core.tsv
+[ -s core.tsv ] || { echo "error: empty core manifest" >&2; exit 1; }
+for each in program tests core; do
   awk '{ gsub("/", "_", $1); print (FILENAME == "tests.tsv" ? "tests/" : "") $1 ".o" }' "$each.tsv" > "$each.objects"
   xargs -r llvm-nm -g --format=sysv < "$each.objects" > "$each.nm" ||
     { echo "error: llvm-nm failed for $each" >&2; exit 1; }
@@ -93,14 +95,19 @@ awk '$1 ~ /^[TDRBC]$/ { sub(/^[^ ]+ /, ""); print }' tests.symbols > tests/here
 sort -o tests/here tests/here
 uniq -d < tests/here > tests/twice
 [ ! -s tests/twice ] || { echo "error: with two bodies in tests:"; cat tests/twice; }
-for each in program tests; do
+for each in program tests core; do
   awk '$1 ~ /^[TDRBCWV]$/ { sub(/^[^ ]+ /, ""); print }' "$each.symbols" > "$each.available"
   sort -u "$each.available" > "$each.defined"
 done
+awk '$1 == "U" { sub(/^[^ ]+ /, ""); print }' core.symbols > core.asked
+sort -u -o core.asked core.asked
+comm -23 program.defined core.defined > tiers
+comm -12 core.asked tiers > disabled
+[ ! -s disabled ] || { echo "error: core asks for symbols supplied by only disabled tiers:"; cat disabled; }
 comm -23 tests.defined program.defined > dumps
 comm -12 asked dumps > missed
 [ ! -s twice ] || { echo "error: with two bodies:"; cat twice; }
 [ ! -s missed ] || { echo "error: a program asks for a function that only builds for tests have:"; cat missed; }
 comm -23 asked program.defined > unresolved
 awk '/^[A-Z][A-Za-z0-9]*_|^js_|^operation/ { count++ } END { print "asked for and written by nobody yet: " count + 0 }' unresolved
-[ ! -s twice ] && [ ! -s tests/twice ] && [ ! -s missed ]
+[ ! -s disabled ] && [ ! -s twice ] && [ ! -s tests/twice ] && [ ! -s missed ]

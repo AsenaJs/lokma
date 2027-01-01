@@ -18,6 +18,73 @@ class ShellComments(unittest.TestCase):
                 f"1 files, {len(expected)} comments",
             ])
 
+    def test_leading_notices(self):
+        for suffix in (".c", ".js"):
+            self.check_script("/* Copyright (C) 2024 Example Corp. */\n// SPDX-License-Identifier: MIT\n", suffix=suffix)
+            self.check_script("// SPDX-FileCopyrightText: 2025 Example\n// SPDX-License-Identifier: MIT OR Apache-2.0\n", suffix=suffix)
+            self.check_script("// SPDX-License-Identifier: MIT check later", [(1, "// SPDX-License-Identifier: MIT check later")], suffix)
+            self.check_script("// check license later\n", [(1, "// check license later")], suffix)
+            self.check_script("int n; // check license later\n", [(1, "// check license later")], suffix)
+            self.check_script("int n;\n/* Copyright 2024 Example */", [(2, "/* Copyright 2024 Example */")], suffix)
+            self.check_script("// SPDX-License-Identifier: MIT\n// licence note", [(2, "// licence note")], suffix)
+
+    def test_leading_script_notice(self):
+        for suffix in (".js", ".mjs", ".ts"):
+            self.check_script("#!/usr/bin/env node\n// SPDX-License-Identifier: MIT\nconst n = 1;", suffix=suffix)
+            self.check_script("#!/usr/bin/env node\n// license note", [(2, "// license note")], suffix)
+
+    def test_license_declarations(self):
+        for suffix in (".c", ".js"):
+            self.check_script("/* Licensed under the Apache License, Version 2.0 */\n", suffix=suffix)
+            self.check_script("// Licensed under the MIT License.\n", suffix=suffix)
+            self.check_script("// Licensed under review\n", [(1, "// Licensed under review")], suffix)
+            self.check_script("int n; // Licensed under the MIT License.", [(1, "// Licensed under the MIT License.")], suffix)
+
+    def test_spread_regexp(self):
+        for suffix in (".js", ".mjs", ".ts"):
+            self.check_script(r"async function f() { return [...await /\//.exec(s)]; }", suffix=suffix)
+            self.check_script(r"const items = [.../\//.exec(s)]; // note", [(1, "// note")], suffix)
+
+    def test_contextual_of(self):
+        self.check_script("const of = 4; const x = of / 2; // note", [(1, "// note")], ".js")
+        self.check_script(r"for (const x of /\//.exec(s)) {}", suffix=".js")
+        self.check_script(r"for await (const x of /\//.exec(s)) {}", suffix=".mjs")
+        self.check_script("for (const of of arr) { use(of / 2); // note\n}", [(1, "// note")], ".js")
+
+    def test_regexp_after_condition(self):
+        for prefix in ("if (ok)", "while (f(x))", "for (const v of xs)", "for await (const v of xs)", "with (o)"):
+            self.check_script(prefix + " /[//]/.test(s);", suffix=".js")
+        for prefix in ("f(n)", "o.if(n)", "o?.while(n)", "(n + 1)"):
+            self.check_script(prefix + " / d; // note", [(1, "// note")], ".js")
+
+    def test_postfix_assertion(self):
+        self.check_script("const ratio = n! / d; // note", [(1, "// note")], ".ts")
+        self.check_script("const ratio = (n!)! / d; // note", [(1, "// note")], ".ts")
+        self.check_script(r"const missing = !/\//.test(s);", suffix=".ts")
+
+    def test_statement_prefixes(self):
+        self.check_script("if (ok) f(); else /[//]/.test(s);", suffix=".js")
+        self.check_script("do /[//]/.test(s); while (ok);", suffix=".js")
+        self.check_script("const ratio = o?.else / d; // note", [(1, "// note")], ".js")
+
+    def test_c_line_splicing(self):
+        self.check_script("int x; /\\\n/ note\nint y; /\\\n* block *\\\n/\n// last", [(1, "// note"), (3, "/* block */"), (6, "// last")], ".c")
+        self.check_script('const char *s = "/\\\n/ text";\n// note', [(3, "// note")], ".h")
+
+    def test_digit_separators(self):
+        self.check_script("int a = 0b1'000; /* note */ int b = 0B1'001;", [(1, "/* note */")], ".c")
+        self.check_script("double a = 0x1.A'Bp2; /* note */ double b = 1e1'2;", [(1, "/* note */")], ".c")
+        self.check_script("int a = 1'000; /* note */ int b = 2'000;", [(1, "/* note */")], ".c")
+        self.check_script("int a = 0xA'B; /* note */ int b = 0xC'D;", [(1, "/* note */")], ".h")
+        self.check_script("int a = 1'000; int b = '/';", suffix=".c")
+
+    def test_keyword_properties(self):
+        for suffix in (".js", ".mjs", ".ts"):
+            self.check_script("const a = obj.return / d; // note", [(1, "// note")], suffix)
+            self.check_script("const b = obj?.throw / d; // note", [(1, "// note")], suffix)
+            self.check_script("const c = obj.  case / d; // note", [(1, "// note")], suffix)
+            self.check_script(r"function f() { return /\//.test(obj?.return); }", suffix=suffix)
+
     def test_template_substitutions(self):
         for suffix in (".js", ".ts", ".mjs"):
             self.check_script("const s = `// text ${value /* note */}`;", [(1, "/* note */")], suffix)

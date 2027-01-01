@@ -87,10 +87,19 @@ END
       ;;
     units)
       awk -F '\t' -v only="$only" '
+        BEGIN { count = split("marks bindings promise_fields code_doors library_fields operator_values host_doors map_fields", required, " ") }
         NR == 1 { if ($0 != "unit\tseconds\tcommand") exit 1; next }
-        NF != 3 || !$1 || !$3 { exit 1 }
-        index($1, only) { print $0 "\tunit" }
-        END { if (NR < 2) exit 1 }
+        NF != 3 || $1 !~ /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/ || seen[$1]++ || $2 !~ /^[0-9]+$/ || !$3 { exit 1 }
+        { rows[NR] = $0; names[NR] = $1 }
+        END {
+          for (i = 1; i <= count; i++) {
+            if (!seen[required[i]]) {
+              print "error: missing mandatory unit " required[i] > "/dev/stderr"
+              exit 1
+            }
+          }
+          for (i = 2; i <= NR; i++) if (index(names[i], only)) print rows[i] "\tunit"
+        }
       ' "$here/units.tsv" >> "$list" || { echo "error: invalid unit manifest" >&2; exit 1; }
       ;;
   esac

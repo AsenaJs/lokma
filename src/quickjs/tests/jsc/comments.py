@@ -2,20 +2,23 @@
 
 Allowed: doc comments (`///`, `//!`, `/** */`), the first line of a script (`#!`), a head with a licence."""
 import io, pathlib, re, shlex, sys, tokenize
+from bisect import bisect_right
 
 top = pathlib.Path(__file__).resolve().parents[2]
-C = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*', re.S)
-JS_TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*.*?\*/|//[^\n]*|\+\+|--|[\w$]+|\s+|.', re.S)
+C = re.compile(r"(?:\d|\.\d)(?:[eEpP][+-]|[\w.]|'[\w])*|" r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*', re.S)
+JS_TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*.*?\*/|//[^\n]*|\.\.\.|\+\+|--|[\w$]+|\s+|.', re.S)
 JS_REGEXP = re.compile(r"/(?![/*])(?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*")
 JS_TEMPLATE = re.compile(r"\\.|\$\{|`|[^\\`$]+|.", re.S)
 HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:[^ \t;&|()<>'"\\]|\\.|'[^']*'|"(?:\\.|[^"\\])*")+)""")
 
 
-def js_comments(text):
+def js_comments(text, pos):
     substitutions = []
     template = False
     expression = True
-    pos = 0
+    after_dot = False
+    parentheses = []
+    control = ""
     while pos < len(text):
         if template:
             token = JS_TEMPLATE.match(text, pos)
@@ -50,8 +53,17 @@ def js_comments(text):
             else:
                 substitutions.pop()
                 template = True
-        if word not in ("++", "--"):
-            expression = word in ("return", "throw", "case", "yield", "await", "typeof", "void", "delete", "in", "of") or word in "=(:,;!&|?{[~^%*<>+-/"
+        if word == "(":
+            parentheses.append(control)
+        if word == ")" and parentheses:
+            expression = bool(parentheses.pop())
+        elif word not in ("++", "--", "!"):
+            keyword = not after_dot and word in ("return", "throw", "case", "yield", "await", "typeof", "void", "delete", "in", "else", "do", "instanceof", "default")
+            for_of = word == "of" and not after_dot and parentheses and parentheses[-1] == "for" and not expression
+            expression = keyword or for_of or word == "..." or word in "=(:,;&|?{[~^%*<>+-/"
+        if not (control == "for" and word == "await"):
+            control = word if not after_dot and word in ("if", "while", "for", "with", "switch", "catch") else ""
+        after_dot = word == "."
 
 
 def shell_comments(text):
@@ -139,14 +151,41 @@ def shell_comments(text):
                 bodies, pending = pending, []
 
 
+def notice(word):
+    body = word[2:-2] if word.startswith("/*") else word[2:]
+    body = body.strip().lstrip("*").lstrip()
+    if re.match(r"Licen[cs]ed under (?:the )?(?:Apache Licen[cs]e(?:,? Version)? 2\.0|MIT Licen[cs]e|(?:2|3)-Clause BSD Licen[cs]e)\b", body, re.I):
+        return True
+    identifier = r"[A-Za-z0-9][A-Za-z0-9.+-]*"
+    if re.fullmatch(rf"SPDX-License-Identifier:[ \t]*\(*{identifier}\)*(?:[ \t]+(?:AND|OR|WITH)[ \t]+\(*{identifier}\)*)*", body):
+        return True
+    return re.match(
+        r"(?:SPDX-FileCopyrightText:\s*(?:Copyright\s+)?|Copyright\s+)(?:\(c\)\s*|©\s*)?\d{4}\b[^\n]*[ \t]+\S+",
+        body, re.I,
+    )
+
+
+
 def found_in(path):
     text = path.read_text(errors="replace")
     if path.suffix in (".c", ".h", ".def", ".ts", ".js", ".mjs"):
-        tokens = js_comments(text) if path.suffix in (".js", ".ts", ".mjs") else C.finditer(text)
+        javascript = path.suffix in (".js", ".ts", ".mjs")
+        splices = []
+        if not javascript:
+            splices = [match.start() - 2 * i for i, match in enumerate(re.finditer(r"\\\n", text))]
+            text = text.replace("\\\n", "")
+        header = len(text.partition("\n")[0]) if javascript and text.startswith("#!") else 0
+        tokens = js_comments(text, header) if javascript else C.finditer(text)
         for each in tokens:
             word = each[0]
-            if word.startswith(("//", "/*")) and not word.startswith(("///", "//!", "/**")) and not re.search("copyright|licen[cs]e|SPDX", word, re.I):
-                yield text.count("\n", 0, each.start()) + 1, word
+            if not word.startswith(("//", "/*")):
+                continue
+            if header is not None and not text[header:each.start()].strip() and notice(word):
+                header = each.end()
+                continue
+            header = None
+            if not word.startswith(("///", "//!", "/**")):
+                yield text.count("\n", 0, each.start()) + bisect_right(splices, each.start()) + 1, word
     elif path.suffix == ".py":
         for token in tokenize.generate_tokens(io.StringIO(text).readline):
             if token.type == tokenize.COMMENT and not (token.start == (1, 0) and token.string.startswith("#!")):
