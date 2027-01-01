@@ -65,7 +65,7 @@ int js_state_reserve(JSContext *ctx, JSObject *owner, WriteBarrier **row, int *s
     Heap_writeBarrierOwner(ctx->rt, &owner->cell);
     return 0;
 }
-void js_state_move(WriteBarrier *to, const WriteBarrier *from, size_t count) { gcSafeMemmove(&to->value, &from->value, count * sizeof *to); }
+void js_state_move(WriteBarrier *to, const WriteBarrier *from, size_t count) { gcSafeMemmove(to, from, count * sizeof *to); }
 void js_state_forget(JSContext *ctx, WriteBarrier **row) { (void)ctx, *row = NULL; }
 
 static void visitRow(const WriteBarrier *row, uint32_t from, uint32_t to, SlotVisitor *v)
