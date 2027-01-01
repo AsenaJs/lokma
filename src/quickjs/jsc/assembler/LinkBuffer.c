@@ -119,7 +119,8 @@ static void copyCompactAndLinkCode(LinkBuffer *l, MacroAssembler *jit, uint8_t *
     for (uint32_t i = 0; i < jumpCount; i++) {
         LinkRecord *linkRecord = &jumpsToLink[i];
         uint32_t offset = readPtr - writePtr, regionSize = linkRecord->from - readPtr, from = linkRecord->from, to = linkRecord->to;
-        memcpy(outData + writePtr, inData + readPtr, regionSize);
+        if (regionSize)
+            memcpy(outData + writePtr, inData + readPtr, regionSize);
         recordLinkOffsets(l->offsets, readPtr, from, offset);
         readPtr += regionSize;
         writePtr += regionSize;
@@ -137,7 +138,8 @@ static void copyCompactAndLinkCode(LinkBuffer *l, MacroAssembler *jit, uint8_t *
         }
         linkRecord->from = writePtr;
     }
-    memcpy(outData + writePtr, inData + readPtr, initialSize - readPtr);
+    if (initialSize > readPtr)
+        memcpy(outData + writePtr, inData + readPtr, initialSize - readPtr);
     recordLinkOffsets(l->offsets, readPtr, initialSize, readPtr - writePtr);
 
     for (uint32_t i = 0; i < jumpCount; i++) {
@@ -227,6 +229,10 @@ void LinkBuffer_link(LinkBuffer *l, Call call, const void *target)
         return;
     }
     AssemblerLabel from = { LinkBuffer_offsetOf(l, call) };
+    if (from.offset < 4) {
+        fprintf(stderr, "A call lies before the start of its code\n");
+        abort();
+    }
     checkReach(l->code + from.offset - 4, target);
     ARM64Assembler_linkCall(l->data, from, l->code, target);
 }
@@ -262,7 +268,7 @@ static void linkRel32(LinkBuffer *l, uint32_t from, const void *target)
 {
     assert(!l->completed && isJITPC(target));
     intptr_t distance = (intptr_t)target - (intptr_t)(l->code + from);
-    if (from > l->size || distance != (int32_t)distance) {
+    if (from < 4 || from > l->size || distance != (int32_t)distance) {
         fprintf(stderr, "A jump out of the pool is too far for one instruction\n");
         abort();
     }
@@ -271,7 +277,11 @@ static void linkRel32(LinkBuffer *l, uint32_t from, const void *target)
 }
 
 void LinkBuffer_link(LinkBuffer *l, Call call, const void *target) { linkRel32(l, call.offset, target); }
-void LinkBuffer_linkJump(LinkBuffer *l, Jump jump, const void *target) { linkRel32(l, jump.label.offset, target); }
+void LinkBuffer_linkJump(LinkBuffer *l, Jump jump, const void *target)
+{
+    assert(Jump_isSet(jump));
+    linkRel32(l, jump.label.offset, target);
+}
 
 void LinkBuffer_patch(LinkBuffer *l, DataLabelPtr label, uint64_t value)
 {

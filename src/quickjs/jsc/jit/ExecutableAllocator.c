@@ -312,8 +312,11 @@ static void initializeUnderlyingAllocator(void)
         munmap(at, withGuards);
         return;
     }
-    if (found == TwoAddresses)
+    if (found == TwoAddresses) {
         pool.writable = makeSeparatedWXHeaps(start, size);
+        if (!pool.writable)
+            atomic_store(&addresses, OneAddress);
+    }
     doNotUseHugePages(start, size);
 
     pool.pieceCount = (uint32_t)(size / pieceSize);
@@ -591,6 +594,8 @@ static void release(VMExecutableMemory *owner, uint8_t *start, size_t size)
 
 void ExecutableMemoryHandle_shrink(VM *vm, ExecutableMemoryHandle *h, size_t newSizeInBytes)
 {
+    if (newSizeInBytes >= h->size)
+        return;
     VMExecutableMemory *owner = ownerOf(vm);
     size_t size = roundUp(newSizeInBytes ? newSizeInBytes : 1, needsOwnPages(owner) ? pageSize : jitAllocationGranule);
     if (size >= h->size)
@@ -612,6 +617,8 @@ void VMExecutableMemory_destroy(VMExecutableMemory *memory)
     if (memory->runs && !memoryIsInParent()) {
         Lock_lock(&memory->lock);
         atomic_fetch_sub_explicit(&pool.bytesAllocated, atomic_load(&memory->bytesAllocated), memory_order_relaxed);
+        atomic_store_explicit(&memory->bytesAllocated, 0, memory_order_relaxed);
+        memory->emptyRun = NULL;
         while (memory->runs)
             removeRun(memory, memory->runs);
         Lock_unlock(&memory->lock);
@@ -623,6 +630,7 @@ void VMExecutableMemory_destroy(VMExecutableMemory *memory)
         owners = memory->next;
     if (memory->next)
         memory->next->previous = memory->previous;
+    memory->next = memory->previous = NULL;
     Lock_unlock(&ownersLock);
 }
 
@@ -666,6 +674,8 @@ static void memcpyAtomicIfPossible(void *dst, const void *src, size_t n)
 /// False if the system refuses the right to write; nothing is changed then. If it refuses to give the right to run back, the other code of these pages is lost, and the process ends.
 static bool writeCode(void *dst, const void *src, size_t n)
 {
+    if (!n)
+        return true;
     if (!isJITPC(dst)) {
         memcpyAtomicIfPossible(dst, src, n);
         return true;
