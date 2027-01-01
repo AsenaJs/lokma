@@ -1,13 +1,35 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -11935,20 +11935,34 @@
-     }
+@@ -11876,6 +11876,19 @@
+     return JS_ThrowError2(ctx, error_num, add_backtrace, fmt, ap);
  }
  
 +#ifdef LOKMA_CORE
 +#include "doors.h"
 +#endif
 +
++static inline JSValue js_pending_error(JSRuntime *rt)
++{
++#ifdef LOKMA_CORE
++    return js_exception_get(rt);
++#else
++    return rt->current_exception;
++#endif
++}
++
+ #define JS_ERROR_MAP(X)     \
+     X(Internal, INTERNAL)   \
+     X(Plain, PLAIN)         \
+@@ -11911,7 +11924,7 @@
+         val = JS_ThrowError(ctx, JS_##uc##_ERROR, fmt, ap);             \
+         va_end(ap);                                                     \
+         if (JS_##uc##_ERROR == JS_INTERNAL_ERROR)                       \
+-            js_set_uncatchable_error(ctx->rt->current_exception, true); \
++            js_set_uncatchable_error(js_pending_error(ctx->rt), true);  \
+         return val;                                                     \
+     }                                                                   \
+ 
+@@ -11938,17 +11951,27 @@
  /// For the text of an error. Running out of memory stays pending, and JS_ThrowError2() keeps it.
  static void js_copy_function_name(JSContext *ctx, JSValueConst func, char *buf, size_t size)
  {
@@ -38,6 +60,18 @@
      if (!str)
          return;
      js__pstrcpy(buf, size, strncmp(str, "get ", 4) ? str : str + 4);
+@@ -12073,7 +12096,11 @@
+     default:
+         break;
+     }
++#ifdef LOKMA_CORE
++    name = js_class_name(rt, class_id);
++#else
+     name = rt->class_array[class_id].class_name;
++#endif
+     return JS_ThrowTypeErrorAtom(ctx, "%s object expected", name);
+ }
+ 
 --- a/cut.tsv
 +++ b/cut.tsv
 @@ -22,56 +22,56 @@
@@ -97,56 +131,56 @@
 -library/domexception.c	shared	76779
 -library/base64.c	shared	77011
 -library/end.c	shared	78059
-+shared/errors.c	shared	12313
-+core/properties.c	core	12571
-+shared/properties.c	shared	16077
-+core/convert.c	core	16760
-+shared/convert.c	shared	16845
-+operators/bigint.c	shared	16974
-+operators/numbers.c	shared	18809
-+operators/operators.c	shared	19638
-+arguments/arguments.c	core	21208
-+shared/arguments.c	shared	22650
-+interpreter/interpreter.c	core	22845
-+shared/interpreter.c	shared	26381
-+calls/calls.c	core	26387
-+shared/calls.c	shared	26548
-+calls/coroutines.c	core	26599
-+parser/parser.c	shared	27674
-+parser/modules.c	shared	38311
-+parser/functions.c	shared	41249
-+parser/code.c	shared	42485
-+image/eval.c	shared	47526
-+image/image.c	shared	47909
-+library/lists.c	shared	50734
-+library/object.c	shared	51202
-+library/function.c	shared	52720
-+library/error.c	shared	53208
-+library/array.c	shared	53518
-+library/iterator.c	shared	55710
-+library/number.c	shared	57305
-+library/string.c	shared	57668
-+library/math.c	shared	59629
-+library/regexp.c	shared	60301
-+library/json.c	shared	62621
-+library/reflect.c	shared	63684
-+library/proxy.c	shared	63863
-+library/symbol.c	shared	64958
-+core/weak_keys.c	core	65089
-+library/map.c	shared	65264
-+library/generator.c	shared	66890
-+library/promise.c	shared	67582
-+library/async.c	shared	69235
-+library/uri.c	shared	69592
-+library/date.c	shared	69883
-+library/bigint_object.c	shared	71134
-+library/base_objects.c	shared	71395
-+library/typed_array.c	shared	71793
-+library/atomics.c	shared	75163
-+library/performance.c	shared	75717
-+library/weak.c	shared	75867
-+core/weak_dead.c	core	76287
-+library/callsite.c	shared	76597
-+library/domexception.c	shared	76793
-+library/base64.c	shared	77025
-+library/end.c	shared	78073
++shared/errors.c	shared	12326
++core/properties.c	core	12584
++shared/properties.c	shared	16090
++core/convert.c	core	16773
++shared/convert.c	shared	16858
++operators/bigint.c	shared	16987
++operators/numbers.c	shared	18822
++operators/operators.c	shared	19651
++arguments/arguments.c	core	21221
++shared/arguments.c	shared	22663
++interpreter/interpreter.c	core	22858
++shared/interpreter.c	shared	26394
++calls/calls.c	core	26400
++shared/calls.c	shared	26561
++calls/coroutines.c	core	26612
++parser/parser.c	shared	27687
++parser/modules.c	shared	38324
++parser/functions.c	shared	41262
++parser/code.c	shared	42498
++image/eval.c	shared	47539
++image/image.c	shared	47922
++library/lists.c	shared	50747
++library/object.c	shared	51215
++library/function.c	shared	52733
++library/error.c	shared	53221
++library/array.c	shared	53531
++library/iterator.c	shared	55723
++library/number.c	shared	57318
++library/string.c	shared	57681
++library/math.c	shared	59642
++library/regexp.c	shared	60314
++library/json.c	shared	62634
++library/reflect.c	shared	63697
++library/proxy.c	shared	63876
++library/symbol.c	shared	64971
++core/weak_keys.c	core	65102
++library/map.c	shared	65277
++library/generator.c	shared	66903
++library/promise.c	shared	67595
++library/async.c	shared	69248
++library/uri.c	shared	69605
++library/date.c	shared	69896
++library/bigint_object.c	shared	71147
++library/base_objects.c	shared	71408
++library/typed_array.c	shared	71806
++library/atomics.c	shared	75176
++library/performance.c	shared	75730
++library/weak.c	shared	75880
++core/weak_dead.c	core	76300
++library/callsite.c	shared	76610
++library/domexception.c	shared	76806
++library/base64.c	shared	77038
++library/end.c	shared	78086

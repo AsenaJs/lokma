@@ -660,6 +660,19 @@ JS_ThrowError(JSContext *ctx, JSErrorEnum error_num,
     return JS_ThrowError2(ctx, error_num, add_backtrace, fmt, ap);
 }
 
+#ifdef LOKMA_CORE
+#include "../doors.h"
+#endif
+
+static inline JSValue js_pending_error(JSRuntime *rt)
+{
+#ifdef LOKMA_CORE
+    return js_exception_get(rt);
+#else
+    return rt->current_exception;
+#endif
+}
+
 #define JS_ERROR_MAP(X)     \
     X(Internal, INTERNAL)   \
     X(Plain, PLAIN)         \
@@ -695,7 +708,7 @@ JS_ThrowError(JSContext *ctx, JSErrorEnum error_num,
         val = JS_ThrowError(ctx, JS_##uc##_ERROR, fmt, ap);             \
         va_end(ap);                                                     \
         if (JS_##uc##_ERROR == JS_INTERNAL_ERROR)                       \
-            js_set_uncatchable_error(ctx->rt->current_exception, true); \
+            js_set_uncatchable_error(js_pending_error(ctx->rt), true);  \
         return val;                                                     \
     }                                                                   \
 
@@ -718,10 +731,6 @@ static int JS_PRINTF_FORMAT_ATTR(3, 4) JS_ThrowTypeErrorOrFalse(JSContext *ctx, 
         return false;
     }
 }
-
-#ifdef LOKMA_CORE
-#include "../doors.h"
-#endif
 
 /// For the text of an error. Running out of memory stays pending, and JS_ThrowError2() keeps it.
 static void js_copy_function_name(JSContext *ctx, JSValueConst func, char *buf, size_t size)
@@ -871,7 +880,11 @@ static JSValue JS_ThrowTypeErrorInvalidClass(JSContext *ctx, int class_id)
     default:
         break;
     }
+#ifdef LOKMA_CORE
+    name = js_class_name(rt, class_id);
+#else
     name = rt->class_array[class_id].class_name;
+#endif
     return JS_ThrowTypeErrorAtom(ctx, "%s object expected", name);
 }
 
