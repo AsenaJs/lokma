@@ -497,23 +497,37 @@ ObjectPropertyConditionSet *ObjectPropertyConditionSet_mergedWith(const ObjectPr
         return ObjectPropertyConditionSet_invalid();
     Conditions result;
     Conditions_begin(&result);
+    enum { localCapacity = 16 };
+    const ObjectPropertyCondition *local[localCapacity] = { 0 };
+    size_t count = (size_t)ObjectPropertyConditionSet_size(a) + ObjectPropertyConditionSet_size(b);
+    size_t capacity = localCapacity;
+    while (capacity < count * 2)
+        capacity *= 2;
+    const ObjectPropertyCondition **index = capacity == localCapacity ? local : fastZeroedMalloc(capacity * sizeof *index);
     const ObjectPropertyConditionSet *inputs[] = { a, b };
-    for (unsigned input = 0; input < 2; ++input) {
+    bool valid = true;
+    for (unsigned input = 0; valid && input < 2; ++input) {
         FOR_EACH_CONDITION (inputs[input], next) {
-            uint32_t i = 0;
-            for (; i < result.size; ++i) {
-                const ObjectPropertyCondition *existing = &result.data[i];
-                if (existing->object != next->object || existing->uid != next->uid)
-                    continue;
-                if (!ObjectPropertyCondition_equals(existing, next))
-                    return Conditions_end(&result, false);
+            if (!ObjectPropertyCondition_isSet(next)) {
+                valid = false;
                 break;
             }
-            if (i == result.size)
+            size_t slot = hashOf64((uintptr_t)next->object) ^ hashOf64(next->uid);
+            slot &= capacity - 1;
+            while (index[slot] && (index[slot]->object != next->object || index[slot]->uid != next->uid))
+                slot = (slot + 1) & (capacity - 1);
+            if (!index[slot]) {
+                index[slot] = next;
                 Conditions_append(&result, next);
+            } else if (!ObjectPropertyCondition_equals(index[slot], next)) {
+                valid = false;
+                break;
+            }
         }
     }
-    return Conditions_end(&result, true);
+    if (index != local)
+        free(index);
+    return Conditions_end(&result, valid);
 }
 
 bool ObjectPropertyConditionSet_isStillValid(VM *vm, const ObjectPropertyConditionSet *s)
