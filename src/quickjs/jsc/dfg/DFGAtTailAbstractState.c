@@ -21,9 +21,16 @@ void DFGAtTailAbstractState_init(State *s, DFGGraph *g)
         const DFGBasicBlock *b = g->blocks.data[n];
         if (!b)
             continue;
-        for (uint32_t i = 0; i < b->ssa->valuesAtTailCount; i++)
-            add(s, n, b->ssa->valuesAtTail[i].node, &b->ssa->valuesAtTail[i].value);
         s->tupleValuesAtTail[n] = Arena_allocate(g->arena, g->tupleData.size * sizeof(Value));
+        for (uint32_t i = 0; i < b->ssa->valuesAtTailCount; i++) {
+            const DFGNodeAbstractValuePair *entry = &b->ssa->valuesAtTail[i];
+            if (entry->tuple) {
+                DFGNode *node = DFGNodeFlowProjection_node(entry->node);
+                for (uint32_t j = 0; j < DFGNode_tupleSize(node); j++)
+                    s->tupleValuesAtTail[n][DFGNode_tupleOffset(node) + j] = entry->tuple[j];
+            } else
+                add(s, n, entry->node, &entry->value);
+        }
     }
 }
 void DFGAtTailAbstractState_initializeTo(State *s, DFGBasicBlock *b)

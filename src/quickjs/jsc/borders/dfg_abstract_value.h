@@ -96,7 +96,7 @@ typedef struct DFGAbstractValue {
     JSValue value;
 } DFGAbstractValue;
 _Static_assert(sizeof(DFGAbstractValue) == 32, "as in JavaScriptCore");
-typedef struct DFGNodeAbstractValuePair { DFGNodeFlowProjection node; DFGAbstractValue value; } DFGNodeAbstractValuePair;
+typedef struct DFGNodeAbstractValuePair { DFGNodeFlowProjection node; DFGAbstractValue value; DFGAbstractValue *tuple; } DFGNodeAbstractValuePair;
 /// DFG_Contradiction: the value was possible and is no longer, so a check of this kind always leaves. A value that was clear already gives DFG_FiltrationOK, except in DFGAbstractValue_filter().
 typedef enum DFGFiltrationResult { DFG_FiltrationOK, DFG_Contradiction } DFGFiltrationResult;
 

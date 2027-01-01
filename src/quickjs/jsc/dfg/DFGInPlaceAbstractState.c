@@ -57,12 +57,22 @@ void DFGInPlaceAbstractState_beginBasicBlock(State *s, DFGBasicBlock *b)
     DFGAbstractValueClobberEpoch epoch = DFGAbstractValueClobberEpoch_first(b->cfaStructureClobberStateAtHead);
     s->epochAtHead = s->effectEpoch = epoch;
     s->block = b;
-    memset(s->activeVariables.words, 0, (s->activeVariables.bits + 63) / 64 * sizeof *s->activeVariables.words);
+    if (s->activeVariables.bits)
+        memset(s->activeVariables.words, 0, (s->activeVariables.bits + 63) / 64 * sizeof *s->activeVariables.words);
     if (s->graph->form == DFG_SSA) {
         for (uint32_t i = 0; i < b->ssa->valuesAtHeadCount; i++) {
             const DFGNodeAbstractValuePair *entry = &b->ssa->valuesAtHead[i];
             if (!DFGNodeFlowProjection_isStillValid(entry->node))
                 continue;
+            if (entry->tuple) {
+                DFGNode *node = DFGNodeFlowProjection_node(entry->node);
+                for (uint32_t j = 0; j < DFGNode_tupleSize(node); j++) {
+                    Value *component = State_tuplePlace(s, node, j);
+                    *component = entry->tuple[j];
+                    component->effectEpoch = epoch;
+                }
+                continue;
+            }
             Value *v = State_place(s, entry->node);
             *v = entry->value;
             v->effectEpoch = epoch;
@@ -79,8 +89,12 @@ static DFGNodeAbstractValuePair *setLiveValues(DFGGraph *g, DFGNodeAbstractValue
 {
     (void)values;
     DFGNodeAbstractValuePair *made = Arena_allocate(g->arena, count * sizeof *made);
-    for (uint32_t i = 0; i < count; i++)
+    for (uint32_t i = 0; i < count; i++) {
         made[i].node = live[i];
+        DFGNode *node = DFGNodeFlowProjection_node(live[i]);
+        if (DFGNode_isTuple(node))
+            made[i].tuple = Arena_allocate(g->arena, DFGNode_tupleSize(node) * sizeof(Value));
+    }
     return made;
 }
 
@@ -113,7 +127,13 @@ Value *DFGInPlaceAbstractState_forNode(State *s, DFGNodeFlowProjection node)
     return State_fastForward(s, State_place(s, node));
 }
 Value *DFGInPlaceAbstractState_forTupleNode(State *s, DFGNode *node, uint32_t index) { return forTuple(s, node, index); }
-bool DFGInPlaceAbstractState_hasClearedAbstractState(State *s, DFGNodeFlowProjection node) { return DFGAbstractValue_isClear(State_place(s, node)); }
+bool DFGInPlaceAbstractState_hasClearedAbstractState(State *s, DFGNodeFlowProjection node)
+{
+    if (!DFGAbstractValue_isClear(State_place(s, node)))
+        return false;
+    DFGNode *n = DFGNodeFlowProjection_node(node);
+    return n->op != DFG_Phi || DFGNodeFlowProjection_isShadow(node) || DFGAbstractValue_isClear(State_place(s, DFGNodeFlowProjection_shadowOf(n)));
+}
 
 static DFGNode **argumentsOfRoot(DFGGraph *g, const DFGBasicBlock *root)
 {
@@ -214,8 +234,12 @@ static bool merge(State *s, DFGBasicBlock *from, DFGBasicBlock *to, DFGNode *kno
             changed |= DFGAbstractValue_merge(&to->valuesAtHead[i], g, &from->valuesAtTail[i]);
         for (uint32_t i = 0; i < to->ssa->valuesAtHeadCount; i++) {
             DFGNodeAbstractValuePair *entry = &to->ssa->valuesAtHead[i];
-            if (DFGNode_isTuple(DFGNodeFlowProjection_node(entry->node)))
+            if (entry->tuple) {
+                DFGNode *node = DFGNodeFlowProjection_node(entry->node);
+                for (uint32_t j = 0; j < DFGNode_tupleSize(node); j++)
+                    changed |= DFGAbstractValue_merge(&entry->tuple[j], g, forTuple(s, node, j));
                 continue;
+            }
             Value v = *DFGInPlaceAbstractState_forNode(s, entry->node);
             if (knownTruthy && entry->node.word == DFGNodeFlowProjection_of(knownTruthy).word)
                 DFGAbstractValue_filterType(&v, g, ~(SpeculatedType)SpecOther);
@@ -326,7 +350,12 @@ bool DFGInPlaceAbstractState_endBasicBlock(State *s)
     if (g->form == DFG_SSA) {
         for (uint32_t i = 0; i < b->ssa->valuesAtTailCount; i++) {
             DFGNodeAbstractValuePair *entry = &b->ssa->valuesAtTail[i];
-            entry->value = DFGNode_isTuple(DFGNodeFlowProjection_node(entry->node)) ? (Value){ 0 } : *DFGInPlaceAbstractState_forNode(s, entry->node);
+            if (entry->tuple) {
+                DFGNode *node = DFGNodeFlowProjection_node(entry->node);
+                for (uint32_t j = 0; j < DFGNode_tupleSize(node); j++)
+                    entry->tuple[j] = *forTuple(s, node, j);
+            } else
+                entry->value = *DFGInPlaceAbstractState_forNode(s, entry->node);
         }
     }
     DFGInPlaceAbstractState_reset(s);

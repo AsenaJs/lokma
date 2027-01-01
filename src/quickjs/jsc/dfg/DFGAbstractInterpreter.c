@@ -77,6 +77,11 @@ static void observeInNode(State *s, DFGNode *node, const DFGTransition *list, ui
         return;
     }
     DFGAbstractValue_observeTransitions(forNode(s, node), g, list, count);
+    if (node->op == DFG_Upsilon && g->form == DFG_SSA) {
+        DFGNodeFlowProjection shadow = DFGNodeFlowProjection_shadowOf(DFGNode_phi(node));
+        if (DFGNodeFlowProjection_isStillValid(shadow))
+            DFGAbstractValue_observeTransitions(DFGInPlaceAbstractState_forNode(s, shadow), g, list, count);
+    }
     if (node->op == DFG_Phi && s->kind == DFG_InPlace)
         DFGAbstractValue_observeTransitions(State_fastForward(s, State_place(s, DFGNodeFlowProjection_shadowOf(node))), g, list, count);
 }
@@ -94,7 +99,11 @@ void DFGAbstractInterpreter_observeTransitions(State *s, uint32_t clobberLimit, 
     if (g->form == DFG_SSA) {
         for (uint32_t i = 0; i < s->block->ssa->liveAtHead.size; i++) {
             DFGNodeFlowProjection live = s->block->ssa->liveAtHead.data[i];
-            if (DFGNodeFlowProjection_isStillValid(live) && !DFGNode_isTuple(DFGNodeFlowProjection_node(live)))
+            if (!DFGNodeFlowProjection_isStillValid(live))
+                continue;
+            if (DFGNode_isTuple(DFGNodeFlowProjection_node(live)))
+                observeInNode(s, DFGNodeFlowProjection_node(live), list, count);
+            else
                 DFGAbstractValue_observeTransitions(DFGInPlaceAbstractState_forNode(s, live), g, list, count);
         }
     }
