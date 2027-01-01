@@ -130,23 +130,29 @@ static bool hoist(Hoisting *h)
             Vector_append(&h->scratch, &blockLoops, loop);
         if (!blockLoops.size)
             continue;
-        bool trapBarrierInBlock = false;
+        uint32_t barrierFrom = blockLoops.size;
         Vector_for(&block->values, i) {
-            B3Effects effects = B3Value_effects(block->values.data[i]);
-            bool trappingLoad = isTrappingLoad(block->values.data[i]), hoisted = false;
+            B3Value *v = block->values.data[i];
+            if (v->kind.opcode == B3_Nop)
+                continue;
+            B3Effects effects = B3Value_effects(v);
+            bool trappingLoad = isTrappingLoad(v);
+            uint32_t hoistedBarrier = 0;
             if (!B3Effects_mustExecute(&effects) || trappingLoad) {
                 for (uint32_t l = blockLoops.size; l--;) {
-                    B3Value *v = block->values.data[i];
-                    if (!mayHoist(h, blockLoops.data[l], block, v, &effects, trappingLoad, trapBarrierInBlock))
+                    if (!mayHoist(h, blockLoops.data[l], block, v, &effects, trappingLoad, l >= barrierFrom))
                         continue;
                     B3BasicBlock_appendNonTerminal(p, h->data[blockLoops.data[l]->index].preHeader, v);
-                    block->values.data[i] = B3Procedure_add(p, B3Kind_make(B3_Nop), B3_Void, v->origin, 0, NULL);
+                    B3Value *nop = B3Procedure_add(p, B3Kind_make(B3_Nop), B3_Void, v->origin, 0, NULL);
+                    nop->owner = block;
+                    block->values.data[i] = nop;
                     changed = true;
-                    hoisted = true;
+                    hoistedBarrier = l + 1;
+                    break;
                 }
             }
-            if (!hoisted)
-                trapBarrierInBlock |= B3Effects_isTrapBarrier(&effects);
+            if (B3Effects_isTrapBarrier(&effects) && hoistedBarrier < barrierFrom)
+                barrierFrom = hoistedBarrier;
         }
     }
     return changed;

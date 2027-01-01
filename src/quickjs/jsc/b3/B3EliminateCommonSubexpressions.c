@@ -10,7 +10,7 @@ typedef struct ImpureBlockData {
     RangeSet reads, writes;
     bool fence, writesPinned;
     MemoryValueMap memoryStoresAtHead, memoryValuesAtTail;
-    /// From x to the last y = WasmAddress(x).
+    /// From (x, pinned) to y = WasmAddress(x, pinned).
     HashMap candidateWasmAddressesAtTail;
 } ImpureBlockData;
 
@@ -111,6 +111,11 @@ static void clobber(CSE *c, ImpureBlockData *data, B3HeapRange writes)
     MemoryValueMap_removeClobbered(&c->arena, &data->memoryValuesAtTail, writes);
 }
 
+static uint64_t wasmAddressKey(const B3Value *v)
+{
+    return ((uint64_t)v->child[0]->index << 32) | ((const B3WasmAddressValue *)v)->pinned;
+}
+
 static void summarize(CSE *c, const B3BasicBlock *block, ImpureBlockData *data)
 {
     Vector_for(&block->values, i) {
@@ -127,7 +132,7 @@ static void summarize(CSE *c, const B3BasicBlock *block, ImpureBlockData *data)
         if (memory)
             MemoryValueMap_add(&c->arena, &data->memoryValuesAtTail, memory);
         if (v->kind.opcode == B3_WasmAddress)
-            HashMap_add(&c->arena, &data->candidateWasmAddressesAtTail, (uintptr_t)v->child[0], (uintptr_t)v, NULL);
+            HashMap_add(&c->arena, &data->candidateWasmAddressesAtTail, wasmAddressKey(v), (uintptr_t)v, NULL);
         if (effects.writesPinned) {
             data->writesPinned = true;
             data->candidateWasmAddressesAtTail = (HashMap){ 0 };
@@ -146,7 +151,7 @@ static MemoryMatches findMemoryValue(CSE *c, const B3MemoryValue *memory, Filter
         Vector_append(&c->arena, &matches, match);
         return matches;
     }
-    if (RangeSet_overlaps(&c->data.writes, memory->range))
+    if (!c->block->index || RangeSet_overlaps(&c->data.writes, memory->range))
         return none;
     B3BlockWorklist_clear(&c->worklist);
     B3BlockWorklist_pushPredecessors(&c->worklist, c->block);
@@ -157,7 +162,7 @@ static MemoryMatches findMemoryValue(CSE *c, const B3MemoryValue *memory, Filter
             Vector_append(&c->arena, &matches, match);
             continue;
         }
-        if (RangeSet_overlaps(&data->writes, memory->range) || !block->predecessors.size)
+        if (!block->index || RangeSet_overlaps(&data->writes, memory->range) || !block->predecessors.size)
             return none;
         B3BlockWorklist_pushPredecessors(&c->worklist, block);
     }
@@ -292,7 +297,7 @@ static bool replaceMemoryValue(CSE *c, const MemoryMatches *matches)
 static void processWasmAddressValue(CSE *c)
 {
     B3Value *v = c->value;
-    uint64_t pointer = (uintptr_t)v->child[0];
+    uint64_t pointer = wasmAddressKey(v);
     const uint64_t *known = HashMap_find(&c->data.candidateWasmAddressesAtTail, pointer);
     if (known) {
         B3Value_replaceWithIdentity(v, (B3Value *)*known);

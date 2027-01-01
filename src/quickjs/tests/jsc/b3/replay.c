@@ -22,7 +22,7 @@ static void append(void *data, const char *piece)
 
 static void numberAnew(B3Procedure *p)
 {
-    uint32_t blocks = 0, values = 0, variables = 0;
+    uint32_t values = 0, variables = 0;
     BitVector seen = { 0 };
     Vector_for(&p->variables, i) {
         if (p->variables.data[i])
@@ -31,7 +31,6 @@ static void numberAnew(B3Procedure *p)
     Vector_for(&p->blocks, b) {
         if (!p->blocks.data[b])
             continue;
-        p->blocks.data[b]->index = blocks++;
         Vector_for(&p->blocks.data[b]->values, i) {
             B3Value *v = p->blocks.data[b]->values.data[i];
             B3_check(!BitVector_set(p->arena, &seen, v->index), "a value stands twice");

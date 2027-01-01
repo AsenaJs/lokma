@@ -191,12 +191,13 @@ static void edgeOfAResult(void)
     CHECK(p->blocks.size == 5 && terminal->stackmap.base.kind.opcode == B3_Patchpoint && p->blocks.data[1]->successors.data[0].block->predecessors.size == 1);
 }
 
-static void wasmAddresses(bool pinnedIsWritten)
+static void wasmAddresses(bool pinnedIsWritten, bool distinct)
 {
     start(3);
     B3Value *x = argument(2);
     B3Value *first = add(B3_WasmAddress, B3_Int64, x, NULL);
     B3Value *second = add(B3_WasmAddress, B3_Int64, x, NULL);
+    ((B3WasmAddressValue *)second)->pinned = distinct ? 1 : 0;
     branch(x, 1, 2);
     in(1);
     if (pinnedIsWritten) {
@@ -206,6 +207,7 @@ static void wasmAddresses(bool pinnedIsWritten)
     jump(2);
     in(2);
     B3Value *third = add(B3_WasmAddress, B3_Int64, x, NULL);
+    ((B3WasmAddressValue *)third)->pinned = distinct ? 2 : 0;
     B3Value *sum = add(B3_Add, B3_Int64, add(B3_Add, B3_Int64, first, second), third);
     add(B3_Return, B3_Void, sum, NULL);
     B3Procedure_resetReachability(p);
@@ -213,7 +215,7 @@ static void wasmAddresses(bool pinnedIsWritten)
     B3_eliminateCommonSubexpressions(p);
     B3Run after = run(5);
     CHECK(B3Run_isSame(&before, &after));
-    CHECK(count(B3_WasmAddress) == (pinnedIsWritten ? 2 : 1));
+    CHECK(count(B3_WasmAddress) == (distinct ? 3 : pinnedIsWritten ? 2 : 1));
 }
 
 /// x == 1, else x == 7, else x == 1 again, else x != 0: one Switch, and the second 1 is dead.
@@ -477,12 +479,144 @@ static void bypassLoop(void)
     B3Run afterBypass = run(0), afterEntered = run(1);
     CHECK(B3Run_isSame(&bypass, &afterBypass));
     CHECK(B3Run_isSame(&entered, &afterEntered));
+    CHECK(!B3_hoistLoopInvariantValues(p));
+}
+
+static void missingOwners(void)
+{
+    start(1);
+    B3Value *a = argument(0), *b = argument(2);
+    B3Value *first = add(B3_Add, B3_Int64, a, b);
+    B3Value *second = add(B3_Add, B3_Int64, a, b);
+    add(B3_Return, B3_Void, second, NULL);
+    finish();
+    B3Run before = run(7);
+    const Dominators *dominators = B3Procedure_dominators(p);
+    Arena scratch;
+    Arena_begin(&scratch);
+    B3PureCSE cse;
+    B3PureCSE_init(&cse, &scratch);
+    CHECK(!B3PureCSE_process(&cse, first, dominators));
+    B3ValueKey key = B3Value_key(first);
+    B3BasicBlock pending = { .index = UINT32_MAX };
+    second->owner = NULL;
+    CHECK(!B3PureCSE_process(&cse, second, dominators));
+    CHECK(second->kind.opcode == B3_Add);
+    CHECK(!B3PureCSE_findMatch(&cse, &key, NULL, dominators));
+    second->owner = &pending;
+    CHECK(!B3PureCSE_process(&cse, second, dominators));
+    CHECK(second->kind.opcode == B3_Add);
+    CHECK(!B3PureCSE_findMatch(&cse, &key, &pending, dominators));
+    Arena_end(&scratch);
+    second->owner = NULL;
+    CHECK(B3_pureCSE(p));
+    CHECK(second->kind.opcode == B3_Identity && second->child[0] == first);
+    B3_validate(p, NULL);
+    B3Run after = run(7);
+    CHECK(B3Run_isSame(&before, &after));
+}
+
+static void entryBackedge(void)
+{
+    start(2);
+    B3Value *base = argument(0), *again = argument(1);
+    B3Value *initial = &access(B3_Load, B3_Int64, NULL, base, 0, 8)->base;
+    access(B3_Store, B3_Void, number(B3_Int64, 17), base, 0, 8);
+    branch(again, 0, 1);
+    in(1);
+    add(B3_Return, B3_Void, initial, NULL);
+    finish();
+    B3Run before = run(0);
+    B3_eliminateCommonSubexpressions(p);
+    B3_validate(p, NULL);
+    B3Run after = run(0);
+    CHECK(B3Run_isSame(&before, &after));
+    CHECK(count(B3_Load) == 1 && count(B3_Store) == 1);
+
+    start(3);
+    base = argument(0);
+    again = argument(1);
+    jump(1);
+    in(1);
+    initial = &access(B3_Load, B3_Int64, NULL, base, 0, 8)->base;
+    access(B3_Store, B3_Void, number(B3_Int64, 23), base, 0, 8);
+    branch(again, 0, 2);
+    in(2);
+    add(B3_Return, B3_Void, initial, NULL);
+    finish();
+    before = run(0);
+    B3_eliminateCommonSubexpressions(p);
+    B3_validate(p, NULL);
+    after = run(0);
+    CHECK(B3Run_isSame(&before, &after));
+    CHECK(count(B3_Load) == 1 && count(B3_Store) == 1);
+
+    start(2);
+    base = argument(0);
+    again = argument(1);
+    access(B3_Store, B3_Void, number(B3_Int64, 31), base, 0, 8);
+    branch(again, 0, 1);
+    in(1);
+    add(B3_Return, B3_Void, NULL, NULL);
+    finish();
+    before = run(0);
+    B3_eliminateCommonSubexpressions(p);
+    B3_validate(p, NULL);
+    after = run(0);
+    CHECK(B3Run_isSame(&before, &after));
+    CHECK(count(B3_Store) == 1);
+}
+
+static void nestedTraps(void)
+{
+    start(5);
+    B3Value *zero = argument(1), *other = argument(2);
+    B3Value *first = add(B3_Upsilon, B3_Void, zero, NULL);
+    jump(1);
+    in(1);
+    B3Value *address = add(B3_Phi, B3_Int64, NULL, NULL);
+    jump(2);
+    in(2);
+    B3Value *pure = add(B3_Add, B3_Int64, other, other);
+    B3MemoryValue *inner = access(B3_Load, B3_Int64, NULL, address, 0, 8);
+    B3MemoryValue *later = access(B3_Load, B3_Int64, NULL, other, 0, 8);
+    inner->base.kind.traps = later->base.kind.traps = true;
+    branch(zero, 2, 3);
+    in(3);
+    B3Value *next = add(B3_Upsilon, B3_Void, other, NULL);
+    ((B3UpsilonValue *)first)->phi = ((B3UpsilonValue *)next)->phi = address;
+    branch(zero, 1, 4);
+    in(4);
+    add(B3_Return, B3_Void, pure, NULL);
+    finish();
+    B3Run before = run(3);
+    CHECK(B3_hoistLoopInvariantValues(p));
+    B3_validate(p, NULL);
+    B3Run after = run(3);
+    CHECK(pure->owner->index == 0);
+    CHECK(inner->base.owner->index == 1);
+    CHECK(later->base.owner->index == 1);
+    uint32_t innerAt = UINT32_MAX, laterAt = UINT32_MAX, preHeaderNops = 0;
+    Vector_for(&p->blocks.data[1]->values, i) {
+        B3Value *v = p->blocks.data[1]->values.data[i];
+        if (v == &inner->base)
+            innerAt = i;
+        if (v == &later->base)
+            laterAt = i;
+        preHeaderNops += v->kind.opcode == B3_Nop;
+    }
+    CHECK(innerAt < laterAt && preHeaderNops == 0);
+    CHECK(B3Run_isSame(&before, &after));
+    CHECK(!B3_hoistLoopInvariantValues(p));
 }
 
 int main(void)
 {
     Arena_begin(&arena);
+    nestedTraps();
+    entryBackedge();
     bypassLoop();
+    missingOwners();
     storeOfTheNextTurn();
     CHECK(twoStores(B3_Int32, false, 0) == 1);
     CHECK(twoStores(B3_Int32, true, 0) == 1);
@@ -493,8 +627,9 @@ int main(void)
     trapsAreSeen();
     fences();
     edgeOfAResult();
-    wasmAddresses(false);
-    wasmAddresses(true);
+    wasmAddresses(false, false);
+    wasmAddresses(true, false);
+    wasmAddresses(false, true);
     switches();
     noSwitch(true);
     noSwitch(false);

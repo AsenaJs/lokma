@@ -21,12 +21,13 @@ void B3PureCSE_clear(B3PureCSE *c)
 
 static bool isAvailable(const B3Value *match, const B3BasicBlock *block, const Dominators *dominators)
 {
-    return match->owner && match->owner->index != UINT32_MAX && Dominators_dominates(dominators, match->owner->index, block->index);
+    return match->owner && match->owner->index != UINT32_MAX && block && block->index != UINT32_MAX
+        && Dominators_dominates(dominators, match->owner->index, block->index);
 }
 
 B3Value *B3PureCSE_findMatch(const B3PureCSE *c, const B3ValueKey *key, const B3BasicBlock *block, const Dominators *dominators)
 {
-    if (!B3ValueKey_isThere(key))
+    if (!block || block->index == UINT32_MAX || !B3ValueKey_isThere(key))
         return NULL;
     KeyMapEntry *entry = KeyMap_find(&c->map, B3ValueKey_hash(key), key);
     if (!entry)
@@ -41,7 +42,7 @@ B3Value *B3PureCSE_findMatch(const B3PureCSE *c, const B3ValueKey *key, const B3
 
 bool B3PureCSE_process(B3PureCSE *c, B3Value *v, const Dominators *dominators)
 {
-    if (v->kind.opcode == B3_Identity || B3Value_isConstant(v))
+    if (!v->owner || v->owner->index == UINT32_MAX || v->kind.opcode == B3_Identity || B3Value_isConstant(v))
         return false;
     B3ValueKey key = B3Value_key(v);
     if (!B3ValueKey_isThere(&key))
@@ -71,6 +72,7 @@ bool B3PureCSE_process(B3PureCSE *c, B3Value *v, const Dominators *dominators)
 bool B3_pureCSE(B3Procedure *p)
 {
     B3PhaseScope_begin(p, "pureCSE");
+    B3Procedure_resetValueOwners(p);
     Arena scratch;
     Arena_begin(&scratch);
     const Dominators *dominators = B3Procedure_dominators(p);
