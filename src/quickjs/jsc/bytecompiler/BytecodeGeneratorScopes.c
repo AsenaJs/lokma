@@ -389,6 +389,22 @@ static void BytecodeGenerator_emitImportMeta(BytecodeGenerator *g, uint32_t name
     BytecodeGenerator_push(g, name, dst);
 }
 
+static void BytecodeGenerator_emitDynamicTDZCheck(BytecodeGenerator *g, RegisterID *scope, ResolvedVariableKind kind, uint32_t index, JSAtom atom, uint32_t type, uint32_t depth)
+{
+    GeneratorLabel *check = Arena_allocate(g->arena, sizeof *check), *done = Arena_allocate(g->arena, sizeof *done);
+    RegisterID *isLexical = BytecodeGenerator_newTemporary(g);
+    emit(g, op_is_cell_with_type, R(isLexical), R(scope), LexicalEnvironmentType);
+    BytecodeGenerator_recordJump(g, emit(g, op_jtrue, R(isLexical), 0), op_jtrue, check);
+    emit(g, op_is_cell_with_type, R(isLexical), R(scope), ModuleEnvironmentType);
+    BytecodeGenerator_recordJump(g, emit(g, op_jfalse, R(isLexical), 0), op_jfalse, done);
+    BytecodeGenerator_bind(g, check);
+    BytecodeGenerator_resolve(g, kind, index);
+    emit(g, op_get_from_scope, R(isLexical), R(scope), (int32_t)atom, GeneratorScopes_pack(g, type, Initialization_Not, ResolveMode_DoNotThrow), depth, 0);
+    emit(g, op_check_tdz, R(isLexical), R(BytecodeGenerator_addConstant(g, GeneratorConstant_Atom, atom)));
+    BytecodeGenerator_bind(g, done);
+    RegisterID_deref(isLexical);
+}
+
 static void BytecodeGenerator_emitPutToScope(BytecodeGenerator *g, RegisterID *value, ResolvedVariableKind kind, uint32_t index, JSAtom atom, bool isChecked, uint32_t initialization, uint32_t mode)
 {
     uint32_t depth = BytecodeGenerator_localScopeDepth(g);
@@ -409,13 +425,8 @@ static void BytecodeGenerator_emitPutToScope(BytecodeGenerator *g, RegisterID *v
     } else {
         uint32_t type = BytecodeGenerator_resolveType(g);
         emit(g, op_resolve_scope, R(found), R(&g->scopeRegister), (int32_t)atom, type, depth);
-        if (isChecked) {
-            RegisterID *old = BytecodeGenerator_newTemporary(g);
-            BytecodeGenerator_resolve(g, kind, index);
-            emit(g, op_get_from_scope, R(old), R(found), (int32_t)atom, GeneratorScopes_pack(g, type, Initialization_Not, ResolveMode_DoNotThrow), depth, 0);
-            emit(g, op_check_tdz, R(old), R(BytecodeGenerator_addConstant(g, GeneratorConstant_Atom, atom)));
-            RegisterID_deref(old);
-        }
+        if (isChecked)
+            BytecodeGenerator_emitDynamicTDZCheck(g, found, kind, index, atom, type, depth);
         BytecodeGenerator_resolve(g, kind, index);
         emit(g, op_put_to_scope, R(found), (int32_t)atom, R(value), GeneratorScopes_pack(g, type, initialization, mode), depth, 0);
     }
@@ -542,14 +553,11 @@ static void BytecodeGenerator_emitGetReference(BytecodeGenerator *g, uint32_t na
 static void BytecodeGenerator_emitPutToFoundScope(BytecodeGenerator *g, RegisterID *scope, RegisterID *value, const NameReference *n)
 {
     uint32_t depth = BytecodeGenerator_localScopeDepth(g);
-    if (BytecodeGenerator_isUninitialized(g, n)) {
-        RegisterID *old = BytecodeGenerator_newTemporary(g);
-        BytecodeGenerator_emitGetFromFoundScope(g, old, scope, n, ResolveMode_DoNotThrow);
-        RegisterID_deref(old);
-    }
     g->isLookedUp = n->isLookedUp;
     uint32_t type = BytecodeGenerator_resolveType(g);
     g->isLookedUp = false;
+    if (BytecodeGenerator_isUninitialized(g, n))
+        BytecodeGenerator_emitDynamicTDZCheck(g, scope, n->kind, n->index, n->name, type, depth);
     BytecodeGenerator_resolve(g, n->kind, n->index);
     emit(g, op_put_to_scope, R(scope), (int32_t)n->name, R(value), GeneratorScopes_pack(g, type, g->isInitialization ? Initialization_First : Initialization_Not, g->fd->is_strict_mode ? 0 : ResolveMode_DoNotThrow), depth, 0);
 }
@@ -607,10 +615,10 @@ static void BytecodeGenerator_emitNameAccess(BytecodeGenerator *g, const NameAcc
         value = BytecodeGenerator_pop(g);
         scope = BytecodeGenerator_newTemporary(g);
         break;
-    case OP_with_get_ref: case OP_with_get_ref_undef: case OP_with_delete_var:
+    case OP_with_get_ref: case OP_with_delete_var:
         scope = BytecodeGenerator_destination(g, name, NULL);
         break;
-    case OP_with_get_var:
+    case OP_with_get_var: case OP_with_get_ref_undef:
         scope = BytecodeGenerator_newTemporary(g);
         break;
     default: abort();
@@ -635,6 +643,12 @@ static void BytecodeGenerator_emitNameAccess(BytecodeGenerator *g, const NameAcc
             *HashMap_add(g->arena, &g->evalScopes, name, 0, NULL) = (uintptr_t)scope;
             return;
         }
+        break;
+    case OP_with_get_ref_undef:
+        BytecodeGenerator_pushUndefined(g, name);
+        dst = BytecodeGenerator_destination(g, name + 1, NULL);
+        BytecodeGenerator_emitGetFromFoundScope(g, dst, scope, &n, 0);
+        BytecodeGenerator_push(g, name + 1, dst);
         break;
     default:
         BytecodeGenerator_push(g, name, RegisterID_ref(scope));
@@ -716,6 +730,13 @@ static bool BytecodeGenerator_placeModuleVariables(BytecodeGenerator *g)
         isFunction[i] = v && v->cpool_idx >= 0;
     }
     for (uint8_t *code = fd->byte_code.buf, *end = code + fd->byte_code.size; code < end; code += opcode_info[*code].size) {
+        if (*code == OP_make_var_ref_ref) {
+            if (locals[get_u16(code + 5)] != ToLocal_none) {
+                put_u16(code + 5, locals[get_u16(code + 5)]);
+                *code = OP_make_loc_ref;
+            }
+            continue;
+        }
         if (opcode_info[*code].fmt != OP_FMT_var_ref || locals[get_u16(code + 1)] == ToLocal_none)
             continue;
         bool isMade = isFunction[get_u16(code + 1)];
