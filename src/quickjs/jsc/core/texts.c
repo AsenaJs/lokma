@@ -372,6 +372,8 @@ static JSValue js_force_tostring(JSContext *ctx, JSValueConst val1)
     return JS_EXCEPTION;
 }
 
+enum { StringImpl_flagIsTerminated = 1 << 6 };
+
 /// The letters lie in a StringImpl of their own, which the pointer finds again: StringImpl_ofInternalLetters().
 /// `cesu8`: a letter above U+FFFF as its two surrogates.
 const char *JS_ToCStringLen2(JSContext *ctx, size_t *plen, JSValueConst val1, bool cesu8)
@@ -394,6 +396,15 @@ const char *JS_ToCStringLen2(JSContext *ctx, size_t *plen, JSValueConst val1, bo
     if (v.is8Bit) {
         for (uint32_t i = 0; i < v.length; i++)
             bytes += narrow[i] >> 7;
+        StringImpl *own = JSString_tryGetValueImpl(text);
+        if (bytes == v.length && own && StringImpl_hasInternalLetters(own) &&
+            (__atomic_load_n(&own->hashAndFlags, __ATOMIC_RELAXED) & (StringImpl_flagIsSymbol | StringImpl_flagIsTerminated)) == StringImpl_flagIsTerminated) {
+            StringImpl_ref(own);
+            JS_FreeValue(ctx, val);
+            if (plen)
+                *plen = v.length;
+            return own->data;
+        }
     } else if ((uint64_t)v.length * 3 <= JS_STRING_LEN_MAX) {
         bytes *= 3;
     } else {

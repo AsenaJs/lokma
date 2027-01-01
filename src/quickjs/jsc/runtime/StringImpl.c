@@ -178,11 +178,14 @@ StringImpl *StringImpl_tryCreateUninitialized(uint32_t length, bool is8Bit, void
     return s;
 }
 
+enum { StringImpl_flagIsTerminated = 1 << 6 };
+
 StringImpl *StringImpl_tryCreateTerminated(uint32_t length, bool is8Bit, void **letters)
 {
     StringImpl *s = newImpl(((size_t)length + 1) << !is8Bit, NULL, length, is8Bit, StringImpl_BufferInternal, NULL);
     if (!s)
         return NULL;
+    s->hashAndFlags |= StringImpl_flagIsTerminated;
     *letters = s + 1;
     memset((char *)*letters + ((size_t)length << !is8Bit), 0, is8Bit ? 1 : 2);
     return s;

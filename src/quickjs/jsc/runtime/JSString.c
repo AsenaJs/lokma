@@ -153,10 +153,14 @@ JSString *jsString3(JSGlobalObject *ctx, JSString *s1, JSString *s2, JSString *s
 
 JSString *jsStringFromPieces(JSGlobalObject *ctx, JSString *const *pieces, uint32_t count)
 {
-    JSString *result = VM_texts(JS_GetRuntime(ctx))->smallStrings.emptyString, *waiting = NULL;
+    JSString *result = NULL, *waiting = NULL;
     for (uint32_t i = 0; i < count; i++) {
         if (!JSString_length(pieces[i]))
             continue;
+        if (!result) {
+            result = pieces[i];
+            continue;
+        }
         if (!waiting) {
             waiting = pieces[i];
             continue;
@@ -166,6 +170,8 @@ JSString *jsStringFromPieces(JSGlobalObject *ctx, JSString *const *pieces, uint3
             return NULL;
         waiting = NULL;
     }
+    if (!result)
+        return VM_texts(JS_GetRuntime(ctx))->smallStrings.emptyString;
     return waiting ? jsString2(ctx, result, waiting) : result;
 }
 
@@ -668,6 +674,44 @@ JSValue JSString_getIndex(JSGlobalObject *ctx, JSString *s, uint32_t index)
     return one ? JSValue_fromCell(one) : ValueEmpty;
 }
 
+static StringView leafAtOffset(const JSString *s, uint32_t offset)
+{
+    while (JSString_isNonSubstringRope(s)) {
+        const JSRopeString *r = (const JSRopeString *)s;
+        JSString *f0 = JSRopeString_fiber0(r);
+        uint32_t len0 = JSString_length(f0);
+        if (offset < len0) {
+            s = f0;
+            continue;
+        }
+        offset -= len0;
+        JSString *f1 = JSRopeString_fiber1(r);
+        uint32_t len1 = JSString_length(f1);
+        if (offset < len1) {
+            s = f1;
+            continue;
+        }
+        offset -= len1;
+        s = JSRopeString_fiber2(r);
+    }
+    StringView v = viewOfResolved(s);
+    return StringView_substring(v, offset, v.length - offset);
+}
+
+static bool sameRopeSegments(const JSString *a, const JSString *b)
+{
+    uint32_t pos = 0, length = JSString_length(a);
+    while (pos < length) {
+        StringView va = leafAtOffset(a, pos);
+        StringView vb = leafAtOffset(b, pos);
+        uint32_t chunk = va.length < vb.length ? va.length : vb.length;
+        if (!StringView_equal(StringView_substring(va, 0, chunk), StringView_substring(vb, 0, chunk)))
+            return false;
+        pos += chunk;
+    }
+    return true;
+}
+
 bool JSCell_sameText(const JSCell *a, const JSCell *b)
 {
     if (a->type != StringType || b->type != StringType)
@@ -680,9 +724,11 @@ bool JSCell_sameText(const JSCell *a, const JSCell *b)
     if (JSString_isDefinitelyAtom(s) && JSString_isDefinitelyAtom(t))
         return JSString_valueInternal(s) == JSString_valueInternal(t);
     VM *vm = HeapCell_vm(a);
+    bool equal;
     if ((JSString_isNonSubstringRope(s) && !JSString_tryResolve(vm, s)) || (JSString_isNonSubstringRope(t) && !JSString_tryResolve(vm, t)))
-        crashBecauseMemoryIsExhausted("a text");
-    bool equal = StringView_equal(viewOfResolved(s), viewOfResolved(t));
+        equal = sameRopeSegments(s, t);
+    else
+        equal = StringView_equal(viewOfResolved(s), viewOfResolved(t));
     ensureStillAlive(s);
     ensureStillAlive(t);
     return equal;

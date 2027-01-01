@@ -48,16 +48,59 @@ static inline StringView js_view_of_resolved(const JSString *s)
     return StringView_substring(StringImpl_view(JSString_valueInternal(JSRopeString_substringBase(r))), JSRopeString_substringOffset(r), r->length);
 }
 
+static StringView js_rope_leaf_at(const JSString *s, uint32_t offset)
+{
+    while (JSString_isNonSubstringRope(s)) {
+        const JSRopeString *r = (const JSRopeString *)s;
+        JSString *f0 = JSRopeString_fiber0(r);
+        uint32_t len0 = JSString_length(f0);
+        if (offset < len0) {
+            s = f0;
+            continue;
+        }
+        offset -= len0;
+        JSString *f1 = JSRopeString_fiber1(r);
+        uint32_t len1 = JSString_length(f1);
+        if (offset < len1) {
+            s = f1;
+            continue;
+        }
+        offset -= len1;
+        s = JSRopeString_fiber2(r);
+    }
+    StringView v = js_view_of_resolved(s);
+    return StringView_substring(v, offset, v.length - offset);
+}
+
+static bool js_rope_has_wide_from(const JSString *root, uint32_t pos)
+{
+    uint32_t length = JSString_length(root);
+    while (pos < length) {
+        StringView v = js_rope_leaf_at(root, pos);
+        if (!v.is8Bit) {
+            const uint16_t *letters = v.data;
+            for (uint32_t i = 0; i < v.length; i++)
+                if (letters[i] > 0xff)
+                    return true;
+        }
+        pos += v.length;
+    }
+    return false;
+}
+
 static bool js_rope_has_wide_slow(const JSString *root)
 {
     const JSString *inlineStack[64], **stack = inlineStack;
     size_t size = 0, capacity = 64;
+    uint32_t done = 0;
     stack[size++] = root;
     bool wide = false;
     while (size) {
         const JSString *s = stack[--size];
-        if (JSString_is8Bit(s))
+        if (JSString_is8Bit(s)) {
+            done += JSString_length(s);
             continue;
+        }
         if (!JSString_isNonSubstringRope(s)) {
             StringView v = js_view_of_resolved(s);
             if (!v.is8Bit) {
@@ -71,6 +114,7 @@ static bool js_rope_has_wide_slow(const JSString *root)
                 if (wide)
                     break;
             }
+            done += v.length;
             continue;
         }
         if (size + s_maxInternalRopeLength > capacity) {
@@ -78,7 +122,7 @@ static bool js_rope_has_wide_slow(const JSString *root)
             if (!bigger) {
                 if (stack != inlineStack)
                     free(stack);
-                crashBecauseMemoryIsExhausted("a text");
+                return js_rope_has_wide_from(root, done);
             }
             memcpy(bigger, stack, size * sizeof *bigger);
             if (stack != inlineStack)
@@ -157,11 +201,14 @@ static void js_rope_hash_update_slow(WyHash *w, const JSString *root, bool wide)
 {
     const JSString *inlineStack[64], **stack = inlineStack;
     size_t size = 0, capacity = 64;
+    uint32_t done = 0;
     stack[size++] = root;
     while (size) {
         const JSString *s = stack[--size];
         if (!JSString_isNonSubstringRope(s)) {
-            js_hash_view_update(w, js_view_of_resolved(s), wide);
+            StringView v = js_view_of_resolved(s);
+            js_hash_view_update(w, v, wide);
+            done += v.length;
             continue;
         }
         if (size + s_maxInternalRopeLength > capacity) {
@@ -169,7 +216,13 @@ static void js_rope_hash_update_slow(WyHash *w, const JSString *root, bool wide)
             if (!bigger) {
                 if (stack != inlineStack)
                     free(stack);
-                crashBecauseMemoryIsExhausted("a text");
+                uint32_t length = JSString_length(root);
+                while (done < length) {
+                    StringView v = js_rope_leaf_at(root, done);
+                    js_hash_view_update(w, v, wide);
+                    done += v.length;
+                }
+                return;
             }
             memcpy(bigger, stack, size * sizeof *bigger);
             if (stack != inlineStack)
@@ -278,9 +331,36 @@ static JSAtom js_get_atom_index(JSRuntime *rt, const JSAtomStruct *p)
 }
 static inline JSAtom js_text_atom(JSContext *ctx, const JSString *s) { return js_get_atom_index(ctx->rt, s); }
 
+static JSAtom js_try_parse_int_atom(const JSString *str)
+{
+    uint32_t length = JSString_length(str);
+    if (!length || length > 10)
+        return JS_ATOM_NULL;
+    uint64_t n = 0;
+    uint32_t pos = 0;
+    while (pos < length) {
+        StringView v = JSString_isNonSubstringRope(str) ? js_rope_leaf_at(str, pos) : js_view_of_resolved(str);
+        for (uint32_t i = 0; i < v.length; i++) {
+            uint32_t digit = (uint32_t)StringView_at(v, i) - '0';
+            if (digit > 9 || (!pos && !i && !digit && length > 1))
+                return JS_ATOM_NULL;
+            n = n * 10 + digit;
+        }
+        pos += v.length;
+    }
+    return n < JSAtom_tagInt ? (JSAtom)n | JSAtom_tagInt : JS_ATOM_NULL;
+}
+
 /// JS_ATOM_NULL without memory. `str` is let go of. NULL for a symbol without a description.
 static JSAtom __JS_NewAtom(JSRuntime *rt, JSString *str, int atom_type)
 {
+    if (str && atom_type == JS_ATOM_TYPE_STRING) {
+        JSAtom atom = JSString_isDefinitelyAtom(str) ? JS_DupAtomRT(rt, JSString_valueInternal(str)->atom) : js_try_parse_int_atom(str);
+        if (atom != JS_ATOM_NULL) {
+            js_free_string(rt, str);
+            return atom;
+        }
+    }
     StringImpl *impl = str ? atom_type == JS_ATOM_TYPE_STRING ? JSString_tryResolveToAtom(rt, str) : JSString_tryResolve(rt, str) : NULL;
     JSAtom atom = JS_ATOM_NULL;
     if (impl || !str) {

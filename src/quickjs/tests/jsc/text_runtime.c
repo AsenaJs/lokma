@@ -588,6 +588,94 @@ static void checkHeapTexts(void)
     JSStringJoiner_end(&manyRopes);
     assert(!vm.heap->protectedValues.size);
 
+    JSString *p0 = make8(&vm, "aa"), *p1 = make8(&vm, "bb"), *p2 = make8(&vm, "cc"), *p3 = make8(&vm, "dd"), *p4 = make8(&vm, "ee");
+    JSString *pieces3[] = { p0, p1, p2 };
+    JSString *three = jsStringFromPieces(&ctx, pieces3, 3);
+    assert(three && JSString_isNonSubstringRope(three));
+    assert(JSRopeString_fiber0((const JSRopeString *)three) == p0);
+    assert(JSRopeString_fiber1((const JSRopeString *)three) == p1);
+    assert(JSRopeString_fiber2((const JSRopeString *)three) == p2);
+    assert(JSString_tryGetCharAt(three, 0) == 'a' && JSString_tryGetCharAt(three, 2) == 'b' && JSString_tryGetCharAt(three, 4) == 'c');
+    assert(StringView_equal(StringImpl_view(JSString_value(&ctx, three)), view("aabbcc")));
+    JSString *pieces5[] = { jsEmptyString(&vm), p0, p1, p2, p3, p4 };
+    JSString *five = jsStringFromPieces(&ctx, pieces5, 6);
+    assert(five && StringView_equal(StringImpl_view(JSString_value(&ctx, five)), view("aabbccddee")));
+    JSString *piecesEmpty[] = { jsEmptyString(&vm), jsEmptyString(&vm) };
+    assert(jsStringFromPieces(&ctx, piecesEmpty, 2) == jsEmptyString(&vm));
+    assert(jsStringFromPieces(&ctx, pieces3, 1) == p0);
+
+    uint32_t tableCountBefore = t->count, atomCountBefore = t->atomCount;
+    JSValue idxFlatVal = JS_NewStringLen(&ctx, "12345", 5);
+    assert(!JS_IsException(idxFlatVal));
+    JSAtom idxFlatAtom = JS_NewAtomStr(&ctx, JS_VALUE_GET_STRING(idxFlatVal));
+    assert(idxFlatAtom == (JSAtom_tagInt | 12345));
+    assert(t->count == tableCountBefore && t->atomCount == atomCountBefore);
+    assert(!AtomStringImpl_lookUp(t, view("12345")));
+
+    JSValue idxRopeVal = JS_ConcatString(&ctx, JS_NewStringLen(&ctx, "12", 2), JS_NewStringLen(&ctx, "345", 3));
+    assert(!JS_IsException(idxRopeVal) && JSString_isNonSubstringRope(JS_VALUE_GET_STRING(idxRopeVal)));
+    JSAtom idxRopeAtom = JS_NewAtomStr(&ctx, JS_VALUE_GET_STRING(idxRopeVal));
+    assert(idxRopeAtom == (JSAtom_tagInt | 12345));
+    assert(t->count == tableCountBefore && t->atomCount == atomCountBefore);
+    assert(!AtomStringImpl_lookUp(t, view("12345")));
+
+    JSValue zeroVal = JS_NewStringLen(&ctx, "0", 1);
+    assert(JS_NewAtomStr(&ctx, JS_VALUE_GET_STRING(zeroVal)) == JSAtom_tagInt);
+    JSValue maxIdxVal = JS_NewStringLen(&ctx, "2147483647", 10);
+    assert(JS_NewAtomStr(&ctx, JS_VALUE_GET_STRING(maxIdxVal)) == UINT32_MAX);
+    assert(t->count == tableCountBefore && t->atomCount == atomCountBefore);
+
+    JSValue leadingZeroVal = JS_NewStringLen(&ctx, "01", 2);
+    JSAtom leadingZeroAtom = JS_NewAtomStr(&ctx, JS_VALUE_GET_STRING(leadingZeroVal));
+    assert(leadingZeroAtom && !JSAtom_isInt(leadingZeroAtom));
+    assert(AtomStringImpl_lookUp(t, view("01")) == JSAtom_impl(&vm, leadingZeroAtom));
+    JS_FreeAtom(&ctx, leadingZeroAtom);
+    JSValue overMaxVal = JS_NewStringLen(&ctx, "2147483648", 10);
+    JSAtom overMaxAtom = JS_NewAtomStr(&ctx, JS_VALUE_GET_STRING(overMaxVal));
+    assert(overMaxAtom && !JSAtom_isInt(overMaxAtom));
+    assert(AtomStringImpl_lookUp(t, view("2147483648")) == JSAtom_impl(&vm, overMaxAtom));
+    JS_FreeAtom(&ctx, overMaxAtom);
+
+    JSValue asciiVal = JS_NewStringLen(&ctx, "hello-ascii", 11);
+    assert(!JS_IsException(asciiVal));
+    const char *rawAscii = (const char *)str8(JS_VALUE_GET_STRING(asciiVal));
+    size_t cLen = 0;
+    const char *cStr = JS_ToCStringLen2(&ctx, &cLen, asciiVal, false);
+    assert(cStr == rawAscii && cLen == 11 && cStr[11] == '\0' && !memcmp(cStr, "hello-ascii", 11));
+    JS_FreeValue(&ctx, asciiVal);
+    assert(cStr[11] == '\0' && !memcmp(cStr, "hello-ascii", 11));
+    JS_FreeCString(&ctx, cStr);
+
+    JSString *nonTerm = make8(&vm, "not-terminated");
+    JSValue nonTermVal = js_text_value(&ctx, nonTerm);
+    const char *rawNonTerm = (const char *)JSString_valueInternal(nonTerm)->data;
+    const char *cNonTerm = JS_ToCStringLen2(&ctx, &cLen, nonTermVal, false);
+    assert(cNonTerm && cNonTerm != rawNonTerm && cLen == 14 && cNonTerm[14] == '\0' && !memcmp(cNonTerm, "not-terminated", 14));
+    JS_FreeCString(&ctx, cNonTerm);
+    JS_FreeValue(&ctx, nonTermVal);
+
+    JSValue latinVal = JS_NewStringLen(&ctx, "caf\xc3\xa9", 5);
+    assert(!JS_IsException(latinVal));
+    const char *rawLatin = (const char *)str8(JS_VALUE_GET_STRING(latinVal));
+    const char *cLatin = JS_ToCStringLen2(&ctx, &cLen, latinVal, false);
+    assert(cLatin && cLatin != rawLatin && cLen == 5 && cLatin[5] == '\0' && !memcmp(cLatin, "caf\xc3\xa9", 5));
+    JS_FreeCString(&ctx, cLatin);
+    JS_FreeValue(&ctx, latinVal);
+
+    JSString *deepA = make8(&vm, "x"), *deepB = make8(&vm, "x");
+    char deepExpected[81];
+    deepExpected[0] = 'x';
+    for (int i = 1; i <= 80; ++i) {
+        char ch[2] = { (char)('a' + (i % 26)), 0 };
+        deepExpected[i] = ch[0];
+        deepA = jsString2(&ctx, deepA, make8(&vm, ch));
+        deepB = jsString2(&ctx, deepB, make8(&vm, ch));
+    }
+    assert(js_rope_hash_stream(&vm, deepA) == StringView_hash((StringView){ deepExpected, 81, true }));
+    assert(!js_rope_has_wide_from(deepA, 0));
+    assert(JSCell_sameText(&deepA->cell, &deepB->cell));
+    assert(!JSCell_sameText(&jsString2(&ctx, make8(&vm, "ab"), make8(&vm, "cd"))->cell, &jsString2(&ctx, make8(&vm, "ab"), make8(&vm, "ce"))->cell));
+
     assert(!vm.fields.exception && ctx.exception == ValueEmpty);
     Heap_destroy(vm.heap);
     vm.heap = NULL;
