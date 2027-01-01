@@ -423,7 +423,7 @@ static JSValueConst error_promise_of(JSValueConst resolve)
 static JSValueConst error_resolve_of_combinator(JSValueConst finish)
 {
     JSCFunctionDataRecord *record = JS_GetOpaque(finish, JS_CLASS_C_FUNCTION_DATA);
-    return record && record->data_len ? record->data[record->data_len - 1] : finish;
+    return record && record->data_len ? WriteBarrier_get(&record->data[record->data_len - 1]) : finish;
 }
 
 static bool error_is_module_body(JSValueConst function)
@@ -454,7 +454,7 @@ static JSStackFrame *error_awaiting_frame(JSValueConst promise)
             if (js_class_of(handler) == JS_CLASS_PROMISE_RESOLVE_FUNCTION)
                 next = handles;
             else if (js_class_of(handler) == JS_CLASS_C_FUNCTION_DATA && handler->u.c_function_data_record->func == js_promise_all_resolve_element)
-                next = error_resolve_of_combinator(handler->u.c_function_data_record->data[3]);
+                next = error_resolve_of_combinator(WriteBarrier_get(&handler->u.c_function_data_record->data[3]));
         }
         promise = error_promise_of(next);
     }
@@ -1620,9 +1620,9 @@ enum { ERROR_SITE_METHODS(ERROR_SITE_ID) ERROR_SITE_METHOD_COUNT };
 
 static const char *const error_site_method_names[] = { ERROR_SITE_METHODS(ERROR_SITE_NAME) };
 
-static const JSCallSiteData *error_call_site_read(JSContext *ctx, JSValueConst value, int64_t *extra)
+static const JSCallSite *error_call_site_read(JSContext *ctx, JSValueConst value, int64_t *extra)
 {
-    const JSCallSiteData *data = JS_GetOpaque(value, JS_CLASS_CALL_SITE);
+    const JSCallSite *data = JS_GetOpaque(value, JS_CLASS_CALL_SITE);
     *extra = 0;
     if (!data)
         return NULL;
@@ -1633,7 +1633,7 @@ static const JSCallSiteData *error_call_site_read(JSContext *ctx, JSValueConst v
     return data;
 }
 
-static void error_append_call_site(StringBuffer *text, const JSCallSiteData *data, int64_t extra)
+static void error_append_call_site(StringBuffer *text, const JSCallSite *data, int64_t extra)
 {
     ErrorFrame frame = {
         .code_type = extra & ERROR_SITE_CODE_TYPE,
@@ -1641,20 +1641,20 @@ static void error_append_call_site(StringBuffer *text, const JSCallSiteData *dat
         .is_constructor = data->constructor,
         .is_host = extra & ERROR_SITE_HOST,
     };
-    ErrorSite site = { .name = data->func_name, .url = data->filename, .line = data->line_num, .column = data->col_num };
+    ErrorSite site = { .name = WriteBarrier_get(&data->func_name), .url = WriteBarrier_get(&data->filename), .line = data->line_num, .column = data->col_num };
     error_append_frame(text, &frame, &site, true);
 }
 
-static JSValue error_call_site_json(JSContext *ctx, const JSCallSiteData *data, int64_t extra)
+static JSValue error_call_site_json(JSContext *ctx, const JSCallSite *data, int64_t extra)
 {
     JSValue object = JS_NewObject(ctx);
     if (JS_IsException(object))
         return object;
     bool has_position = extra & ERROR_SITE_POSITION;
-    if (JS_DefinePropertyValueStr(ctx, object, "sourceURL", js_dup(data->filename), JS_PROP_C_W_E) < 0
+    if (JS_DefinePropertyValueStr(ctx, object, "sourceURL", js_dup(WriteBarrier_get(&data->filename)), JS_PROP_C_W_E) < 0
         || JS_DefinePropertyValueStr(ctx, object, "lineNumber", js_int32(has_position ? data->line_num : 0), JS_PROP_C_W_E) < 0
         || JS_DefinePropertyValueStr(ctx, object, "columnNumber", js_int32(has_position ? data->col_num : 0), JS_PROP_C_W_E) < 0
-        || JS_DefinePropertyValueStr(ctx, object, "functionName", js_dup(data->func_name), JS_PROP_C_W_E) < 0) {
+        || JS_DefinePropertyValueStr(ctx, object, "functionName", js_dup(WriteBarrier_get(&data->func_name)), JS_PROP_C_W_E) < 0) {
         JS_FreeValue(ctx, object);
         return JS_EXCEPTION;
     }
@@ -1676,20 +1676,20 @@ static JSValue error_call_site_method(JSContext *ctx, JSValueConst this_value, i
     if (method == ERROR_SITE_getEvalOrigin)
         return JS_UNDEFINED;
     int64_t extra;
-    const JSCallSiteData *data = error_call_site_read(ctx, this_value, &extra);
+    const JSCallSite *data = error_call_site_read(ctx, this_value, &extra);
     if (!data)
         return JS_ThrowTypeError(ctx, "CallSite operation called on non-CallSite object");
     switch (method) {
     case ERROR_SITE_getTypeName:
         return JS_NewString(ctx, "undefined");
     case ERROR_SITE_getFunction:
-        return error_runs_a_body(data->func) ? JS_UNDEFINED : js_dup(data->func);
+        return error_runs_a_body(WriteBarrier_get(&data->func)) ? JS_UNDEFINED : js_dup(WriteBarrier_get(&data->func));
     case ERROR_SITE_getFunctionName:
     case ERROR_SITE_getMethodName:
-        return js_dup(data->func_name);
+        return js_dup(WriteBarrier_get(&data->func_name));
     case ERROR_SITE_getFileName:
     case ERROR_SITE_getScriptNameOrSourceURL:
-        return js_dup(data->filename);
+        return js_dup(WriteBarrier_get(&data->filename));
     case ERROR_SITE_getLineNumber:
         return js_int32(data->line_num);
     case ERROR_SITE_getColumnNumber:
@@ -2173,7 +2173,7 @@ static JSValue error_default_prepare(JSContext *ctx, JSValueConst this_value, in
         string_buffer_puts8(&text, "\n    at ");
         JSValue item = JS_GetPropertyInt64(ctx, argv[1], i);
         int64_t extra;
-        const JSCallSiteData *data = error_call_site_read(ctx, item, &extra);
+        const JSCallSite *data = error_call_site_read(ctx, item, &extra);
         if (data) {
             error_append_call_site(&text, data, extra);
         } else if (JS_IsException(item)) {

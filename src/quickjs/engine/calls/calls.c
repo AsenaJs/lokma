@@ -82,7 +82,7 @@ static JSContext *JS_GetFunctionRealm(JSContext *ctx, JSValueConst func_obj)
             }
             break;
         case JS_CLASS_BOUND_FUNCTION:
-            func_obj = p->u.bound_function->func_obj;
+            func_obj = WriteBarrier_get(&p->u.bound_function->func_obj);
             break;
         default:
             return ctx;

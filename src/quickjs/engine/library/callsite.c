@@ -1,12 +1,23 @@
 /* CallSite */
 
+/// The fields of a CallSite. JSCallSiteData is what one is made from: its values lie on the stack and belong to whoever fills it.
+typedef struct JSCallSite {
+    WriteBarrier filename;
+    WriteBarrier func;
+    WriteBarrier func_name;
+    bool native;
+    bool constructor;
+    int line_num;
+    int col_num;
+} JSCallSite;
+
 static void js_callsite_finalizer(JSRuntime *rt, JSValueConst val)
 {
-    JSCallSiteData *csd = JS_GetOpaque(val, JS_CLASS_CALL_SITE);
+    JSCallSite *csd = JS_GetOpaque(val, JS_CLASS_CALL_SITE);
     if (csd) {
-        JS_FreeValueRT(rt, csd->filename);
-        JS_FreeValueRT(rt, csd->func);
-        JS_FreeValueRT(rt, csd->func_name);
+        WriteBarrier_destroy(rt, &csd->filename);
+        WriteBarrier_destroy(rt, &csd->func);
+        WriteBarrier_destroy(rt, &csd->func_name);
         js_free_rt(rt, csd);
     }
 }
@@ -14,11 +25,11 @@ static void js_callsite_finalizer(JSRuntime *rt, JSValueConst val)
 static void js_callsite_mark(JSRuntime *rt, JSValueConst val,
                              JS_MarkFunc *mark_func)
 {
-    JSCallSiteData *csd = JS_GetOpaque(val, JS_CLASS_CALL_SITE);
+    JSCallSite *csd = JS_GetOpaque(val, JS_CLASS_CALL_SITE);
     if (csd) {
-        JS_MarkValue(rt, csd->filename, mark_func);
-        JS_MarkValue(rt, csd->func, mark_func);
-        JS_MarkValue(rt, csd->func_name, mark_func);
+        WriteBarrier_mark(rt, &csd->filename, mark_func);
+        WriteBarrier_mark(rt, &csd->func, mark_func);
+        WriteBarrier_mark(rt, &csd->func_name, mark_func);
     }
 }
 
@@ -27,19 +38,24 @@ static JSValue js_new_callsite(JSContext *ctx, JSCallSiteData *csd) {
     if (JS_IsException(obj))
         return JS_EXCEPTION;
 
-    JSCallSiteData *csd1 = js_malloc(ctx, sizeof(*csd));
-    if (!csd1) {
+    JSCallSite *made = js_malloc(ctx, sizeof(*made));
+    if (!made) {
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
 
-    // csd1 takes ownership
-    memcpy(csd1, csd, sizeof(*csd));
+    *made = (JSCallSite){ .native = csd->native, .constructor = csd->constructor, .line_num = csd->line_num, .col_num = csd->col_num };
+    WriteBarrier_initialize(&made->filename, JS_UNDEFINED);
+    WriteBarrier_initialize(&made->func, JS_UNDEFINED);
+    WriteBarrier_initialize(&made->func_name, JS_UNDEFINED);
+    JS_SetOpaqueInternal(obj, made);
+
+    WriteBarrier_setOwned(ctx->rt, &made->filename, JS_VALUE_GET_OBJ(obj), csd->filename);
+    WriteBarrier_setOwned(ctx->rt, &made->func, JS_VALUE_GET_OBJ(obj), csd->func);
+    WriteBarrier_setOwned(ctx->rt, &made->func_name, JS_VALUE_GET_OBJ(obj), csd->func_name);
     csd->filename = JS_UNDEFINED;
     csd->func = JS_UNDEFINED;
     csd->func_name = JS_UNDEFINED;
-
-    JS_SetOpaqueInternal(obj, csd1);
 
     return obj;
 }
@@ -113,16 +129,16 @@ static void js_new_callsite_data2(JSContext *ctx, JSCallSiteData *csd, const cha
 
 static JSValue js_callsite_getfield(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic)
 {
-    JSCallSiteData *csd = JS_GetOpaque2(ctx, this_val, JS_CLASS_CALL_SITE);
+    JSCallSite *csd = JS_GetOpaque2(ctx, this_val, JS_CLASS_CALL_SITE);
     if (!csd)
         return JS_EXCEPTION;
-    JSValue *field = (void *)((char *)csd + magic);
-    return js_dup(*field);
+    const WriteBarrier *field = (void *)((char *)csd + magic);
+    return js_dup(WriteBarrier_get(field));
 }
 
 static JSValue js_callsite_isnative(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
-    JSCallSiteData *csd = JS_GetOpaque2(ctx, this_val, JS_CLASS_CALL_SITE);
+    JSCallSite *csd = JS_GetOpaque2(ctx, this_val, JS_CLASS_CALL_SITE);
     if (!csd)
         return JS_EXCEPTION;
     return js_bool(csd->native);
@@ -130,7 +146,7 @@ static JSValue js_callsite_isnative(JSContext *ctx, JSValueConst this_val, int a
 
 static JSValue js_callsite_isconstructor(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
-    JSCallSiteData *csd = JS_GetOpaque2(ctx, this_val, JS_CLASS_CALL_SITE);
+    JSCallSite *csd = JS_GetOpaque2(ctx, this_val, JS_CLASS_CALL_SITE);
     if (!csd)
         return JS_EXCEPTION;
     return js_bool(csd->constructor);
@@ -138,7 +154,7 @@ static JSValue js_callsite_isconstructor(JSContext *ctx, JSValueConst this_val, 
 
 static JSValue js_callsite_getnumber(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic)
 {
-    JSCallSiteData *csd = JS_GetOpaque2(ctx, this_val, JS_CLASS_CALL_SITE);
+    JSCallSite *csd = JS_GetOpaque2(ctx, this_val, JS_CLASS_CALL_SITE);
     if (!csd)
         return JS_EXCEPTION;
     int *field = (void *)((char *)csd + magic);
@@ -151,11 +167,11 @@ static JSValue js_callsite_getnumber(JSContext *ctx, JSValueConst this_val, int 
 static const JSCFunctionListEntry js_callsite_proto_funcs[] = {
     JS_CFUNC_DEF(&builtin[JS_ATOM_isNative], 0, js_callsite_isnative),
     JS_CFUNC_DEF(&builtin[JS_ATOM_isConstructor], 0, js_callsite_isconstructor),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_getFileName], 0, js_callsite_getfield, offsetof(JSCallSiteData, filename)),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_getFunction], 0, js_callsite_getfield, offsetof(JSCallSiteData, func)),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_getFunctionName], 0, js_callsite_getfield, offsetof(JSCallSiteData, func_name)),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_getColumnNumber], 0, js_callsite_getnumber, offsetof(JSCallSiteData, col_num)),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_getLineNumber], 0, js_callsite_getnumber, offsetof(JSCallSiteData, line_num)),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_getFileName], 0, js_callsite_getfield, offsetof(JSCallSite, filename)),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_getFunction], 0, js_callsite_getfield, offsetof(JSCallSite, func)),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_getFunctionName], 0, js_callsite_getfield, offsetof(JSCallSite, func_name)),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_getColumnNumber], 0, js_callsite_getnumber, offsetof(JSCallSite, col_num)),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_getLineNumber], 0, js_callsite_getnumber, offsetof(JSCallSite, line_num)),
     JS_PROP_STRING_DEF(&builtin[JS_ATOM_Symbol_toStringTag], "CallSite", JS_PROP_CONFIGURABLE ),
 };
 

@@ -807,7 +807,7 @@ static JSContext *collections_realm_of_function(JSObject *object)
         case JS_CLASS_ASYNC_GENERATOR_FUNCTION:
             return object->u.func.function_bytecode->realm;
         case JS_CLASS_BOUND_FUNCTION:
-            target = js_fields(object, bound_function)->func_obj;
+            target = WriteBarrier_get(&js_fields(object, bound_function)->func_obj);
             break;
         case JS_CLASS_PROXY: {
             JSProxyData *proxy = js_fields(object, opaque);

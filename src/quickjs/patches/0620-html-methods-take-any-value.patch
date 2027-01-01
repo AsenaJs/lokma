@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -59382,7 +59382,7 @@
+@@ -59414,7 +59414,7 @@
          string_buffer_putc8(b, ' ');
          string_buffer_puts8(b, defs[magic].attr);
          string_buffer_puts8(b, "=\"");

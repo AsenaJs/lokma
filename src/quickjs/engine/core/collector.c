@@ -224,10 +224,10 @@ static void js_bound_function_finalizer(JSRuntime *rt, JSValueConst val)
 
     if (!bf)
         return;
-    JS_FreeValueRT(rt, bf->func_obj);
-    JS_FreeValueRT(rt, bf->this_val);
+    WriteBarrier_destroy(rt, &bf->func_obj);
+    WriteBarrier_destroy(rt, &bf->this_val);
     for(i = 0; i < bf->argc; i++) {
-        JS_FreeValueRT(rt, bf->argv[i]);
+        WriteBarrier_destroy(rt, &bf->argv[i]);
     }
     js_free_rt(rt, bf);
 }
@@ -241,10 +241,10 @@ static void js_bound_function_mark(JSRuntime *rt, JSValueConst val,
 
     if (!bf)
         return;
-    JS_MarkValue(rt, bf->func_obj, mark_func);
-    JS_MarkValue(rt, bf->this_val, mark_func);
+    WriteBarrier_mark(rt, &bf->func_obj, mark_func);
+    WriteBarrier_mark(rt, &bf->this_val, mark_func);
     for(i = 0; i < bf->argc; i++)
-        JS_MarkValue(rt, bf->argv[i], mark_func);
+        WriteBarrier_mark(rt, &bf->argv[i], mark_func);
 }
 
 static void js_for_in_iterator_finalizer(JSRuntime *rt, JSValueConst val)
@@ -1272,7 +1272,7 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
                 JSBoundFunction *bf = p->u.bound_function;
                 /* func_obj and this_val are objects */
                 for (i = 0; i < bf->argc; i++) {
-                    compute_value_size(bf->argv[i], hp);
+                    compute_value_size(WriteBarrier_get(&bf->argv[i]), hp);
                 }
                 s->memory_used_count += 1;
                 s->memory_used_size += sizeof(*bf) + bf->argc * sizeof(*bf->argv);
@@ -1283,10 +1283,10 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
                 JSCFunctionDataRecord *fd = p->u.c_function_data_record;
                 if (fd) {
                     for (i = 0; i < fd->data_len; i++) {
-                        compute_value_size(fd->data[i], hp);
+                        compute_value_size(WriteBarrier_get(&fd->data[i]), hp);
                     }
                     s->memory_used_count += 1;
-                    s->memory_used_size += sizeof(*fd) + fd->data_len * sizeof(*fd->data);
+                    s->memory_used_size += sizeof(*fd) + fd->data_len * js_capture_stride(fd->data_len);
                 }
             }
             break;

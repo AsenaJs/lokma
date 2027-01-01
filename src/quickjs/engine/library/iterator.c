@@ -8,7 +8,7 @@ static void js_array_iterator_finalizer(JSRuntime *rt, JSValueConst val)
     JSObject *p = JS_VALUE_GET_OBJ(val);
     JSArrayIteratorData *it = js_fields(p, array_iterator_data);
     if (it) {
-        JS_FreeValueRT(rt, it->obj);
+        WriteBarrier_destroy(rt, &it->obj);
         js_free_rt(rt, it);
     }
 }
@@ -19,30 +19,17 @@ static void js_array_iterator_mark(JSRuntime *rt, JSValueConst val,
     JSObject *p = JS_VALUE_GET_OBJ(val);
     JSArrayIteratorData *it = js_fields(p, array_iterator_data);
     if (it) {
-        JS_MarkValue(rt, it->obj, mark_func);
+        WriteBarrier_mark(rt, &it->obj, mark_func);
     }
 }
 
 static JSValue js_create_array(JSContext *ctx, int len, JSValueConst *tab)
 {
-    JSValue obj;
-    JSObject *p;
-    int i;
+    JSValue obj = JS_NewArray(ctx);
 
-    obj = JS_NewArray(ctx);
-    if (JS_IsException(obj))
+    if (len > 0 && !JS_IsException(obj) && !js_elements_append_copies(ctx, JS_VALUE_GET_OBJ(obj), tab, len)) {
+        JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
-    if (len > 0) {
-        p = JS_VALUE_GET_OBJ(obj);
-        if (expand_fast_array(ctx, p, len) < 0) {
-            JS_FreeValue(ctx, obj);
-            return JS_EXCEPTION;
-        }
-        p->u.array.count = len;
-        for(i = 0; i < len; i++)
-            p->u.array.u.values[i] = js_dup(tab[i]);
-        /* update the 'length' field */
-        set_value(ctx, &p->prop[0].u.value, js_int32(len));
     }
     return obj;
 }
@@ -72,10 +59,11 @@ static JSValue js_create_array_iterator(JSContext *ctx, JSValueConst this_val,
     it = js_malloc(ctx, sizeof(*it));
     if (!it)
         goto fail1;
-    it->obj = arr;
+    WriteBarrier_initialize(&it->obj, JS_UNDEFINED);
     it->kind = kind;
     it->idx = 0;
     JS_SetOpaqueInternal(enum_obj, it);
+    WriteBarrier_setOwned(ctx->rt, &it->obj, JS_VALUE_GET_OBJ(enum_obj), arr);
     return enum_obj;
  fail1:
     JS_FreeValue(ctx, enum_obj);
@@ -90,15 +78,15 @@ static JSValue js_array_iterator_next(JSContext *ctx, JSValueConst this_val,
 {
     JSArrayIteratorData *it;
     uint32_t len, idx;
-    JSValue val, obj, held;
+    JSValue val, held;
     JSObject *p;
 
     it = JS_GetOpaque2(ctx, this_val, JS_CLASS_ARRAY_ITERATOR);
     if (!it)
         goto fail1;
-    if (JS_IsUndefined(it->obj))
+    if (JS_IsUndefined(WriteBarrier_get(&it->obj)))
         goto done;
-    held = js_dup(it->obj);
+    held = js_dup(WriteBarrier_get(&it->obj));
     idx = it->idx;
     p = JS_VALUE_GET_OBJ(held);
     if (is_typed_array(js_class_of(p))) {
@@ -121,8 +109,7 @@ static JSValue js_array_iterator_next(JSContext *ctx, JSValueConst this_val,
     if (idx >= len) {
         js_count_quietly(ctx, idx);
         JS_FreeValue(ctx, held);
-        JS_FreeValue(ctx, it->obj);
-        it->obj = JS_UNDEFINED;
+        WriteBarrier_set(ctx->rt, &it->obj, JS_VALUE_GET_OBJ(this_val), JS_UNDEFINED);
     done:
         *pdone = true;
         return JS_UNDEFINED;
@@ -140,22 +127,15 @@ static JSValue js_array_iterator_next(JSContext *ctx, JSValueConst this_val,
         if (it->kind == JS_ITERATOR_KIND_VALUE) {
             return val;
         } else {
-            JSValueConst args[2];
-            JSValue num;
-            num = js_uint32(idx);
-            args[0] = num;
-            args[1] = val;
-            obj = js_create_array(ctx, 2, args);
-            JS_FreeValue(ctx, val);
-            JS_FreeValue(ctx, num);
-            return obj;
+            JSValue pair[2] = { js_uint32(idx), val };
+            return JS_NewArrayFrom(ctx, 2, pair);
         }
     }
 }
 
 typedef struct JSIteratorWrapData {
-    JSValue wrapped_iter;
-    JSValue wrapped_next;
+    WriteBarrier wrapped_iter;
+    WriteBarrier wrapped_next;
 } JSIteratorWrapData;
 
 static void js_iterator_wrap_finalizer(JSRuntime *rt, JSValueConst val)
@@ -163,8 +143,8 @@ static void js_iterator_wrap_finalizer(JSRuntime *rt, JSValueConst val)
     JSObject *p = JS_VALUE_GET_OBJ(val);
     JSIteratorWrapData *it = js_fields(p, iterator_wrap_data);
     if (it) {
-        JS_FreeValueRT(rt, it->wrapped_iter);
-        JS_FreeValueRT(rt, it->wrapped_next);
+        WriteBarrier_destroy(rt, &it->wrapped_iter);
+        WriteBarrier_destroy(rt, &it->wrapped_next);
         js_free_rt(rt, it);
     }
 }
@@ -175,8 +155,8 @@ static void js_iterator_wrap_mark(JSRuntime *rt, JSValueConst val,
     JSObject *p = JS_VALUE_GET_OBJ(val);
     JSIteratorWrapData *it = js_fields(p, iterator_wrap_data);
     if (it) {
-        JS_MarkValue(rt, it->wrapped_iter, mark_func);
-        JS_MarkValue(rt, it->wrapped_next, mark_func);
+        WriteBarrier_mark(rt, &it->wrapped_iter, mark_func);
+        WriteBarrier_mark(rt, &it->wrapped_next, mark_func);
     }
 }
 
@@ -192,15 +172,15 @@ static JSValue js_iterator_wrap_next(JSContext *ctx, JSValueConst this_val,
     if (!it)
         return JS_EXCEPTION;
     if (magic == GEN_MAGIC_NEXT)
-        return JS_IteratorNext(ctx, it->wrapped_iter, it->wrapped_next, argc, argv, pdone);
-    method = JS_GetProperty(ctx, it->wrapped_iter, JS_ATOM_return);
+        return JS_IteratorNext(ctx, WriteBarrier_get(&it->wrapped_iter), WriteBarrier_get(&it->wrapped_next), argc, argv, pdone);
+    method = JS_GetProperty(ctx, WriteBarrier_get(&it->wrapped_iter), JS_ATOM_return);
     if (JS_IsException(method))
         return JS_EXCEPTION;
     if (JS_IsNull(method) || JS_IsUndefined(method)) {
         *pdone = true;
         return JS_UNDEFINED;
     }
-    ret = JS_IteratorNext2(ctx, it->wrapped_iter, method, argc, argv, pdone);
+    ret = JS_IteratorNext2(ctx, WriteBarrier_get(&it->wrapped_iter), method, argc, argv, pdone);
     JS_FreeValue(ctx, method);
     return ret;
 }
@@ -264,7 +244,7 @@ typedef struct JSIteratorConcatData {
     uint32_t done : 1;
     uint32_t count : 31;
     uint32_t running : 1;
-    JSValue iter, next, values[]; // array of (object, method) pairs
+    WriteBarrier iter, next, values[];
 } JSIteratorConcatData;
 
 static void js_iterator_concat_finalizer(JSRuntime *rt, JSValueConst val)
@@ -272,10 +252,10 @@ static void js_iterator_concat_finalizer(JSRuntime *rt, JSValueConst val)
     JSObject *p = JS_VALUE_GET_OBJ(val);
     JSIteratorConcatData *it = js_fields(p, iterator_concat_data);
     if (it) {
-        JS_FreeValueRT(rt, it->iter);
-        JS_FreeValueRT(rt, it->next);
+        WriteBarrier_destroy(rt, &it->iter);
+        WriteBarrier_destroy(rt, &it->next);
         for (uint32_t i = it->index; i < it->count; i++)
-            JS_FreeValueRT(rt, it->values[i]);
+            WriteBarrier_destroy(rt, &it->values[i]);
         js_free_rt(rt, it);
     }
 }
@@ -286,10 +266,10 @@ static void js_iterator_concat_mark(JSRuntime *rt, JSValueConst val,
     JSObject *p = JS_VALUE_GET_OBJ(val);
     JSIteratorConcatData *it = js_fields(p, iterator_concat_data);
     if (it) {
-        JS_MarkValue(rt, it->iter, mark_func);
-        JS_MarkValue(rt, it->next, mark_func);
+        WriteBarrier_mark(rt, &it->iter, mark_func);
+        WriteBarrier_mark(rt, &it->next, mark_func);
         for (uint32_t i = it->index; i < it->count; i++)
-            JS_MarkValue(rt, it->values[i], mark_func);
+            WriteBarrier_mark(rt, &it->values[i], mark_func);
     }
 }
 
@@ -297,8 +277,10 @@ static JSValue js_iterator_concat_next(JSContext *ctx, JSValueConst this_val,
                                        int argc, JSValueConst *argv,
                                        int *pdone, int magic)
 {
-    JSValue iter, item, next, val, *obj, *meth;
+    JSValue iter, item, next, val;
+    WriteBarrier *obj, *meth;
     JSIteratorConcatData *it;
+    JSObject *owner;
     int done;
 
     it = JS_GetOpaque2(ctx, this_val, JS_CLASS_ITERATOR_CONCAT);
@@ -310,6 +292,7 @@ static JSValue js_iterator_concat_next(JSContext *ctx, JSValueConst this_val,
         *pdone = true;
         return JS_UNDEFINED;
     }
+    owner = JS_VALUE_GET_OBJ(this_val);
     it->running = true;
 next:
     if (it->index >= it->count) {
@@ -319,19 +302,19 @@ next:
     }
     obj = &it->values[it->index + 0];
     meth = &it->values[it->index + 1];
-    iter = it->iter;
+    iter = WriteBarrier_get(&it->iter);
     if (JS_IsUndefined(iter)) {
-        iter = JS_GetIterator2(ctx, *obj, *meth);
+        iter = JS_GetIterator2(ctx, WriteBarrier_get(obj), WriteBarrier_get(meth));
         if (JS_IsException(iter))
             goto fail;
-        it->iter = iter;
+        WriteBarrier_setOwned(ctx->rt, &it->iter, owner, iter);
     }
-    next = it->next;
+    next = WriteBarrier_get(&it->next);
     if (JS_IsUndefined(next)) {
         next = JS_GetProperty(ctx, iter, JS_ATOM_next);
         if (JS_IsException(next))
             goto fail;
-        it->next = next;
+        WriteBarrier_setOwned(ctx->rt, &it->next, owner, next);
     }
     item = JS_IteratorNext2(ctx, iter, next, 0, NULL, &done);
     if (JS_IsException(item))
@@ -352,12 +335,10 @@ next:
     }
     if (done) {
         JS_FreeValue(ctx, item);
-        JS_FreeValue(ctx, iter);
-        JS_FreeValue(ctx, next);
-        it->iter = JS_UNDEFINED;
-        it->next = JS_UNDEFINED;
-        JS_FreeValue(ctx, *meth);
-        JS_FreeValue(ctx, *obj);
+        WriteBarrier_set(ctx->rt, &it->iter, owner, JS_UNDEFINED);
+        WriteBarrier_set(ctx->rt, &it->next, owner, JS_UNDEFINED);
+        WriteBarrier_set(ctx->rt, meth, owner, JS_UNDEFINED);
+        WriteBarrier_set(ctx->rt, obj, owner, JS_UNDEFINED);
         it->index += 2;
         goto next;
     }
@@ -381,7 +362,7 @@ static JSValue js_iterator_concat_return(JSContext *ctx, JSValueConst this_val,
                                          int *pdone, int magic)
 {
     JSIteratorConcatData *it;
-    JSValue *pval;
+    JSObject *owner;
     int res;
 
     it = JS_GetOpaque2(ctx, this_val, JS_CLASS_ITERATOR_CONCAT);
@@ -394,22 +375,20 @@ static JSValue js_iterator_concat_return(JSContext *ctx, JSValueConst this_val,
         *pdone = true;
         return JS_UNDEFINED;
     }
+    owner = JS_VALUE_GET_OBJ(this_val);
     res = 0;
-    if (!JS_IsUndefined(it->iter)) {
+    if (!JS_IsUndefined(WriteBarrier_get(&it->iter))) {
         it->running = true;
-        res = JS_IteratorClose(ctx, it->iter, /*is_exception_pending*/false);
+        res = JS_IteratorClose(ctx, WriteBarrier_get(&it->iter), false);
         it->running = false;
     }
     // the remaining iterables are never opened
     while (it->index < it->count) {
-        pval = &it->values[it->index++];
-        JS_FreeValue(ctx, *pval);
-        *pval = JS_UNDEFINED;
+        WriteBarrier_set(ctx->rt, &it->values[it->index], owner, JS_UNDEFINED);
+        it->index++;
     }
-    JS_FreeValue(ctx, it->iter);
-    JS_FreeValue(ctx, it->next);
-    it->iter = JS_UNDEFINED;
-    it->next = JS_UNDEFINED;
+    WriteBarrier_set(ctx->rt, &it->iter, owner, JS_UNDEFINED);
+    WriteBarrier_set(ctx->rt, &it->next, owner, JS_UNDEFINED);
     it->done = true;
     *pdone = true;
     if (res < 0)
@@ -421,17 +400,21 @@ static JSValue js_iterator_concat(JSContext *ctx, JSValueConst this_val,
                                   int argc, JSValueConst *argv)
 {
     JSIteratorConcatData *it;
-    JSValue obj, method;
+    JSValue made, method;
 
+    made = JS_NewObjectClass(ctx, JS_CLASS_ITERATOR_CONCAT);
+    if (JS_IsException(made))
+        return JS_EXCEPTION;
     it = js_malloc(ctx, sizeof(*it) + 2*argc * sizeof(it->values[0]));
     if (!it)
-        return JS_EXCEPTION;
+        goto fail;
     it->running = false;
     it->done = false;
     it->index = 0;
     it->count = 0;
-    it->iter = JS_UNDEFINED;
-    it->next = JS_UNDEFINED;
+    WriteBarrier_initialize(&it->iter, JS_UNDEFINED);
+    WriteBarrier_initialize(&it->next, JS_UNDEFINED);
+    JS_SetOpaqueInternal(made, it);
     for (int i = 0; i < argc; i++) {
         JSValueConst obj = argv[i];
         if (!JS_IsObject(obj)) {
@@ -446,18 +429,14 @@ static JSValue js_iterator_concat(JSContext *ctx, JSValueConst this_val,
             JS_FreeValue(ctx, method);
             goto fail;
         }
-        it->values[it->count++] = js_dup(obj);
-        it->values[it->count++] = method;
+        WriteBarrier_initialize(&it->values[it->count], JS_UNDEFINED);
+        WriteBarrier_set(ctx->rt, &it->values[it->count++], JS_VALUE_GET_OBJ(made), obj);
+        WriteBarrier_initialize(&it->values[it->count], JS_UNDEFINED);
+        WriteBarrier_setOwned(ctx->rt, &it->values[it->count++], JS_VALUE_GET_OBJ(made), method);
     }
-    obj = JS_NewObjectClass(ctx, JS_CLASS_ITERATOR_CONCAT);
-    if (JS_IsException(obj))
-        goto fail;
-    JS_SetOpaqueInternal(obj, it);
-    return obj;
+    return made;
 fail:
-    for (uint32_t i = 0; i < it->count; i++)
-        JS_FreeValue(ctx, it->values[i]);
-    js_free(ctx, it);
+    JS_FreeValue(ctx, made);
     return JS_EXCEPTION;
 }
 
@@ -509,9 +488,11 @@ static JSValue js_iterator_from(JSContext *ctx, JSValueConst this_val,
         JS_FreeValue(ctx, wrapper);
         goto fail;
     }
-    it->wrapped_iter = iter;
-    it->wrapped_next = next;
+    WriteBarrier_initialize(&it->wrapped_iter, JS_UNDEFINED);
+    WriteBarrier_initialize(&it->wrapped_next, JS_UNDEFINED);
     JS_SetOpaqueInternal(wrapper, it);
+    WriteBarrier_setOwned(ctx->rt, &it->wrapped_iter, JS_VALUE_GET_OBJ(wrapper), iter);
+    WriteBarrier_setOwned(ctx->rt, &it->wrapped_next, JS_VALUE_GET_OBJ(wrapper), next);
     return wrapper;
 fail:
     JS_FreeValue(ctx, iter);
@@ -529,11 +510,11 @@ static int check_iterator(JSContext *ctx, JSValueConst obj)
 }
 
 typedef struct JSIteratorHelperData {
-    JSValue obj;
-    JSValue next;
-    JSValue func; // predicate (filter) or mapper (flatMap, map)
-    JSValue inner; // innerValue (flatMap)
-    JSValue *buf; // buffered values (chunks, windows)
+    WriteBarrier obj;
+    WriteBarrier next;
+    WriteBarrier func;
+    WriteBarrier inner;
+    WriteBarrier *buf;
     int64_t count; // limit (drop, take), counter (filter, map, flatMap) or
                    // chunk/window size (chunks, windows)
     int buf_count; // number of values in |buf|
@@ -653,10 +634,10 @@ static JSValue js_create_iterator_helper(JSContext *ctx, JSValueConst this_val,
         goto fail;
     }
     it->kind = magic;
-    it->obj = js_dup(this_val);
-    it->func = js_dup(func);
-    it->next = method;
-    it->inner = JS_UNDEFINED;
+    WriteBarrier_initialize(&it->obj, this_val);
+    WriteBarrier_initialize(&it->func, func);
+    WriteBarrier_initialize(&it->next, JS_UNDEFINED);
+    WriteBarrier_initialize(&it->inner, JS_UNDEFINED);
     it->buf = NULL;
     it->count = count;
     it->buf_count = 0;
@@ -665,6 +646,8 @@ static JSValue js_create_iterator_helper(JSContext *ctx, JSValueConst this_val,
     it->done = 0;
     it->allow_partial = allow_partial;
     JS_SetOpaqueInternal(obj, it);
+    Heap_writeBarrierOwner(ctx->rt, JS_VALUE_GET_OBJ(obj));
+    WriteBarrier_setOwned(ctx->rt, &it->next, JS_VALUE_GET_OBJ(obj), method);
     return obj;
 range_error:
     JS_ThrowRangeError(ctx, "Iterator.prototype.%s argument must be non-negative safe integer or +Infinity",
@@ -1167,12 +1150,12 @@ static void js_iterator_helper_finalizer(JSRuntime *rt, JSValueConst val)
     JSObject *p = JS_VALUE_GET_OBJ(val);
     JSIteratorHelperData *it = js_fields(p, iterator_helper_data);
     if (it) {
-        JS_FreeValueRT(rt, it->obj);
-        JS_FreeValueRT(rt, it->func);
-        JS_FreeValueRT(rt, it->next);
-        JS_FreeValueRT(rt, it->inner);
+        WriteBarrier_destroy(rt, &it->obj);
+        WriteBarrier_destroy(rt, &it->func);
+        WriteBarrier_destroy(rt, &it->next);
+        WriteBarrier_destroy(rt, &it->inner);
         while (it->buf_count > 0)
-            JS_FreeValueRT(rt, it->buf[--it->buf_count]);
+            WriteBarrier_destroy(rt, &it->buf[--it->buf_count]);
         js_free_rt(rt, it->buf);
         js_free_rt(rt, it);
     }
@@ -1184,13 +1167,40 @@ static void js_iterator_helper_mark(JSRuntime *rt, JSValueConst val,
     JSObject *p = JS_VALUE_GET_OBJ(val);
     JSIteratorHelperData *it = js_fields(p, iterator_helper_data);
     if (it) {
-        JS_MarkValue(rt, it->obj, mark_func);
-        JS_MarkValue(rt, it->func, mark_func);
-        JS_MarkValue(rt, it->next, mark_func);
-        JS_MarkValue(rt, it->inner, mark_func);
+        WriteBarrier_mark(rt, &it->obj, mark_func);
+        WriteBarrier_mark(rt, &it->func, mark_func);
+        WriteBarrier_mark(rt, &it->next, mark_func);
+        WriteBarrier_mark(rt, &it->inner, mark_func);
         for (int i = 0; i < it->buf_count; i++)
-            JS_MarkValue(rt, it->buf[i], mark_func);
+            WriteBarrier_mark(rt, &it->buf[i], mark_func);
     }
+}
+
+static JSValue js_iterator_helper_array(JSContext *ctx, JSIteratorHelperData *it, bool windows)
+{
+    JSValue array = JS_NewArray(ctx);
+    if (JS_IsException(array))
+        return array;
+    JSObject *p = JS_VALUE_GET_OBJ(array);
+    if (!js_elements_reserve(ctx, p, it->buf_count)) {
+        JS_FreeValue(ctx, array);
+        return JS_EXCEPTION;
+    }
+    for (int i = 0; i < it->buf_count; i++) {
+        JSValue value = windows ? js_dup(WriteBarrier_get(&it->buf[i])) : WriteBarrier_take(ctx->rt, &it->buf[i]);
+        js_elements_fill(p, i, value);
+    }
+    js_array_note_length(p, it->buf_count);
+    if (!windows)
+        it->buf_count = 0;
+    return array;
+}
+
+/// Lets go of the values that `chunks` and `windows` have collected.
+static void js_iterator_helper_forget(JSRuntime *rt, JSIteratorHelperData *it)
+{
+    while (it->buf_count > 0)
+        WriteBarrier_clear(rt, &it->buf[--it->buf_count]);
 }
 
 static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
@@ -1198,6 +1208,7 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
                                       int *pdone, int magic)
 {
     JSIteratorHelperData *it;
+    JSObject *owner;
     bool finished;
     JSValue ret;
 
@@ -1225,6 +1236,7 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
         return JS_UNDEFINED;
     }
 
+    owner = JS_VALUE_GET_OBJ(this_val);
     it->executing = 1;
 
     switch (it->kind) {
@@ -1237,7 +1249,7 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
             if (magic == GEN_MAGIC_RETURN)
                 goto close;
             for (;;) {
-                item = JS_IteratorNext(ctx, it->obj, it->next, 0, NULL, pdone);
+                item = JS_IteratorNext(ctx, WriteBarrier_get(&it->obj), WriteBarrier_get(&it->next), 0, NULL, pdone);
                 if (JS_IsException(item))
                     goto step_fail;
                 if (*pdone) {
@@ -1251,11 +1263,8 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
                         /* a full window was already yielded */
                         if (!it->allow_partial || it->buf_count >= it->count)
                             goto done;
-                        ret = js_create_array(ctx, it->buf_count, vc(it->buf));
-                    } else {
-                        ret = JS_NewArrayFrom(ctx, it->buf_count, it->buf);
-                        it->buf_count = 0; // ownership transferred
                     }
+                    ret = js_iterator_helper_array(ctx, it, windows);
                     if (JS_IsException(ret))
                         goto step_fail;
                     *pdone = false;
@@ -1263,10 +1272,11 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
                 }
                 if (windows && it->buf_count == it->count) {
                     /* slide the window */
-                    JS_FreeValue(ctx, it->buf[0]);
+                    WriteBarrier_clear(ctx->rt, &it->buf[0]);
                     it->buf_count--;
                     memmove(it->buf, &it->buf[1],
                             it->buf_count * sizeof(*it->buf));
+                    Heap_writeBarrierOwner(ctx->rt, owner);
                     js_count_quietly(ctx, js_steps_of_bytes(it->buf_count * sizeof(*it->buf)));
                 }
                 if (js_resize_array(ctx, (void **)&it->buf, sizeof(*it->buf),
@@ -1274,14 +1284,10 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
                     JS_FreeValue(ctx, item);
                     goto step_fail;
                 }
-                it->buf[it->buf_count++] = item;
+                WriteBarrier_initialize(&it->buf[it->buf_count], JS_UNDEFINED);
+                WriteBarrier_setOwned(ctx->rt, &it->buf[it->buf_count++], owner, item);
                 if (it->buf_count == it->count) {
-                    if (windows) {
-                        ret = js_create_array(ctx, it->buf_count, vc(it->buf));
-                    } else {
-                        ret = JS_NewArrayFrom(ctx, it->buf_count, it->buf);
-                        it->buf_count = 0; // ownership transferred
-                    }
+                    ret = js_iterator_helper_array(ctx, it, windows);
                     if (JS_IsException(ret))
                         goto step_fail;
                     goto done;
@@ -1298,7 +1304,7 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
                 if (js_poll_interrupts(ctx))
                     goto step_fail;
                 it->count--;
-                item = JS_IteratorNext1(ctx, it->obj, it->next, 0, NULL, pdone,
+                item = JS_IteratorNext1(ctx, WriteBarrier_get(&it->obj), WriteBarrier_get(&it->next), 0, NULL, pdone,
                                         JS_ITERATOR_NEXT_DROP_VALUE);
                 if (JS_IsException(item))
                     goto step_fail;
@@ -1308,7 +1314,7 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
                 }
                 JS_FreeValue(ctx, item);
             }
-            item = JS_IteratorNext(ctx, it->obj, it->next, 0, NULL, pdone);
+            item = JS_IteratorNext(ctx, WriteBarrier_get(&it->obj), WriteBarrier_get(&it->next), 0, NULL, pdone);
             if (JS_IsException(item))
                 goto step_fail;
             ret = item;
@@ -1322,7 +1328,7 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
             if (magic == GEN_MAGIC_RETURN)
                 goto close;
         filter_again:
-            item = JS_IteratorNext(ctx, it->obj, it->next, 0, NULL, pdone);
+            item = JS_IteratorNext(ctx, WriteBarrier_get(&it->obj), WriteBarrier_get(&it->next), 0, NULL, pdone);
             if (JS_IsException(item))
                 goto step_fail;
             if (*pdone) {
@@ -1332,7 +1338,7 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
             index_val = js_int64(it->count++);
             args[0] = item;
             args[1] = index_val;
-            selected = JS_Call(ctx, it->func, JS_UNDEFINED, countof(args), args);
+            selected = JS_Call(ctx, WriteBarrier_get(&it->func), JS_UNDEFINED, countof(args), args);
             JS_FreeValue(ctx, index_val);
             if (JS_IsException(selected)) {
                 JS_FreeValue(ctx, item);
@@ -1353,8 +1359,8 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
             if (magic == GEN_MAGIC_RETURN)
                 goto close;
         flat_map_again:
-            if (JS_IsUndefined(it->inner)) {
-                item = JS_IteratorNext(ctx, it->obj, it->next, 0, NULL, pdone);
+            if (JS_IsUndefined(WriteBarrier_get(&it->inner))) {
+                item = JS_IteratorNext(ctx, WriteBarrier_get(&it->obj), WriteBarrier_get(&it->next), 0, NULL, pdone);
                 if (JS_IsException(item))
                     goto step_fail;
                 if (*pdone) {
@@ -1364,7 +1370,7 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
                 index_val = js_int64(it->count++);
                 args[0] = item;
                 args[1] = index_val;
-                ret = JS_Call(ctx, it->func, JS_UNDEFINED, countof(args), args);
+                ret = JS_Call(ctx, WriteBarrier_get(&it->func), JS_UNDEFINED, countof(args), args);
                 JS_FreeValue(ctx, item);
                 JS_FreeValue(ctx, index_val);
                 if (JS_IsException(ret))
@@ -1390,25 +1396,23 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
                         goto fail;
                 }
 
-                it->inner = iter;
+                WriteBarrier_setOwned(ctx->rt, &it->inner, owner, iter);
             }
 
-            method = JS_GetProperty(ctx, it->inner, JS_ATOM_next);
+            method = JS_GetProperty(ctx, WriteBarrier_get(&it->inner), JS_ATOM_next);
             if (JS_IsException(method)) {
             inner_fail:
                 // the outer iterator is closed at |fail|
-                JS_FreeValue(ctx, it->inner);
-                it->inner = JS_UNDEFINED;
+                WriteBarrier_set(ctx->rt, &it->inner, owner, JS_UNDEFINED);
                 goto fail;
             }
-            item = JS_IteratorNext(ctx, it->inner, method, 0, NULL, pdone);
+            item = JS_IteratorNext(ctx, WriteBarrier_get(&it->inner), method, 0, NULL, pdone);
             JS_FreeValue(ctx, method);
             if (JS_IsException(item))
                 goto inner_fail;
             if (*pdone) {
                 *pdone = false; // The outer iterator must continue.
-                JS_FreeValue(ctx, it->inner);
-                it->inner = JS_UNDEFINED;
+                WriteBarrier_set(ctx->rt, &it->inner, owner, JS_UNDEFINED);
                 goto flat_map_again;
             }
             ret = item;
@@ -1421,7 +1425,7 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
             JSValueConst args[2];
             if (magic == GEN_MAGIC_RETURN)
                 goto close;
-            item = JS_IteratorNext(ctx, it->obj, it->next, 0, NULL, pdone);
+            item = JS_IteratorNext(ctx, WriteBarrier_get(&it->obj), WriteBarrier_get(&it->next), 0, NULL, pdone);
             if (JS_IsException(item))
                 goto step_fail;
             if (*pdone) {
@@ -1431,7 +1435,7 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
             index_val = js_int64(it->count++);
             args[0] = item;
             args[1] = index_val;
-            ret = JS_Call(ctx, it->func, JS_UNDEFINED, countof(args), args);
+            ret = JS_Call(ctx, WriteBarrier_get(&it->func), JS_UNDEFINED, countof(args), args);
             JS_FreeValue(ctx, index_val);
             JS_FreeValue(ctx, item);
             if (JS_IsException(ret))
@@ -1445,7 +1449,7 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
             if (magic == GEN_MAGIC_RETURN || it->count == 0)
                 goto close;
             it->count--;
-            item = JS_IteratorNext(ctx, it->obj, it->next, 0, NULL, pdone);
+            item = JS_IteratorNext(ctx, WriteBarrier_get(&it->obj), WriteBarrier_get(&it->next), 0, NULL, pdone);
             if (JS_IsException(item))
                 goto step_fail;
             ret = item;
@@ -1459,21 +1463,19 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
 close:
     *pdone = true;
     ret = JS_UNDEFINED;
-    if (!JS_IsUndefined(it->inner)) {
-        if (JS_IteratorClose(ctx, it->inner, false))
+    if (!JS_IsUndefined(WriteBarrier_get(&it->inner))) {
+        if (JS_IteratorClose(ctx, WriteBarrier_get(&it->inner), false))
             ret = JS_EXCEPTION;
-        JS_FreeValue(ctx, it->inner);
-        it->inner = JS_UNDEFINED;
+        WriteBarrier_set(ctx->rt, &it->inner, owner, JS_UNDEFINED);
     }
-    if (JS_IteratorClose(ctx, it->obj, JS_IsException(ret)))
+    if (JS_IteratorClose(ctx, WriteBarrier_get(&it->obj), JS_IsException(ret)))
         ret = JS_EXCEPTION;
 
 done:
     it->done = finished || (magic == GEN_MAGIC_NEXT ? *pdone : 1);
     it->executing = 0;
     if (it->done && it->buf) {
-        while (it->buf_count > 0)
-            JS_FreeValue(ctx, it->buf[--it->buf_count]);
+        js_iterator_helper_forget(ctx->rt, it);
         js_free(ctx, it->buf);
         it->buf = NULL;
         it->buf_size = 0;
@@ -1487,7 +1489,7 @@ step_fail:
 fail:
     // IfAbruptCloseIterator
     finished = true;
-    JS_IteratorClose(ctx, it->obj, true);
+    JS_IteratorClose(ctx, WriteBarrier_get(&it->obj), true);
     ret = JS_EXCEPTION;
     goto done;
 }

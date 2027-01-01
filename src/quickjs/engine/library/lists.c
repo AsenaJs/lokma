@@ -1,5 +1,7 @@
 /*******************************************************************/
 /* runtime functions & objects */
+#include "../doors_objects_today.h"
+#include "../doors_lists_today.h"
 
 static JSValue js_string_constructor(JSContext *ctx, JSValueConst this_val,
                                      int argc, JSValueConst *argv);
@@ -45,9 +47,8 @@ static JSAtom find_atom(JSContext *ctx, const char *name)
         /* We assume 8 bit non null strings, which is the case for these
            symbols */
         for(atom = JS_ATOM_Symbol_toPrimitive; atom < JS_ATOM_END; atom++) {
-            JSAtomStruct *p = ctx->rt->atom_array[atom];
-            JSString *str = p;
-            if (js_text_length(str) == len && !memcmp(str8(str), name, len))
+            const JSString *str = js_name_text(ctx, atom);
+            if (js_text_length(str) == len && !memcmp(str8((JSString *)str), name, len))
                 return JS_DupAtom(ctx, atom);
         }
         abort();

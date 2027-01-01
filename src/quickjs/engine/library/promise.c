@@ -228,7 +228,7 @@ static no_inline JSContext *js_job_context_of_many(JSContext *ctx, JSValueConst 
             }
             break;
         case JS_CLASS_BOUND_FUNCTION:
-            func = js_fields(p, bound_function)->func_obj;
+            func = WriteBarrier_get(&js_fields(p, bound_function)->func_obj);
             break;
         case JS_CLASS_ASYNC_FUNCTION_RESOLVE:
         case JS_CLASS_ASYNC_FUNCTION_REJECT:
@@ -239,7 +239,7 @@ static no_inline JSContext *js_job_context_of_many(JSContext *ctx, JSValueConst 
                 JSCFunctionDataRecord *f = js_fields(p, opaque);
                 if (f->func != js_async_generator_resolve_function)
                     return ctx;
-                func = js_waiting_generator_function(f->data[0]);
+                func = js_waiting_generator_function(WriteBarrier_get(&f->data[0]));
             }
             break;
         default:
@@ -698,7 +698,7 @@ static JSValue js_promise_executor(JSContext *ctx,
     for(i = 0; i < 2; i++) {
         if (!JS_IsUndefined(func_data[i]))
             return JS_ThrowTypeError(ctx, "resolving function already set");
-        func_data[i] = js_dup(argv[i]);
+        js_own_data_set(ctx, func_data, i, argv[i]);
     }
     return JS_UNDEFINED;
 }
@@ -735,13 +735,13 @@ static JSValue js_new_promise_capability(JSContext *ctx,
         goto fail;
     s = JS_GetOpaque(executor, JS_CLASS_C_FUNCTION_DATA);
     for(i = 0; i < 2; i++) {
-        if (!JS_IsFunction(ctx, s->data[i])) {
+        if (!JS_IsFunction(ctx, WriteBarrier_get(&s->data[i]))) {
             JS_ThrowTypeError(ctx, "executor did not take a %s function", i ? "reject" : "resolve");
             goto fail;
         }
     }
     for(i = 0; i < 2; i++)
-        resolving_funcs[i] = js_dup(s->data[i]);
+        resolving_funcs[i] = js_dup(WriteBarrier_get(&s->data[i]));
     JS_FreeValue(ctx, executor);
     return result_promise;
  fail:
@@ -931,7 +931,7 @@ static JSValue js_promise_all_take_element(JSContext *ctx,
         return JS_EXCEPTION;
     if (alreadyCalled)
         return JS_UNDEFINED;
-    func_data[0] = JS_TRUE;
+    js_own_data_set(ctx, func_data, 0, JS_TRUE);
 
     if (resolve_type == PROMISE_MAGIC_allSettled) {
         JSValue str;

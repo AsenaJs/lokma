@@ -393,7 +393,7 @@ static JSContext *test_runner_realm_of(JSRuntime *rt, JSObject *object)
             continue;
         }
         if (js_class_of(object) == JS_CLASS_BOUND_FUNCTION) {
-            object = test_runner_object(js_fields(object, bound_function)->func_obj);
+            object = test_runner_object(WriteBarrier_get(&js_fields(object, bound_function)->func_obj));
             continue;
         }
         if (js_class_of(object) == JS_CLASS_C_FUNCTION)

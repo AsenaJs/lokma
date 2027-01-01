@@ -1486,10 +1486,10 @@ static no_inline __attribute__((cold)) uint8_t *js_pc_at_depth(const JSFunctionB
 }
 
 typedef struct JSBoundFunction {
-    JSValue func_obj;
-    JSValue this_val;
+    WriteBarrier func_obj;
+    WriteBarrier this_val;
     int argc;
-    JSValue argv[];
+    WriteBarrier argv[];
 } JSBoundFunction;
 
 typedef enum JSIteratorKindEnum {

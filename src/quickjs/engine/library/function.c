@@ -154,8 +154,8 @@ static __exception int js_get_length64(JSContext *ctx, int64_t *pres,
 {
     JSValue len_val;
     if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT && js_class_of(JS_VALUE_GET_OBJ(obj)) == JS_CLASS_ARRAY
-        && JS_VALUE_GET_TAG(JS_VALUE_GET_OBJ(obj)->prop[0].u.value) == JS_TAG_INT) {
-        *pres = JS_VALUE_GET_INT(JS_VALUE_GET_OBJ(obj)->prop[0].u.value);
+        && JS_VALUE_GET_TAG(js_array_length(JS_VALUE_GET_OBJ(obj))) == JS_TAG_INT) {
+        *pres = JS_VALUE_GET_INT(js_array_length(JS_VALUE_GET_OBJ(obj)));
         return 0;
     }
     len_val = JS_GetProperty(ctx, obj, JS_ATOM_length);
@@ -173,8 +173,8 @@ static __exception int js_set_length64(JSContext *ctx, JSValueConst obj,
     JSObject *p = JS_VALUE_GET_OBJ(obj);
 
     if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT && js_class_of(p) == JS_CLASS_ARRAY && js_has_fast_elements(p) && len >= js_elements_length(p)
-        && len <= INT32_MAX && (get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE)) {
-        set_value(ctx, &p->prop[0].u.value, js_int32(len));
+        && len <= INT32_MAX && js_array_length_is_writable(p)) {
+        js_array_note_length(p, len);
         return true;
     }
     return JS_SetProperty(ctx, obj, JS_ATOM_length, js_int64(len));
@@ -291,10 +291,7 @@ static JSValue js_function_bind(JSContext *ctx, JSValueConst this_val,
     
     bool is_plain = JS_IsObject(prototype) && JS_VALUE_GET_OBJ(prototype) == JS_VALUE_GET_OBJ(ctx->function_proto);
     if (is_plain) {
-        JSProperty props[2];
-        props[0].u.value = js_int32(0);
-        props[1].u.value = JS_UNDEFINED;
-        func_obj = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->function_shape), JS_CLASS_BOUND_FUNCTION, props);
+        func_obj = js_new_bound_function(ctx);
     } else {
         func_obj = JS_NewObjectProtoClass(ctx, prototype, JS_CLASS_BOUND_FUNCTION);
     }
@@ -304,18 +301,19 @@ static JSValue js_function_bind(JSContext *ctx, JSValueConst this_val,
     if (JS_IsException(func_obj))
         return JS_EXCEPTION;
     p = JS_VALUE_GET_OBJ(func_obj);
-    p->is_constructor = JS_IsConstructor(ctx, this_val);
+    js_set_flag(p, JSObjectFlag_constructor, JS_IsConstructor(ctx, this_val));
     arg_count = max_int(0, argc - 1);
-    bf = js_malloc(ctx, sizeof(*bf) + arg_count * sizeof(JSValue));
+    bf = js_malloc(ctx, sizeof(*bf) + arg_count * sizeof(bf->argv[0]));
     if (!bf)
         goto exception;
-    bf->func_obj = js_dup(this_val);
-    bf->this_val = js_dup(argv[0]);
+    WriteBarrier_initialize(&bf->func_obj, this_val);
+    WriteBarrier_initialize(&bf->this_val, argv[0]);
     bf->argc = arg_count;
     for(i = 0; i < arg_count; i++) {
-        bf->argv[i] = js_dup(argv[i + 1]);
+        WriteBarrier_initialize(&bf->argv[i], argv[i + 1]);
     }
-    p->u.bound_function = bf;
+    js_fields(p, bound_function) = bf;
+    Heap_writeBarrierOwner(ctx->rt, p);
 
     /* XXX: the spec could be simpler by only using GetOwnProperty */
     ret = JS_GetOwnProperty(ctx, NULL, this_val, JS_ATOM_length);
@@ -353,7 +351,7 @@ static JSValue js_function_bind(JSContext *ctx, JSValueConst this_val,
         }
     }
     if (is_plain)
-        p->prop[0].u.value = len_val;
+        js_new_with_late(ctx, p, 0, len_val);
     else if (JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_length, len_val, JS_PROP_CONFIGURABLE) < 0)
         goto exception;
 
@@ -368,7 +366,7 @@ static JSValue js_function_bind(JSContext *ctx, JSValueConst this_val,
     if (JS_IsException(name1))
         goto exception;
     if (is_plain)
-        p->prop[1].u.value = name1;
+        js_new_with_late(ctx, p, 1, name1);
     else if (JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name, name1, JS_PROP_CONFIGURABLE) < 0)
         goto exception;
     return func_obj;
@@ -415,21 +413,19 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
     if (js_class_has_bytecode(js_class_of(p))) {
         JSFunctionBytecode *b = p->u.func.function_bytecode;
         /* `b->source` must be pure ASCII or UTF-8 encoded */
-        JSProperty *pr;
-        JSShapeProperty *prs;
+        JSPlace place;
         if (b->source && !b->is_builtin)
             return JS_NewStringLen(ctx, b->source, b->source_len);
         if (b->has_place)
             return js_sub_string(ctx, b->program, b->source_pos,
                                  b->source_pos + b->source_len);
-        prs = find_own_property(&pr, p, JS_ATOM_name);
-        if (prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
-            JS_IsString(pr->u.value))
-            name = js_dup(pr->u.value);
+        if (js_find_own(ctx, p, JS_ATOM_name, &place) && (place.attributes & JS_PROP_TMASK) == JS_PROP_NORMAL &&
+            JS_IsString(js_place_get(p, place)))
+            name = js_dup(js_place_get(p, place));
         else
             name = js_empty_string(ctx->rt);
         if (!b->is_builtin) {
-            if (b->super_allowed && p->is_constructor) {
+            if (b->super_allowed && js_has_flag(p, JSObjectFlag_constructor)) {
                 bool is_anonymous = JS_VALUE_GET_TAG(name) == JS_TAG_STRING &&
                                     js_text_length(JS_VALUE_GET_STRING(name)) == 0;
                 suff = is_anonymous ? "{ [bytecode] }" : " { [bytecode] }";

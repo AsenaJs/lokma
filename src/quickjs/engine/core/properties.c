@@ -259,7 +259,7 @@ static int JS_OrdinaryIsInstanceOf(JSContext *ctx, JSValueConst val,
             JS_ThrowStackOverflow(ctx);
             return -1;
         }
-        return JS_IsInstanceOf(ctx, val, s->func_obj);
+        return JS_IsInstanceOf(ctx, val, WriteBarrier_get(&s->func_obj));
     }
 
     /* Only explicitly boxed values are instances of constructors */

@@ -2325,7 +2325,7 @@ LkValue bindgen_receiver(LkCallFrame *frame, const BindgenClass *type)
     if (type->flags & BINDGEN_FOR_BIND) {
         if (!bindgen_has_class(receiver, JS_CLASS_BOUND_FUNCTION))
             return LK_EMPTY;
-        receiver = lk_peek(bindgen_object(receiver)->u.bound_function->this_val);
+        receiver = lk_peek(WriteBarrier_get(&bindgen_object(receiver)->u.bound_function->this_val));
     }
     return bindgen_is_instance(receiver, type) ? receiver : LK_EMPTY;
 }

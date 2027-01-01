@@ -258,8 +258,7 @@ static void js_array_buffer_finalizer(JSRuntime *rt, JSValueConst val)
             p1 = ta->obj;
             /* Note: the typed array length and offset fields are not modified */
             if (js_class_of(p1) != JS_CLASS_DATAVIEW) {
-                p1->u.array.count = 0;
-                p1->u.array.u.ptr = NULL;
+                js_view_set(p1, NULL, 0);
             }
         }
         if (abuf->shared && rt->sab_funcs.sab_free) {
@@ -402,8 +401,7 @@ void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
         p = ta->obj;
         /* Note: the typed array length and offset fields are not modified */
         if (js_class_of(p) != JS_CLASS_DATAVIEW) {
-            p->u.array.count = 0;
-            p->u.array.u.ptr = NULL;
+            js_view_set(p, NULL, 0);
         }
     }
 }
@@ -485,19 +483,16 @@ static void js_array_buffer_update_typed_arrays(JSRuntime *rt, JSArrayBuffer *ab
                 ta->length = len - ta->offset;
             continue;
         }
-        p->u.array.count = 0;
-        p->u.array.u.ptr = NULL;
+        js_view_set(p, NULL, 0);
         size_log2 = typed_array_size_log2(js_class_of(p));
         size_elem = 1 << size_log2;
         if (ta->track_rab) {
             if (len >= (int64_t)ta->offset + size_elem) {
-                p->u.array.count = (len - ta->offset) >> size_log2;
-                p->u.array.u.ptr = &data[ta->offset];
+                js_view_set(p, &data[ta->offset], (len - ta->offset) >> size_log2);
             }
         } else {
             if (len >= (int64_t)ta->offset + ta->length) {
-                p->u.array.count = ta->length >> size_log2;
-                p->u.array.u.ptr = &data[ta->offset];
+                js_view_set(p, &data[ta->offset], ta->length >> size_log2);
             }
         }
     }
@@ -992,7 +987,7 @@ static JSValue js_typed_array_get_toStringTag(JSContext *ctx,
     p = JS_VALUE_GET_OBJ(this_val);
     if (!is_typed_array(js_class_of(p)))
         return JS_UNDEFINED;
-    return JS_AtomToString(ctx, ctx->rt->class_array[js_class_of(p)].class_name);
+    return JS_AtomToString(ctx, js_class_name(ctx->rt, js_class_of(p)));
 }
 
 static JSValue js_typed_array_set_internal(JSContext *ctx,
@@ -1590,17 +1585,17 @@ static JSValue js_typed_array_fill(JSContext *ctx, JSValueConst this_val,
         break;
     case 1:
         for(; k < final; k++) {
-            p->u.array.u.uint16_ptr[k] = v64;
+            ((uint16_t *)js_view_memory(p))[k] = v64;
         }
         break;
     case 2:
         for(; k < final; k++) {
-            p->u.array.u.uint32_ptr[k] = v64;
+            ((uint32_t *)js_view_memory(p))[k] = v64;
         }
         break;
     case 3:
         for(; k < final; k++) {
-            p->u.array.u.uint64_ptr[k] = v64;
+            ((uint64_t *)js_view_memory(p))[k] = v64;
         }
         break;
     default:
@@ -2495,7 +2490,7 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
             array_tmp = js_malloc(ctx, len * elt_size);
             if (!array_tmp)
                 goto fail;
-            memcpy(array_tmp, p->u.array.u.ptr, len * elt_size);
+            memcpy(array_tmp, js_view_memory(p), len * elt_size);
             tsc.values = array_tmp;
             if (js_stable_sort(&tsc.sort, array_idx, len)) {
             fail:
@@ -2510,19 +2505,19 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
             switch(elt_size) {
             case 1:
                 for(i = 0; i < len; i++)
-                    p->u.array.u.uint8_ptr[i] = ((uint8_t *)array_tmp)[JS_VALUE_GET_INT(array_idx[i])];
+                    ((uint8_t *)js_view_memory(p))[i] = ((uint8_t *)array_tmp)[JS_VALUE_GET_INT(array_idx[i])];
                 break;
             case 2:
                 for(i = 0; i < len; i++)
-                    p->u.array.u.uint16_ptr[i] = ((uint16_t *)array_tmp)[JS_VALUE_GET_INT(array_idx[i])];
+                    ((uint16_t *)js_view_memory(p))[i] = ((uint16_t *)array_tmp)[JS_VALUE_GET_INT(array_idx[i])];
                 break;
             case 4:
                 for(i = 0; i < len; i++)
-                    p->u.array.u.uint32_ptr[i] = ((uint32_t *)array_tmp)[JS_VALUE_GET_INT(array_idx[i])];
+                    ((uint32_t *)js_view_memory(p))[i] = ((uint32_t *)array_tmp)[JS_VALUE_GET_INT(array_idx[i])];
                 break;
             case 8:
                 for(i = 0; i < len; i++)
-                    p->u.array.u.uint64_ptr[i] = ((uint64_t *)array_tmp)[JS_VALUE_GET_INT(array_idx[i])];
+                    ((uint64_t *)js_view_memory(p))[i] = ((uint64_t *)array_tmp)[JS_VALUE_GET_INT(array_idx[i])];
                 break;
             default:
                 abort();
@@ -2531,7 +2526,7 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
             js_free(ctx, array_tmp);
             js_free(ctx, array_idx);
         } else {
-            if (js_sort_counted(ctx, p->u.array.u.ptr, len, elt_size, cmpfun, 1))
+            if (js_sort_counted(ctx, js_view_memory(p), len, elt_size, cmpfun, 1))
                 return JS_EXCEPTION;
         }
     }
@@ -2646,9 +2641,8 @@ static int typed_array_init(JSContext *ctx, JSValue obj, JSValue buffer,
     ta->length = len << size_log2;
     ta->track_rab = track_rab;
     list_add_tail(&ta->link, &abuf->array_list);
-    p->u.typed_array = ta;
-    p->u.array.count = len;
-    p->u.array.u.ptr = abuf->data + offset;
+    js_fields(p, typed_array) = ta;
+    js_view_set(p, abuf->data + offset, len);
     return 0;
 }
 
@@ -3012,7 +3006,7 @@ static JSValue js_dataview_constructor(JSContext *ctx,
     ta->length = len;
     ta->track_rab = track_rab;
     list_add_tail(&ta->link, &abuf->array_list);
-    p->u.typed_array = ta;
+    js_fields(p, typed_array) = ta;
     return obj;
 }
 
