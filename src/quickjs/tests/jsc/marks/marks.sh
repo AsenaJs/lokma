@@ -64,19 +64,20 @@ EOF
 printf '%s\n' "$out/valid.js" > "$out/valid.list"
 "$LOKMA/tools/limited" run "$out/check-asan" nest < "$out/valid.list"
 printf 'var = ;\n' > "$out/invalid.js"
-printf '%s\n' "$out/invalid.js" > "$out/invalid.list"
+printf 'function ok() { return 1; }\nclass C { f() { return this.#missing; } }\n' > "$out/late-invalid.js"
+printf '%s\n' "$out/late-invalid.js" > "$out/late-invalid.list"
 printf '%s\n%s\n' "$out/valid.js" "$out/invalid.js" > "$out/mixed.list"
 rc=0
 "$LOKMA/tools/limited" run "$out/check-asan" nest < "$out/mixed.list" > "$out/mixed-strict.out" 2>&1 || rc=$?
 [ "$rc" -eq 1 ]
 grep -Fq "refused $out/invalid.js" "$out/mixed-strict.out"
-grep -Fq "files 2, accepted 1, rejected 1," "$out/mixed-strict.out"
+grep -Fq "files 2, accepted 1, rejected 1, functions 6, faults 0," "$out/mixed-strict.out"
 "$LOKMA/tools/limited" run "$out/check-asan" nest --allow-refused < "$out/mixed.list" > "$out/mixed-allow.out"
-grep -Fq "files 2, accepted 1, rejected 1," "$out/mixed-allow.out"
+grep -Fq "files 2, accepted 1, rejected 1, functions 6, faults 0," "$out/mixed-allow.out"
 rc=0
-"$LOKMA/tools/limited" run "$out/check-asan" nest --allow-refused < "$out/invalid.list" > "$out/invalid-allow.out" 2>&1 || rc=$?
+"$LOKMA/tools/limited" run "$out/check-asan" nest --allow-refused < "$out/late-invalid.list" > "$out/invalid-allow.out" 2>&1 || rc=$?
 [ "$rc" -eq 1 ]
-grep -Fq "files 1, accepted 0, rejected 1," "$out/invalid-allow.out"
+grep -Fq "files 1, accepted 0, rejected 1, functions 2, faults 0," "$out/invalid-allow.out"
 "$LOKMA/tools/limited" run "$out/listing-default" < "$out/valid.list" > "$out/listing-default.out" 2> "$out/listing-default.err"
 "$LOKMA/tools/limited" run "$out/listing-marks" < "$out/valid.list" > "$out/listing-marks.out" 2> "$out/listing-marks.err"
 test -s "$out/listing-default.out"
