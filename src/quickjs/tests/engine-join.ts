@@ -68,6 +68,10 @@ try {
   writeFileSync(change, '--- a/quickjs.c\n+++ b/quickjs.c\n@@ -1 +1 @@\n-int a;\n+#include "table.inc"\n--- /dev/null\n+++ b/table.inc\n@@ -0,0 +1 @@\n+int a;\n');
   assert.match(run("patch", change).stderr.toString(), /unsupported.*table\.inc/);
   assert.equal(get("core/a.c"), "int a;\nint x;\nint aa;\n");
+  const bom = "\uFEFF#include <dir//file.h> /*\n#endif\n*/\n";
+  put("core/a.c", bom);
+  succeeds("check");
+  put("core/a.c", "int a;\nint x;\nint aa;\n");
   const spaced = `  # include "quickjs.h"\n\t#\tinclude"local.h"\n#include "/absolute.h"\n#include /* JIT */ \\\n"../jit/t2.h"\n#undef malloc\n`;
   writeFileSync(join(root, "spaced.c"), spaced);
   succeeds("split", "spaced.c");
@@ -125,6 +129,14 @@ try {
     assert.match(run("patch", change).stderr.toString(), /included twice/);
     assert.equal(get("core/a.c"), original);
     assert.equal(get("quickjs.c"), driver);
+  }
+  if (!ignoresCase) {
+    symlinkSync("new.c", join(engine, "core/New.C"));
+    writeFileSync(change, duplicateTail.replace("core/new.c", "core/New.C") + addPiece);
+    assert.match(run("patch", change).stderr.toString(), /included twice/);
+    assert.equal(existsSync(join(engine, "core/new.c")), false);
+    assert.equal(get("quickjs.c"), driver);
+    rmSync(join(engine, "core/New.C"));
   }
   const example = spaced.match(/[/]\*.*?\*[/]/)![0].replace("JIT", '\n#include "core/new.c"\n') + "\n";
   const literal = 'const char *s = "\u2028#endif\u2029#include <core/new.c>";\n';

@@ -6,7 +6,7 @@
 ///     engine-join.ts check               is every piece named, included once and in order, and does cutting the joined file give the same pieces?
 ///
 /// Whoever reads the engine as text calls `engineText()`, and `pieceOf()` for the place of a line in it.
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -21,7 +21,7 @@ export interface Piece {
 
 export const engineFolder = resolve(import.meta.dirname, "../engine");
 const gap = String.raw`(?:[ \t\v\f]|\\\r?\n|/\*(?:[^*]|\*(?!/))*\*/)*`;
-const lineStart = String.raw`(?:^|(?<=\n))`;
+const lineStart = String.raw`(?:^\uFEFF?|(?<=\n))`;
 const includePrefix = `${gap}(?:#|%:)${gap}include${gap}`;
 const included = new RegExp(`${lineStart}${includePrefix}(?:"([^"\\n]+)"|<([^>\\n]+)>)`, "g");
 const splice = /\\[ \t\v\f]*\r?\n/g;
@@ -125,9 +125,19 @@ function namesPiece(named: Set<string>, file: string) {
   if (!folded.endsWith(".c")) return false;
   const piece = [...named].find(name => name.toLowerCase() === folded);
   if (!piece) return false;
-  const path = join(engineFolder, piece), target = join(engineFolder, file);
+  const path = join(engineFolder, piece);
+  let target = join(engineFolder, file);
   if (existsSync(path)) return sameFile(path, target);
-  const [folder, name] = piece.split("/"), [otherFolder, otherName] = file.split("/");
+  const seen = new Set<string>();
+  while (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    if (seen.has(target)) throw new Error("cyclic include alias: " + file);
+    seen.add(target);
+    target = resolve(dirname(target), readlinkSync(target));
+  }
+  if (target === path) return true;
+  const resolved = relative(engineFolder, target).replaceAll("\\", "/");
+  if (resolved.toLowerCase() !== folded) return false;
+  const [folder, name] = piece.split("/"), [otherFolder, otherName] = resolved.split("/");
   const parent = dirname(path);
   if (!existsSync(parent)) return foldsCase(engineFolder);
   if (folder !== otherFolder && !sameFile(parent, dirname(target))) return false;
