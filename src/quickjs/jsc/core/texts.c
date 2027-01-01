@@ -203,6 +203,23 @@ static int string_buffer_concat(StringBuffer *s, JSString *p, uint32_t from, uin
     return result;
 }
 
+static int string_buffer_concat_value(StringBuffer *s, JSValueConst v)
+{
+    if (s->error_status)
+        return -1;
+    if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING) {
+        JSString *p = JS_VALUE_GET_STRING(v);
+        return string_buffer_concat(s, p, 0, JSString_length(p));
+    }
+    JSValue str = JS_ToString(s->ctx, v);
+    if (JS_IsException(str))
+        return string_buffer_set_error(s);
+    JSString *p = JS_VALUE_GET_STRING(str);
+    int result = string_buffer_concat(s, p, 0, JSString_length(p));
+    JS_FreeValue(s->ctx, str);
+    return result;
+}
+
 static int string_buffer_concat_value_free(StringBuffer *s, JSValue v)
 {
     if (s->error_status) {
@@ -215,11 +232,10 @@ static int string_buffer_concat_value_free(StringBuffer *s, JSValue v)
             return string_buffer_set_error(s);
     }
     JSString *p = JS_VALUE_GET_STRING(v);
-    int result = js_text_letters(s->ctx, p) ? string_buffer_concat(s, p, 0, JSString_length(p)) : string_buffer_set_error(s);
+    int result = string_buffer_concat(s, p, 0, JSString_length(p));
     JS_FreeValue(s->ctx, v);
     return result;
 }
-static int string_buffer_concat_value(StringBuffer *s, JSValueConst v) { return string_buffer_concat_value_free(s, js_dup(v)); }
 
 static int string_buffer_fill(StringBuffer *s, int c, int count)
 {

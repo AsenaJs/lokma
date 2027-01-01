@@ -13,6 +13,8 @@ typedef JSString JSAtomStruct;
 #define __exception
 #define JS_STRING_LEN_MAX JSString_MaxLength
 #define JS_CLASS_ERROR 1
+#undef JS_VALUE_GET_TAG
+#define JS_VALUE_GET_TAG(v) (JSValue_isCell(v) ? (JSValue_asCell(v)->type == StringType ? JS_TAG_STRING : JSValue_asCell(v)->type == SymbolType ? JS_TAG_SYMBOL : JS_TAG_OBJECT) : js_value_tag(v))
 #define JS_VALUE_GET_STRING(v) ((JSString *)JSValue_asCell(v))
 #define js_int32(x) JSValue_fromInt32(x)
 #define js_number(x) JSValue_fromDouble(x)
@@ -36,10 +38,13 @@ enum {
     JS_ATOM_END,
 };
 
+static uint64_t testCountedSteps;
+static uint64_t testDupCalls;
 static const char builtin[JS_ATOM_END] = { 0 };
 static bool is_builtin_name(const char *name) { return name >= builtin && name < builtin + JS_ATOM_END; }
 static JSValue js_dup(JSValue v)
 {
+    testDupCalls++;
     if (JSValue_isCell(v))
         Heap_protectCell(HeapCell_vm(JSValue_asCell(v)), JSValue_asCell(v));
     return v;
@@ -61,7 +66,7 @@ JSValue JS_GetProperty(JSContext *ctx, JSValueConst v, JSAtom a) { (void)ctx; (v
 static no_inline int js_count_work(JSContext *ctx, uint64_t w) { (void)ctx; (void)w; return 0; }
 static inline void js_count_quietly(JSContext *ctx, uint32_t w) { (void)ctx; (void)w; }
 static uint64_t js_steps_of_letters(uint32_t n) { return n; }
-static void js_count_steps(JSRuntime *rt, uint64_t w) { (void)rt; (void)w; }
+static void js_count_steps(JSRuntime *rt, uint64_t w) { (void)rt; testCountedSteps += w; }
 static JSValue JS_ToStringFree(JSContext *ctx, JSValue v) { (void)ctx; return v; }
 static size_t u32toa(char *buf, uint32_t n) { return (size_t)snprintf(buf, 16, "%u", n); }
 static size_t i64toa(char *buf, int64_t n) { return (size_t)snprintf(buf, 24, "%lld", (long long)n); }
@@ -291,7 +296,49 @@ static void checkHeapTexts(void)
     assert(js_string_eq(rope, rope));
     assert(js_string_compare(rope, rope) == 0);
     assert(string_get(rope, 6) == 'w');
+    assert(jsSubstring(&ctx, rope, 6, 1) == vm.texts.smallStrings.singleCharacterStrings['w']);
     assert(JSString_isNonSubstringRope(rope));
+
+    testCountedSteps = 0;
+    uint32_t ropeHash = js_string_hash(&vm, rope);
+    assert(JSString_isNonSubstringRope(rope));
+    assert(testCountedSteps == 11);
+    JSString *flatHelloWorld = make8(&vm, "hello-world");
+    testCountedSteps = 0;
+    assert(js_string_hash(&vm, flatHelloWorld) == ropeHash);
+    assert(testCountedSteps == 11);
+    testCountedSteps = 0;
+    assert(js_string_hash(&vm, flatHelloWorld) == ropeHash);
+    assert(testCountedSteps == 0);
+
+    const uint16_t wideLatin[] = { 'w', 'o', 'r', 'l', 'd' };
+    JSString *wideLatinRope = jsString2(&ctx, left, make16(&vm, wideLatin, 5));
+    assert(wideLatinRope && JSString_isNonSubstringRope(wideLatinRope) && !JSString_is8Bit(wideLatinRope));
+    assert(js_string_hash(&vm, wideLatinRope) == ropeHash);
+    assert(JSString_isNonSubstringRope(wideLatinRope));
+
+    const uint16_t wideTail[] = { 0x03b1, 0x03b2 };
+    const uint16_t mixedExpected[] = { 'h', 'e', 'l', 'l', 'o', '-', 0x03b1, 0x03b2 };
+    JSString *mixedRope = jsString2(&ctx, left, make16(&vm, wideTail, 2));
+    assert(mixedRope && JSString_isNonSubstringRope(mixedRope));
+    assert(js_string_hash(&vm, mixedRope) == StringView_hash((StringView){ mixedExpected, 8, false }));
+    assert(JSString_isNonSubstringRope(mixedRope));
+
+    JSString *sub = jsSubstring(&ctx, flatHelloWorld, 6, 5);
+    assert(sub && JSString_isSubstring(sub));
+    assert(js_string_hash(&vm, sub) == StringView_hash(view("world")));
+    assert(JSString_isSubstring(sub));
+
+    StringBuffer sb;
+    assert(!string_buffer_init(&ctx, &sb, 16));
+    uint64_t dupsBefore = testDupCalls;
+    assert(!string_buffer_concat_value(&sb, JSValue_fromCell(left)));
+    assert(!string_buffer_concat_value(&sb, JSValue_fromCell(right)));
+    assert(testDupCalls == dupsBefore);
+    JSValue sbOut = string_buffer_end(&sb);
+    assert(!JS_IsException(sbOut));
+    assert(StringView_equal(js_view_of_text(JS_VALUE_GET_STRING(sbOut)), view("hello-world")));
+    JS_FreeValue(&ctx, sbOut);
 
     AtomStringTable *t = VM_atomStringTable(&vm);
     StringImpl *fooAtom = AtomStringImpl_add(t, view("foobar"));

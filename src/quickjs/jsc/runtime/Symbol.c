@@ -81,7 +81,7 @@ JSString *Symbol_description(JSGlobalObject *ctx, Symbol *symbol)
 
 JSString *Symbol_keyFor(JSGlobalObject *ctx, Symbol *symbol)
 {
-    return symbol->symbolImpl->hashAndFlags & StringImpl_flagIsRegistered ? Symbol_description(ctx, symbol) : NULL;
+    return (__atomic_load_n(&symbol->symbolImpl->hashAndFlags, __ATOMIC_RELAXED) & StringImpl_flagIsRegistered) ? Symbol_description(ctx, symbol) : NULL;
 }
 
 JSString *Symbol_descriptiveString(JSGlobalObject *ctx, Symbol *symbol)

@@ -106,7 +106,7 @@ static inline bool js_text_is_wide(const JSString *s)
 static inline int js_text_kind(const JSString *s)
 {
     if (s->cell.type == SymbolType) {
-        uint32_t flags = ((const Symbol *)(const void *)s)->symbolImpl->hashAndFlags;
+        uint32_t flags = __atomic_load_n(&((const Symbol *)(const void *)s)->symbolImpl->hashAndFlags, __ATOMIC_RELAXED);
         if (flags & StringImpl_flagIsPrivate)
             return JS_ATOM_TYPE_PRIVATE;
         return flags & StringImpl_flagIsRegistered ? JS_ATOM_TYPE_GLOBAL_SYMBOL : JS_ATOM_TYPE_SYMBOL;

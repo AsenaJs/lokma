@@ -56,7 +56,7 @@ static void makeBuiltins(void)
 static uint32_t placeOf(StringImpl *const *table, uint32_t mask, StringView letters, uint32_t hash)
 {
     uint32_t i = hash & mask;
-    while (table[i] && !(table[i]->hashAndFlags >> StringImpl_flagCount == hash && StringView_equal(StringImpl_view(table[i]), letters)))
+    while (table[i] && !((__atomic_load_n(&table[i]->hashAndFlags, __ATOMIC_RELAXED) >> StringImpl_flagCount) == hash && StringView_equal(StringImpl_view(table[i]), letters)))
         i = (i + 1) & mask;
     return i;
 }
@@ -442,7 +442,7 @@ bool JSAtom_isSymbol(VM *vm, JSAtom name)
 bool JSAtom_isPrivateName(VM *vm, JSAtom name)
 {
     StringImpl *s = JSAtom_impl(vm, name);
-    return s && s->hashAndFlags & StringImpl_flagIsPrivate;
+    return s && (__atomic_load_n(&s->hashAndFlags, __ATOMIC_RELAXED) & StringImpl_flagIsPrivate);
 }
 
 const CommonIdentifiers *VM_propertyNames(VM *vm) { return &VM_atomStringTable(vm)->propertyNames; }

@@ -37,13 +37,198 @@ static inline bool is_num_string(uint32_t *pval, JSString *p)
 }
 
 /// The hash is keyed, so that a script cannot compute texts that end up in the same bucket. `h` keeps apart the hashes of things of different kinds.
+const uint64_t *StringView_hashKey(void);
 static inline uint32_t hash_string8(JSRuntime *rt, const uint8_t *str, size_t len, uint32_t h) { return wyhash(rt->hash_key, h, str, len); }
+
+static inline StringView js_view_of_resolved(const JSString *s)
+{
+    if (!JSString_isRope(s))
+        return StringImpl_view(JSString_valueInternal(s));
+    const JSRopeString *r = (const JSRopeString *)s;
+    return StringView_substring(StringImpl_view(JSString_valueInternal(JSRopeString_substringBase(r))), JSRopeString_substringOffset(r), r->length);
+}
+
+static bool js_rope_has_wide_slow(const JSString *root)
+{
+    const JSString *inlineStack[64], **stack = inlineStack;
+    size_t size = 0, capacity = 64;
+    stack[size++] = root;
+    bool wide = false;
+    while (size) {
+        const JSString *s = stack[--size];
+        if (JSString_is8Bit(s))
+            continue;
+        if (!JSString_isNonSubstringRope(s)) {
+            StringView v = js_view_of_resolved(s);
+            if (!v.is8Bit) {
+                const uint16_t *letters = v.data;
+                for (uint32_t i = 0; i < v.length; i++) {
+                    if (letters[i] > 0xff) {
+                        wide = true;
+                        break;
+                    }
+                }
+                if (wide)
+                    break;
+            }
+            continue;
+        }
+        if (size + s_maxInternalRopeLength > capacity) {
+            const JSString **bigger = malloc(capacity * 2 * sizeof *bigger);
+            if (!bigger) {
+                if (stack != inlineStack)
+                    free(stack);
+                crashBecauseMemoryIsExhausted("a text");
+            }
+            memcpy(bigger, stack, size * sizeof *bigger);
+            if (stack != inlineStack)
+                free(stack);
+            stack = bigger;
+            capacity *= 2;
+        }
+        const JSRopeString *r = (const JSRopeString *)s;
+        if (JSRopeString_fiber1(r) && JSRopeString_fiber2(r))
+            stack[size++] = JSRopeString_fiber2(r);
+        if (JSRopeString_fiber1(r))
+            stack[size++] = JSRopeString_fiber1(r);
+        stack[size++] = JSRopeString_fiber0(r);
+    }
+    if (stack != inlineStack)
+        free(stack);
+    return wide;
+}
+
+static bool js_rope_has_wide(const JSString *s, uint8_t *limit)
+{
+    if (JSString_is8Bit(s))
+        return false;
+    if ((uint8_t *)__builtin_frame_address(0) < limit)
+        return js_rope_has_wide_slow(s);
+    if (!JSString_isNonSubstringRope(s)) {
+        StringView v = js_view_of_resolved(s);
+        if (!v.is8Bit) {
+            const uint16_t *letters = v.data;
+            for (uint32_t i = 0; i < v.length; i++)
+                if (letters[i] > 0xff)
+                    return true;
+        }
+        return false;
+    }
+    const JSRopeString *r = (const JSRopeString *)s;
+    if (js_rope_has_wide(JSRopeString_fiber0(r), limit))
+        return true;
+    JSString *f1 = JSRopeString_fiber1(r);
+    if (f1 && js_rope_has_wide(f1, limit))
+        return true;
+    JSString *f2 = f1 ? JSRopeString_fiber2(r) : NULL;
+    return f2 && js_rope_has_wide(f2, limit);
+}
+
+static void js_hash_view_update(WyHash *w, StringView v, bool wide)
+{
+    if (!v.length)
+        return;
+    if (!v.is8Bit == wide) {
+        wyhash_update(w, v.data, (size_t)v.length << wide);
+    } else if (wide) {
+        const Latin1Character *from = v.data;
+        uint16_t piece[64];
+        for (uint32_t i = 0; i < v.length;) {
+            uint32_t n = v.length - i < 64 ? v.length - i : 64;
+            for (uint32_t j = 0; j < n; j++)
+                piece[j] = from[i + j];
+            wyhash_update(w, piece, (size_t)n * 2);
+            i += n;
+        }
+    } else {
+        const uint16_t *from = v.data;
+        uint8_t piece[64];
+        for (uint32_t i = 0; i < v.length;) {
+            uint32_t n = v.length - i < 64 ? v.length - i : 64;
+            for (uint32_t j = 0; j < n; j++)
+                piece[j] = (uint8_t)from[i + j];
+            wyhash_update(w, piece, n);
+            i += n;
+        }
+    }
+}
+
+static void js_rope_hash_update_slow(WyHash *w, const JSString *root, bool wide)
+{
+    const JSString *inlineStack[64], **stack = inlineStack;
+    size_t size = 0, capacity = 64;
+    stack[size++] = root;
+    while (size) {
+        const JSString *s = stack[--size];
+        if (!JSString_isNonSubstringRope(s)) {
+            js_hash_view_update(w, js_view_of_resolved(s), wide);
+            continue;
+        }
+        if (size + s_maxInternalRopeLength > capacity) {
+            const JSString **bigger = malloc(capacity * 2 * sizeof *bigger);
+            if (!bigger) {
+                if (stack != inlineStack)
+                    free(stack);
+                crashBecauseMemoryIsExhausted("a text");
+            }
+            memcpy(bigger, stack, size * sizeof *bigger);
+            if (stack != inlineStack)
+                free(stack);
+            stack = bigger;
+            capacity *= 2;
+        }
+        const JSRopeString *r = (const JSRopeString *)s;
+        if (JSRopeString_fiber1(r) && JSRopeString_fiber2(r))
+            stack[size++] = JSRopeString_fiber2(r);
+        if (JSRopeString_fiber1(r))
+            stack[size++] = JSRopeString_fiber1(r);
+        stack[size++] = JSRopeString_fiber0(r);
+    }
+    if (stack != inlineStack)
+        free(stack);
+}
+
+static void js_rope_hash_update(WyHash *w, const JSString *s, bool wide, uint8_t *limit)
+{
+    if ((uint8_t *)__builtin_frame_address(0) < limit) {
+        js_rope_hash_update_slow(w, s, wide);
+        return;
+    }
+    if (!JSString_isNonSubstringRope(s)) {
+        js_hash_view_update(w, js_view_of_resolved(s), wide);
+        return;
+    }
+    const JSRopeString *r = (const JSRopeString *)s;
+    js_rope_hash_update(w, JSRopeString_fiber0(r), wide, limit);
+    JSString *f1 = JSRopeString_fiber1(r);
+    if (f1)
+        js_rope_hash_update(w, f1, wide, limit);
+    JSString *f2 = f1 ? JSRopeString_fiber2(r) : NULL;
+    if (f2)
+        js_rope_hash_update(w, f2, wide, limit);
+}
+
 static uint32_t js_string_hash(JSRuntime *rt, JSString *p)
 {
-    StringImpl *impl = JSString_tryResolve(rt, p);
-    if (!impl)
-        crashBecauseMemoryIsExhausted("a text");
-    return StringImpl_hash(impl);
+    if (!JSString_isRope(p)) {
+        StringImpl *impl = JSString_valueInternal(p);
+        uint32_t h = __atomic_load_n(&impl->hashAndFlags, __ATOMIC_RELAXED) >> StringImpl_flagCount;
+        if (h)
+            return h;
+        js_count_steps(rt, js_steps_of_letters(impl->length));
+        return StringImpl_hash(impl);
+    }
+    uint32_t length = JSString_length(p);
+    js_count_steps(rt, js_steps_of_letters(length));
+    if (JSString_isSubstring(p))
+        return StringView_hash(js_view_of_resolved(p));
+    uint8_t *limit = VM_fields(rt)->softStackLimit;
+    bool wide = !JSString_is8Bit(p) && js_rope_has_wide(p, limit);
+    WyHash w;
+    wyhash_init(&w, StringView_hashKey(), wide ? 1 : 0, (size_t)length << wide);
+    js_rope_hash_update(&w, p, wide, limit);
+    uint32_t h = wyhash_fini(&w) & StringImpl_hashMask;
+    return h ? h : 1;
 }
 static uint32_t hash_string_rope(JSRuntime *rt, JSValueConst val, uint32_t h)
 {
@@ -76,7 +261,7 @@ static JSAtomKindEnum JS_AtomGetKind(JSContext *ctx, JSAtom v)
     const StringImpl *impl = JSAtom_impl(ctx->rt, v);
     if (!impl || !StringImpl_isSymbol(impl))
         return JS_ATOM_KIND_STRING;
-    return impl->hashAndFlags & StringImpl_flagIsPrivate ? JS_ATOM_KIND_PRIVATE : JS_ATOM_KIND_SYMBOL;
+    return (__atomic_load_n(&impl->hashAndFlags, __ATOMIC_RELAXED) & StringImpl_flagIsPrivate) ? JS_ATOM_KIND_PRIVATE : JS_ATOM_KIND_SYMBOL;
 }
 
 /// The number of a name from its cell, a symbol or a text that is a name. Borrowed.
@@ -344,7 +529,7 @@ static int JS_AtomIsNumericIndex(JSContext *ctx, JSAtom atom) { return !JS_IsUnd
 static bool JS_AtomSymbolHasDescription(JSContext *ctx, JSAtom v)
 {
     const StringImpl *impl = JSAtom_impl(ctx->rt, v);
-    return impl && StringImpl_isSymbol(impl) && !(impl->hashAndFlags & StringImpl_flagIsPrivate) && impl->owner;
+    return impl && StringImpl_isSymbol(impl) && !(__atomic_load_n(&impl->hashAndFlags, __ATOMIC_RELAXED) & StringImpl_flagIsPrivate) && impl->owner;
 }
 
 /// For dumps: quoted unless it is an identifier of ASCII.

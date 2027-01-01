@@ -108,30 +108,42 @@ size_t StringView_reverseFind(StringView v, uint16_t c, uint32_t start)
     return WTF_notFound;
 }
 
+const uint64_t *StringView_hashKey(void)
+{
+    pthread_once(&hashKeyOnce, makeHashKey);
+    return hashKey;
+}
+
 uint32_t StringView_hash(StringView v)
 {
     pthread_once(&hashKeyOnce, makeHashKey);
     uint32_t h;
-    uint32_t all = 0;
-    if (!v.is8Bit)
-        for (uint32_t i = 0; i < v.length; i++)
-            all |= ((const uint16_t *)v.data)[i];
     if (v.is8Bit) {
         h = wyhash(hashKey, 0, v.length ? v.data : "", v.length);
-    } else if (all > 0xff) {
-        h = wyhash(hashKey, 1, v.data, (size_t)v.length * 2);
     } else {
-        WyHash s;
-        uint8_t piece[64];
-        wyhash_init(&s, hashKey, 0, v.length);
-        for (uint32_t i = 0; i < v.length;) {
-            uint32_t n = v.length - i < sizeof piece ? v.length - i : (uint32_t)sizeof piece;
-            for (uint32_t j = 0; j < n; j++)
-                piece[j] = (uint8_t)((const uint16_t *)v.data)[i + j];
-            wyhash_update(&s, piece, n);
-            i += n;
+        const uint16_t *letters = v.data;
+        bool isWide = false;
+        for (uint32_t i = 0; i < v.length; i++) {
+            if (letters[i] > 0xff) {
+                isWide = true;
+                break;
+            }
         }
-        h = wyhash_fini(&s);
+        if (isWide) {
+            h = wyhash(hashKey, 1, v.data, (size_t)v.length * 2);
+        } else {
+            WyHash s;
+            uint8_t piece[64];
+            wyhash_init(&s, hashKey, 0, v.length);
+            for (uint32_t i = 0; i < v.length;) {
+                uint32_t n = v.length - i < sizeof piece ? v.length - i : (uint32_t)sizeof piece;
+                for (uint32_t j = 0; j < n; j++)
+                    piece[j] = (uint8_t)letters[i + j];
+                wyhash_update(&s, piece, n);
+                i += n;
+            }
+            h = wyhash_fini(&s);
+        }
     }
     h &= StringImpl_hashMask;
     return h ? h : 1;
@@ -215,11 +227,9 @@ StringImpl *StringImpl_create16(const uint16_t *letters, uint32_t length)
 
 StringImpl *StringImpl_create8BitIfPossible(const uint16_t *letters, uint32_t length)
 {
-    uint32_t all = 0;
     for (uint32_t i = 0; i < length; i++)
-        all |= letters[i];
-    if (all > 0xff)
-        return StringImpl_create16(letters, length);
+        if (letters[i] > 0xff)
+            return StringImpl_create16(letters, length);
     void *to;
     StringImpl *s = StringImpl_tryCreateUninitialized(length, true, &to);
     if (s)
@@ -264,9 +274,10 @@ StringImpl *StringImpl_createSubstringSharingImpl(StringImpl *s, uint32_t offset
 
 void StringImpl_destroy(VM *vm, StringImpl *s)
 {
-    if (s->hashAndFlags & (StringImpl_flagIsAtom | StringImpl_flagIsSymbol))
+    uint32_t flags = __atomic_load_n(&s->hashAndFlags, __ATOMIC_RELAXED);
+    if (flags & (StringImpl_flagIsAtom | StringImpl_flagIsSymbol))
         AtomStringTable_remove(VM_atomStringTable(vm), s);
-    switch (__atomic_load_n(&s->hashAndFlags, __ATOMIC_RELAXED) & StringImpl_bufferOwnershipMask) {
+    switch (flags & StringImpl_bufferOwnershipMask) {
     case StringImpl_BufferInternal:
         break;
     case StringImpl_BufferOwned:

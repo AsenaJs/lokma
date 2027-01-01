@@ -396,6 +396,13 @@ JSString *jsSubstring(JSGlobalObject *ctx, JSString *s, uint32_t offset, uint32_
 {
     if (!offset && length == JSString_length(s))
         return s;
+    if (length == 1 && JSString_isNonSubstringRope(s)) {
+        int32_t c = JSString_tryGetCharAt(s, offset);
+        if (c >= 0) {
+            JSString *one = jsSingleCharacterString(JS_GetRuntime(ctx), (uint16_t)c);
+            return one ? one : throwOutOfMemoryError(ctx);
+        }
+    }
     if (length && JSString_isNonSubstringRope(s) && !JSString_resolveRope(ctx, s))
         return NULL;
     return jsSubstringOfResolved(JS_GetRuntime(ctx), s, offset, length);
