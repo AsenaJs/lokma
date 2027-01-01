@@ -4,8 +4,11 @@
 #include <string.h>
 #include <time.h>
 
-/// Trial T9 decides whether this becomes JavaScriptCore's 2, 1.5 and 1.24 by the share of the memory.
-#define heapGrowthFactor 1.5
+static size_t heapSaturatingAdd(size_t left, size_t right)
+{
+    size_t sum;
+    return __builtin_add_overflow(left, right, &sum) ? SIZE_MAX : sum;
+}
 enum { minExtraMemory = 256, sweepTimeSliceInMilliseconds = 10 };
 #define sweepTimeMultiplier 10
 
@@ -189,10 +192,13 @@ void MarkedVector_append(VM *vm, MarkedVector *list, JSValue value)
         *head = list;
     }
     if (list->size == list->capacity) {
-        EncodedJSValue *old = list->buffer == list->inlineBuffer ? NULL : list->buffer, *buffer = realloc(old, list->capacity * 2 * sizeof *buffer);
+        if (list->capacity > UINT32_MAX / 2 || (size_t)list->capacity * 2 > SIZE_MAX / sizeof *list->buffer)
+            crashBecauseMemoryIsExhausted("a list of values");
+        bool wasInline = list->buffer == list->inlineBuffer;
+        EncodedJSValue *buffer = realloc(wasInline ? NULL : list->buffer, (size_t)list->capacity * 2 * sizeof *buffer);
         if (!buffer)
             crashBecauseMemoryIsExhausted("a list of values");
-        if (!old)
+        if (wasInline)
             memcpy(buffer, list->inlineBuffer, sizeof list->inlineBuffer);
         list->buffer = buffer;
         list->capacity *= 2;
@@ -227,6 +233,8 @@ ScratchBuffer *VM_scratchBufferForSize(VM *vm, size_t bytes)
         return NULL;
     Lock_lock(&h->scratchBufferLock);
     if (!h->scratchBuffers || h->scratchBuffers->bytes < bytes) {
+        if (bytes > (SIZE_MAX - sizeof(ScratchEntry)) / 2)
+            crashBecauseMemoryIsExhausted("a scratch buffer");
         ScratchEntry *e = calloc(1, sizeof *e + bytes * 2);
         if (!e)
             crashBecauseMemoryIsExhausted("a scratch buffer");
@@ -313,7 +321,11 @@ void gcSafeZeroMemory(JSValue *dst, size_t bytes)
         __atomic_store_n(&dst[i], 0, __ATOMIC_RELAXED);
 }
 
-void Heap_didAllocate(VM *vm, size_t bytes) { VM_heap(vm)->bytesAllocatedThisCycle += bytes; }
+void Heap_didAllocate(VM *vm, size_t bytes)
+{
+    Heap *h = VM_heap(vm);
+    h->bytesAllocatedThisCycle = heapSaturatingAdd(h->bytesAllocatedThisCycle, bytes);
+}
 void Heap_didAllocateBlock(VM *vm, size_t bytes) { VM_heap(vm)->blockBytes += bytes; }
 void Heap_didFreeBlock(VM *vm, size_t bytes) { VM_heap(vm)->blockBytes -= bytes; }
 bool Heap_isDeferred(VM *vm) { return VM_heap(vm)->deferralDepth || VM_heap(vm)->isCollecting || VM_heap(vm)->objectSpace.isSweeping || VM_heap(vm)->isShuttingDown; }
@@ -328,22 +340,28 @@ void Heap_reportExtraMemoryAllocated(VM *vm, const JSCell *owner, size_t bytes)
     Heap *h = VM_heap(vm);
     if (bytes < minExtraMemory)
         return;
-    if (owner && Heap_isMarked(owner) && __builtin_add_overflow(h->extraMemorySize, bytes, &h->extraMemorySize))
-        h->extraMemorySize = SIZE_MAX / 4;
-    if (__builtin_add_overflow(h->bytesAllocatedThisCycle, bytes, &h->bytesAllocatedThisCycle))
-        h->bytesAllocatedThisCycle = SIZE_MAX;
+    if (owner && Heap_isMarked(owner))
+        h->extraMemorySize = heapSaturatingAdd(h->extraMemorySize, bytes);
+    h->bytesAllocatedThisCycle = heapSaturatingAdd(h->bytesAllocatedThisCycle, bytes);
     Heap_collectIfNecessaryOrDefer(vm);
 }
 void Heap_collectIfNecessaryOrDefer(VM *vm)
 {
     Heap *h = VM_heap(vm);
-    if (h->bytesAllocatedThisCycle <= h->maxEdenSize)
+    bool explicitRequest = h->deferredCollectNow;
+    if (!explicitRequest && h->bytesAllocatedThisCycle <= h->maxEdenSize)
         return;
     if (Heap_isDeferred(vm)) {
-        h->didDeferGCWork = true;
+        if (!h->isShuttingDown)
+            h->didDeferGCWork = true;
         return;
     }
-    Heap_collect(h, h->shouldDoFullCollection || !Options.useGenerationalGC ? CollectionScope_Full : CollectionScope_Eden);
+    bool wantsFull = h->deferredFullCollection || h->shouldDoFullCollection || !Options.useGenerationalGC;
+    h->deferredCollectNow = false;
+    h->deferredFullCollection = false;
+    Heap_collect(h, wantsFull ? CollectionScope_Full : CollectionScope_Eden);
+    if (explicitRequest)
+        Heap_sweepSynchronously(h);
 }
 void Heap_incrementDeferralDepth(VM *vm) { VM_heap(vm)->deferralDepth++; }
 void Heap_decrementDeferralDepth(VM *vm)
@@ -363,15 +381,15 @@ void Heap_decrementDeferralDepthAndGCIfNeeded(VM *vm)
 
 /// heap/HeapLimit.c (the exceptions) has the body for a runtime with a limit.
 __attribute__((weak)) size_t Heap_limitedHeapSize(VM *vm, size_t size, size_t wanted) { return (void)vm, (void)size, wanted; }
-/// The size is what was marked and never what is still unswept. Less than a third left for births: the next collection is a full one.
+/// The size is what was marked and never what is still unswept. Trial T9 decides whether the 1.5x growth becomes JavaScriptCore's 2, 1.5 and 1.24 by the share of the memory. Less than a third left for births: the next collection is a full one.
 void Heap_updateAllocationLimits(Heap *h, CollectionScope scope)
 {
     size_t size = Heap_size(h);
     if (scope == CollectionScope_Full) {
-        double wanted = (double)size * heapGrowthFactor;
-        h->maxHeapSize = wanted > (double)h->minBytesPerCycle ? (size_t)wanted : h->minBytesPerCycle;
+        size_t wanted = heapSaturatingAdd(size, size / 2);
+        h->maxHeapSize = wanted > h->minBytesPerCycle ? wanted : h->minBytesPerCycle;
         h->maxHeapSize = Heap_limitedHeapSize(h->vm, size, h->maxHeapSize);
-        h->maxEdenSize = h->maxHeapSize - size;
+        h->maxEdenSize = h->maxHeapSize > size ? h->maxHeapSize - size : 0;
         h->sizeAfterLastFullCollect = size;
         h->shouldDoFullCollection = false;
     } else {
@@ -380,7 +398,7 @@ void Heap_updateAllocationLimits(Heap *h, CollectionScope scope)
         if ((double)h->maxEdenSize < (double)h->maxHeapSize / 3)
             h->shouldDoFullCollection = true;
         if (size > h->sizeAfterLastCollect)
-            h->maxHeapSize += size - h->sizeAfterLastCollect;
+            h->maxHeapSize = heapSaturatingAdd(h->maxHeapSize, size - h->sizeAfterLastCollect);
         h->maxHeapSize = Heap_limitedHeapSize(h->vm, size, h->maxHeapSize);
         h->maxEdenSize = h->maxHeapSize > size ? h->maxHeapSize - size : 0;
     }

@@ -67,10 +67,11 @@ static inline __attribute__((always_inline)) void addPointer(ConservativeRoots *
     if (TinyBloomFilter_ruleOut(filter, (uintptr_t)candidate) || !MarkedBlockSet_contains(&r->space->blocks, candidate))
         return;
     MarkedBlockHandle *h = candidate->handle;
-    if (isJSCellKind(h->cellKind) && !((uintptr_t)pointer % atomSize) && tryPointer(r, h, pointer))
+    bool testedExact = isJSCellKind(h->cellKind) && !((uintptr_t)pointer % atomSize);
+    if (testedExact && tryPointer(r, h, pointer))
         return;
     char *aligned = MarkedBlockHandle_cellAlign(h, pointer);
-    if (tryPointer(r, h, aligned))
+    if ((!testedExact || aligned != pointer) && tryPointer(r, h, aligned))
         return;
     if (mayHaveIndexingHeader(h->cellKind) && MarkedBlock_atomNumber(aligned) > h->startAtom && pointer <= aligned + sizeOfIndexingHeader)
         tryPointer(r, h, aligned - h->atomsPerCell * atomSize);
@@ -135,7 +136,10 @@ const void *Thread_stackOrigin(void)
 /// The frame of this function holds the registers that its callers expect back, in `registers` or where its own prologue put them: both lie above the first word of the array.
 __attribute__((noinline, no_sanitize("address"))) void ConservativeRoots_addCurrentThread(ConservativeRoots *r, const void *origin, void (*hook)(void *opaque, uintptr_t word), void *opaque)
 {
-#if defined(__x86_64__)
+#if defined(__x86_64__) && defined(_WIN32)
+    uintptr_t registers[8];
+    __asm__ volatile("movq %%rbx, 0(%0)\n\tmovq %%rbp, 8(%0)\n\tmovq %%rsi, 16(%0)\n\tmovq %%rdi, 24(%0)\n\tmovq %%r12, 32(%0)\n\tmovq %%r13, 40(%0)\n\tmovq %%r14, 48(%0)\n\tmovq %%r15, 56(%0)" : : "r"(registers) : "memory");
+#elif defined(__x86_64__)
     uintptr_t registers[6];
     __asm__ volatile("movq %%rbx, 0(%0)\n\tmovq %%rbp, 8(%0)\n\tmovq %%r12, 16(%0)\n\tmovq %%r13, 24(%0)\n\tmovq %%r14, 32(%0)\n\tmovq %%r15, 40(%0)" : : "r"(registers) : "memory");
 #elif defined(__aarch64__)

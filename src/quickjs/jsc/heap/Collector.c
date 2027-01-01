@@ -104,9 +104,9 @@ static bool verifyMarkedCell(void *opaque, void *cell, uint8_t kind)
     return false;
 }
 
-/// For a program without compilers. Those of JITWorklist.c take their place.
-__attribute__((weak)) void JITWorklist_suspendAllThreads(void) { }
-__attribute__((weak)) void JITWorklist_resumeAllThreads(void) { }
+/// For a program without compilers: JITWorklist.c supplies both when linked.
+__attribute__((weak)) void JITWorklist_suspendAllThreads(void);
+__attribute__((weak)) void JITWorklist_resumeAllThreads(void);
 
 static Lock endPassesLock;
 static EndPassFunction *_Atomic endPasses[numberOfEndPasses][mostFunctionsOfAPass];
@@ -156,8 +156,10 @@ static bool scribbleDeadCell(void *opaque, void *cell, uint8_t kind)
         ((uint64_t *)cell)[i] = UINT64_C(0xbadbeef0badbeef0);
     return false;
 }
-static void sweepSynchronously(Heap *h)
+void Heap_sweepSynchronously(Heap *h)
 {
+    if (!h->wantsSweep)
+        return;
     MarkedSpace_sweepBlocks(&h->objectSpace);
     MarkedSpace_shrink(&h->objectSpace);
     h->wantsSweep = false;
@@ -168,7 +170,8 @@ void Heap_collect(Heap *h, CollectionScope scope)
     MarkedSpace *space = &h->objectSpace;
     SlotVisitor *v = &h->visitor;
     RELEASE_ASSERT(!h->isCollecting && !space->isSweeping && !space->isIterating && !h->isShuttingDown);
-    JITWorklist_suspendAllThreads();
+    if (JITWorklist_suspendAllThreads)
+        JITWorklist_suspendAllThreads();
     h->isCollecting = true;
     h->didDeferGCWork = false;
 
@@ -195,24 +198,33 @@ void Heap_collect(Heap *h, CollectionScope scope)
     h->wantsSweep = true;
     MarkedSpace_sweepPreciseAllocations(space);
     if (Options.sweepSynchronously || Options.useZombieMode)
-        sweepSynchronously(h);
+        Heap_sweepSynchronously(h);
     if (Options.useZombieMode) {
         MarkedSpace_willStartIterating(space);
         MarkedSpace_forEachDeadCell(space, scribbleDeadCell, h);
         MarkedSpace_didFinishIterating(space);
     }
     h->isCollecting = false;
-    JITWorklist_resumeAllThreads();
+    if (JITWorklist_resumeAllThreads)
+        JITWorklist_resumeAllThreads();
 }
 bool Heap_worldIsStopped(VM *vm) { return VM_heap(vm)->isCollecting; }
 void Heap_collectNow(VM *vm, CollectionScope scope)
 {
     Heap *h = VM_heap(vm);
     if (Heap_isDeferred(vm)) {
-        h->didDeferGCWork = true;
-        h->bytesAllocatedThisCycle = SIZE_MAX / 2;
+        if (!h->isShuttingDown) {
+            h->didDeferGCWork = true;
+            h->deferredCollectNow = true;
+            if (scope == CollectionScope_Full)
+                h->deferredFullCollection = true;
+        }
         return;
     }
+    if (h->deferredFullCollection)
+        scope = CollectionScope_Full;
+    h->deferredCollectNow = false;
+    h->deferredFullCollection = false;
     Heap_collect(h, scope);
-    sweepSynchronously(h);
+    Heap_sweepSynchronously(h);
 }

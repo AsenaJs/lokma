@@ -132,7 +132,7 @@ void SlotVisitor_reportExtraMemoryVisited(SlotVisitor *v, size_t bytes)
 void SlotVisitor_flushExtraMemoryVisited(SlotVisitor *v)
 {
     if (__builtin_add_overflow(v->heap->extraMemorySize, v->extraMemory, &v->heap->extraMemorySize))
-        v->heap->extraMemorySize = SIZE_MAX / 4;
+        v->heap->extraMemorySize = SIZE_MAX;
     v->extraMemory = 0;
 }
 
