@@ -21,26 +21,36 @@ int JSValue_cellTag(const JSCell *cell)
     case UnlinkedFunctionExecutableType:
         return JS_TAG_FUNCTION_BYTECODE;
     default:
-        __builtin_trap();
+        return JSValue_InternalCellTag;
     }
 }
 #endif
 
 bool js_is_string(JSValue value)
 {
-    int tag = JSValue_tag(value);
-    return tag == JS_TAG_STRING || tag == JS_TAG_STRING_ROPE;
+#ifdef LOKMA_CORE
+    return JSValue_isCell(value) && JSValue_asCell(value)->type == StringType;
+#else
+    return JS_IsString(value);
+#endif
 }
 
 bool js_is_symbol(JSValue value)
 {
-    return JSValue_tag(value) == JS_TAG_SYMBOL;
+#ifdef LOKMA_CORE
+    return JSValue_isCell(value) && JSValue_asCell(value)->type == SymbolType;
+#else
+    return JS_IsSymbol(value);
+#endif
 }
 
 bool js_is_big_int(JSValue value)
 {
-    int tag = JSValue_tag(value);
-    return tag == JS_TAG_BIG_INT || tag == JS_TAG_SHORT_BIG_INT;
+#ifdef LOKMA_CORE
+    return JSValue_isShortBigInt(value) || (JSValue_isCell(value) && JSValue_asCell(value)->type == HeapBigIntType);
+#else
+    return JS_IsBigInt(value);
+#endif
 }
 
 bool js_is_object(JSValue value)
@@ -55,5 +65,5 @@ bool js_is_exception(JSValue value)
 
 bool js_is_uninitialized(JSValue value)
 {
-    return JSValue_tag(value) == JS_TAG_UNINITIALIZED;
+    return !JSValue_isCell(value) && JS_IsUninitialized(value);
 }

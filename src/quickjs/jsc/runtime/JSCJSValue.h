@@ -4,6 +4,7 @@
 #include "quickjs.h"
 
 #ifdef LOKMA_CORE
+enum { JSValue_InternalCellTag = JS_TAG_FIRST - 1 };
 int JSValue_cellTag(const JSCell *cell);
 #endif
 

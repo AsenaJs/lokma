@@ -5,10 +5,12 @@
 
 #ifdef LOKMA_CORE
 const ClassInfo JSModuleRecord_info = { .className = "ModuleRecord" };
+static unsigned classLookups;
 static const ClassInfo ordinary = { .className = "Object" };
 
 const ClassInfo *JSCell_classInfo(const JSCell *cell)
 {
+    ++classLookups;
     assert(cell->type == ObjectType);
     assert(cell->structureID == 1 || cell->structureID == 2);
     return cell->structureID == 1 ? &JSModuleRecord_info : &ordinary;
@@ -54,6 +56,14 @@ static void checkCells(void)
             assert(JS_VALUE_GET_PTR(value) == &cells[j]);
             check(value, cases[i].tag);
         }
+    }
+    assert(classLookups == 8);
+    for (unsigned type = CellType; type < ObjectType; ++type) {
+        if (type == StringType || type == SymbolType || type == HeapBigIntType ||
+            type == FunctionExecutableType || type == UnlinkedFunctionExecutableType)
+            continue;
+        cells[0] = (JSCell){ .type = type };
+        check(JSValue_fromCell(cells), JSValue_InternalCellTag);
     }
     for (unsigned type = ObjectType + 1; type <= MaxJSType; ++type) {
         cells[0] = (JSCell){ .type = type };
