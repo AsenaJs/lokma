@@ -842,7 +842,11 @@ typedef struct JSBigInt {
 
 /* this bigint structure can hold a 64 bit integer */
 typedef struct {
+#ifndef LOKMA_CORE
     js_limb_t big_int_buf[sizeof(JSBigInt) / sizeof(js_limb_t)]; /* for JSBigInt */
+#else
+    _Alignas(8) js_limb_t big_int_buf[sizeof(JSBigInt) / sizeof(js_limb_t)];
+#endif
     /* must come just after */
     js_limb_t tab[(64 + JS_LIMB_BITS - 1) / JS_LIMB_BITS];
 } JSBigIntBuf;
