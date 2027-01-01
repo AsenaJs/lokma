@@ -1,7 +1,7 @@
 /* DOMException */
 typedef struct JSDOMExceptionData {
-    JSValue name;
-    JSValue message;
+    WriteBarrier name;
+    WriteBarrier message;
     int code;
 } JSDOMExceptionData;
 
@@ -42,8 +42,8 @@ static void js_domexception_finalizer(JSRuntime *rt, JSValueConst val)
 {
     JSDOMExceptionData *s = JS_GetOpaque(val, JS_CLASS_DOM_EXCEPTION);
     if (s) {
-        JS_FreeValueRT(rt, s->name);
-        JS_FreeValueRT(rt, s->message);
+        WriteBarrier_destroy(rt, &s->name);
+        WriteBarrier_destroy(rt, &s->message);
         js_free_rt(rt, s);
     }
 }
@@ -53,8 +53,8 @@ static void js_domexception_mark(JSRuntime *rt, JSValueConst val,
 {
     JSDOMExceptionData *s = JS_GetOpaque(val, JS_CLASS_DOM_EXCEPTION);
     if (s) {
-        JS_MarkValue(rt, s->name, mark_func);
-        JS_MarkValue(rt, s->message, mark_func);
+        WriteBarrier_mark(rt, &s->name, mark_func);
+        WriteBarrier_mark(rt, &s->message, mark_func);
     }
 }
 
@@ -83,10 +83,12 @@ static JSValue js_domexception_constructor0(JSContext *ctx, JSValueConst new_tar
     s = js_malloc(ctx, sizeof(*s));
     if (!s)
         goto fail3;
-    s->name = name;
-    s->message = message;
+    WriteBarrier_initialize(&s->name, JS_UNDEFINED);
+    WriteBarrier_initialize(&s->message, JS_UNDEFINED);
     s->code = -1;
     JS_SetOpaqueInternal(obj, s);
+    WriteBarrier_setOwned(ctx->rt, &s->name, JS_VALUE_GET_OBJ(obj), name);
+    WriteBarrier_setOwned(ctx->rt, &s->message, JS_VALUE_GET_OBJ(obj), message);
     if (build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, backtrace_flags))
         goto fail1;
     return obj;
@@ -112,13 +114,13 @@ static JSValue js_domexception_getfield(JSContext *ctx, JSValueConst this_val,
                                         int magic)
 {
     JSDOMExceptionData *s;
-    JSValue *valp;
+    const WriteBarrier *field;
 
     s = JS_GetOpaque2(ctx, this_val, JS_CLASS_DOM_EXCEPTION);
     if (!s)
         return JS_EXCEPTION;
-    valp = (void *)((char *)s + magic);
-    return js_dup(*valp);
+    field = (void *)((char *)s + magic);
+    return js_dup(WriteBarrier_get(field));
 }
 
 static JSValue js_domexception_get_code(JSContext *ctx, JSValueConst this_val)
@@ -132,7 +134,7 @@ static JSValue js_domexception_get_code(JSContext *ctx, JSValueConst this_val)
     if (!s)
         return JS_EXCEPTION;
     if (s->code == -1) {
-        name = JS_ToCStringLen(ctx, &len, s->name);
+        name = JS_ToCStringLen(ctx, &len, WriteBarrier_get(&s->name));
         if (!name)
             return JS_EXCEPTION;
         for (i = 0; i < countof(js_dom_exception_names_table); i++) {

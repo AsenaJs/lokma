@@ -95,7 +95,13 @@ export const quickjs: Dependency = {
   build: cfg => ({
     kind: "direct",
     sources: [
-      { path: "lokma.c", implicitInputs: [join(cfg.codegenDir, "ErrorCode.generated.h")] },
+      {
+        path: "lokma.c",
+        implicitInputs: [
+          join(cfg.codegenDir, "ErrorCode.generated.h"),
+          ...(cfg.core === "jsc" ? [resolve(cfg.cwd, directory, "jsc/engine.c")] : []),
+        ],
+      },
       "regexp.c",
       { path: "pack_starter.c", implicitInputs: packs(cfg) ? [packStarter(cfg)] : [] },
       ...["dtoa.c", "libregexp.c", "libunicode.c"].map(name => join("engine", name)),
@@ -104,7 +110,7 @@ export const quickjs: Dependency = {
     headers: { "units.h": includesOfUnits(cfg) },
     defines: { ...definesOf(cfg), ...(packs(cfg) ? { LOKMA_PACK_STARTER: packStarter(cfg) } : {}) },
     cflags: ["-funsigned-char", "-w", "-mno-implicit-float"],
-    groups: cfg.core === "jsc" ? [{ name: "jsc-core", sources: filesOfPort(cfg).map(({ path, cflags }) => ({ path, cflags })), includes, cflags: ["-std=gnu23", "-funsigned-char", "-w", "-DLOKMA_CORE=1"] }] : [],
+    groups: cfg.core === "jsc" ? [{ name: "jsc-core", sources: filesOfPort(cfg).map(({ path, cflags }) => ({ path, cflags })), includes, cflags: ["-std=gnu23", "-funsigned-char", "-w", "-D_GNU_SOURCE", "-DLOKMA_CORE=1"] }] : [],
     steps: [...bytecodeSteps(cfg), ...packSteps(cfg)],
   }),
 

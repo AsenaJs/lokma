@@ -3,7 +3,7 @@
 Each folder has the name that it has in JavaScriptCore. `borders/` holds the headers: what one part may expect of another, and in `borders/standin/` stand-ins for tests. The licence of what was taken over from
 JavaScriptCore, names and lists, is in [borders/LICENSE-JavaScriptCore.md](borders/LICENSE-JavaScriptCore.md).
 
-**Nothing here is in a program yet.** `LOKMA_CORE` decides which core the engine has; `scripts/build.ts --core=jsc` sets it, `scripts/build/lokma/core.ts` holds what a build has without it.
+The default build uses `today`. The `--engine=quickjs --core=jsc` configuration defines `LOKMA_CORE` and requires a production `jsc/engine.c` entry point. The 1.N23.1 test driver generates its own `engine.c` in its output directory. That test translation unit includes test-only support and cannot supply the production entry point.
 
 | Name | Meaning |
 |---|---|

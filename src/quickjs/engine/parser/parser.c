@@ -453,7 +453,7 @@ static JSValue js_throw_type_error_text(JSContext *ctx, DynBuf *message)
 
 /// The instruction that an error comes from, and the text of its expression when the function has one.
 typedef struct JSThrowSite {
-    JSFunctionBytecode *b;
+    JSCode *b;
     uint32_t pc;
     int op;
     bool in_function;
@@ -461,20 +461,23 @@ typedef struct JSThrowSite {
     int text_len;
 } JSThrowSite;
 
-static bool js_find_source_range(JSFunctionBytecode *b, uint32_t pc,
+static bool js_find_source_range(JSCode *b, uint32_t pc,
                                  JSThrowSite *site)
 {
     const uint8_t *p, *p_end;
     uint32_t entry_pc, start, len, val, found_pc, found_start, found_len;
     int32_t diff;
     int ret;
+    size_t whole_len;
+    int ranges_len;
+    const char *whole = js_code_whole_text(b, &whole_len);
+    p = js_listing_ranges(b, &ranges_len);
 
-    if (!b->text || !b->ranges_len)
+    if (!whole || !ranges_len)
         return false;
-    p = b->pc2line_buf + js_pc2line_len(b);
-    p_end = p + b->ranges_len;
+    p_end = p + ranges_len;
     entry_pc = 0;
-    start = b->source ? b->source - b->text->buf : 0;
+    start = js_code_text(b) ? js_code_text(b) - whole : 0;
     found_pc = found_start = found_len = 0;
     while (p < p_end) {
         ret = get_leb128(&val, p, p_end);
@@ -497,19 +500,19 @@ static bool js_find_source_range(JSFunctionBytecode *b, uint32_t pc,
         found_start = start;
         found_len = len;
     }
-    if (!found_len || found_pc >= b->byte_code_len ||
-        pc >= found_pc + short_opcode_info(b->byte_code_buf[found_pc]).size ||
-        found_start > b->text->len || found_len > b->text->len - found_start)
+    if (!found_len || found_pc >= js_listing_length(b) ||
+        pc >= found_pc + short_opcode_info(js_listing_bytes(b)[found_pc]).size ||
+        found_start > whole_len || found_len > whole_len - found_start)
         return false;
     site->pc = found_pc;
-    site->text = b->text->buf + found_start;
+    site->text = whole + found_start;
     site->text_len = found_len;
     return true;
 }
 
 static bool js_find_throw_site(JSContext *ctx, JSThrowSite *site)
 {
-    JSFunctionBytecode *b;
+    JSCode *b;
     uint32_t pc, pos, size;
 
     memset(site, 0, sizeof(*site));
@@ -520,18 +523,18 @@ static bool js_find_throw_site(JSContext *ctx, JSThrowSite *site)
     if (!b || !walk.pc)
         return false;
     pc = js_walk_position(&walk);
-    if (pc >= b->byte_code_len)
+    if (pc >= js_listing_length(b))
         return false;
     site->b = b;
     if (!js_find_source_range(b, pc, site)) {
-        for (pos = 0; pos < b->byte_code_len; pos += size) {
-            size = short_opcode_info(b->byte_code_buf[pos]).size;
+        for (pos = 0; pos < js_listing_length(b); pos += size) {
+            size = short_opcode_info(js_listing_bytes(b)[pos]).size;
             if (pc < pos + size)
                 break;
         }
         site->pc = pos;
     }
-    site->op = b->byte_code_buf[site->pc];
+    site->op = js_listing_bytes(b)[site->pc];
     return true;
 }
 
@@ -560,7 +563,7 @@ enum { JS_OPERAND_WINDOW = 64 };
 /// The instructions before the one that threw, to name an operand of a function that has no text.
 typedef struct JSOperandReader {
     JSContext *ctx;
-    JSFunctionBytecode *b;
+    JSCode *b;
     DynBuf *out;
     int count;
     uint32_t pc[JS_OPERAND_WINDOW];
@@ -593,7 +596,7 @@ static int js_jump_operand(const uint8_t *pc, int *diff)
 static void js_start_operand_reader(JSContext *ctx, JSOperandReader *r,
                                     const JSThrowSite *site, DynBuf *out)
 {
-    const uint8_t *code = site->b->byte_code_buf;
+    const uint8_t *code = js_listing_bytes(site->b);
     uint32_t pos = 0, target;
     int skip = 0, i = 0, diff, operand;
 
@@ -603,7 +606,7 @@ static void js_start_operand_reader(JSContext *ctx, JSOperandReader *r,
     r->count = 0;
     while (pos <= site->pc) {
         r->pc[i++ % JS_OPERAND_WINDOW] = pos;
-        pos += short_opcode_info(site->b->byte_code_buf[pos]).size;
+        pos += short_opcode_info(js_listing_bytes(site->b)[pos]).size;
     }
     r->count = min_int(i, JS_OPERAND_WINDOW);
     if (i > JS_OPERAND_WINDOW) {
@@ -648,7 +651,7 @@ static int js_find_operand(const JSOperandReader *r, int at, int depth,
     int diff;
 
     while (!r->is_target[at] && --at >= 0) {
-        const uint8_t *pc = r->b->byte_code_buf + r->pc[at];
+        const uint8_t *pc = js_listing_bytes(r->b) + r->pc[at];
         const JSOpCode *oi = &short_opcode_info(*pc);
         if (js_jump_operand(pc, &diff))
             return -1;
@@ -705,21 +708,21 @@ static void js_put_any_operand(JSOperandReader *r, int at, int depth)
 /// Writes the expression that pushed a value, as far as the instructions tell it: names, properties and calls.
 static bool js_put_operand(JSOperandReader *r, int at, int depth)
 {
-    JSFunctionBytecode *b = r->b;
+    JSCode *b = r->b;
     const uint8_t *pc;
     int op, slot, idx;
 
     at = js_find_operand(r, at, depth, &slot);
     if (at < 0)
         return false;
-    pc = b->byte_code_buf + r->pc[at];
+    pc = js_listing_bytes(b) + r->pc[at];
     op = *pc;
     switch(op) {
     case OP_get_loc:
     case OP_get_loc_check:
         idx = get_u16(pc + 1);
     local:
-        return js_put_atom_name(r, b->vardefs[b->arg_count + idx].var_name);
+        return js_put_atom_name(r, js_listing_variables(b)[js_code_argument_count(b) + idx].var_name);
     case OP_get_loc8:
         idx = pc[1];
         goto local;
@@ -735,7 +738,7 @@ static bool js_put_operand(JSOperandReader *r, int at, int depth)
     case OP_get_arg:
         idx = get_u16(pc + 1);
     arg:
-        return js_put_atom_name(r, b->vardefs[idx].var_name);
+        return js_put_atom_name(r, js_listing_variables(b)[idx].var_name);
     case OP_get_arg0:
     case OP_get_arg1:
     case OP_get_arg2:
@@ -746,7 +749,7 @@ static bool js_put_operand(JSOperandReader *r, int at, int depth)
     case OP_get_var_ref_check:
         idx = get_u16(pc + 1);
     var_ref:
-        return js_put_atom_name(r, b->closure_var[idx].var_name);
+        return js_put_atom_name(r, js_listing_captured(b, idx)->var_name);
     case OP_get_var_ref0:
     case OP_get_var_ref1:
     case OP_get_var_ref2:
@@ -860,7 +863,7 @@ static void js_put_call_arguments(JSOperandReader *r, int at, int count)
         pos = js_find_operand(r, at, depth, &slot);
         if (pos < 0)
             goto fail;
-        switch (r->b->byte_code_buf[r->pc[pos]]) {
+        switch (js_listing_bytes(r->b)[r->pc[pos]]) {
         case OP_get_loc: case OP_get_loc_check: case OP_get_loc8:
         case OP_get_loc0: case OP_get_loc1: case OP_get_loc2: case OP_get_loc3: case OP_get_loc0_loc1:
         case OP_get_arg: case OP_get_arg0: case OP_get_arg1: case OP_get_arg2: case OP_get_arg3:
@@ -899,7 +902,7 @@ static bool js_put_site_text(JSContext *ctx, const JSThrowSite *site,
         return true;
     }
     js_start_operand_reader(ctx, &reader, site, out);
-    pc = site->b->byte_code_buf + site->pc;
+    pc = js_listing_bytes(site->b) + site->pc;
     at = reader.count - 1;
     switch(site->op) {
     case OP_call:
@@ -1026,18 +1029,18 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
     JSShapeProperty *prs;
     const char *name;
 
-    if (p->class_id == JS_CLASS_PROXY) {
+    if (js_class_of(p) == JS_CLASS_PROXY) {
         dbuf_putstr(out, "ProxyObject");
         return;
     }
-    for (p1 = p; p1 && p1->class_id != JS_CLASS_PROXY; p1 = p1->shape->proto) {
+    for (p1 = p; p1 && js_class_of(p1) != JS_CLASS_PROXY; p1 = p1->shape->proto) {
         if (find_own_property(&pr, p1, JS_ATOM_constructor)) {
             if (js_put_constructor_name(ctx, out, p1))
                 return;
             break;
         }
     }
-    for (p1 = p; p1 && p1->class_id != JS_CLASS_PROXY; p1 = p1->shape->proto) {
+    for (p1 = p; p1 && js_class_of(p1) != JS_CLASS_PROXY; p1 = p1->shape->proto) {
         prs = find_own_property(&pr, p1, JS_ATOM_Symbol_toStringTag);
         if (!prs)
             continue;
@@ -1065,7 +1068,7 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
         return;
     }
     dbuf_putstr(out, JS_AtomGetStr(ctx, buf, sizeof(buf),
-                                   ctx->rt->class_array[p->class_id].class_name));
+                                   js_class_name(ctx->rt, js_class_of(p))));
 }
 
 /// A stop that comes meanwhile stays pending, and js_throw_type_error_text() leaves it at that.
@@ -1124,7 +1127,7 @@ static JSValue js_throw_not_iterable(JSContext *ctx, JSValueConst val)
     if (site.b && site.in_function && site.op == OP_call_constructor)
         return JS_ThrowTypeError(ctx, "Type error");
     if (site.b && !site.in_function && site.op == OP_for_of_start &&
-        site.b->byte_code_buf[site.pc + 1] == OP_drop)
+        js_listing_bytes(site.b)[site.pc + 1] == OP_drop)
         return JS_ThrowTypeErrorNotAFunction(ctx, JS_UNDEFINED);
     if (JS_IsObject(val))
         return JS_ThrowTypeError(ctx, "{} is not iterable");
@@ -1316,13 +1319,13 @@ static JSValue js_throw_invalid_right_side(JSContext *ctx, JSValueConst val,
 /// such as `o.x` in `({ a: o.x } = value)` reads properties of other objects before.
 static JSAtom js_first_destructured_property(const JSThrowSite *site)
 {
-    const uint8_t *code = site->b->byte_code_buf;
+    const uint8_t *code = js_listing_bytes(site->b);
     uint32_t pos = site->pc;
     int i, diff, pop_count, depth = 0;
 
     for (i = 0; i < 32; i++) {
         pos += short_opcode_info(code[pos]).size;
-        if (pos >= site->b->byte_code_len || js_jump_operand(code + pos, &diff))
+        if (pos >= js_listing_length(site->b) || js_jump_operand(code + pos, &diff))
             break;
         switch(code[pos]) {
         case OP_get_field:
@@ -1402,7 +1405,7 @@ static JSValue js_throw_to_object(JSContext *ctx, JSValueConst val)
 
     js_find_throw_site(ctx, &site);
     if (js_starts_destructuring(&site)) {
-        const uint8_t *next = site.b->byte_code_buf + site.pc + 1;
+        const uint8_t *next = js_listing_bytes(site.b) + site.pc + 1;
         if (*next != OP_put_loc && *next != OP_put_loc8 &&
             !(*next >= OP_put_loc0 && *next <= OP_put_loc3))
             return js_throw_destructuring(ctx, &site);
@@ -4260,7 +4263,7 @@ static __exception int js_parse_template(JSParseState *s, int call, int *argc)
             if (js_parse_string(s, '`', true, p, &cooked, &p))
                 return -1;
             str = JS_VALUE_GET_STRING(cooked.u.str.str);
-            if (str->len != 0 || depth == 0) {
+            if (js_text_length(str) != 0 || depth == 0) {
                 ret = emit_push_const(s, cooked.u.str.str, 1);
                 JS_FreeValue(s->ctx, cooked.u.str.str);
                 if (ret)
@@ -5944,7 +5947,7 @@ static __exception int get_lvalue(JSParseState *s, int *popcode, int *pscope,
             emit_op(s, OP_get_array_el);
             break;
         case OP_get_super_value:
-            emit_op(s, OP_to_propkey);
+            emit_op(s, OP_to_propkey2);
             emit_op(s, OP_dup3);
             emit_op(s, OP_get_super_value);
             break;
@@ -6777,6 +6780,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
     JSImportPhase import_phase;
     bool is_meta;
     int new_line_num = 0, new_col_num = 0;
+    JSSourceLoc super_loc = { 0, 0 };
+    int super_this_end = -1;
     bool accept_lparen = (parse_flags & PF_POSTFIX_CALL) != 0;
     const uint8_t *start_ptr = s->new_ptr ? s->new_ptr : s->token.ptr;
 
@@ -7010,6 +7015,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
         }
         break;
     case TOK_SUPER:
+        super_loc = js_token_loc(s);
         if (next_token(s))
             return -1;
         if (s->token.val == '(') {
@@ -7026,6 +7032,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             emit_op(s, OP_scope_get_var);
             emit_atom(s, JS_ATOM_this);
             emit_u16(s, 0);
+            super_this_end = s->cur_func->byte_code.size;
+            emit_op(s, OP_nop);
             emit_op(s, OP_scope_get_var);
             emit_atom(s, JS_ATOM_home_object);
             emit_u16(s, 0);
@@ -7232,7 +7240,15 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                     }
                     break;
                 case OP_get_super_value:
-                    fd->byte_code.buf[fd->last_opcode_pos] = OP_get_array_el;
+                    if (super_this_end >= 0) {
+                        fd->byte_code.buf[super_this_end] = OP_dup;
+                    } else {
+                        fd->byte_code.size = fd->last_opcode_pos;
+                        emit_op(s, OP_dup3);
+                        emit_op(s, OP_get_super_value);
+                        emit_op(s, OP_nip);
+                        emit_op(s, OP_nip);
+                    }
                     /* on stack: this func_obj */
                     opcode = OP_get_array_el;
                     drop_count = 2;
@@ -7444,6 +7460,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                     JS_FreeValue(s->ctx, val);
                     if (ret)
                         return -1;
+                    emit_source_loc_at(s, super_loc.line_num, super_loc.col_num);
+                    emit_source_range(s, start_ptr, s->buf_ptr);
                     emit_op(s, OP_get_super_value);
                 } else {
                     if (has_optional_chain) {
@@ -7472,6 +7490,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             if (js_parse_expect(s, ']'))
                 return -1;
             if (prev_op == OP_get_super) {
+                emit_source_loc_at(s, super_loc.line_num, super_loc.col_num);
+                emit_source_range(s, start_ptr, s->last_ptr);
                 emit_op(s, OP_get_super_value);
             } else {
                 emit_source_loc_at(s, line_num, col_num);
@@ -10334,18 +10354,19 @@ static JSModuleDef *js_new_module_def(JSContext *ctx, JSAtom name)
         return NULL;
     }
     JS_REF_COUNT(m) = 1;
+    JS_CELL_KIND(m, JS_TAG_MODULE);
     m->module_name = name;
-    m->module_ns = JS_UNDEFINED;
-    m->deferred_ns = JS_UNDEFINED;
-    m->func_obj = JS_UNDEFINED;
-    m->eval_exception = JS_UNDEFINED;
-    m->completion = JS_UNDEFINED;
-    m->meta_obj = JS_UNDEFINED;
-    m->promise = JS_UNDEFINED;
-    m->resolving_funcs[0] = JS_UNDEFINED;
-    m->resolving_funcs[1] = JS_UNDEFINED;
-    m->private_value = JS_UNDEFINED;
-    m->attributes = JS_UNDEFINED;
+    WriteBarrier_initialize(&m->module_ns, JS_UNDEFINED);
+    WriteBarrier_initialize(&m->deferred_ns, JS_UNDEFINED);
+    WriteBarrier_initialize(&m->func_obj, JS_UNDEFINED);
+    WriteBarrier_initialize(&m->eval_exception, JS_UNDEFINED);
+    WriteBarrier_initialize(&m->completion, JS_UNDEFINED);
+    WriteBarrier_initialize(&m->meta_obj, JS_UNDEFINED);
+    WriteBarrier_initialize(&m->promise, JS_UNDEFINED);
+    WriteBarrier_initialize(&m->resolving_funcs[0], JS_UNDEFINED);
+    WriteBarrier_initialize(&m->resolving_funcs[1], JS_UNDEFINED);
+    WriteBarrier_initialize(&m->private_value, JS_UNDEFINED);
+    WriteBarrier_initialize(&m->attributes, JS_UNDEFINED);
     list_add_tail(&m->link, &ctx->loaded_modules);
     return m;
 }
@@ -10357,7 +10378,7 @@ static void js_mark_module_def(JSRuntime *rt, JSModuleDef *m,
 
     for(i = 0; i < m->req_module_entries_count; i++) {
         JSReqModuleEntry *rme = &m->req_module_entries[i];
-        JS_MarkValue(rt, rme->attributes, mark_func);
+        WriteBarrier_mark(rt, &rme->attributes, mark_func);
     }
 
     for(i = 0; i < m->export_entries_count; i++) {
@@ -10368,18 +10389,18 @@ static void js_mark_module_def(JSRuntime *rt, JSModuleDef *m,
         }
     }
 
-    JS_MarkValue(rt, m->module_ns, mark_func);
-    JS_MarkValue(rt, m->deferred_ns, mark_func);
-    JS_MarkValue(rt, m->func_obj, mark_func);
-    JS_MarkValue(rt, m->eval_exception, mark_func);
-    JS_MarkValue(rt, m->completion, mark_func);
+    WriteBarrier_mark(rt, &m->module_ns, mark_func);
+    WriteBarrier_mark(rt, &m->deferred_ns, mark_func);
+    WriteBarrier_mark(rt, &m->func_obj, mark_func);
+    WriteBarrier_mark(rt, &m->eval_exception, mark_func);
+    WriteBarrier_mark(rt, &m->completion, mark_func);
     if (m->body)
         mark_func(rt, &m->body->header);
-    JS_MarkValue(rt, m->meta_obj, mark_func);
-    JS_MarkValue(rt, m->promise, mark_func);
-    JS_MarkValue(rt, m->resolving_funcs[0], mark_func);
-    JS_MarkValue(rt, m->resolving_funcs[1], mark_func);
-    JS_MarkValue(rt, m->private_value, mark_func);
-    JS_MarkValue(rt, m->attributes, mark_func);
+    WriteBarrier_mark(rt, &m->meta_obj, mark_func);
+    WriteBarrier_mark(rt, &m->promise, mark_func);
+    WriteBarrier_mark(rt, &m->resolving_funcs[0], mark_func);
+    WriteBarrier_mark(rt, &m->resolving_funcs[1], mark_func);
+    WriteBarrier_mark(rt, &m->private_value, mark_func);
+    WriteBarrier_mark(rt, &m->attributes, mark_func);
 }
 

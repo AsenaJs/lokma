@@ -159,14 +159,14 @@ static inline __attribute__((always_inline)) JSValue async_func_go_on(JSContext 
                     rt->current_stack_frame = sf->prev_frame;
                     return ret_val;
                 }
-                return JS_CallInternal(ctx, JS_MKPTR(JS_TAG_INT, sf), s->this_val, JS_UNDEFINED,
+                return JS_CallInternal(ctx, JS_VALUE_OF_FRAME(sf), s->this_val, JS_UNDEFINED,
                                        s->argc, vc(sf->arg_buf), JS_CALL_FLAG_T2_FRAME);
             }
         }
     }
 
     /* the tag does not matter provided it is not an object */
-    func_obj = JS_MKPTR(JS_TAG_INT, s);
+    func_obj = JS_VALUE_OF_FRAME(s);
     return JS_CallInternal(ctx, func_obj, s->this_val, JS_UNDEFINED,
                            s->argc, vc(s->frame.arg_buf),
                            JS_CALL_FLAG_GENERATOR);
@@ -525,8 +525,8 @@ static JSValue js_async_function_call1(JSContext *ctx, JSValueConst func_obj,
     s->resolving_funcs[1] = JS_UNDEFINED;
     s->job.job_func = js_async_step_job;
     s->job.argc = 1;
-    s->job.argv[0] = JS_UNDEFINED;
-    s->job.async_context = JS_UNDEFINED;
+    WriteBarrier_initialize(&s->job.argv[0], JS_UNDEFINED);
+    WriteBarrier_initialize(&s->job.async_context, JS_UNDEFINED);
 
     promise = js_promise_new_plain(ctx);
     if (JS_IsException(promise))
@@ -1064,3 +1064,14 @@ static JSValue js_async_generator_function_call(JSContext *ctx,
     return JS_EXCEPTION;
 }
 
+static JSValue js_waiting_generator_function(JSValueConst generator)
+{
+    const JSAsyncGeneratorData *s = JS_GetOpaque(generator, JS_CLASS_ASYNC_GENERATOR);
+    if (s->state == JS_ASYNC_GENERATOR_STATE_COMPLETED || s->state == JS_ASYNC_GENERATOR_STATE_AWAITING_RETURN)
+        return JS_UNDEFINED;
+    return s->func_state.frame.cur_func;
+}
+
+#ifndef LOKMA_CORE
+#include "../doors_promise_today.h"
+#endif

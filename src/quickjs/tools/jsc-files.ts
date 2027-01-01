@@ -50,13 +50,10 @@ const onlyInTests = /(Dump|Dumper|DumpEffects|Validate|ValidateUnlinked)\.c$/;
 const interpreter = ["-O2", "-fomit-frame-pointer", "-fno-vectorize", "-fno-slp-vectorize", "-fno-unroll-loops", "-fno-stack-protector", "-ffunction-sections"];
 const fixed = ["-ffixed-r12", "-ffixed-r13", "-ffixed-r14", "-ffixed-r15"];
 
-/** Functions that the interpreter and machine code call with the frame's registers in use. */
 const calledByTheFrame = /\/(CommonSlowPaths|JITOperations|JITPropertyAccess|DFGOperations|FTLOperations)\w*\.c$/;
-/** A compile leaves from any depth through DFGGate.h where a node or a phase is not written yet. */
-const compiler = /^jsc\/(dfg|wtf\/graph|ftl|b3)[/]/;
 
 function flagsOf(path: string, processor: Processor): string[] {
-  if (!path.startsWith("jsc/llint/")) return ["-Os", ...(processor === "x64" && calledByTheFrame.test(path) ? fixed : []), ...(compiler.test(path) ? ["-include", "jsc/dfg/DFGGate.h"] : [])];
+  if (!path.startsWith("jsc/llint/")) return ["-Os", ...(processor === "x64" && calledByTheFrame.test(path) ? fixed : [])];
   const isFrame = path === "jsc/llint/LLIntStubs.c" || path.startsWith("jsc/llint/LowLevelInterpreter");
   return [...(isFrame ? interpreter : ["-Os"]), ...(processor === "x64" ? fixed : [])];
 }
@@ -65,7 +62,7 @@ export function jscFiles(quickjs: string, processor: Processor, forTests: boolea
   return readdirSync(join(quickjs, "jsc"), { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile() && entry.name.endsWith(".c"))
     .map(entry => join(entry.parentPath, entry.name).slice(quickjs.length + 1).replaceAll("\\", "/"))
-    .filter(path => !path.startsWith("jsc/borders/") && !inTheUnit.test(path) && path !== "jsc/engine.c" && basename(path) !== "generateYarrTables.c")
+    .filter(path => !path.startsWith("jsc/borders/") && !inTheUnit.test(path) && path !== "jsc/engine.c" && path !== "jsc/yarr/generateYarrTables.c")
     .filter(path => processors.every(([name, only]) => only === processor || !name.test(basename(path))))
     .filter(path => forTests || !onlyInTests.test(path))
     .sort()

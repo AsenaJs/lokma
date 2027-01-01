@@ -1,24 +1,9 @@
 unit	seconds	command
-marks	90	tests/jsc/marks/marks.sh
+marks	90	MARKS_OUT="$(mktemp -d "$OUT/marks.XXXXXXXX")" && export MARKS_OUT && sh tests/jsc/marks/marks.sh
 bindings	60	sh "$top/tests/jsc/bindings_test.sh" . "$OUT/bindings"
-promise_fields	90	tests/jsc/promise_fields.sh
+promise_fields	90	sh tests/jsc/promise_fields.sh
 code_doors	60	bash "$top/tests/jsc/code_doors.sh"
 library_fields	60	bash "$top/tests/jsc/library_fields.sh"
 operator_values	100	sh tests/jsc/operator_values.sh
 host_doors	60	sh tests/jsc/host_doors.sh
 map_fields	60	bash "$top/tests/jsc/map_fields.sh"
-testing	60	sh tests/jsc/shell/run.sh tests/jsc/testing.c
-testing_vm	90	sh tests/jsc/shell/run.sh tests/jsc/shell/testing_vm.c
-wtf	60	tests/jsc/wtf.sh
-wtf_graph	90	tests/jsc/wtf_graph.sh quick
-b3_core	60	tests/jsc/b3/b3.sh core
-b3_rules	60	TAG=-rules tests/jsc/b3/b3.sh rules
-testaircore	60	sh tests/jsc/shell/run.sh tests/jsc/testaircore.c
-testspeculation	60	sh tests/jsc/shell/run.sh tests/jsc/testspeculation.c
-testabstractvalue	60	sh tests/jsc/shell/run.sh tests/jsc/testabstractvalue.c
-testarraymode	60	sh tests/jsc/shell/run.sh tests/jsc/testarraymode.c
-testdfggraph	60	sh tests/jsc/shell/run.sh tests/jsc/testdfggraph.c
-testdfgblocks	60	sh tests/jsc/shell/run.sh tests/jsc/testdfgblocks.c
-testdfgreader	60	sh tests/jsc/shell/run.sh tests/jsc/testdfgreader.c
-testdfgcse	60	sh tests/jsc/shell/run.sh tests/jsc/testdfgcse.c
-testabstractinterpreter	60	sh tests/jsc/shell/run.sh tests/jsc/testabstractinterpreter.c

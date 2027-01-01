@@ -1,0 +1,146 @@
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+class Files(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.out = self.root / "out"
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.jsc = self.root / "jsc"
+        self.jsc.mkdir()
+        self.script = self.root / "tests/jsc/files.sh"
+        self.script.parent.mkdir(parents=True)
+        here = Path(__file__).resolve().parent
+        shutil.copy(here / "files.sh", self.script)
+        (self.root / "tools").mkdir()
+        shutil.copy(here.parents[1] / "tools/jsc-files.ts", self.root / "tools")
+        self.source = self.jsc / "Example.c"
+        self.source.write_text("#include <stdint.h>\nint64_t example(void) { return 42; }\n")
+
+    def tool(self, name, body):
+        path = self.bin / name
+        path.write_text("#!/bin/sh\n" + body + "\n")
+        path.chmod(0o755)
+
+    def check(self, target="x64", error=None):
+        env = dict(os.environ, OUT=str(self.out), PATH=f"{self.bin}:{os.environ['PATH']}")
+        run = subprocess.run(["sh", self.script, target], env=env, capture_output=True, text=True)
+        log = run.stdout + run.stderr
+        if error:
+            self.assertNotEqual(run.returncode, 0, log)
+            self.assertIn(error, log)
+        else:
+            self.assertEqual(run.returncode, 0, log)
+            self.assertIn(f"{target}: 1 files, 1 of them for a program", log)
+        return self.out / f"objects-{target}"
+
+    def test_targets(self):
+        clang = shutil.which("clang")
+        self.tool("clang", f'echo "$@" > "$OUT/flags"\nexec "{clang}" "$@"')
+        for host, native in (("x86_64", "x64"), ("aarch64", "arm64")):
+            self.tool("uname", f'if [ "$1" = -m ]; then echo {host}; else exec /usr/bin/uname "$@"; fi')
+            for target, arch, machine in (("x64", "x86_64", 62), ("arm64", "aarch64", 183)):
+                if native == target and host != os.uname().machine:
+                    continue
+                with self.subTest(host=host, target=target):
+                    out = self.check(target)
+                    flags = (self.out / "flags").read_text()
+                    if native == target and os.uname().sysname == "Linux":
+                        self.assertNotIn("--target=", flags)
+                    else:
+                        self.assertIn(f"--target={arch}-unknown-linux-gnu", flags)
+                    obj = (out / "jsc_Example.c.o").read_bytes()
+                    self.assertEqual(obj[:4], b"\x7fELF")
+                    self.assertEqual(int.from_bytes(obj[18:20], "little"), machine)
+                    self.assertEqual((out / "here").read_text(), "example\n")
+
+    def test_table_generator_is_a_separate_program(self):
+        yarr = self.jsc / "yarr"
+        yarr.mkdir()
+        (yarr / "generateYarrTables.c").write_text("int main(void) { return 0; }\n")
+        out = self.check()
+        for kind in ("program", "tests"):
+            self.assertNotIn("generateYarrTables.c", (out / f"{kind}.tsv").read_text())
+
+    def test_required_manifests(self):
+        self.source.rename(self.jsc / "ExampleDump.c")
+        self.check(error="empty or invalid program manifest")
+        (self.jsc / "ExampleDump.c").unlink()
+        self.check(error="empty or invalid tests manifest")
+
+    def test_missing_program_entry(self):
+        manifest = self.root / "tools/jsc-files.ts"
+        manifest.write_text('console.log(process.argv[3] === "tests" ? "jsc/Example.c\\t-\\t-Os" : "jsc/Missing.c\\t-\\t-Os");\n')
+        self.check(error="program entries absent from tests")
+
+    def test_missing_headers(self):
+        self.tool("zig", 'echo "lib_dir = \\"$OUT/absent\\""')
+        foreign = "arm64" if os.uname().machine == "x86_64" else "x64"
+        self.check(foreign, f"missing {foreign} headers")
+
+    def test_compile_error(self):
+        self.source.write_text("int broken = ;\n")
+        self.check(error="does not compile: jsc/Example.c")
+
+    def test_missing_object(self):
+        self.check()
+        self.tool("clang", "exit 0")
+        self.check(error="llvm-nm failed for program")
+
+    def test_symbol_reader(self):
+        nm = shutil.which("llvm-nm")
+        self.tool("llvm-nm", "exit 127")
+        self.check(error="llvm-nm failed for program")
+        self.tool("llvm-nm", f'"{nm}" "$@"\nexit 1')
+        self.check(error="llvm-nm failed for program")
+        (self.jsc / "Other.c").write_text("int other;\n")
+        self.tool("llvm-nm", f'exec "{nm}" -g --format=sysv jsc_Example.c.o')
+        self.check(error="incomplete llvm-nm inspection of program")
+
+    def test_truncated_symbol_rows(self):
+        (self.jsc / "Other.c").write_text("int example(void) { return 23; }\n")
+        nm = shutil.which("llvm-nm")
+        self.tool("llvm-nm", f"\"{nm}\" \"$@\" | awk '/^Symbols from / {{ seen++ }} seen < 2 || !/\\|/'")
+        self.check(error="incomplete llvm-nm inspection of program")
+
+    def test_test_only_reference(self):
+        self.source.write_text("extern int dump(void); int example(void) { return dump(); }\n")
+        (self.jsc / "ExampleDump.c").write_text("int dump(void) { return 42; }\n")
+        out = self.check(error="only builds for tests")
+        self.assertEqual((out / "missed").read_text(), "dump\n")
+        nm = shutil.which("llvm-nm")
+        self.tool("llvm-nm", f'case "$*" in *Dump.c.o*) exit 1 ;; esac\nexec "{nm}" "$@"')
+        self.check(error="llvm-nm failed for tests")
+
+    def test_test_enabled_form(self):
+        self.source.write_text("#ifdef LOKMA_JIT_TESTS\n#error broken\n#endif\n")
+        self.check(error="does not compile: jsc/Example.c (tests)")
+        self.source.write_text("#ifdef LOKMA_JIT_TESTS\nint dump(void) { return 1; }\n#else\nextern int dump(void); int example(void) { return dump(); }\n#endif\n")
+        self.check(error="only builds for tests")
+
+    def test_matching_cpu_on_non_linux(self):
+        self.tool("uname", 'case "$1" in -m) echo arm64 ;; -s) echo Darwin ;; *) exec /usr/bin/uname "$@" ;; esac')
+        self.tool("zig", 'echo "lib_dir = \\"$OUT/absent\\""')
+        self.check("arm64", "missing arm64 headers")
+
+    def test_spaces_in_symbol(self):
+        self.source.write_text('int example(void) __asm__("example function");\nint example(void) { return 42; }\n')
+        out = self.check()
+        self.assertEqual((out / "here").read_text(), "example function\n")
+
+    def test_duplicate(self):
+        (self.jsc / "Other.c").write_text("int example(void) { return 1; }\n")
+        out = self.check(error="with two bodies")
+        self.assertEqual((out / "twice").read_text(), "example\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

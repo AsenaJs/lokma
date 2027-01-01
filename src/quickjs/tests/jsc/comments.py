@@ -1,28 +1,113 @@
 """Code comments are not allowed in the port. usage: comments.py [file or folder]..., without words jsc/ and tests/jsc/
 
 Allowed: doc comments (`///`, `//!`, `/** */`), the first line of a script (`#!`), a head with a licence."""
-import io, pathlib, re, sys, tokenize
+import io, pathlib, re, shlex, sys, tokenize
 
 top = pathlib.Path(__file__).resolve().parents[2]
 C = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*', re.S)
+JS = re.compile(C.pattern + r"|(?:^|[=(:,;!&|?{}\[~^%*<>+-]|\b(?:return|throw|case|yield|await|typeof|void|delete|in|of))\s*/(?![/*])(?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*", re.S | re.M)
+HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:[^ \t;&|()<>'"\\]|\\.|'[^']*'|"(?:\\.|[^"\\])*")+)""")
+
+
+def shell_comments(text):
+    """A hash starts a comment only at the beginning of an unquoted shell word."""
+    posix = re.match(r"^#![^\n]*\b(?:sh|dash)(?:\s|$)", text)
+    stack = []
+    pending = []
+    bodies = []
+    boundary = True
+    for number, line in enumerate(text.split("\n"), 1):
+        if bodies:
+            delimiter, strip_tabs = bodies[0]
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                bodies.pop(0)
+            continue
+        if number == 1 and line.startswith("#!"):
+            continue
+        i = 0
+        continued = False
+        while i < len(line):
+            char = line[i]
+            context = stack[-1] if stack else None
+            if char == context or (context == "ansi" and char == "'"):
+                stack.pop()
+                boundary = False
+            elif context == "'":
+                pass
+            elif char == "\\":
+                i += 1
+                continued = i == len(line)
+                if not continued:
+                    boundary = False
+            elif context == "ansi":
+                pass
+            elif context != '"' and line.startswith("$'", i):
+                stack.append("ansi")
+                i += 1
+            elif line.startswith("$((", i) or (not posix and context not in ('"', "}") and line.startswith("((", i)):
+                stack.extend(["arithmetic", "arithmetic"])
+                i += 2 if char == "$" else 1
+            elif line.startswith("$(", i):
+                stack.append(")")
+                boundary = True
+                i += 1
+            elif line.startswith("${", i):
+                stack.append("}")
+                i += 1
+            elif char == "`":
+                stack.append(char)
+                boundary = True
+            elif context == '"':
+                pass
+            elif char in "'\"":
+                stack.append(char)
+            elif context == "}":
+                pass
+            elif context == "arithmetic":
+                if char == "(":
+                    stack.append("arithmetic")
+                elif char == ")":
+                    stack.pop()
+                    boundary = False
+            elif char == "(":
+                stack.append("group")
+                boundary = True
+            elif char == ")" and context == "group":
+                stack.pop()
+                boundary = True
+            elif char == "#" and boundary:
+                yield number, line[i:].rstrip()
+                break
+            elif line.startswith("<<<", i):
+                i += 2
+                boundary = True
+            elif line.startswith("<<", i) and (match := HEREDOC.match(line, i)) and not match[2].startswith("#"):
+                pending.append((shlex.split(match[2])[0], bool(match[1])))
+                i = match.end() - 1
+                boundary = False
+            else:
+                boundary = char in " \t;&|()<>"
+            i += 1
+        if not continued:
+            boundary = True
+            if pending and (not stack or stack[-1] in (")", "`", "group")):
+                bodies, pending = pending, []
 
 
 def found_in(path):
     text = path.read_text(errors="replace")
     if path.suffix in (".c", ".h", ".def", ".ts", ".js", ".mjs"):
-        for each in C.finditer(text):
+        tokens = JS if path.suffix in (".js", ".ts", ".mjs") else C
+        for each in tokens.finditer(text):
             word = each[0]
             if word.startswith(("//", "/*")) and not word.startswith(("///", "//!", "/**")) and not re.search("copyright|licen[cs]e|SPDX", word, re.I):
-                if not (path.suffix in (".js", ".ts", ".mjs") and re.search(r"[(=,:]\s*$", text[max(0, each.start() - 3):each.start()])):
-                    yield text.count("\n", 0, each.start()) + 1, word
+                yield text.count("\n", 0, each.start()) + 1, word
     elif path.suffix == ".py":
         for token in tokenize.generate_tokens(io.StringIO(text).readline):
             if token.type == tokenize.COMMENT and not token.string.startswith("#!"):
                 yield token.start[0], token.string
     elif path.suffix == ".sh":
-        for number, line in enumerate(text.splitlines(), 1):
-            if re.match(r"\s*#(?!!|include|define|undef|if|else|endif|pragma)", line):
-                yield number, line.strip()
+        yield from shell_comments(text)
 
 
 files = []
