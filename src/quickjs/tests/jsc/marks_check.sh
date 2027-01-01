@@ -5,7 +5,7 @@ ulimit -c 0
 build_fixture() {
     "$LOKMA/tools/limited" free clang -std=c23 -D_GNU_SOURCE -DASSERT_ENABLED=1 -O1 -g1 -Wall -Wextra -Werror \
         -fsanitize=address,undefined -fno-sanitize-recover=all -I"$src/jsc/borders" -I"$src/jsc/heap" -I"$src/jsc/bytecode" \
-        "$@" "$src"/jsc/heap/[A-Z]*.c "$src"/jsc/wtf/{Arena,Lock,BitVector,Vector}.c -lm -pthread -o "$out/test"
+        "$@" "$src"/jsc/heap/[A-Z]*.c "$src"/jsc/runtime/HelperThreadPool.c "$src"/jsc/wtf/{Arena,Lock,BitVector,Vector,ConcurrentPtrHashSet}.c -lm -pthread -o "$out/test"
 }
 build_fixture "$src/tests/jsc/marks_check.c"
 "$LOKMA/tools/limited" run "$out/test" "$out/marks"
