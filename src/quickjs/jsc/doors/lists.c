@@ -297,7 +297,8 @@ void js_elements_reverse(JSObject *p)
     JSGlobalObject *ctx = lists_realm_of(p);
     if ((p->cell.indexingTypeAndMisc & CopyOnWrite) && !JSObject_convertFromCopyOnWrite(ctx, p))
         return;
-    JSValue *values = JSObject_indexingShape(p) >= ArrayStorageShape ? Butterfly_arrayStorage(p->butterfly)->vector : p->butterfly->contiguous;
+    JSValue *values = (JSValue *)(uintptr_t)js_elements_as_values(p);
+    RELEASE_ASSERT(values != NULL);
     for (uint32_t low = 0, high = length; low + 1 < high; low++) {
         JSValue held = __atomic_load_n(&values[low], __ATOMIC_RELAXED);
         __atomic_store_n(&values[low], __atomic_load_n(&values[--high], __ATOMIC_RELAXED), __ATOMIC_RELAXED);
