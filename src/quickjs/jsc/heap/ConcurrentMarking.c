@@ -73,11 +73,11 @@ void ParallelMarkers_end(Heap *h)
     ParallelMarkers *m = &h->markers;
     if (!m->visitorCount)
         return;
+    HelperThreadPool_setDemand(&m->client, 0);
     Lock_lock(&m->markingMutex);
     m->parallelMarkersShouldExit = true;
     Condition_notifyAll(&m->markingConditionVariable);
     Lock_unlock(&m->markingMutex);
-    HelperThreadPool_setDemand(&m->client, 0);
     HelperThreadPool_waitUntilIdle(&m->client);
     for (uint32_t i = 0; i < m->visitorCount; i++) {
         SlotVisitor *visitor = &m->visitors[i];
