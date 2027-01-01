@@ -6860,11 +6860,16 @@ bool lk_module_has_to_run(JSModuleDef *definition)
     return true;
 }
 
-/// The variable behind an export, also behind one that is exported again, with the module that holds it. NULL with an
+/// The variable behind an export, also behind one that is exported again, with the module that holds it. False with an
 /// exception, or without one if the module has none by that name, or one that reads from a mock.
 static bool module_export_variable(JSContext *ctx, JSModuleDef *definition, JSAtom name, JSBinding *variable, JSModuleDef **holder, int *index)
 {
-    return js_resolve_binding(ctx, definition, name, variable, holder, index) && !js_binding_is_live(*variable);
+    JSExportEntry *exported;
+    if (js_resolve_export(ctx, holder, &exported, definition, name) != JS_RESOLVE_RES_FOUND)
+        return false;
+    *index = exported - (*holder)->export_entries;
+    *variable = js_export_binding_at(*holder, *index);
+    return !js_binding_is_none(*variable) && !js_binding_is_live(*variable);
 }
 
 JSValue lk_module_unread_export(JSContext *ctx, JSModuleDef *definition, JSAtom name)

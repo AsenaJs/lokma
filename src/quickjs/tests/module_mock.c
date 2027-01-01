@@ -2101,6 +2101,15 @@ static void a_namespace_export_can_be_mocked(void)
     CHECK(run("const takes = await import('./takes_other.js'); log.push(takes.read()); mockModule('./linked.js', () => ({ other: { y: 'mock' } })); log.push(takes.read())"));
     CHECK(holds("log.join() === 'y,mock'"));
     end();
+    begin();
+    file("/app/impl.js", ESM, "export const x = 'impl'");
+    file("/app/barrel.js", ESM, "import * as api from './impl.js'; export { api }");
+    file("/app/read.js", ESM, "import { api } from './barrel.js'; export const read = () => api.x");
+    CHECK(run("const { read } = await import('./read.js'); log.push(read());"
+              "mockModule('./barrel.js', () => ({ api: { x: 'mock' } })); log.push(read());"
+              "vi.unmock('./barrel.js'); log.push(read())"));
+    CHECK(holds("log.join() === 'impl,mock,impl'"));
+    end();
 }
 
 static void a_factory_gets_the_original_outside_of_bun_test(void)

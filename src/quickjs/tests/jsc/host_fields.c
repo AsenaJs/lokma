@@ -74,7 +74,7 @@ static void a_ring_of_promises(int i)
 {
     js("globalThis.stack = ''; globalThis.a = (async () => { await 0; await b })(); globalThis.b = (async function round() { await 0; await 0; stack = new Error('r').stack; await a })()");
     living();
-    CHECK(holds("stack.split('\\n').length < 12 && delete globalThis.a && delete globalThis.b && delete globalThis.stack"));
+    CHECK(holds("stack.startsWith('Error: r\\n    at round') && stack.split('\\n').length < 12 && delete globalThis.a && delete globalThis.b && delete globalThis.stack"));
 }
 
 static void what_an_error_keeps(void)
@@ -103,7 +103,8 @@ static void the_doors(void)
     JSAtom a = JS_NewAtom(ctx, "a"), b = JS_NewAtom(ctx, "b"), c = JS_NewAtom(ctx, "c");
     CHECK(JS_VALUE_GET_INT(js_own_data(p, a)) == 5 && JS_IsUndefined(js_own_data(p, b)) && JS_IsUndefined(js_own_data(p, c)));
     CHECK(js_has_own(p, a) && js_has_own(p, b) && !js_has_own(p, c));
-    CHECK(js_same_structure(p, p));
+    JSObject *q = JS_VALUE_GET_OBJ(lk_decode(same));
+    CHECK(p != q && js_same_structure(p, q));
     CHECK(!js_same_structure(p, JS_VALUE_GET_OBJ(lk_decode(js("[]")))));
     CHECK(!js_is_watched(p));
     give("watched", object);
@@ -134,6 +135,7 @@ static void the_doors(void)
 
 static void begin_errors(void)
 {
+    JS_SetMaxStackSize(rt, 6 << 20);
     lk_error_install(ctx);
     js("Error.stackTraceLimit = 40");
 }
