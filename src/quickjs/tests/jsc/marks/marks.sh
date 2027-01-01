@@ -35,7 +35,7 @@ async function f(a) {
   using x = a();
   await using y = a();
   using z = a();
-  return z;
+  return function inner() { return eval("z"); };
 }
 function g(a) {
   for (using x of a) {

@@ -1087,6 +1087,12 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
         scope_idx = fd->scopes[scope_level].first;
         while (scope_idx >= 0) {
             vd = &fd->vars[scope_idx];
+#ifdef LOKMA_REGISTERS
+            if (vd->var_name == JS_ATOM__using_dispose_) {
+                scope_idx = vd->scope_next;
+                continue;
+            }
+#endif
             capture_var(fd, vd);
             get_closure_var(ctx, s, fd, JS_CLOSURE_LOCAL, scope_idx,
                             vd->var_name, vd->is_const, vd->is_lexical, vd->var_kind);
@@ -1194,6 +1200,12 @@ static __exception int add_closure_variables(JSContext *ctx, JSFunctionDef *s,
     /* Add lexical variables in scope at the point of evaluation */
     for (i = scope_idx; i >= 0;) {
         vd = &b->vardefs[b->arg_count + i];
+#ifdef LOKMA_REGISTERS
+        if (vd->var_name == JS_ATOM__using_dispose_) {
+            i = vd->scope_next;
+            continue;
+        }
+#endif
         if (vd->scope_level > 0) {
             JSClosureVar *cv = &s->closure_var[s->closure_var_count++];
             set_closure_from_var(ctx, cv, vd, i);

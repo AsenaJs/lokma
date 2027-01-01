@@ -395,7 +395,33 @@
      if (!vd->is_captured) {
          // the variable reference indexes and their count are stored on
          // 16 bits. Arguments and variables are limited separately, so
-@@ -44480,6 +44663,12 @@
+@@ -43559,6 +43742,12 @@
+         scope_idx = fd->scopes[scope_level].first;
+         while (scope_idx >= 0) {
+             vd = &fd->vars[scope_idx];
++#ifdef LOKMA_REGISTERS
++            if (vd->var_name == JS_ATOM__using_dispose_) {
++                scope_idx = vd->scope_next;
++                continue;
++            }
++#endif
+             capture_var(fd, vd);
+             get_closure_var(ctx, s, fd, JS_CLOSURE_LOCAL, scope_idx,
+                             vd->var_name, vd->is_const, vd->is_lexical, vd->var_kind);
+@@ -43666,6 +43855,12 @@
+     /* Add lexical variables in scope at the point of evaluation */
+     for (i = scope_idx; i >= 0;) {
+         vd = &b->vardefs[b->arg_count + i];
++#ifdef LOKMA_REGISTERS
++        if (vd->var_name == JS_ATOM__using_dispose_) {
++            i = vd->scope_next;
++            continue;
++        }
++#endif
+         if (vd->scope_level > 0) {
+             JSClosureVar *cv = &s->closure_var[s->closure_var_count++];
+             set_closure_from_var(ctx, cv, vd, i);
+@@ -44480,6 +44675,12 @@
                                  dbuf_put_u32(&bc_out, vd->func_pool_idx);
                                  dbuf_putc(&bc_out, OP_put_loc);
                                  dbuf_put_u16(&bc_out, scope_idx);
@@ -408,7 +434,7 @@
                              } else {
                                  /* XXX: should check if variable can be used
                                     before initialization */
-@@ -44524,6 +44713,20 @@
+@@ -44524,6 +44725,20 @@
 
          case OP_dispose_scope:
              {
@@ -429,7 +455,7 @@
                  int scope_idx, scope = get_u16(bc_buf + pos + 1);
                  bool is_async = s->scopes[scope].is_await_using;
 
-@@ -44575,6 +44778,7 @@
+@@ -44575,6 +44790,7 @@
                          break;
                      }
                  }
@@ -437,7 +463,7 @@
              }
              break;
 
-@@ -47198,11 +47402,15 @@
+@@ -47198,11 +47414,15 @@
          BlockEnv using_be;
          int has_using_be = 0;
 
@@ -453,7 +479,7 @@
              /* Check if a 'using' was encountered in the body scope */
              if (!has_using_be && fd->scopes[fd->body_scope].has_using) {
                  has_using_be = 1;
-@@ -47210,6 +47418,7 @@
+@@ -47210,6 +47430,7 @@
                  using_be.has_using = true;
                  using_be.using_scope_level = fd->body_scope;
              }
@@ -461,7 +487,7 @@
          }
 
          js_count_list_end(s, &list, s->token.ptr);
-@@ -47224,7 +47433,16 @@
+@@ -47224,7 +47445,16 @@
              goto fail;
          }
 
@@ -478,7 +504,7 @@
              int label_catch = fd->scopes[fd->body_scope].using_label_catch;
              int label_end = fd->scopes[fd->body_scope].using_label_end;
 
-@@ -47246,6 +47464,7 @@
+@@ -47246,6 +47476,7 @@
              emit_op(s, OP_throw);
 
              emit_label(s, label_end);
@@ -486,7 +512,7 @@
          } else {
              if (js_is_live_code(s)) {
                  emit_return(s, false);
-@@ -47408,6 +47627,9 @@
+@@ -47408,6 +47639,9 @@
              return -1;
      }
 
@@ -496,7 +522,7 @@
      int program = js_count_block(s, s->buf_start, JS_COUNTED_BLOCK);
      js_count_end(s, program, s->buf_end);
      JSCountedList list = js_count_list_begin(s);
-@@ -47415,6 +47637,7 @@
+@@ -47415,6 +47649,7 @@
          if (js_parse_source_element(s))
              return -1;
          js_count_after_statement(s, &list);
@@ -504,7 +530,7 @@
          /* Check if a 'using' was encountered at the body scope level */
          if (!has_using_be && fd->scopes[fd->body_scope].has_using) {
              has_using_be = 1;
-@@ -47422,9 +47645,14 @@
+@@ -47422,9 +47657,14 @@
              using_be.has_using = true;
              using_be.using_scope_level = fd->body_scope;
          }
@@ -666,37 +692,37 @@
 +parser/modules.c	shared	38477
 +parser/functions.c	shared	41417
 +parser/code.c	shared	42656
-+image/eval.c	shared	47746
-+image/image.c	shared	48129
-+library/lists.c	shared	50954
-+library/object.c	shared	51422
-+library/function.c	shared	52940
-+library/error.c	shared	53428
-+library/array.c	shared	53738
-+library/iterator.c	shared	55930
-+library/number.c	shared	57525
-+library/string.c	shared	57888
-+library/math.c	shared	59849
-+library/regexp.c	shared	60521
-+library/json.c	shared	62903
-+library/reflect.c	shared	63966
-+library/proxy.c	shared	64145
-+library/symbol.c	shared	65240
-+core/weak_keys.c	core	65371
-+library/map.c	shared	65546
-+library/generator.c	shared	67172
-+library/promise.c	shared	67864
-+library/async.c	shared	69517
-+library/uri.c	shared	69874
-+library/date.c	shared	70165
-+library/bigint_object.c	shared	71416
-+library/base_objects.c	shared	71677
-+library/typed_array.c	shared	72075
-+library/atomics.c	shared	75445
-+library/performance.c	shared	75999
-+library/weak.c	shared	76149
-+core/weak_dead.c	core	76569
-+library/callsite.c	shared	76879
-+library/domexception.c	shared	77075
-+library/base64.c	shared	77307
-+library/end.c	shared	78355
++image/eval.c	shared	47758
++image/image.c	shared	48141
++library/lists.c	shared	50966
++library/object.c	shared	51434
++library/function.c	shared	52952
++library/error.c	shared	53440
++library/array.c	shared	53750
++library/iterator.c	shared	55942
++library/number.c	shared	57537
++library/string.c	shared	57900
++library/math.c	shared	59861
++library/regexp.c	shared	60533
++library/json.c	shared	62915
++library/reflect.c	shared	63978
++library/proxy.c	shared	64157
++library/symbol.c	shared	65252
++core/weak_keys.c	core	65383
++library/map.c	shared	65558
++library/generator.c	shared	67184
++library/promise.c	shared	67876
++library/async.c	shared	69529
++library/uri.c	shared	69886
++library/date.c	shared	70177
++library/bigint_object.c	shared	71428
++library/base_objects.c	shared	71689
++library/typed_array.c	shared	72087
++library/atomics.c	shared	75457
++library/performance.c	shared	76011
++library/weak.c	shared	76161
++core/weak_dead.c	core	76581
++library/callsite.c	shared	76891
++library/domexception.c	shared	77087
++library/base64.c	shared	77319
++library/end.c	shared	78367

@@ -244,6 +244,9 @@ static void Marks_beside(JSContext *ctx, JSFunctionDef *fd)
 {
     functions++;
     if (nesting) {
+        for (int i = 0; i < fd->closure_var_count; i++)
+            if (fd->closure_var[i].var_name == JS_ATOM__using_dispose_)
+                fault(fd, i, "hidden resource captured by eval");
         check_marks(fd);
         check_places(fd);
         for (int i = 0; i < fd->var_count; i++)
