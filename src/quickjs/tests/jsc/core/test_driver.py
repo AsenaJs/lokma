@@ -77,7 +77,7 @@ int main(int argc, char **argv)
     c.pid = fork();
     CHECK(c.pid >= 0);
     if (!c.pid) {
-        fputc(argc > 2, c.answer);
+        fputc(argc - 2, c.answer);
         CHECK(fwrite(data, 1, length, c.answer) == length);
         CHECK(!fflush(c.answer));
         _Exit(0);
@@ -98,6 +98,7 @@ int main(int argc, char **argv)
             self.assertEqual(result.stdout, b"1\tran\t" + prefix + b"\xff\\0\\t\\r\\n\\\\n\n")
         path.write_bytes(b"1")
         self.assertEqual(subprocess.check_output(["limited", "run", binary, path, "throw"]), b"1\tthrew\t1\n")
+        self.assertEqual(subprocess.check_output(["limited", "run", binary, path, "defer", "row"]), b"1\tnot run\t1\n")
         path.write_bytes(b"")
         self.assertEqual(subprocess.check_output(["limited", "run", binary, path]), b"1\tran\t\n")
 
@@ -114,17 +115,17 @@ int main(int argc, char **argv)
 
     def test_table(self):
         rows = self.root / "rows"
-        rows.write_text(".\t-\t\t/suite/test/language/a.js\n.\t-\t\t/suite/test/language/b.js\n")
+        rows.write_text(".\t-\t\t/suite/test/language/a.js\n.\t-\t\t/suite/test/built-ins/RegExp/prototype/test/b.js\nml\tSyntaxError\t\t/suite/test/language/c.js\n")
         said = self.root / "said"
-        said.write_text("1\tran\tok\n2\tdoor\toperation\n")
+        said.write_text("1\tran\tok\n2\tdoor\toperation\n3\tnot run\tnegative phase deferred\n")
         errors = self.root / "errors"
         errors.write_text("")
         doors = self.root / "doors"
         doors.write_text("name\tfile\tstatus\towner\noperation\ta\tb\t1.N4\n")
         result = subprocess.check_output([sys.executable, "-I", HERE / "test262.py", "table",
                                           rows, said, errors, doors, self.root / "programs"], text=True)
-        self.assertIn("ALL\t2\t1\t0\t1", result)
-        self.assertIn("operation\t1.N4\tlanguage/b.js", result)
+        self.assertIn("ALL\t3\t1\t0\t1\t0\t0\t1", result)
+        self.assertIn("operation\t1.N4\tbuilt-ins/RegExp/prototype/test/b.js", result)
 
     def test_raw(self):
         suite = self.root / "suite"
@@ -140,6 +141,10 @@ int main(int argc, char **argv)
         result = subprocess.check_output(["limited", "run", "bun", HERE / "test262_bun.ts", rows, suite])
         self.assertEqual(result, b"raw.js\tok\n")
         (harness / "bad.js").write_text("throw new TypeError()")
+        test.write_text("if ($262.createRealm(null).global === globalThis) throw Error()")
+        rows.write_text(f".\t-\t\t{test}\n")
+        result = subprocess.check_output(["limited", "run", "bun", HERE / "test262_bun.ts", rows, suite])
+        self.assertEqual(result, b"raw.js\tok\n")
         test.write_text("print('ok')")
         rows.write_text(f"a\t-\t\t{test}\nm\t-\t\t{test}\n.\tTypeError\tbad.js\t{test}\n")
         result = subprocess.check_output(["limited", "run", "bun", HERE / "test262_bun.ts", rows, suite], text=True)

@@ -1,5 +1,5 @@
 """test262.py rows <test262> <test262.conf> <folder of tests>...: a row for each test that quickjs-ng's own list runs, for `engine test262` (test262.c).
-test262.py table <rows> <said.tsv> <test262_errors.txt> <core-doors.tsv> <programs.tsv>: by folder how many are right, wrong, stopped at a door or crashed; then what stops or breaks most, with its owner. """
+test262.py table <rows> <said.tsv> <test262_errors.txt> <core-doors.tsv> <programs.tsv> [suite]: by folder how many are right, wrong, stopped at a door or crashed; then what stops or breaks most, with its owner. """
 import collections
 import re
 import sys
@@ -41,14 +41,15 @@ def folder_of(name):
     return "/".join(parts[:3] if len(parts) > 1 and parts[1] in ("expressions", "statements") and len(parts) > 3 else parts[:2])
 
 
-def table(rows_file, said_file, errors_file, doors, programs):
+def table(rows_file, said_file, errors_file, doors, programs, suite=None):
     owners = {row[0]: row[3] for line in Path(doors).read_text().splitlines()[1:] if len(row := line.split("\t")) >= 4}
     tests = [l.split("\t") for l in Path(rows_file).read_text().split("\n") if l]
     said = {int(r[0]): (r[1], "\t".join(r[2:])) for r in (l.split("\t") for l in Path(said_file).read_text().split("\n") if l)}
     known = set(re.findall(r"^test262/test/([^:]+):", Path(errors_file).read_text(), re.M))
     by_folder, causes, kept = collections.defaultdict(collections.Counter), collections.defaultdict(list), []
     for i, (_, _, _, path) in enumerate(tests, 1):
-        name = path.rsplit("/test/", 1)[-1]
+        root = Path(suite).resolve() / "test" if suite else next(parent for parent in reversed(Path(path).parents) if parent.name == "test")
+        name = str(Path(path).relative_to(root))
         how, text = said.get(i, ("not run", ""))
         if how == "ran":
             how = "right" if text == "ok" else "WRONG"
@@ -72,4 +73,4 @@ def table(rows_file, said_file, errors_file, doors, programs):
 if sys.argv[1] == "rows":
     rows(Path(sys.argv[2]).resolve(), sys.argv[3], sys.argv[4:])
 else:
-    table(*sys.argv[2:7])
+    table(*sys.argv[2:8])

@@ -16,7 +16,7 @@ for (const row of readFileSync(rows, "utf8").split("\n").filter(Boolean)) {
   const make = (context: any = vm.createContext({})) => {
     context.print = (text: unknown) => (said = String(text));
     const global = vm.runInContext("globalThis", context);
-    global.$262 = { global, gc() {}, createRealm: make, evalScript: (text: string) => vm.runInContext(text, context), detachArrayBuffer: (b: ArrayBuffer) => structuredClone(b, { transfer: [b] }) };
+    global.$262 = { global, gc() {}, createRealm: () => make(), evalScript: (text: string) => vm.runInContext(text, context), detachArrayBuffer: (b: ArrayBuffer) => structuredClone(b, { transfer: [b] }) };
     return global.$262;
   };
   const context = vm.createContext({});

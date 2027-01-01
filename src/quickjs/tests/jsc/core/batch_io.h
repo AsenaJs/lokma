@@ -21,9 +21,10 @@ static void judge(Child *c, int status)
     first[strcspn(first, "\r\n")] = 0;
     if (WIFEXITED(status) && !WEXITSTATUS(status)) {
         CHECK(!fseek(c->answer, 0, SEEK_SET));
-        int threw = fgetc(c->answer);
-        CHECK(threw == 0 || threw == 1);
-        printf("%d\t%s\t", c->number, threw ? "threw" : "ran");
+        static const char *const statuses[] = { "ran", "threw", "not run" };
+        int statusByte = fgetc(c->answer);
+        CHECK(statusByte >= 0 && (size_t)statusByte < sizeof statuses / sizeof *statuses);
+        printf("%d\t%s\t", c->number, statuses[statusByte]);
         for (int ch; (ch = fgetc(c->answer)) != EOF;) {
             if (ch == '\\')
                 fputs("\\\\", stdout);

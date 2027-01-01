@@ -96,6 +96,11 @@ static void Test262_run(JSContext *ctx, const char *file, char *line, FILE *to)
 {
     char *letters = strsep(&line, "\t"), *wanted = strsep(&line, "\t"), *includes = strsep(&line, "\t"), *path = line, name[200], whole[300];
     CHECK(path);
+    if (strpbrk(letters, "lu")) {
+        fputc(2, to);
+        fputs("negative phase deferred", to);
+        return;
+    }
     fputc(0, to);
     JS_SetModuleLoaderFunc2(JS_GetRuntime(ctx), NULL, Test262_load, NULL, NULL);
     Test262_suite = getenv("SUITE");
@@ -117,12 +122,7 @@ static void Test262_run(JSContext *ctx, const char *file, char *line, FILE *to)
     source[before + length] = 0;
     free(text);
     int type = strchr(letters, 'm') ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
-    bool checkPhase = strpbrk(letters, "ptlu") != NULL;
-    if (checkPhase && (type == JS_EVAL_TYPE_MODULE || strpbrk(letters, "lu"))) {
-        free(source);
-        fputs("unsupported negative phase", to);
-        return;
-    }
+    bool checkPhase = strpbrk(letters, "pt") != NULL;
     JSValue v = JS_Eval(ctx, source, before + length, path, type | (checkPhase ? JS_EVAL_FLAG_COMPILE_ONLY : 0));
     free(source);
     if (checkPhase && strchr(letters, 't')) {
@@ -151,7 +151,7 @@ static void Test262_run(JSContext *ctx, const char *file, char *line, FILE *to)
         fprintf(to, "job threw %s", whole);
         return;
     }
-    if (!isThrown && strchr(letters, 'm') && JS_PromiseState(ctx, v) == JS_PROMISE_REJECTED) {
+    if (!isThrown && !strchr(letters, 'p') && strchr(letters, 'm') && JS_PromiseState(ctx, v) == JS_PROMISE_REJECTED) {
         JS_Throw(ctx, JS_PromiseResult(ctx, v));
         Test262_thrown(ctx, name, sizeof name, whole, sizeof whole);
         isThrown = true;
