@@ -132,14 +132,14 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
     case JS_CLASS_SYMBOL:
     case JS_CLASS_DATE:
     case JS_CLASS_BIG_INT:
-        p->u.object_data = JS_UNDEFINED;
+        WriteBarrier_initialize(&p->u.object_data, JS_UNDEFINED);
         goto set_exotic;
     case JS_CLASS_REGEXP:
         p->u.regexp.pattern = NULL;
         p->u.regexp.bytecode = NULL;
         goto set_exotic;
     case JS_CLASS_PROMISE:
-        p->u.promise.promise_result = JS_UNDEFINED;
+        WriteBarrier_initialize(&p->u.promise.promise_result, JS_UNDEFINED);
         break;
     default:
     set_exotic:
@@ -251,29 +251,6 @@ JSValue JS_NewObjectProtoClass(JSContext *ctx, JSValueConst proto_val,
     return JS_NewObjectFromShape(ctx, sh, class_id, NULL);
 }
 
-/* WARNING: the shape is not hashed. It is used for objects where
-   factorizing the shape is not relevant (prototypes, constructors) */
-static JSValue JS_NewObjectProtoClassAlloc(JSContext *ctx, JSValueConst proto_val,
-                                           JSClassID class_id, int n_alloc_props)
-{
-    JSShape *sh;
-    JSObject *proto;
-    int hash_size, hash_bits;
-
-    if (n_alloc_props <= JS_PROP_INITIAL_SIZE) {
-        n_alloc_props = JS_PROP_INITIAL_SIZE;
-        hash_size = JS_PROP_INITIAL_HASH_SIZE;
-    } else {
-        hash_bits = 32 - clz32(n_alloc_props - 1); /* ceil(log2(radix)) */
-        hash_size = 1 << hash_bits;
-    }
-    proto = object_or_null(proto_val);
-    sh = js_new_shape_nohash(ctx, proto, hash_size, n_alloc_props);
-    if (!sh)
-        return JS_EXCEPTION;
-    return JS_NewObjectFromShape(ctx, sh, class_id, NULL);
-}
-
 static int JS_SetObjectData(JSContext *ctx, JSValueConst obj, JSValue val)
 {
     JSObject *p;
@@ -287,9 +264,7 @@ static int JS_SetObjectData(JSContext *ctx, JSValueConst obj, JSValue val)
         case JS_CLASS_SYMBOL:
         case JS_CLASS_DATE:
         case JS_CLASS_BIG_INT:
-            JS_FreeValue(ctx, p->u.object_data);
-            p->u.object_data = val; /* for JS_CLASS_STRING, 'val' must
-                                       be JS_TAG_STRING (and not a rope) */
+            WriteBarrier_setOwned(ctx->rt, &p->u.object_data, p, val);
             return 0;
         }
     }
@@ -297,79 +272,6 @@ static int JS_SetObjectData(JSContext *ctx, JSValueConst obj, JSValue val)
     if (!JS_IsException(obj))
         JS_ThrowTypeError(ctx, "invalid object type");
     return -1;
-}
-
-JSValue JS_NewObjectClass(JSContext *ctx, JSClassID class_id)
-{
-    return JS_NewObjectProtoClass(ctx, ctx->class_proto[class_id], class_id);
-}
-
-JSValue JS_NewObjectProto(JSContext *ctx, JSValueConst proto)
-{
-    return JS_NewObjectProtoClass(ctx, proto, JS_CLASS_OBJECT);
-}
-
-JSValue JS_NewObjectFrom(JSContext *ctx, int count, const JSAtom *props,
-                         const JSValue *values)
-{
-    JSValue obj;
-    int i;
-
-    obj = JS_NewObject(ctx);
-    if (JS_IsException(obj))
-        return JS_EXCEPTION;
-    for (i = 0; i < count; i++)
-        if (JS_SetProperty(ctx, obj, props[i], values[i]) < 0)
-            goto fail;
-    return obj;
-fail:
-    for (/*empty*/; i < count; i++)
-        JS_FreeValue(ctx, values[i]);
-    JS_FreeValue(ctx, obj);
-    return JS_EXCEPTION;
-}
-
-JSValue JS_NewObjectFromStr(JSContext *ctx, int count, const char **props,
-                            const JSValue *values)
-{
-    JSAtom atoms_s[16], *atoms = atoms_s;
-    JSValue ret;
-    int i;
-
-    i = 0;
-    ret = JS_EXCEPTION;
-    if (count < 1)
-        goto out;
-    if (count > (int)countof(atoms_s)) {
-        atoms = js_malloc(ctx, count * sizeof(*atoms));
-        if (!atoms)
-            return JS_EXCEPTION;
-    }
-    for (i = 0; i < count; i++) {
-        atoms[i] = JS_NewAtom(ctx, props[i]);
-        if (atoms[i] == JS_ATOM_NULL)
-            goto out;
-    }
-    ret = JS_NewObjectFrom(ctx, count, atoms, values);
-out:
-    while (i-- > 0)
-        JS_FreeAtom(ctx, atoms[i]);
-    if (atoms != atoms_s)
-        js_free(ctx, atoms);
-    return ret;
-}
-
-JSValue JS_NewArray(JSContext *ctx)
-{
-    return JS_NewArrayFrom(ctx, 0, NULL);
-}
-
-/// Moves values into a block that nobody else has seen. Without a loop for two at once, because most have one to four.
-static inline __attribute__((always_inline)) void js_move_values(JSValue *to, const JSValue *from, int count)
-{
-    #pragma clang loop unroll(disable) vectorize(disable)
-    for (const JSValue *end = from + count; from != end; from++, to++)
-        *to = *from;
 }
 
 static inline __attribute__((always_inline)) JSValue js_new_array_of_values(JSContext *ctx, int count, const JSValue *values)
@@ -425,12 +327,6 @@ static no_inline __attribute__((minsize)) JSValue js_new_array_around(JSContext 
     return list;
 }
 
-// note: takes ownership of |values|, unlike js_create_array
-JSValue JS_NewArrayFrom(JSContext *ctx, int count, const JSValue *values)
-{
-    return js_new_array_of_values(ctx, count, values);
-}
-
 /// An object with the shape `sh`, whose properties are all values, and `values` in this order, which it takes over, also when it fails.
 static inline __attribute__((always_inline)) JSValue js_new_object_of_values(JSContext *ctx, JSShape *sh, const JSValue *values)
 {
@@ -441,8 +337,23 @@ static inline __attribute__((always_inline)) JSValue js_new_object_of_values(JSC
     for (int i = 0; i < count; i++)
         assert(!(get_shape_prop(sh)[i].flags & JS_PROP_TMASK));
 #endif
+#ifdef LOKMA_JSVALUE64
+    if (unlikely(sh->prop_size > JS_PROPS_INSIDE_MAX)) {
+        JSValue object = JS_NewObjectFromShape(ctx, js_dup_shape(sh), JS_CLASS_OBJECT, NULL);
+        if (unlikely(JS_IsException(object))) {
+            for (int i = 0; i < count; i++)
+                JS_FreeValue(ctx, values[i]);
+            return object;
+        }
+        p = JS_VALUE_GET_OBJ(object);
+        for (int i = 0; i < count; i++)
+            p->prop[i].u.value = values[i];
+        return object;
+    }
+#else
     if (unlikely(sh->prop_size > JS_PROPS_INSIDE_MAX))
         return JS_NewObjectFromShape(ctx, js_dup_shape(sh), JS_CLASS_OBJECT, (JSProperty *)values);
+#endif
     p = js_birth(ctx, sh, (JSObject){ .extensible = true, .class_id = JS_CLASS_OBJECT }, 0);
     if (unlikely(!p)) {
         for (int i = 0; i < count; i++)
@@ -450,8 +361,13 @@ static inline __attribute__((always_inline)) JSValue js_new_object_of_values(JSC
         return JS_EXCEPTION;
     }
     p->u.opaque = NULL;
+#ifdef LOKMA_JSVALUE64
+    for (int i = 0; i < count; i++)
+        js_props_inside(p)[i].u.value = values[i];
+#else
     _Static_assert(sizeof(JSProperty) == sizeof(JSValue), "properties lie as values do");
     js_move_values(&js_props_inside(p)->u.value, values, count);
+#endif
     return JS_MKPTR(JS_TAG_OBJECT, p);
 }
 
@@ -494,14 +410,6 @@ static int js_function_set_properties(JSContext *ctx, JSValue func_obj,
         return -1;
     return JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name,
                                   JS_AtomToString(ctx, name), JS_PROP_CONFIGURABLE);
-}
-
-static bool js_class_has_bytecode(JSClassID class_id)
-{
-    return (class_id == JS_CLASS_BYTECODE_FUNCTION ||
-            class_id == JS_CLASS_GENERATOR_FUNCTION ||
-            class_id == JS_CLASS_ASYNC_FUNCTION ||
-            class_id == JS_CLASS_ASYNC_GENERATOR_FUNCTION);
 }
 
 /* return NULL without exception if not a function or no bytecode */
@@ -627,32 +535,8 @@ static void js_method_set_home_object(JSContext *ctx, JSValue func_obj,
 static JSValue js_get_function_name(JSContext *ctx, JSAtom name)
 {
     if (JS_AtomSymbolHasDescription(ctx, name))
-        return JS_ConcatString3(ctx, "[", js_dup(JS_MKPTR(JS_TAG_STRING, js_atom_string(ctx->rt, name))), "]");
+        return js_wrap_text(ctx, "[", js_atom_string(ctx->rt, name), "]");
     return JS_AtomToString(ctx, name);
-}
-
-/* Modify the name of a method according to the atom and
-   'flags'. 'flags' is a bitmask of JS_PROP_HAS_GET and
-   JS_PROP_HAS_SET. Also set the home object of the method.
-   Return < 0 if exception. */
-static int js_method_set_properties(JSContext *ctx, JSValue func_obj,
-                                    JSAtom name, int flags, JSValue home_obj)
-{
-    JSValue name_str;
-
-    name_str = js_get_function_name(ctx, name);
-    if (flags & JS_PROP_HAS_GET) {
-        name_str = JS_ConcatString3(ctx, "get ", name_str, "");
-    } else if (flags & JS_PROP_HAS_SET) {
-        name_str = JS_ConcatString3(ctx, "set ", name_str, "");
-    }
-    if (JS_IsException(name_str))
-        return -1;
-    if (JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name, name_str,
-                               JS_PROP_CONFIGURABLE) < 0)
-        return -1;
-    js_method_set_home_object(ctx, func_obj, home_obj);
-    return 0;
 }
 
 static uint8_t t2_answer_of(JSCFunction *func, int magic);
@@ -717,44 +601,30 @@ static JSValue JS_NewCFunction4(JSContext *ctx, JSCFunction *func,
     return func_obj;
 }
 
-/* Note: at least 'length' arguments will be readable in 'argv' */
-/* `name` may be NULL, pure ASCII or UTF-8 encoded */
-JSValue JS_NewCFunction3(JSContext *ctx, JSCFunction *func,
-                         const char *name,
-                         int length, JSCFunctionEnum cproto, int magic,
-                         JSValueConst proto_val, int n_fields)
-{
-    JSValue func_obj;
-    JSAtom name_atom;
-
-    name_atom = JS_ATOM_empty_string;
-    if (name && *name) {
-        name_atom = JS_NewAtom(ctx, name);
-        if (name_atom == JS_ATOM_NULL)
-            return JS_EXCEPTION;
-    }
-    func_obj = JS_NewCFunction4(ctx, func, name_atom, length, cproto, magic,
-                                proto_val, n_fields);
-    JS_FreeAtom(ctx, name_atom);
-    return func_obj;
-}
-
-/* Note: at least 'length' arguments will be readable in 'argv' */
-JSValue JS_NewCFunction2(JSContext *ctx, JSCFunction *func,
-                         const char *name,
-                         int length, JSCFunctionEnum cproto, int magic)
-{
-    return JS_NewCFunction3(ctx, func, name, length, cproto, magic,
-                            ctx->function_proto, 0);
-}
-
 typedef struct JSCFunctionDataRecord {
     JSCFunctionData *func;
-    uint8_t length;
-    uint8_t data_len;
+    int data_len;
     uint16_t magic;
-    JSValue data[];
+    uint8_t length;
+    bool data_in_use;
+    WriteBarrier data[];
 } JSCFunctionDataRecord;
+
+enum { JS_LOCAL_CAPTURES = 8 };
+
+static inline size_t js_capture_stride(int count)
+{
+    return sizeof(WriteBarrier) + (count > JS_LOCAL_CAPTURES ? sizeof(JSValue) : 0);
+}
+
+/// A function of C stores into its own data. `data` is what it was called with; the function that runs is the owner.
+static inline void js_own_data_set(JSContext *ctx, JSValueConst *data, int index, JSValueConst value)
+{
+    JSValueConst owner = ctx->rt->current_stack_frame->cur_func;
+    JSCFunctionDataRecord *record = JS_GetOpaque(owner, JS_CLASS_C_FUNCTION_DATA);
+    WriteBarrier_set(ctx->rt, &record->data[index], JS_VALUE_GET_OBJ(owner), value);
+    data[index] = value;
+}
 
 static void js_c_function_data_finalizer(JSRuntime *rt, JSValueConst val)
 {
@@ -763,7 +633,7 @@ static void js_c_function_data_finalizer(JSRuntime *rt, JSValueConst val)
 
     if (s) {
         for(i = 0; i < s->data_len; i++) {
-            JS_FreeValueRT(rt, s->data[i]);
+            WriteBarrier_destroy(rt, &s->data[i]);
         }
         js_free_rt(rt, s);
     }
@@ -777,14 +647,14 @@ static void js_c_function_data_mark(JSRuntime *rt, JSValueConst val,
 
     if (s) {
         for(i = 0; i < s->data_len; i++) {
-            JS_MarkValue(rt, s->data[i], mark_func);
+            WriteBarrier_mark(rt, &s->data[i], mark_func);
         }
     }
 }
 
-static JSValue js_call_c_function_data(JSContext *ctx, JSValueConst func_obj,
+static JSValue js_call_c_function_data_magic(JSContext *ctx, JSValueConst func_obj,
                                        JSValueConst this_val,
-                                       int argc, JSValueConst *argv, int flags)
+                                       int argc, JSValueConst *argv, int flags, int extra_magic)
 {
     JSRuntime *rt = ctx->rt;
     JSStackFrame sf_s, *sf = &sf_s, *prev_sf;
@@ -810,6 +680,21 @@ static JSValue js_call_c_function_data(JSContext *ctx, JSValueConst func_obj,
         for(i = argc; i < arg_count; i++)
             arg_buf[i] = JS_UNDEFINED;
     }
+    JSValue local[JS_LOCAL_CAPTURES];
+    JSValue *data = local;
+    bool nested = s->data_in_use;
+    if (s->data_len > JS_LOCAL_CAPTURES) {
+        if (nested) {
+            data = js_malloc(ctx, (size_t)s->data_len * sizeof(*data));
+            if (!data)
+                return JS_EXCEPTION;
+        } else {
+            s->data_in_use = true;
+            data = (JSValue *)(void *)(s->data + s->data_len);
+        }
+    }
+    for (i = 0; i < s->data_len; i++)
+        data[i] = WriteBarrier_get(&s->data[i]);
     prev_sf = rt->current_stack_frame;
     sf->prev_frame = prev_sf;
     rt->current_stack_frame = sf;
@@ -818,9 +703,20 @@ static JSValue js_call_c_function_data(JSContext *ctx, JSValueConst func_obj,
     sf->is_constructor = (flags & JS_CALL_FLAG_CONSTRUCTOR) != 0;
     sf->cur_func = unsafe_unconst(func_obj);
     sf->arg_count = argc;
-    ret = s->func(ctx, this_val, argc, arg_buf, s->magic, vc(s->data));
+    ret = s->func(ctx, this_val, argc, arg_buf, s->magic | extra_magic, vc(data));
     rt->current_stack_frame = sf->prev_frame;
+    if (nested)
+        js_free(ctx, data);
+    else if (data != local)
+        s->data_in_use = false;
     return ret;
+}
+
+static JSValue js_call_c_function_data(JSContext *ctx, JSValueConst func_obj,
+                                       JSValueConst this_val,
+                                       int argc, JSValueConst *argv, int flags)
+{
+    return js_call_c_function_data_magic(ctx, func_obj, this_val, argc, argv, flags, 0);
 }
 
 JSValue JS_NewCFunctionData2(JSContext *ctx, JSCFunctionData *func,
@@ -833,11 +729,13 @@ JSValue JS_NewCFunctionData2(JSContext *ctx, JSCFunctionData *func,
     JSValue func_obj;
     int i;
 
+    if (data_len < 0 || (size_t)data_len > (SIZE_MAX - sizeof(*s)) / js_capture_stride(data_len))
+        return JS_ThrowOutOfMemory(ctx);
     func_obj = JS_NewObjectProtoClass(ctx, ctx->function_proto,
                                       JS_CLASS_C_FUNCTION_DATA);
     if (JS_IsException(func_obj))
         return func_obj;
-    s = js_malloc(ctx, sizeof(*s) + data_len * sizeof(JSValue));
+    s = js_malloc(ctx, sizeof(*s) + data_len * js_capture_stride(data_len));
     if (!s) {
         JS_FreeValue(ctx, func_obj);
         return JS_EXCEPTION;
@@ -845,10 +743,12 @@ JSValue JS_NewCFunctionData2(JSContext *ctx, JSCFunctionData *func,
     s->func = func;
     s->length = length;
     s->data_len = data_len;
+    s->data_in_use = false;
     s->magic = magic;
     for(i = 0; i < data_len; i++)
-        s->data[i] = js_dup(data[i]);
+        WriteBarrier_initialize(&s->data[i], data[i]);
     JS_SetOpaqueInternal(func_obj, s);
+    Heap_writeBarrierOwner(ctx->rt, JS_VALUE_GET_OBJ(func_obj));
     name_atom = JS_ATOM_empty_string;
     if (name && *name) {
         name_atom = JS_NewAtom(ctx, name);

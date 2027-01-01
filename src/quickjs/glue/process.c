@@ -398,7 +398,7 @@ static int process_define(JSContext *ctx, JSValueConst object, JSAtom name, JSVa
     ProcessRealm *realm = process_realm_of(ctx->rt, object);
     if (!realm)
         return JS_DefineProperty(ctx, object, name, value, getter, setter, flags | JS_PROP_NO_EXOTIC);
-    if (!JS_VALUE_GET_OBJ(object)->extensible) {
+    if (!js_is_extensible(JS_VALUE_GET_OBJ(object))) {
         int found = JS_GetOwnProperty(ctx, NULL, realm->properties, name);
         if (found < 0)
             return -1;
@@ -1844,7 +1844,7 @@ LkValue createProcessObject(JSContext *ctx)
         return LK_EMPTY;
     }
     object->shape->answers_names = 1;
-    ctx->rt->class_array[object->class_id].exotic = &process_methods;
+    ctx->rt->class_array[js_class_of(object)].exotic = &process_methods;
     object->is_exotic = true;
     Bun__Process__didCreate(ctx, lk_own(ctx, JS_GetPrototype(ctx, realm->process)));
     if (!JS_HasException(ctx) && process_install_warning_listener(ctx, process))
