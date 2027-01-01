@@ -404,9 +404,15 @@ bool BlockDirectory_isFreeListedCell(BlockDirectory *d, const void *cell)
     bool result = false;
     Lock_lock(&d->localAllocatorsLock);
     for (LocalAllocator *a = d->localAllocators; a && !result; a = a->next)
-        if (a->currentBlock)
-            for (FreeListIterator i = { 0 }; FreeList_nextInterval(&a->freeList, &i);)
-                result |= (const char *)cell >= i.start && (const char *)cell < i.end && !((size_t)((const char *)cell - i.start) % a->freeList.cellSize);
+        if (a->currentBlock) {
+            const FreeList *list = &a->freeList;
+#ifdef HEAP_POISON
+            if (a->isHidden)
+                list = &a->hidden;
+#endif
+            for (FreeListIterator i = { 0 }; FreeList_nextInterval(list, &i);)
+                result |= (const char *)cell >= i.start && (const char *)cell < i.end && !((size_t)((const char *)cell - i.start) % list->cellSize);
+        }
     Lock_unlock(&d->localAllocatorsLock);
     return result;
 }
