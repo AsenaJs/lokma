@@ -62,9 +62,9 @@ typedef struct BackTrackInfoPatternCharacter { uintptr_t begin, matchAmount; } B
 typedef struct BackTrackInfoCharacterClass { uintptr_t begin, matchAmount; } BackTrackInfoCharacterClass;
 typedef struct BackTrackInfoBackReference { uintptr_t begin, matchAmount, backReferenceSize; } BackTrackInfoBackReference;
 typedef struct BackTrackInfoAlternative { uintptr_t offset; } BackTrackInfoAlternative;
-typedef struct BackTrackInfoParentheticalAssertion { uintptr_t begin; } BackTrackInfoParentheticalAssertion;
+typedef struct BackTrackInfoParentheticalAssertion { uint32_t begin, poolMark; } BackTrackInfoParentheticalAssertion;
 typedef struct BackTrackInfoParenthesesOnce { uintptr_t begin, returnAddress; } BackTrackInfoParenthesesOnce;
-typedef struct BackTrackInfoParenthesesTerminal { uintptr_t begin, entryPosition; } BackTrackInfoParenthesesTerminal;
+typedef struct BackTrackInfoParenthesesTerminal { uintptr_t begin; uint32_t entryPosition, poolMark; } BackTrackInfoParenthesesTerminal;
 typedef struct BackTrackInfoParentheses { uintptr_t begin, matchAmount; struct ParenthesesDisjunctionContext *lastContext; } BackTrackInfoParentheses;
 #define YARR_WORDS(name) _Static_assert(sizeof(BackTrackInfo##name) == YarrStackSpaceForBackTrackInfo##name * sizeof(uintptr_t), #name)
 YARR_WORDS(PatternCharacter); YARR_WORDS(CharacterClass); YARR_WORDS(BackReference); YARR_WORDS(Alternative); YARR_WORDS(ParentheticalAssertion); YARR_WORDS(ParenthesesOnce);
@@ -74,7 +74,7 @@ _Static_assert(sizeof(BackTrackInfoParentheses) <= YarrStackSpaceForBackTrackInf
 #define notFound UINTPTR_MAX
 
 /// BumpPointerPool: memory that is given back in the opposite order. The first pool lies in the frame of Yarr_interpretWith(), further ones are made when it is full and kept until the match ends.
-typedef struct BumpPointerPool { char *current, *start, *end; struct BumpPointerPool *next, *previous; } BumpPointerPool;
+typedef struct BumpPointerPool { char *current, *start, *end; struct BumpPointerPool *next, *previous; uint32_t baseMark; } BumpPointerPool;
 /// Options::maxRegExpStackSize(), and the size of a pool unless one frame needs more.
 enum { maxRegExpStackSize = 128 << 20, minimumBumpPoolSize = 4096 };
 
@@ -103,6 +103,7 @@ typedef struct YarrInterpreter {
 bool YarrInterpreter_poll(YarrInterpreter *self);
 void *YarrInterpreter_allocate(YarrInterpreter *self, size_t size);
 void YarrInterpreter_free(YarrInterpreter *self, void *position);
+void YarrInterpreter_rewind(YarrInterpreter *self, uint32_t mark);
 bool Yarr_testCharacterClass(const CharacterClass *characterClass, uint32_t ch);
 JSRegExpResult YarrInterpreter_matchBody8(YarrInterpreter *self, DisjunctionContext *context), YarrInterpreter_matchBody16(YarrInterpreter *self, DisjunctionContext *context);
 #endif

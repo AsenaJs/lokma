@@ -111,7 +111,20 @@ ALWAYS_INLINE void uncheckCodePoint(Interpreter *self, MatchDirection direction,
 
 /// In a run of letters: asks after every 2^20 of them. False: a stop.
 ALWAYS_INLINE bool mayGoOn(Interpreter *self, uint32_t letters) { return !UNLIKELY(letters % lettersBetweenPolls == lettersBetweenPolls - 1) || YarrInterpreter_poll(self); }
-ALWAYS_INLINE void countLetters(Interpreter *self, uint32_t letters) { self->stepsUntilPoll -= (int32_t)(letters % lettersBetweenPolls / lettersInOneStep); }
+ALWAYS_INLINE bool countLetters(Interpreter *self, uint32_t letters)
+{
+    self->stepsUntilPoll -= (int32_t)(letters % lettersBetweenPolls / lettersInOneStep);
+    return !UNLIKELY(self->stepsUntilPoll <= 0) || YarrInterpreter_poll(self);
+}
+ALWAYS_INLINE uint32_t poolMark(const Interpreter *self)
+{
+    const BumpPointerPool *pool = self->allocatorPool;
+    return pool->baseMark + (uint32_t)(pool->current - pool->start);
+}
+ALWAYS_INLINE void rewindPool(Interpreter *self, uint32_t mark)
+{
+    if (UNLIKELY(poolMark(self) != mark)) YarrInterpreter_rewind(self, mark);
+}
 
 ALWAYS_INLINE bool testCharacterClass(const CharacterClass *characterClass, uint32_t ch)
 {
@@ -144,20 +157,23 @@ ALWAYS_INLINE bool matchFixedCount(Interpreter *self, Check kind, MatchDirection
     if (isPair) {
         for (; matchAmount < count; matchAmount++) {
             uint32_t ch = readSurrogatePairChecked(self, direction, term->inputPosition - 2 * matchAmount);
-            if (ch == errorCodePoint || !(kind == Check_Character ? ch == term->atom.patternCharacter : testCharacterClass(term->atom.characterClass, ch)) || !mayGoOn(self, matchAmount)) return false;
+            if (ch == errorCodePoint || !(kind == Check_Character ? ch == term->atom.patternCharacter : testCharacterClass(term->atom.characterClass, ch)) || !mayGoOn(self, matchAmount)) {
+                countLetters(self, matchAmount);
+                return false;
+            }
         }
     } else {
         for (; matchAmount < count; matchAmount++) {
             if (check(self, kind, direction, term, term->inputPosition - matchAmount) && mayGoOn(self, matchAmount)) continue;
             self->pos = position;
+            countLetters(self, matchAmount);
             return false;
         }
     }
-    countLetters(self, matchAmount);
-    return true;
+    return countLetters(self, matchAmount);
 }
 
-ALWAYS_INLINE void matchGreedy(Interpreter *self, Check kind, MatchDirection direction, const ByteTerm *term, uintptr_t *amount)
+ALWAYS_INLINE bool matchGreedy(Interpreter *self, Check kind, MatchDirection direction, const ByteTerm *term, uintptr_t *amount)
 {
     uint32_t position = self->pos, matchAmount = 0;
     while (matchAmount < term->atom.quantityMaxCount && checkInput(self, direction, 1)) {
@@ -168,8 +184,8 @@ ALWAYS_INLINE void matchGreedy(Interpreter *self, Check kind, MatchDirection dir
         matchAmount++;
         position = self->pos;
     }
-    countLetters(self, matchAmount);
     *amount = matchAmount;
+    return !self->stopped && countLetters(self, matchAmount);
 }
 
 /// Steps back into a term that looks at letters. Both kinds of frame have the same two words.
@@ -217,11 +233,11 @@ static bool tryConsumeBackReference(Interpreter *self, MatchDirection direction,
             else isSame = Yarr_areUCS2CanonicallyEquivalent((uint16_t)oldCh, (uint16_t)ch);
         }
         if (isSame && mayGoOn(self, i)) continue;
+        countLetters(self, i);
         uncheckInput(self, direction, matchSize);
         return false;
     }
-    countLetters(self, matchSize);
-    return true;
+    return countLetters(self, matchSize);
 }
 
 /// The group that a reference means. False: it has no text, or an empty one, and the reference matches nothing.
@@ -258,7 +274,7 @@ ALWAYS_INLINE bool matchBackReference(Interpreter *self, MatchDirection directio
         while (matchAmount < term->atom.quantityMaxCount && mayGoOn(self, matchAmount) && tryConsumeBackReference(self, direction, matchBegin, matchEnd, term)) matchAmount++;
         backTrack->matchAmount = matchAmount;
         backTrack->backReferenceSize = matchEnd - matchBegin;
-        return true;
+        return !self->stopped;
     case Quantifier_NonGreedy:
         return true;
     }
@@ -345,6 +361,8 @@ ALWAYS_INLINE void recordDuplicateNamedGroup(Interpreter *self, const ByteTerm *
 ALWAYS_INLINE void clearGroups(Interpreter *self, uint32_t first, uint32_t last)
 {
     for (uint32_t subpattern = first; subpattern <= last; subpattern++) self->output[2 * subpattern] = self->output[2 * subpattern + 1] = offsetNoMatch;
+    for (uint32_t i = self->pattern->offsetVectorBaseForNamedCaptures; i < self->pattern->offsetsSize; i++)
+        if (self->output[i] >= first && self->output[i] <= last) self->output[i] = 0;
 }
 
 /// The next eleven skip a whole group by moving *position, the term's place.
@@ -407,6 +425,7 @@ ALWAYS_INLINE bool matchParenthesesTerminalBegin(Interpreter *self, const ByteTe
 {
     BackTrackInfoParenthesesTerminal *backTrack = (BackTrackInfoParenthesesTerminal *)(context->frame + (*position)->frameLocation);
     backTrack->begin = backTrack->entryPosition = self->pos;
+    backTrack->poolMark = poolMark(self);
     return true;
 }
 
@@ -417,9 +436,10 @@ ALWAYS_INLINE bool matchParenthesesTerminalEnd(Interpreter *self, const ByteTerm
     BackTrackInfoParenthesesTerminal *backTrack = (BackTrackInfoParenthesesTerminal *)(context->frame + term->frameLocation);
     if (backTrack->begin == self->pos) {
         if (!term->atom.quantityMinCount || backTrack->entryPosition != self->pos) return false;
-        backTrack->entryPosition = notFound;
+        backTrack->entryPosition = offsetNoMatch;
     }
     if (UNLIKELY(--self->stepsUntilPoll <= 0) && !YarrInterpreter_poll(self)) return false;
+    rewindPool(self, backTrack->poolMark);
     backTrack->begin = self->pos;
     *position -= term->atom.parenthesesWidth;
     return true;
@@ -437,7 +457,9 @@ ALWAYS_INLINE bool backtrackParenthesesTerminalBegin(Interpreter *self, const By
 ALWAYS_INLINE bool matchParentheticalAssertionBegin(Interpreter *self, const ByteTerm **position, DisjunctionContext *context)
 {
     const ByteTerm *term = *position;
-    ((BackTrackInfoParentheticalAssertion *)(context->frame + term->frameLocation))->begin = self->pos;
+    BackTrackInfoParentheticalAssertion *backTrack = (BackTrackInfoParentheticalAssertion *)(context->frame + term->frameLocation);
+    backTrack->begin = self->pos;
+    backTrack->poolMark = poolMark(self);
     self->pos = positionAt(self, term->parentMatchDirection, term->inputPosition);
     return true;
 }
@@ -445,7 +467,9 @@ ALWAYS_INLINE bool matchParentheticalAssertionBegin(Interpreter *self, const Byt
 ALWAYS_INLINE bool matchParentheticalAssertionEnd(Interpreter *self, const ByteTerm **position, DisjunctionContext *context)
 {
     const ByteTerm *term = *position;
-    self->pos = (uint32_t)((BackTrackInfoParentheticalAssertion *)(context->frame + term->frameLocation))->begin;
+    BackTrackInfoParentheticalAssertion *backTrack = (BackTrackInfoParentheticalAssertion *)(context->frame + term->frameLocation);
+    self->pos = backTrack->begin;
+    rewindPool(self, backTrack->poolMark);
     if (!term->invert) return true;
     clearGroups(self, term->atom.assertionIds.firstSubpatternId, term->atom.assertionIds.lastSubpatternId);
     *position -= term->atom.parenthesesWidth;
@@ -455,7 +479,9 @@ ALWAYS_INLINE bool matchParentheticalAssertionEnd(Interpreter *self, const ByteT
 ALWAYS_INLINE bool backtrackParentheticalAssertionBegin(Interpreter *self, const ByteTerm **position, DisjunctionContext *context)
 {
     const ByteTerm *term = *position;
-    self->pos = (uint32_t)((BackTrackInfoParentheticalAssertion *)(context->frame + term->frameLocation))->begin;
+    BackTrackInfoParentheticalAssertion *backTrack = (BackTrackInfoParentheticalAssertion *)(context->frame + term->frameLocation);
+    self->pos = backTrack->begin;
+    rewindPool(self, backTrack->poolMark);
     if (!term->invert) return false;
     *position += term->atom.parenthesesWidth;
     return true;
@@ -464,7 +490,7 @@ ALWAYS_INLINE bool backtrackParentheticalAssertionBegin(Interpreter *self, const
 ALWAYS_INLINE bool backtrackParentheticalAssertionEnd(Interpreter *self, const ByteTerm **position, DisjunctionContext *context)
 {
     const ByteTerm *term = *position;
-    self->pos = (uint32_t)((BackTrackInfoParentheticalAssertion *)(context->frame + term->frameLocation))->begin;
+    self->pos = ((BackTrackInfoParentheticalAssertion *)(context->frame + term->frameLocation))->begin;
     clearGroups(self, term->atom.assertionIds.firstSubpatternId, term->atom.assertionIds.lastSubpatternId);
     *position -= term->atom.parenthesesWidth;
     return false;
@@ -654,7 +680,7 @@ static bool matchDotStarEnclosure(Interpreter *self, const ByteTerm *term, Disju
         if (!mayGoOn(self, letters++)) return false;
     for (; matchEnd != self->length && !testCharacterClass(newline, input[matchEnd]); matchEnd++)
         if (!mayGoOn(self, letters++)) return false;
-    countLetters(self, letters);
+    if (!countLetters(self, letters)) return false;
     if (term->anchors.bol && matchBegin && matchBegin == self->startOffset && !testCharacterClass(newline, input[matchBegin - 1])) return false;
     if (((matchBegin && term->anchors.bol) || (matchEnd != self->length && term->anchors.eol)) && !(term->flags & YarrFlag_Multiline)) return false;
     context->matchBegin = matchBegin;
@@ -719,7 +745,7 @@ MATCH_NEXT_OR_BACKTRACK(matchCheckInput, checkInput(self, term->matchDirection, 
 
 static __attribute__((noinline)) bool matchFixedCountBackward(Interpreter *self, Check kind, const ByteTerm *term) { return matchFixedCount(self, kind, Match_Backward, term); }
 static __attribute__((noinline)) bool backtrackLettersBackward(Interpreter *self, Check kind, const ByteTerm *term, DisjunctionContext *context) { return backtrackLetters(self, kind, Match_Backward, term, context); }
-static __attribute__((noinline)) void matchGreedyBackward(Interpreter *self, Check kind, const ByteTerm *term, uintptr_t *amount) { matchGreedy(self, kind, Match_Backward, term, amount); }
+static __attribute__((noinline)) bool matchGreedyBackward(Interpreter *self, Check kind, const ByteTerm *term, uintptr_t *amount) { return matchGreedy(self, kind, Match_Backward, term, amount); }
 #define matchFixedCountForward(self, kind, term) matchFixedCount(self, kind, Match_Forward, term)
 #define backtrackLettersForward(self, kind, term, context) backtrackLetters(self, kind, Match_Forward, term, context)
 #define matchGreedyForward(self, kind, term, amount) matchGreedy(self, kind, Match_Forward, term, amount)
@@ -730,7 +756,7 @@ static __attribute__((noinline)) void matchGreedyBackward(Interpreter *self, Che
     MATCH_NEXT_OR_BACKTRACK(backtrack##name##direction, backtrackLetters##direction(self, kind, term, context)) \
     TERM_HANDLER(match##name##Greedy##direction) \
     { \
-        matchGreedy##direction(self, kind, term, &((BackTrackInfoPatternCharacter *)(context->frame + term->frameLocation))->matchAmount); \
+        if (UNLIKELY(!matchGreedy##direction(self, kind, term, &((BackTrackInfoPatternCharacter *)(context->frame + term->frameLocation))->matchAmount))) YARR_RETURN((JSRegExpResult)self->stopped); \
         YARR_MATCH_NEXT(); \
     }
 LETTER_HANDLERS(PatternCharacter, Check_Character, Forward)

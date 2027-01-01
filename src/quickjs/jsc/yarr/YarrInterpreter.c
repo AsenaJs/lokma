@@ -440,12 +440,14 @@ void *YarrInterpreter_allocate(YarrInterpreter *self, size_t size)
     BumpPointerPool *pool = self->allocatorPool;
     while (size > (size_t)(pool->end - pool->current)) {
         if (!pool->next) {
+            if (size > self->remainingCapacity || sizeof(BumpPointerPool) > self->remainingCapacity - size) return NULL;
             size_t poolSize = minimumBumpPoolSize;
             while (poolSize < size + sizeof(BumpPointerPool)) poolSize *= 2;
             BumpPointerPool *next = poolSize > self->remainingCapacity ? NULL : Yarr_allocateNative(self->vm, poolSize);
             if (!next) return NULL;
             self->remainingCapacity -= poolSize;
-            *next = (BumpPointerPool){ .current = (char *)(next + 1), .start = (char *)(next + 1), .end = (char *)next + poolSize, .previous = pool };
+            *next = (BumpPointerPool){ .current = (char *)(next + 1), .start = (char *)(next + 1), .end = (char *)next + poolSize, .previous = pool,
+                .baseMark = pool->baseMark + (uint32_t)(pool->end - pool->start) + 1 };
             ASAN_POISON_MEMORY_REGION(next->start, (size_t)(next->end - next->start));
             pool->next = next;
         }
@@ -469,6 +471,22 @@ void YarrInterpreter_free(YarrInterpreter *self, void *position)
         if (!pool) __builtin_trap();
     }
     ASAN_POISON_MEMORY_REGION(position, (size_t)(pool->end - (char *)position));
+    pool->current = position;
+    self->allocatorPool = pool;
+}
+
+void YarrInterpreter_rewind(YarrInterpreter *self, uint32_t mark)
+{
+    BumpPointerPool *pool = self->allocatorPool;
+    while (mark < pool->baseMark) {
+        ASAN_POISON_MEMORY_REGION(pool->start, (size_t)(pool->end - pool->start));
+        pool->current = pool->start;
+        pool = pool->previous;
+        if (!pool) __builtin_trap();
+    }
+    char *position = pool->start + (mark - pool->baseMark);
+    if (position > pool->end) __builtin_trap();
+    ASAN_POISON_MEMORY_REGION(position, (size_t)(pool->end - position));
     pool->current = position;
     self->allocatorPool = pool;
 }

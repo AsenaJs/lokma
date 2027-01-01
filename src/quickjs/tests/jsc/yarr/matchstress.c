@@ -85,24 +85,24 @@ static void *repeated(const char *piece, uint32_t length, const char *end, YarrC
 }
 
 /// Each takes seconds or years when nobody stops it.
-static const struct { const char *pattern, *flags, *piece, *end; uint32_t length; } slow[] = {
-    { "a*a*a*a*a*a*a*[bc]", "", "a", "", 400 },
-    { "(a*)*b", "", "a", "", 40 },
-    { "(?:a|a)*b", "", "a", "", 60 },
-    { "(a|aa)+$", "", "a", "b", 90 },
-    { "^(?:(?:a+)+)+$", "", "a", "b", 60 },
-    { "(?=(a+)+b)", "i", "a", "", 50 },
-    { "(?<=b(a+)+)c", "", "a", "c", 60 },
-    { "(a+)\\1\\1\\1+b", "", "a", "", 20000 },
-    { "(.*)(.*)(.*)(.*)x", "s", "a", "", 3000 },
-    { "(?:a?){60}a{60}b", "", "a", "", 80 },
-    { "(\\w+\\s?)+$", "u", "word ", "!", 4000 },
-    { "[^]*[^]*[^]*b", "", "a", "", 100000 },
-    { "(a+?)+?b", "", "a", "", 60 },
-    { "(?:a+){2,30}b", "v", "a", "", 90 },
-    { "[^b]*c", "", "a", "", 40000000 },
-    { "(?:[^b]c?)+", "", "a", "", 40000000 },
-    { "(a*)\\1\\1\\1\\1b", "i", "aA", "", 30000000 },
+static const struct { const char *pattern, *flags, *piece, *end; uint32_t length; size_t retryStart, retryEnd; } slow[] = {
+    { "a*a*a*a*a*a*a*[bc]", "", "a", "", 400, 0, 4 },
+    { "(a*)*b", "", "a", "", 40, 0, 4 },
+    { "(?:a|a)*b", "", "a", "", 60, 0, 4 },
+    { "(a|aa)+$", "", "a", "b", 90, JSRegExpNoMatch, 0 },
+    { "^(?:(?:a+)+)+$", "", "a", "b", 60, JSRegExpNoMatch, 0 },
+    { "(?=(a+)+b)", "i", "a", "", 50, 0, 0 },
+    { "(?<=b(a+)+)c", "", "a", "c", 60, JSRegExpNoMatch, 0 },
+    { "(a+)\\1\\1\\1+b", "", "a", "", 20000, JSRegExpNoMatch, 0 },
+    { "(.*)(.*)(.*)(.*)x", "s", "a", "", 3000, JSRegExpNoMatch, 0 },
+    { "(?:a?){60}a{60}b", "", "a", "", 80, JSRegExpNoMatch, 0 },
+    { "(\\w+\\s?)+$", "u", "word ", "!", 4000, 0, 4 },
+    { "[^]*[^]*[^]*b", "", "a", "", 100000, 0, 4 },
+    { "(a+?)+?b", "", "a", "", 60, 0, 4 },
+    { "(?:a+){2,30}b", "v", "a", "", 90, 0, 4 },
+    { "[^b]*c", "", "a", "", 40000000, JSRegExpNoMatch, 0 },
+    { "(?:[^b]c?)+", "", "a", "", 40000000, 0, 3 },
+    { "(a*)\\1\\1\\1\\1b", "i", "aA", "", 30000000, 3, 4 },
 };
 
 /// Milliseconds that a match may go on behind its deadline.
@@ -132,7 +132,7 @@ static void stops(void)
             }
             stopAtPoll = 0;
             result = Yarr_interpret(vm, bytecode, "aaab", Char8, 4, 0, output, &error);
-            expect(error == JSRegExpResult_NoMatch, "the same expression afterwards");
+            expect(error == JSRegExpResult_NoMatch && result.start == slow[i].retryStart && result.end == slow[i].retryEnd, "the same expression afterwards");
             free(output);
             free(text);
             BytecodePattern_free(vm, bytecode);
@@ -205,6 +205,36 @@ static void ends(void)
     BytecodePattern_free(vm, bytecode);
     expect(matchOnce(copy, "a77", 3, &main, &result) == JSRegExpResult_NoMatch && result.start == 0 && result.end == 3, "relocated bytecode");
     free(copyStorage);
+
+    bytecode = compile("a{400000}b{400000}", "");
+    text = malloc(800000);
+    memset(text, 'a', 400000);
+    memset(text + 400000, 'b', 400000);
+    polls = 0;
+    stopAtPoll = 1;
+    expect(matchOnce(bytecode, text, 800000, &main, &result) == JSRegExpResult_ErrorInternal && result.start == JSRegExpNoMatch && polls == 1, "consecutive runs poll");
+    stopAtPoll = 0;
+    expect(matchOnce(bytecode, text, 800000, &main, &result) == JSRegExpResult_NoMatch && result.start == 0 && result.end == 800000, "consecutive runs match");
+    BytecodePattern_free(vm, bytecode);
+    free(text);
+
+    bytecode = compile("(?=(a)+)b", "");
+    text = repeated("a", 3000, "", Char8);
+    expect(matchOnce(bytecode, text, 3000, &main, &result) == JSRegExpResult_NoMatch && result.start == JSRegExpNoMatch && blocks == 1, "lookaround rewinds pool");
+    BytecodePattern_free(vm, bytecode);
+    free(text);
+
+    bytecode = compile("(?:b(?:a){2})*", "");
+    text = repeated("baa", 4500000, "", Char8);
+    expect(matchOnce(bytecode, text, 4500000, &main, &result) == JSRegExpResult_NoMatch && result.start == 0 && result.end == 4500000 && blocks == 1, "terminal rewinds pool");
+    BytecodePattern_free(vm, bytecode);
+    free(text);
+
+    bytecode = compile("(?=(?<x>a))b|a|(?<x>c)", "");
+    int32_t namedOutput[8] = { 0 };
+    result = Yarr_interpret(vm, bytecode, "a", Char8, 1, 0, namedOutput, &error);
+    expect(error == JSRegExpResult_NoMatch && result.start == 0 && result.end == 1 && namedOutput[2] == -1 && namedOutput[3] == -1 && namedOutput[6] == 0, "assertion clears duplicate name selector");
+    BytecodePattern_free(vm, bytecode);
 
     expect(!blocks && !bytes, "nothing left over");
 }
