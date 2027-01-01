@@ -128,6 +128,8 @@ class Files(unittest.TestCase):
                 with self.subTest(host=host, target=target):
                     out = self.check(target)
                     flags = (self.out / "flags").read_text()
+                    self.assertIn("-mno-implicit-float", flags)
+                    self.assertIn("-mno-implicit-float", (out / "program.tsv").read_text())
                     if native == target and os.uname().sysname == "Linux":
                         self.assertNotIn("--target=", flags)
                     else:

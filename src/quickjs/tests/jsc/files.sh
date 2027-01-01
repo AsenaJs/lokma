@@ -52,7 +52,7 @@ xargs -r -P 4 -L 1 sh -ec '
       -isystem "$headers/$family-linux-gnu" -isystem "$headers/generic-glibc" \
       -isystem "$headers/$family-linux-any" -isystem "$headers/any-linux-any" "$@"
   fi
-  nice "$LOKMA/tools/limited" free clang -std=gnu23 -D_GNU_SOURCE -DLOKMA_CORE=1 -funsigned-char -mno-implicit-float -Ijsc/borders -I. -Iengine -Ijsc/runtime -Ijsc/heap -Ijsc/bytecode -Ijsc/interpreter -Ijsc/llint -Ijsc -Ijsc/jit -Ijsc/assembler -Ijsc/dfg -Ijsc/wtf/graph -Ijsc/ftl -Ijsc/b3 -Ijsc/b3/air "$@" -c "$path" -o "$out/$object" || echo "$path ($kind)" >> "$out/failed"' one < "$out/commands"
+  nice "$LOKMA/tools/limited" free clang -std=gnu23 -D_GNU_SOURCE -DLOKMA_CORE=1 -funsigned-char -Ijsc/borders -I. -Iengine -Ijsc/runtime -Ijsc/heap -Ijsc/bytecode -Ijsc/interpreter -Ijsc/llint -Ijsc -Ijsc/jit -Ijsc/assembler -Ijsc/dfg -Ijsc/wtf/graph -Ijsc/ftl -Ijsc/b3 -Ijsc/b3/air "$@" -c "$path" -o "$out/$object" || echo "$path ($kind)" >> "$out/failed"' one < "$out/commands"
 if [ -s "$out/failed" ]; then
   sed 's/^/error: does not compile: /' "$out/failed" >&2
   exit 1

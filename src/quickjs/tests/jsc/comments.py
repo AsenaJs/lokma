@@ -1,69 +1,24 @@
 """Code comments are not allowed in the port. usage: comments.py [file or folder]..., without words jsc/ and tests/jsc/
 
 Allowed: doc comments (`///`, `//!`, `/** */`), the first line of a script (`#!`), a head with a licence."""
-import io, pathlib, re, shlex, sys, tokenize
+import io, json, os, pathlib, re, shlex, subprocess, sys, tokenize
 from bisect import bisect_right
 
 top = pathlib.Path(__file__).resolve().parents[2]
 C = re.compile(r"(?:\d|\.\d)(?:[eEpP][+-]|[\w.]|'[\w])*|" r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*', re.S)
-JS_TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*.*?\*/|//[^\n]*|\.\.\.|\+\+|--|[\w$]+|\s+|.', re.S)
-JS_REGEXP = re.compile(r"/(?![/*])(?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*")
-JS_TEMPLATE = re.compile(r"\\.|\$\{|`|[^\\`$]+|.", re.S)
 HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:[^ \t;&|()<>'"\\]|\\.|'[^']*'|"(?:\\.|[^"\\])*")+)""")
 
 
-def js_comments(text, pos):
-    substitutions = []
-    template = False
-    expression = True
-    after_dot = False
-    parentheses = []
-    control = ""
-    while pos < len(text):
-        if template:
-            token = JS_TEMPLATE.match(text, pos)
-            if token[0] == "`":
-                template = False
-                expression = False
-            elif token[0] == "${":
-                substitutions.append(0)
-                template = False
-                expression = True
-            pos = token.end()
-            continue
-        if expression and text[pos] == "/" and (literal := JS_REGEXP.match(text, pos)):
-            pos = literal.end()
-            expression = False
-            continue
-        token = JS_TOKEN.match(text, pos)
-        pos = token.end()
-        word = token[0]
-        if word.isspace():
-            continue
-        if word.startswith(("//", "/*")):
-            yield token
-            continue
-        if word == "`":
-            template = True
-        elif substitutions and word == "{":
-            substitutions[-1] += 1
-        elif substitutions and word == "}":
-            if substitutions[-1]:
-                substitutions[-1] -= 1
-            else:
-                substitutions.pop()
-                template = True
-        if word == "(":
-            parentheses.append(control)
-        if word == ")" and parentheses:
-            expression = bool(parentheses.pop())
-        elif word not in ("++", "--", "!"):
-            keyword = not after_dot and word in ("return", "throw", "case", "yield", "await", "typeof", "void", "delete", "in", "else", "do", "instanceof", "default")
-            for_of = word == "of" and not after_dot and parentheses and parentheses[-1] == "for" and not expression
-            expression = keyword or for_of or word == "..." or word in "=(:,;&|?{[~^%*<>+-/"
-        if not (control == "for" and word == "await"):
-            control = word if not after_dot and word in ("if", "while", "for", "with", "switch", "catch") else ""
-        after_dot = word == "."
+def js_comments(files):
+    paths = [path for path in files if path.suffix in (".js", ".mjs", ".ts")]
+    if not paths:
+        return {}
+    inputs = [(str(path), path.read_text(errors="replace")) for path in paths]
+    cmd = ["bun", "--no-install", str(top / "tools/jsc-comments.ts")]
+    if "LOKMA" in os.environ:
+        cmd[:0] = [str(pathlib.Path(os.environ["LOKMA"]) / "tools/limited"), "run"]
+    ranges = json.loads(subprocess.check_output(cmd, input=json.dumps(inputs).encode()))
+    return dict(zip(paths, ranges, strict=True))
 
 
 def shell_comments(text):
@@ -166,26 +121,27 @@ def notice(word):
 
 
 
-def found_in(path):
-    text = path.read_text(errors="replace")
-    if path.suffix in (".c", ".h", ".def", ".ts", ".js", ".mjs"):
-        javascript = path.suffix in (".js", ".ts", ".mjs")
-        splices = []
-        if not javascript:
-            splices = [match.start() - 2 * i for i, match in enumerate(re.finditer(r"\\\n", text))]
-            text = text.replace("\\\n", "")
-        header = len(text.partition("\n")[0]) if javascript and text.startswith("#!") else 0
-        tokens = js_comments(text, header) if javascript else C.finditer(text)
-        for each in tokens:
-            word = each[0]
-            if not word.startswith(("//", "/*")):
+def c_comments(text):
+    splices = [match.start() - 2 * i for i, match in enumerate(re.finditer(r"\\\n", text))]
+    text = text.replace("\\\n", "")
+    previous = 0
+    for each in C.finditer(text):
+        if each[0].startswith(("//", "/*")):
+            line = text.count("\n", 0, each.start()) + bisect_right(splices, each.start()) + 1
+            yield line, each[0], bool(text[previous:each.start()].strip())
+            previous = each.end()
+
+
+def found_in(path, javascript):
+    text = path.read_text(errors="replace") if path not in javascript else ""
+    if path.suffix in (".c", ".h", ".def") or path in javascript:
+        header = True
+        for line, word, gap in javascript.get(path, c_comments(text)):
+            if header and not gap and notice(word):
                 continue
-            if header is not None and not text[header:each.start()].strip() and notice(word):
-                header = each.end()
-                continue
-            header = None
+            header = False
             if not word.startswith(("///", "//!", "/**")):
-                yield text.count("\n", 0, each.start()) + bisect_right(splices, each.start()) + 1, word
+                yield line, word
     elif path.suffix == ".py":
         for token in tokenize.generate_tokens(io.StringIO(text).readline):
             if token.type == tokenize.COMMENT and not (token.start == (1, 0) and token.string.startswith("#!")):
@@ -197,9 +153,10 @@ def found_in(path):
 files = []
 for each in [pathlib.Path(name) for name in sys.argv[1:]] or [top / "jsc", top / "tests/jsc"]:
     files += sorted(path for path in each.rglob("*") if path.is_file() and "__pycache__" not in path.parts) if each.is_dir() else [each]
+javascript = js_comments(files)
 wrong = 0
 for path in files:
-    for number, word in found_in(path):
+    for number, word in found_in(path, javascript):
         wrong += 1
         print(f"error: a comment: {path.relative_to(top) if path.is_relative_to(top) else path}:{number}: {word.splitlines()[0][:120]}")
 print(f"{len(files)} files, {wrong} comments")

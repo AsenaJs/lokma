@@ -57,6 +57,17 @@ class ShellComments(unittest.TestCase):
         for prefix in ("f(n)", "o.if(n)", "o?.while(n)", "(n + 1)"):
             self.check_script(prefix + " / d; // note", [(1, "// note")], ".js")
 
+    def test_statement_block_and_object_literal(self):
+        for suffix in (".js", ".ts"):
+            self.check_script("if (ok) {} /[//]/.test(s);", suffix=suffix)
+            self.check_script("const ratio = {} / 2; // note", [(1, "// note")], suffix)
+
+    def test_contextual_identifiers(self):
+        for name in ("yield", "await"):
+            self.check_script(f"var {name} = 4; var ratio = {name} / 2; // note", [(1, "// note")], ".js")
+        self.check_script(r"function* f() { yield /\//.exec(s); }", suffix=".js")
+        self.check_script("const face = '🌙'; // note", [(1, "// note")], ".js")
+
     def test_postfix_assertion(self):
         self.check_script("const ratio = n! / d; // note", [(1, "// note")], ".ts")
         self.check_script("const ratio = (n!)! / d; // note", [(1, "// note")], ".ts")
