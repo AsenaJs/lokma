@@ -402,14 +402,38 @@ JSString *jsSubstring(JSGlobalObject *ctx, JSString *s, uint32_t offset, uint32_
 {
     if (!offset && length == JSString_length(s))
         return s;
-    if (length == 1 && JSString_isNonSubstringRope(s)) {
-        int32_t c = JSString_tryGetCharAt(s, offset);
-        if (c >= 0) {
-            JSString *one = jsSingleCharacterString(JS_GetRuntime(ctx), (uint16_t)c);
-            return one ? one : throwOutOfMemoryError(ctx);
+    if (!length)
+        return VM_texts(JS_GetRuntime(ctx))->smallStrings.emptyString;
+    while (JSString_isNonSubstringRope(s)) {
+        const JSRopeString *r = (const JSRopeString *)s;
+        JSString *f0 = JSRopeString_fiber0(r);
+        uint32_t len0 = JSString_length(f0);
+        if (offset < len0 && length <= len0 - offset) {
+            s = f0;
+            continue;
         }
+        if (offset >= len0) {
+            offset -= len0;
+            JSString *f1 = JSRopeString_fiber1(r);
+            uint32_t len1 = JSString_length(f1);
+            if (offset < len1 && length <= len1 - offset) {
+                s = f1;
+                continue;
+            }
+            if (offset >= len1) {
+                JSString *f2 = JSRopeString_fiber2(r);
+                if (f2) {
+                    offset -= len1;
+                    s = f2;
+                    continue;
+                }
+            }
+        }
+        break;
     }
-    if (length && JSString_isNonSubstringRope(s) && !JSString_resolveRope(ctx, s))
+    if (!offset && length == JSString_length(s))
+        return s;
+    if (JSString_isNonSubstringRope(s) && !JSString_resolveRope(ctx, s))
         return NULL;
     return jsSubstringOfResolved(JS_GetRuntime(ctx), s, offset, length);
 }
@@ -953,7 +977,9 @@ bool VMTexts_initialize(VM *vm, VMTexts *t, const Structure *stringStructure, co
     Heap_registerEndOfCollectionPass(End_destroyRetainedStrings, destroyRetainedStrings);
     if (!SymbolCells_initialize(vm, t))
         return false;
-    SmallStrings_initializeCommonStrings(vm, &t->smallStrings);
+    bool SmallStrings_tryInitializeCommonStrings(VM *vm, SmallStrings *s);
+    if (!SmallStrings_tryInitializeCommonStrings(vm, &t->smallStrings))
+        return false;
     NumericStrings_initializeSmallIntCache(vm, &t->numericStrings);
     return true;
 }

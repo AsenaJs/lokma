@@ -494,16 +494,55 @@ void JS_FreeCStringRT(JSRuntime *rt, const char *ptr) { js_free_cstring(rt, ptr)
 void JS_FreeCStringUTF16(JSContext *ctx, const uint16_t *ptr) { js_free_cstring(ctx->rt, ptr); }
 void JS_FreeCStringRT_UTF16(JSRuntime *rt, const uint16_t *ptr) { js_free_cstring(rt, ptr); }
 
+static int js_compare_rope_segments(const JSString *p1, const JSString *p2, uint32_t limit)
+{
+    uint32_t pos = 0;
+    while (pos < limit) {
+        StringView v1 = p1->cell.type == StringType && JSString_isNonSubstringRope(p1) ? js_rope_leaf_at(p1, pos) : StringView_substring(js_view_of_text(p1), pos, js_text_length(p1) - pos);
+        StringView v2 = p2->cell.type == StringType && JSString_isNonSubstringRope(p2) ? js_rope_leaf_at(p2, pos) : StringView_substring(js_view_of_text(p2), pos, js_text_length(p2) - pos);
+        uint32_t chunk = limit - pos;
+        if (v1.length < chunk)
+            chunk = v1.length;
+        if (v2.length < chunk)
+            chunk = v2.length;
+        int diff = StringView_compare(StringView_substring(v1, 0, chunk), StringView_substring(v2, 0, chunk));
+        if (diff)
+            return diff;
+        pos += chunk;
+    }
+    return 0;
+}
+
 static int js_string_memcmp(JSString *p1, JSString *p2, int len)
 {
     if (p1 == p2 || len <= 0)
         return 0;
-    return StringView_compare(StringView_substring(js_view_of_text(p1), 0, len), StringView_substring(js_view_of_text(p2), 0, len));
+    uint32_t n = (uint32_t)len;
+    if (p1->cell.type == StringType && p2->cell.type == StringType && n == JSString_length(p1) && n == JSString_length(p2) &&
+        JSString_isDefinitelyAtom(p1) && JSString_isDefinitelyAtom(p2) && JSString_valueInternal(p1) == JSString_valueInternal(p2))
+        return 0;
+    VM *vm = HeapCell_vm(&p1->cell);
+    int result;
+    if ((p1->cell.type == StringType && JSString_isNonSubstringRope(p1) && !JSString_tryResolve(vm, p1)) ||
+        (p2->cell.type == StringType && JSString_isNonSubstringRope(p2) && !JSString_tryResolve(vm, p2)))
+        result = js_compare_rope_segments(p1, p2, n);
+    else
+        result = StringView_compare(StringView_substring(js_view_of_text(p1), 0, n), StringView_substring(js_view_of_text(p2), 0, n));
+    ensureStillAlive(p1);
+    ensureStillAlive(p2);
+    return result;
 }
 static bool js_string_eq(JSString *p1, JSString *p2) { return JSCell_sameText(&p1->cell, &p2->cell); }
 static int js_string_compare(JSString *p1, JSString *p2)
 {
-    return p1 == p2 ? 0 : StringView_compare(js_view_of_text(p1), js_view_of_text(p2));
+    if (p1 == p2)
+        return 0;
+    uint32_t len1 = js_text_length(p1), len2 = js_text_length(p2);
+    uint32_t minLen = len1 < len2 ? len1 : len2;
+    int diff = js_string_memcmp(p1, p2, (int)minLen);
+    if (diff)
+        return diff;
+    return len1 < len2 ? -1 : len1 > len2 ? 1 : 0;
 }
 
 static inline bool tag_is_string(int tag) { return tag == JS_TAG_STRING; }

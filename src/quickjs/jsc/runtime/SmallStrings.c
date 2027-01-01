@@ -3,27 +3,34 @@
 #include "dfg_abstract.h"
 #include <stdlib.h>
 
-static JSString *make(VM *vm, StringView letters)
+static JSString *tryMake(VM *vm, StringView letters)
 {
     StringImpl *impl = AtomStringImpl_add(VM_atomStringTable(vm), letters);
-    if (!impl)
-        abort();
-    return JSString_create(vm, impl);
+    return impl ? JSString_create(vm, impl) : NULL;
+}
+
+bool SmallStrings_tryInitializeCommonStrings(VM *vm, SmallStrings *s)
+{
+    Heap_incrementDeferralDepth(vm);
+    s->needsToBeVisited = true;
+    bool ok = (s->emptyString = tryMake(vm, (StringView){ "", 0, true })) != NULL;
+    for (uint32_t i = 0; ok && i < singleCharacterStringCount; i++) {
+        Latin1Character c = (Latin1Character)i;
+        ok = (s->singleCharacterStrings[i] = tryMake(vm, (StringView){ &c, 1, true })) != NULL;
+    }
+#define X(name, text) if (ok) ok = (s->name##String = tryMake(vm, (StringView){ text, sizeof text - 1, true })) != NULL;
+    JSC_COMMON_STRINGS_EACH_NAME(X)
+#undef X
+    if (!ok)
+        *s = (SmallStrings){ 0 };
+    Heap_decrementDeferralDepthAndGCIfNeeded(vm);
+    return ok;
 }
 
 void SmallStrings_initializeCommonStrings(VM *vm, SmallStrings *s)
 {
-    Heap_incrementDeferralDepth(vm);
-    s->needsToBeVisited = true;
-    s->emptyString = make(vm, (StringView){ "", 0, true });
-    for (uint32_t i = 0; i < singleCharacterStringCount; i++) {
-        Latin1Character c = (Latin1Character)i;
-        s->singleCharacterStrings[i] = make(vm, (StringView){ &c, 1, true });
-    }
-#define X(name, text) s->name##String = make(vm, (StringView){ text, sizeof text - 1, true });
-    JSC_COMMON_STRINGS_EACH_NAME(X)
-#undef X
-    Heap_decrementDeferralDepthAndGCIfNeeded(vm);
+    if (!SmallStrings_tryInitializeCommonStrings(vm, s))
+        crashBecauseMemoryIsExhausted("the small strings");
 }
 
 void SmallStrings_visitStrongReferences(SmallStrings *s, SlotVisitor *v)

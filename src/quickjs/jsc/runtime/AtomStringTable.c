@@ -53,9 +53,16 @@ static void makeBuiltins(void)
     }
 }
 
+extern uint32_t StringView_hashFull(StringView v);
+
+static uint32_t tableHome(StringView letters, uint32_t hash, uint32_t mask)
+{
+    return (mask <= StringImpl_hashMask ? hash : StringView_hashFull(letters)) & mask;
+}
+
 static uint32_t placeOf(StringImpl *const *table, uint32_t mask, StringView letters, uint32_t hash)
 {
-    uint32_t i = hash & mask;
+    uint32_t i = tableHome(letters, hash, mask);
     while (table[i] && !((__atomic_load_n(&table[i]->hashAndFlags, __ATOMIC_RELAXED) >> StringImpl_flagCount) == hash && StringView_equal(StringImpl_view(table[i]), letters)))
         i = (i + 1) & mask;
     return i;
@@ -67,6 +74,8 @@ static bool reserveOne(StringImpl ***table, uint32_t *mask, uint32_t count)
     uint32_t size = *table ? *mask + 1 : 0;
     if ((count + 1) * 2 <= size)
         return true;
+    if (size >= (UINT32_C(1) << 31))
+        return false;
     uint32_t newSize = size ? size * 2 : 16;
     StringImpl **bigger = calloc(newSize, sizeof *bigger);
     if (!bigger)
@@ -75,7 +84,7 @@ static bool reserveOne(StringImpl ***table, uint32_t *mask, uint32_t count)
         StringImpl *s = (*table)[i];
         if (!s)
             continue;
-        uint32_t to = StringImpl_hash(s) & (newSize - 1);
+        uint32_t to = tableHome(StringImpl_view(s), StringImpl_hash(s), newSize - 1);
         while (bigger[to])
             to = (to + 1) & (newSize - 1);
         bigger[to] = s;
@@ -90,7 +99,7 @@ static bool reserveOne(StringImpl ***table, uint32_t *mask, uint32_t count)
 static void removeAt(StringImpl **table, uint32_t mask, uint32_t hole)
 {
     for (uint32_t i = (hole + 1) & mask; table[i]; i = (i + 1) & mask) {
-        uint32_t home = StringImpl_hash(table[i]) & mask;
+        uint32_t home = tableHome(StringImpl_view(table[i]), StringImpl_hash(table[i]), mask);
         if (((i - home) & mask) >= ((i - hole) & mask)) {
             table[hole] = table[i];
             hole = i;

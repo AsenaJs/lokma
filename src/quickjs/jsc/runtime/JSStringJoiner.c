@@ -188,6 +188,8 @@ JSString *JSStringJoiner_join(JSGlobalObject *ctx, JSStringJoiner *j)
         return NULL;
     for (size_t i = 0; i < j->size; i++) {
         const JSStringJoiner_Entry *entry = &j->strings[i];
+        if (!entry->view.length && !j->separator.length)
+            continue;
         char *first = NULL;
         for (uint32_t n = 0; n <= entry->additional; n++) {
             if (i || n)

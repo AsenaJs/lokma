@@ -40,6 +40,28 @@ enum {
 
 static uint64_t testCountedSteps;
 static uint64_t testDupCalls;
+static int failNextUninitialized;
+static int failNextCreate8;
+
+StringImpl *__real_StringImpl_tryCreateUninitialized(uint32_t length, bool is8Bit, void **letters);
+StringImpl *__wrap_StringImpl_tryCreateUninitialized(uint32_t length, bool is8Bit, void **letters)
+{
+    if (failNextUninitialized > 0) {
+        failNextUninitialized--;
+        return NULL;
+    }
+    return __real_StringImpl_tryCreateUninitialized(length, is8Bit, letters);
+}
+
+StringImpl *__real_StringImpl_create8(const Latin1Character *letters, uint32_t length);
+StringImpl *__wrap_StringImpl_create8(const Latin1Character *letters, uint32_t length)
+{
+    if (failNextCreate8 > 0) {
+        failNextCreate8--;
+        return NULL;
+    }
+    return __real_StringImpl_create8(letters, length);
+}
 static const char builtin[JS_ATOM_END] = { 0 };
 static bool is_builtin_name(const char *name) { return name >= builtin && name < builtin + JS_ATOM_END; }
 static JSValue js_dup(JSValue v)
@@ -673,13 +695,76 @@ static void checkHeapTexts(void)
     }
     assert(js_rope_hash_stream(&vm, deepA) == StringView_hash((StringView){ deepExpected, 81, true }));
     assert(!js_rope_has_wide_from(deepA, 0));
+
+    failNextUninitialized = 1;
+    assert(js_string_hash(&vm, deepA) == StringView_hash((StringView){ deepExpected, 81, true }));
+    assert(!failNextUninitialized && JSString_isNonSubstringRope(deepA));
+
+    failNextUninitialized = 2;
     assert(JSCell_sameText(&deepA->cell, &deepB->cell));
-    assert(!JSCell_sameText(&jsString2(&ctx, make8(&vm, "ab"), make8(&vm, "cd"))->cell, &jsString2(&ctx, make8(&vm, "ab"), make8(&vm, "ce"))->cell));
+    assert(JSString_isNonSubstringRope(deepA) && JSString_isNonSubstringRope(deepB));
+    failNextUninitialized = 0;
+
+    JSString *diffRopeA = jsString2(&ctx, make8(&vm, "ab"), make8(&vm, "cd"));
+    JSString *diffRopeB = jsString2(&ctx, make8(&vm, "ab"), make8(&vm, "ce"));
+    JSString *eqRopeA = jsString2(&ctx, make8(&vm, "a"), make8(&vm, "bcd"));
+    failNextUninitialized = 2;
+    assert(JSCell_sameText(&diffRopeA->cell, &eqRopeA->cell));
+    assert(JSString_isNonSubstringRope(diffRopeA) && JSString_isNonSubstringRope(eqRopeA));
+    failNextUninitialized = 2;
+    assert(!JSCell_sameText(&diffRopeA->cell, &diffRopeB->cell));
+    assert(JSString_isNonSubstringRope(diffRopeA) && JSString_isNonSubstringRope(diffRopeB));
+    failNextUninitialized = 2;
+    assert(js_string_memcmp(diffRopeA, eqRopeA, 4) == 0);
+    failNextUninitialized = 2;
+    assert(js_string_memcmp(diffRopeA, diffRopeB, 4) < 0);
+    failNextUninitialized = 2;
+    assert(js_string_compare(diffRopeA, diffRopeB) < 0);
+    failNextUninitialized = 2;
+    assert(js_string_compare(diffRopeB, diffRopeA) > 0);
+    failNextUninitialized = 2;
+    assert(js_string_compare(diffRopeA, eqRopeA) == 0);
+    assert(JSString_isNonSubstringRope(diffRopeA) && JSString_isNonSubstringRope(diffRopeB) && JSString_isNonSubstringRope(eqRopeA));
+    failNextUninitialized = 0;
+
+    JSString *prefix2 = make8(&vm, "xy");
+    JSString *payload = make8(&vm, "0123456789abcdef");
+    JSString *prefixPayload = jsString2(&ctx, prefix2, payload);
+    assert(jsSubstring(&ctx, prefixPayload, 0, 2) == prefix2);
+    assert(JSString_isNonSubstringRope(prefixPayload));
+    JSString *inner2 = jsSubstring(&ctx, prefixPayload, 4, 2);
+    assert(inner2 && JSString_isNonSubstringRope(prefixPayload));
+    assert(StringView_equal(StringImpl_view(JSString_value(&ctx, inner2)), view("23")));
+    JSString *tailSlice = jsSubstring(&ctx, prefixPayload, 2, 16);
+    assert(tailSlice == payload && JSString_isNonSubstringRope(prefixPayload));
+
+    JSStringJoiner emptyRunWithText;
+    JSStringJoiner_begin(&emptyRunWithText, &vm, view(""));
+    assert(JSStringJoiner_append(&ctx, &emptyRunWithText, JSValue_fromCell(make8(&vm, "pre"))));
+    for (int i = 0; i < 1000; ++i)
+        JSStringJoiner_appendEmptyString(&emptyRunWithText);
+    assert(JSStringJoiner_append(&ctx, &emptyRunWithText, JSValue_fromCell(make8(&vm, "post"))));
+    assert(emptyRunWithText.size == 3 && emptyRunWithText.strings[1].additional == 999);
+    JSString *emptyRunOut = JSStringJoiner_join(&ctx, &emptyRunWithText);
+    assert(emptyRunOut && StringView_equal(StringImpl_view(JSString_value(&ctx, emptyRunOut)), view("prepost")));
+    JSStringJoiner_end(&emptyRunWithText);
 
     assert(!vm.fields.exception && ctx.exception == ValueEmpty);
     Heap_destroy(vm.heap);
     vm.heap = NULL;
     VMTexts_end(&vm, &vm.texts);
+
+    static VM failVm;
+    memset(&failVm, 0, sizeof failVm);
+    failVm.fields.softStackLimit = (uint8_t *)__builtin_frame_address(0) - 256 * 1024;
+    failVm.heap = Heap_create(&failVm, HeapType_Large);
+    assert(failVm.heap);
+    failNextCreate8 = 1;
+    assert(!VMTexts_initialize(&failVm, &failVm.texts, NULL, NULL));
+    assert(!failNextCreate8 && !failVm.heap->deferralDepth && !failVm.texts.smallStrings.emptyString);
+    Heap_destroy(failVm.heap);
+    failVm.heap = NULL;
+    VMTexts_end(&failVm, &failVm.texts);
 }
 
 int main(void)

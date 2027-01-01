@@ -114,38 +114,37 @@ const uint64_t *StringView_hashKey(void)
     return hashKey;
 }
 
-uint32_t StringView_hash(StringView v)
+uint32_t StringView_hashFull(StringView v)
 {
     pthread_once(&hashKeyOnce, makeHashKey);
-    uint32_t h;
-    if (v.is8Bit) {
-        h = wyhash(hashKey, 0, v.length ? v.data : "", v.length);
-    } else {
-        const uint16_t *letters = v.data;
-        bool isWide = false;
-        for (uint32_t i = 0; i < v.length; i++) {
-            if (letters[i] > 0xff) {
-                isWide = true;
-                break;
-            }
-        }
-        if (isWide) {
-            h = wyhash(hashKey, 1, v.data, (size_t)v.length * 2);
-        } else {
-            WyHash s;
-            uint8_t piece[64];
-            wyhash_init(&s, hashKey, 0, v.length);
-            for (uint32_t i = 0; i < v.length;) {
-                uint32_t n = v.length - i < sizeof piece ? v.length - i : (uint32_t)sizeof piece;
-                for (uint32_t j = 0; j < n; j++)
-                    piece[j] = (uint8_t)letters[i + j];
-                wyhash_update(&s, piece, n);
-                i += n;
-            }
-            h = wyhash_fini(&s);
+    if (v.is8Bit)
+        return wyhash(hashKey, 0, v.length ? v.data : "", v.length);
+    const uint16_t *letters = v.data;
+    bool isWide = false;
+    for (uint32_t i = 0; i < v.length; i++) {
+        if (letters[i] > 0xff) {
+            isWide = true;
+            break;
         }
     }
-    h &= StringImpl_hashMask;
+    if (isWide)
+        return wyhash(hashKey, 1, v.data, (size_t)v.length * 2);
+    WyHash s;
+    uint8_t piece[64];
+    wyhash_init(&s, hashKey, 0, v.length);
+    for (uint32_t i = 0; i < v.length;) {
+        uint32_t n = v.length - i < sizeof piece ? v.length - i : (uint32_t)sizeof piece;
+        for (uint32_t j = 0; j < n; j++)
+            piece[j] = (uint8_t)letters[i + j];
+        wyhash_update(&s, piece, n);
+        i += n;
+    }
+    return wyhash_fini(&s);
+}
+
+uint32_t StringView_hash(StringView v)
+{
+    uint32_t h = StringView_hashFull(v) & StringImpl_hashMask;
     return h ? h : 1;
 }
 
