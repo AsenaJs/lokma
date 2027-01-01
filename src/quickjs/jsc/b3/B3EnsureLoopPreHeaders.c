@@ -18,7 +18,12 @@ void B3_ensureLoopPreHeaders(B3Procedure *p)
     B3BlockInsertionSet insertionSet = { .proc = p };
     Arena scratch;
     Arena_begin(&scratch);
-    B3BasicBlock **redirect = NULL;
+    typedef struct Redirect {
+        B3BasicBlock *preHeader;
+        B3BasicBlock *source;
+        bool external;
+    } Redirect;
+    Redirect *redirect = NULL;
     Vector_for(&p->blocks, b) {
         B3BasicBlock *header = p->blocks.data[b];
         const NaturalLoop *loop = header ? NaturalLoops_headerOf(loops, b) : NULL;
@@ -42,7 +47,7 @@ void B3_ensureLoopPreHeaders(B3Procedure *p)
         B3BasicBlock_setSuccessor(preHeader, (B3FrequentedBlock){ header, FrequencyClass_Normal });
         if (!redirect)
             redirect = Arena_allocate(&scratch, p->blocks.size * sizeof *redirect);
-        redirect[b] = preHeader;
+        redirect[b].preHeader = preHeader;
         uint32_t kept = 0;
         Vector_for(&header->predecessors, i) {
             B3BasicBlock *predecessor = header->predecessors.data[i];
@@ -62,8 +67,15 @@ void B3_ensureLoopPreHeaders(B3Procedure *p)
             Vector_for(&block->successors, i) {
                 B3FrequentedBlock *edge = &block->successors.data[i];
                 uint32_t target = edge->block->index;
-                if (redirect[target] && !NaturalLoops_belongsTo(loops, b, NaturalLoops_headerOf(loops, target)))
-                    edge->block = redirect[target];
+                Redirect *entry = &redirect[target];
+                if (!entry->preHeader)
+                    continue;
+                if (entry->source != block) {
+                    entry->source = block;
+                    entry->external = !NaturalLoops_belongsTo(loops, b, NaturalLoops_headerOf(loops, target));
+                }
+                if (entry->external)
+                    edge->block = entry->preHeader;
             }
         }
         B3BlockInsertionSet_execute(&insertionSet);

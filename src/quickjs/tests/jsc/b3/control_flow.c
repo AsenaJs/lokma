@@ -305,6 +305,34 @@ static void entryLoop(bool repair)
     Arena_end(&arena);
 }
 
+static void repeatedBackedges(void)
+{
+    Arena arena;
+    Arena_begin(&arena);
+    B3Procedure *p = B3Procedure_new(&arena);
+    B3BasicBlock *entry = B3Procedure_addBlock(p, 1), *outer = B3Procedure_addBlock(p, 1);
+    B3BasicBlock *inner = B3Procedure_addBlock(p, 1), *body = B3Procedure_addBlock(p, 1);
+    B3BasicBlock *tail = B3Procedure_addBlock(p, 1), *done = B3Procedure_addBlock(p, 1);
+    B3Value *x = argument(p, entry);
+    branch(p, entry, x, outer, done);
+    jump(p, outer, inner);
+    jump(p, inner, body);
+    jump(p, body, tail);
+    B3SwitchValue *sw = (B3SwitchValue *)put(p, tail, B3_Switch, B3_Void, x, NULL);
+    for (unsigned i = 0; i < 1024; i++)
+        B3SwitchValue_appendCase(sw, tail, i, (B3FrequentedBlock){ i % 2 ? inner : outer, FrequencyClass_Normal });
+    B3SwitchValue_setFallThrough(sw, tail, (B3FrequentedBlock){ done, FrequencyClass_Normal });
+    put(p, done, B3_Return, B3_Void, x, NULL);
+    B3Procedure_resetReachability(p);
+    B3_ensureLoopPreHeaders(p);
+    B3_check(entry->successors.data[0].block != outer, "outer preheader");
+    for (unsigned i = 0; i < 1024; i++)
+        B3_check(tail->successors.data[i].block == (i % 2 ? inner : outer), "nested backedge");
+    B3_validate(p, NULL);
+    result(p, 1024, 1024);
+    Arena_end(&arena);
+}
+
 static void wideSwitch(void)
 {
     Arena arena;
@@ -381,6 +409,7 @@ int main(int argc, char **argv)
     preHeaders(false);
     entryLoop(true);
     entryLoop(false);
+    repeatedBackedges();
     wideSwitch();
     Options.validateGraphAtEachPhase = false;
     randomized();
