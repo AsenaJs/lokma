@@ -26,8 +26,15 @@ static void makeHashKey(void)
 
 void StringView_getCharacters8(StringView v, Latin1Character *to)
 {
-    if (v.length)
+    if (!v.length)
+        return;
+    if (v.is8Bit) {
         memcpy(to, v.data, v.length);
+        return;
+    }
+    const uint16_t *from = v.data;
+    for (uint32_t i = 0; i < v.length; i++)
+        to[i] = (Latin1Character)from[i];
 }
 
 void StringView_getCharacters16(StringView v, uint16_t *to)

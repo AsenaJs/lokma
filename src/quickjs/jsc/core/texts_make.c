@@ -90,15 +90,19 @@ static inline uint32_t js_text_length(const JSString *s)
 static inline bool js_text_is_wide(const JSString *s)
 {
     if (likely(s->cell.type != SymbolType))
-        return !JSString_is8Bit(s);
+        return JSString_isSubstring(s) ? !js_view_of_text(s).is8Bit : !JSString_is8Bit(s);
     const StringImpl *impl = ((const Symbol *)(const void *)s)->symbolImpl;
     return !impl->owner || !StringImpl_is8Bit(impl);
 }
 /// A text that is an index is a name for JavaScriptCore; here it is 0, because the library looks for such a name among the elements.
 static inline int js_text_kind(const JSString *s)
 {
-    if (s->cell.type == SymbolType)
-        return ((const Symbol *)(const void *)s)->symbolImpl->hashAndFlags & StringImpl_flagIsRegistered ? JS_ATOM_TYPE_GLOBAL_SYMBOL : JS_ATOM_TYPE_SYMBOL;
+    if (s->cell.type == SymbolType) {
+        uint32_t flags = ((const Symbol *)(const void *)s)->symbolImpl->hashAndFlags;
+        if (flags & StringImpl_flagIsPrivate)
+            return JS_ATOM_TYPE_PRIVATE;
+        return flags & StringImpl_flagIsRegistered ? JS_ATOM_TYPE_GLOBAL_SYMBOL : JS_ATOM_TYPE_SYMBOL;
+    }
     return JSString_isDefinitelyAtom(s) && !JSAtom_isInt(JSString_valueInternal(s)->atom) ? JS_ATOM_TYPE_STRING : 0;
 }
 static inline const void *js_text_letters(JSContext *ctx, JSString *s)
@@ -121,4 +125,4 @@ static inline JSString *js_text_finish(JSContext *ctx, JSString *text, uint32_t 
         text->fiber = (uintptr_t)StringImpl_shrink(JSString_valueInternal(text), length);
     return text;
 }
-static inline bool js_value_text_is_wide(JSValue v) { return JSValue_isCell(v) && JSValue_asCell(v)->type == StringType && !JSString_is8Bit((const JSString *)(const void *)JSValue_asCell(v)); }
+static inline bool js_value_text_is_wide(JSValue v) { return JSValue_isCell(v) && JSValue_asCell(v)->type == StringType && js_text_is_wide((const JSString *)(const void *)JSValue_asCell(v)); }

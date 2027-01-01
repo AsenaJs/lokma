@@ -269,7 +269,7 @@ StringImpl *AtomStringImpl_addImpl(VM *vm, AtomStringTable *t, StringImpl *s)
     StringImpl *known = t->table[placeOf(t->table, t->tableMask, StringImpl_view(s), hash)];
     if (known) {
         StringImpl_ref(known);
-    } else if (StringImpl_isSymbol(s) || (s->hashAndFlags & StringImpl_bufferOwnershipMask) == StringImpl_BufferSubstring) {
+    } else if (StringImpl_isStatic(s) || StringImpl_isSymbol(s) || (s->hashAndFlags & StringImpl_bufferOwnershipMask) == StringImpl_BufferSubstring) {
         known = AtomStringImpl_add(t, StringImpl_view(s));
     } else if (reserveOne(&t->table, &t->tableMask, t->count) && addNew(t, s, hash)) {
         return s;

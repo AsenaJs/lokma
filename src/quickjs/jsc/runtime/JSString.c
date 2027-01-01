@@ -165,8 +165,8 @@ static StringView viewOfResolved(const JSString *s)
     return StringView_substring(StringImpl_view(JSString_valueInternal(JSRopeString_substringBase(r))), JSRopeString_substringOffset(r), r->length);
 }
 
-#define RESOLVE(Character, getCharacters, name)                                                                                                                  \
-    static __attribute__((noinline)) void name##Slow(JSString *fiber0, JSString *fiber1, JSString *fiber2, Character *buffer, uint32_t length, uint8_t *limit)     \
+#define RESOLVE(Character, getCharacters, name)                                                                                                                \
+    static __attribute__((noinline)) bool name##Slow(JSString *fiber0, JSString *fiber1, JSString *fiber2, Character *buffer, uint32_t length, uint8_t *limit) \
     {                                                                                                                                                          \
         (void)limit;                                                                                                                                           \
         JSString *inlineQueue[workQueueInline], **queue = inlineQueue;                                                                                         \
@@ -187,8 +187,11 @@ static StringView viewOfResolved(const JSString *s)
             }                                                                                                                                                  \
             if (size + s_maxInternalRopeLength > capacity) {                                                                                                   \
                 JSString **bigger = malloc(capacity * 2 * sizeof *bigger);                                                                                     \
-                if (!bigger)                                                                                                                                   \
-                    abort();                                                                                                                                   \
+                if (!bigger) {                                                                                                                                 \
+                    if (queue != inlineQueue)                                                                                                                  \
+                        free(queue);                                                                                                                           \
+                    return false;                                                                                                                              \
+                }                                                                                                                                              \
                 memcpy(bigger, queue, size * sizeof *bigger);                                                                                                  \
                 if (queue != inlineQueue)                                                                                                                      \
                     free(queue);                                                                                                                               \
@@ -204,17 +207,19 @@ static StringView viewOfResolved(const JSString *s)
         }                                                                                                                                                      \
         if (queue != inlineQueue)                                                                                                                              \
             free(queue);                                                                                                                                       \
+        return true;                                                                                                                                           \
     }                                                                                                                                                          \
-    static void name(JSString *fiber0, JSString *fiber1, JSString *fiber2, Character *buffer, uint32_t length, uint8_t *limit)                                  \
+    static bool name(JSString *fiber0, JSString *fiber1, JSString *fiber2, Character *buffer, uint32_t length, uint8_t *limit)                                 \
     {                                                                                                                                                          \
         if ((uint8_t *)__builtin_frame_address(0) < limit)                                                                                                     \
             MUST_TAIL_CALL return name##Slow(fiber0, fiber1, fiber2, buffer, length, limit);                                                                   \
         const JSRopeString *rope0 = (const JSRopeString *)fiber0;                                                                                              \
         uint32_t length0 = JSString_length(fiber0);                                                                                                            \
         if (fiber2) {                                                                                                                                          \
-            if (JSString_isNonSubstringRope(fiber0))                                                                                                           \
-                name(JSRopeString_fiber0(rope0), JSRopeString_fiber1(rope0), JSRopeString_fiber2(rope0), buffer, length0, limit);                              \
-            else                                                                                                                                               \
+            if (JSString_isNonSubstringRope(fiber0)) {                                                                                                          \
+                if (!name(JSRopeString_fiber0(rope0), JSRopeString_fiber1(rope0), JSRopeString_fiber2(rope0), buffer, length0, limit))                         \
+                    return false;                                                                                                                              \
+            } else                                                                                                                                             \
                 getCharacters(viewOfResolved(fiber0), buffer);                                                                                                 \
             MUST_TAIL_CALL return name(fiber1, fiber2, NULL, buffer + length0, length - length0, limit);                                                       \
         }                                                                                                                                                      \
@@ -222,7 +227,7 @@ static StringView viewOfResolved(const JSString *s)
             if (JSString_isNonSubstringRope(fiber0))                                                                                                           \
                 MUST_TAIL_CALL return name(JSRopeString_fiber0(rope0), JSRopeString_fiber1(rope0), JSRopeString_fiber2(rope0), buffer, length0, limit);        \
             getCharacters(viewOfResolved(fiber0), buffer);                                                                                                     \
-            return;                                                                                                                                            \
+            return true;                                                                                                                                       \
         }                                                                                                                                                      \
         const JSRopeString *rope1 = (const JSRopeString *)fiber1;                                                                                              \
         uint32_t length1 = length - length0;                                                                                                                   \
@@ -232,7 +237,7 @@ static StringView viewOfResolved(const JSString *s)
             if (JSString_isNonSubstringRope(fiber0))                                                                                                           \
                 MUST_TAIL_CALL return name(JSRopeString_fiber0(rope0), JSRopeString_fiber1(rope0), JSRopeString_fiber2(rope0), buffer, length0, limit);        \
             getCharacters(viewOfResolved(fiber0), buffer);                                                                                                     \
-            return;                                                                                                                                            \
+            return true;                                                                                                                                       \
         }                                                                                                                                                      \
         if (!JSString_isNonSubstringRope(fiber0)) {                                                                                                            \
             getCharacters(viewOfResolved(fiber0), buffer);                                                                                                     \
@@ -240,24 +245,25 @@ static StringView viewOfResolved(const JSString *s)
         }                                                                                                                                                      \
         const JSRopeString *shortRope = length0 < length1 ? rope0 : rope1, *longRope = length0 < length1 ? rope1 : rope0;                                      \
         Character *shortBuffer = length0 < length1 ? buffer : buffer1, *longBuffer = length0 < length1 ? buffer1 : buffer;                                     \
-        name(JSRopeString_fiber0(shortRope), JSRopeString_fiber1(shortRope), JSRopeString_fiber2(shortRope), shortBuffer, shortRope->length, limit);           \
+        if (!name(JSRopeString_fiber0(shortRope), JSRopeString_fiber1(shortRope), JSRopeString_fiber2(shortRope), shortBuffer, shortRope->length, limit))      \
+            return false;                                                                                                                                      \
         if (rope0 == rope1) {                                                                                                                                  \
             memcpy(longBuffer, shortBuffer, (size_t)length0 * sizeof(Character));                                                                              \
-            return;                                                                                                                                            \
+            return true;                                                                                                                                       \
         }                                                                                                                                                      \
-        MUST_TAIL_CALL return name(JSRopeString_fiber0(longRope), JSRopeString_fiber1(longRope), JSRopeString_fiber2(longRope), longBuffer, longRope->length, limit); \
+        MUST_TAIL_CALL return name(JSRopeString_fiber0(longRope), JSRopeString_fiber1(longRope), JSRopeString_fiber2(longRope), longBuffer, longRope->length, limit);\
     }
 RESOLVE(Latin1Character, StringView_getCharacters8, resolveToBuffer8)
 RESOLVE(uint16_t, StringView_getCharacters16, resolveToBuffer16)
 
 /// The letters of a rope that is no slice, in its own width.
-static void resolveToBuffer(VM *vm, const JSRopeString *r, void *buffer)
+static bool resolveToBuffer(VM *vm, const JSRopeString *r, void *buffer)
 {
     uint8_t *limit = VM_fields(vm)->softStackLimit;
     if (r->string.fiber & is8BitInPointer)
-        resolveToBuffer8(JSRopeString_fiber0(r), JSRopeString_fiber1(r), JSRopeString_fiber2(r), buffer, r->length, limit);
+        return resolveToBuffer8(JSRopeString_fiber0(r), JSRopeString_fiber1(r), JSRopeString_fiber2(r), buffer, r->length, limit);
     else
-        resolveToBuffer16(JSRopeString_fiber0(r), JSRopeString_fiber1(r), JSRopeString_fiber2(r), buffer, r->length, limit);
+        return resolveToBuffer16(JSRopeString_fiber0(r), JSRopeString_fiber1(r), JSRopeString_fiber2(r), buffer, r->length, limit);
 }
 
 /// Takes over the count. The pieces and the length stay where they are: another thread may be reading the length.
@@ -287,8 +293,10 @@ StringImpl *JSString_tryResolve(VM *vm, JSString *s)
     } else {
         void *buffer;
         impl = StringImpl_tryCreateUninitialized(r->length, JSString_is8Bit(s), &buffer);
-        if (impl)
-            resolveToBuffer(vm, r, buffer);
+        if (impl && !resolveToBuffer(vm, r, buffer)) {
+            StringImpl_deref(vm, impl);
+            return NULL;
+        }
     }
     if (!impl)
         return NULL;
@@ -409,8 +417,8 @@ StringImpl *JSString_tryResolveToAtom(VM *vm, JSString *s)
         StringView v = { room, JSString_length(s), JSString_is8Bit(s) };
         if (JSString_isSubstring(s))
             v = viewOfResolved(s);
-        else
-            resolveToBuffer(vm, (const JSRopeString *)s, room);
+        else if (!resolveToBuffer(vm, (const JSRopeString *)s, room))
+            return NULL;
         atom = AtomStringImpl_add(names, v);
         if (!atom)
             return NULL;
@@ -448,9 +456,12 @@ bool JSString_toExistingAtom(JSGlobalObject *ctx, JSString *s, StringImpl **atom
         return false;
     uint16_t room[maxLengthForOnStackResolve];
     StringView v = { room, JSString_length(s), JSString_is8Bit(s) };
-    if (JSString_isNonSubstringRope(s))
-        resolveToBuffer(vm, (const JSRopeString *)s, room);
-    else
+    if (JSString_isNonSubstringRope(s)) {
+        if (!resolveToBuffer(vm, (const JSRopeString *)s, room)) {
+            throwOutOfMemoryError(ctx);
+            return false;
+        }
+    } else
         v = viewOfResolved(s);
     StringImpl *own = JSString_isRope(s) ? NULL : JSString_valueInternal(s);
     *atom = own && StringImpl_isAtom(own) ? own : AtomStringImpl_lookUp(&VM_texts(vm)->names, v);
@@ -508,9 +519,10 @@ JSString *jsAtomString(JSGlobalObject *ctx, JSString *s)
         return resolveToAtom(ctx, s) ? s : NULL;
     uint16_t room[KeyAtomStringCache_maxStringLengthForCache];
     StringView v = { room, length, JSString_is8Bit(s) };
-    if (JSString_isNonSubstringRope(s))
-        resolveToBuffer(JS_GetRuntime(ctx), (const JSRopeString *)s, room);
-    else
+    if (JSString_isNonSubstringRope(s)) {
+        if (!resolveToBuffer(JS_GetRuntime(ctx), (const JSRopeString *)s, room))
+            return throwOutOfMemoryError(ctx);
+    } else
         v = viewOfResolved(s);
     return makeKeyAtomString(ctx, v, s);
 }
@@ -532,10 +544,10 @@ JSString *jsAtomString3(JSGlobalObject *ctx, JSString *s1, JSString *s2, JSStrin
     uint16_t room[KeyAtomStringCache_maxStringLengthForCache];
     uint8_t *limit = VM_fields(JS_GetRuntime(ctx))->softStackLimit;
     bool is8Bit = JSString_is8Bit(s1) && JSString_is8Bit(s2) && (!s3 || JSString_is8Bit(s3));
-    if (is8Bit)
-        resolveToBuffer8(s1, s2, s3, (Latin1Character *)room, (uint32_t)length, limit);
-    else
-        resolveToBuffer16(s1, s2, s3, room, (uint32_t)length, limit);
+    bool ok = is8Bit ? resolveToBuffer8(s1, s2, s3, (Latin1Character *)room, (uint32_t)length, limit)
+                     : resolveToBuffer16(s1, s2, s3, room, (uint32_t)length, limit);
+    if (!ok)
+        return throwOutOfMemoryError(ctx);
     return makeKeyAtomString(ctx, (StringView){ room, (uint32_t)length, is8Bit }, NULL);
 }
 

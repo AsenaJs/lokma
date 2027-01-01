@@ -14,6 +14,12 @@ static void checkNames(VM *vm)
     AtomStringTable_freeAtomsOfBefore(t);
     assert(AtomStringTable_initialize(t));
     assert(!JSAtom_string(vm, 0));
+    StringImpl *builtin = JSAtom_string(vm, t->propertyNames.toPrimitiveSymbol);
+    assert(builtin && StringImpl_isStatic(builtin) && !builtin->atom);
+    StringImpl *local = AtomStringImpl_addImpl(vm, t, builtin);
+    assert(local && local != builtin && !builtin->atom && !StringImpl_isAtom(builtin));
+    assert(JSAtom_impl(vm, local->atom) == local);
+    StringImpl_deref(vm, local);
     assert(StringView_toAtom(vm, view("2147483647")) == UINT32_MAX);
     JSAtom large = StringView_toAtom(vm, view("2147483648"));
     assert(large && !JSAtom_isInt(large));
@@ -22,6 +28,9 @@ static void checkNames(VM *vm)
     assert(padded && !JSAtom_isInt(padded));
     JS_FreeAtomRT(vm, padded);
     uint16_t wide[] = { 'a', 0, 0xe9 };
+    Latin1Character narrow[3];
+    StringView_getCharacters8((StringView){ wide, 3, false }, narrow);
+    assert(!memcmp(narrow, "a\0\xe9", 3));
     StringView key = { "a\0\xe9", 3, true };
     StringImpl *a = AtomStringImpl_add(t, key);
     StringImpl *b = AtomStringImpl_add(t, (StringView){ wide, 3, false });
