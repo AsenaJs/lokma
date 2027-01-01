@@ -95,7 +95,9 @@ static void follows_what_holds_a_cell(void)
 {
     js("globalThis.held = { inner: new Map([[1, new WeakMap]]) }; globalThis.heap = read(); 0");
     CHECK(holds("heap.of('WeakMap').length === 1 && heap.of('Map').some(map => heap.out.get(map)?.includes(heap.of('WeakMap')[0]))"));
+    the_stack_holds_nothing();
     CHECK(holds("heap.reached.size === heap.className.size - 1 && !heap.reason.has(heap.of('WeakMap')[0])"));
+    the_stack_holds_again();
     js("held = undefined; globalThis.heap = read(); 0");
     CHECK(holds("heap.of('WeakMap').length === 0"));
 }

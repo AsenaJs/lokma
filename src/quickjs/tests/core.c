@@ -51,6 +51,7 @@ static void a_value_lives_as_long_as_its_scope(void)
     js("(() => { const made = {}; weak = new WeakRef(made); return made })()");
     CHECK(holds("weak.deref() !== undefined"));
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     CHECK(holds("weak.deref() === undefined"));
 }
 
@@ -305,6 +306,7 @@ static void a_native_finalizer_waits_for_the_end_of_the_call(void)
     js("makesGarbage()");
     CHECK(!finalized_inside_a_call);
     js("delete globalThis.makesGarbage; delete globalThis.made");
+    let_the_unheld_die();
 }
 
 static void the_waiting_finalizer_has_run(void)
@@ -567,6 +569,7 @@ static void a_registry_keeps_its_realm(void)
     mark = lk_scope_open(runtime);
     js("FinalizationRegistry.prototype.register.call(registry, {}, 1); undefined");
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     jobs();
     CHECK(holds("cleaned === 1"));
     js("delete globalThis.registry; delete globalThis.cleaned; delete globalThis.cleanup");

@@ -272,6 +272,7 @@ static void rust_reaches_the_cell(void)
     CHECK(bindgen_class_of(token) == &bindgen_class_TestToken);
     CHECK(!bindgen_class_of(LK_UNDEFINED) && !bindgen_class_of(js("({})")));
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     lk_settle(runtime, runtime->length);
     CHECK(object_of_last_token == token);
     CHECK(last_token_died_as == token);
@@ -408,8 +409,10 @@ static void who_reports_memory_is_listed(void)
         give("Type", bindgen_constructor(ctx, types[i]));
         js("globalThis.kept = []; globalThis.make = () => { try { kept.push(new Type('text', 1)); } catch { } };"
            "for (let i = 0; i < 90; i++) { make(); const last = kept.at(-1); if (last && i % 3 === 0) last.ring = { last, kept: [last] }; }");
+        let_the_unheld_die();
         CHECK(all_that_report_are_listed(&count) && (types[i] == &bindgen_class_TestToken || count >= before + 90));
         js("for (let i = 0; i < kept.length; i += 2) kept[i] = null");
+        let_the_unheld_die();
         CHECK(all_that_report_are_listed(&count));
         js("kept = Type = make = undefined");
         lk_scope_close(runtime, mark);

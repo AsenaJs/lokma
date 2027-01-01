@@ -93,6 +93,7 @@ static bool stays_right(const char *make, const char *right)
 
 static void what_only_its_own_functions_hold(void)
 {
+    let_the_unheld_die();
     prepare();
     CHECK(dies_at_once("() => new Query"));
     CHECK(dies_at_once("() => { const q = new Query; q.join(1).other(2); q.run('x'); return q }"));
@@ -136,11 +137,13 @@ static void what_is_let_go_later(void)
     CHECK(holds("living() === 40"));
     js("kept = []");
     rounds(3);
+    let_the_unheld_die();
     CHECK(holds("living() === 0"));
     js("watch(() => { const q = new Query; kept.push(q); return q })");
     rounds(10);
     js("kept = []");
     rounds(7);
+    let_the_unheld_die();
     CHECK(holds("living() === 0"));
     js("watch(i => { const q = new Query; kept.push(i % 2 ? q : q.run); return q })");
     rounds(40);
@@ -148,6 +151,7 @@ static void what_is_let_go_later(void)
     js("kept = []");
 #ifndef FORCE_GC_AT_MALLOC
     rounds(40);
+    let_the_unheld_die();
     CHECK(holds("living() === 40"));
 #endif
     collect();
@@ -164,6 +168,7 @@ static void nobody_is_asked_while_a_script_runs(void)
 #endif
     round_of_jobs();
     rounds(1);
+    let_the_unheld_die();
     CHECK(holds("living() === 0"));
 }
 

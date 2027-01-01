@@ -496,17 +496,21 @@ static void let_go_of_one_of_each_kind(napi_env env)
     static char text[] = "a text of the addon", bytes[8];
     napi_value value;
     let_go(napi_external_new(ctx, env, NULL, log_with_instance_data, "e"));
+    let_the_unheld_die();
     size_t mark = lk_scope_open(runtime);
     CHECK(node_api_create_external_string_latin1(env, text, NAPI_AUTO_LENGTH, log_with_instance_data, "s", &value, NULL) == napi_ok);
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     mark = lk_scope_open(runtime);
     CHECK(napi_create_external_arraybuffer(env, bytes, sizeof(bytes), log_with_instance_data, "b", &value) == napi_ok);
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     CHECK(node_api_post_finalizer(env, log_with_instance_data, NULL, "o") == napi_ok);
     napi_ref reference;
     JSValue object = JS_NewObject(ctx);
     CHECK(napi_add_finalizer(env, (napi_value)(uintptr_t)lk_peek(object), NULL, log_with_instance_data, "r", &reference) == napi_ok);
     let_go(object);
+    let_the_unheld_die();
 }
 
 /// A worker can end between the death of an object and the turn of the event loop that would run its finalizer. The finalizers that wait run before
@@ -523,10 +527,12 @@ static void no_finalizer_waits_longer_than_the_instance_data(void)
     JSValue held = napi_external_new(ctx, env, NULL, log_with_instance_data, "!");
     let_go_of_one_of_each_kind(env);
     let_go(napi_external_new(ctx, env, NULL, log_and_post, "c"));
+    let_the_unheld_die();
     CHECK(!strcmp(queue_log, "esbor"));
     NapiEnv__runFinalizers(env);
     CHECK(!strcmp(queue_log, "esborresbocpi"));
     let_go(held);
+    let_the_unheld_die();
     run_queued();
     CHECK(!strcmp(queue_log, "esborresbocpi") && list_empty(&env->queued));
 }

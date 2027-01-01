@@ -497,6 +497,7 @@ static void a_handler_lives_as_long_as_its_promise(void)
     mark = lk_scope_open(runtime);
     js("waiting = undefined");
     lk_scope_close(runtime, mark);
+    let_the_unheld_die();
     CHECK(holds("weak.deref() === undefined"));
 }
 
@@ -516,6 +517,7 @@ static void gives_back_the_native_part(void)
 
 static void destroys_what_nobody_took(void)
 {
+    let_the_unheld_die();
     CHECK(destroyed_count == 3);
     CHECK(destroyed_native != NULL);
     CHECK(destroyed_tag == 2 || destroyed_tag == 3);
@@ -902,6 +904,7 @@ static void a_drain_without_jobs_forgets_nothing(void)
     js("left.catch(() => {}); globalThis.registry = new FinalizationRegistry(name => note('gone ' + name)); globalThis.object = {}; registry.register(object, 'object'); undefined");
     CHECK(drain() == 0 && noted("handled:left"));
     js("delete globalThis.object");
+    let_the_unheld_die();
     CHECK(drain() == 0 && noted("gone object"));
     js("setContext('outer')");
     CHECK(drain() == 0 && holds("getContext() === undefined"));
@@ -1108,6 +1111,7 @@ static void a_drain_sees_each_thing_that_waits(void)
 
     js("globalThis.cleaned = 0; globalThis.registry = new FinalizationRegistry(() => { if (++cleaned < 3) registry.register({}, 0) }); registry.register({}, 0); 0");
     for (int i = 1; i <= 3; i++) {
+        let_the_unheld_die();
         CHECK(!promise_has_nothing(ctx) && drain() == PROMISE_DRAINED);
         give("expected", lk_peek(JS_NewInt32(ctx, i)));
         CHECK(holds("cleaned === expected"));
@@ -1155,9 +1159,11 @@ static void a_drain_lets_go_of_what_only_holds_itself(void)
     static const char gone[] = "rings.every(w => w.deref() === undefined) && one.f() === one && one.n === 1";
     drain();
     CHECK(holds(make));
+    let_the_unheld_die();
     CHECK(drain() == 0 && holds(gone));
     CHECK(holds(make));
     js("queueMicrotask(() => note('ran'))");
+    let_the_unheld_die();
     CHECK(drain() == 0 && noted("ran") && holds(gone));
     CHECK(holds(make));
     CHECK(holds("checkpoint(); one.f() === one"));
@@ -1461,23 +1467,30 @@ static void a_cleanup_that_registers_again_waits(void)
     CHECK(js("var calls = 0, again = true, registry = new FinalizationRegistry(() => {"
              "  calls++; if (again) registry.register({}, 0) });"
              "registry.register({}, 0); registry.register({}, 0); 0") != LK_EMPTY);
+    let_the_unheld_die();
     CHECK(lk_run_jobs(rt));
     CHECK(holds("calls === 2"));
+    let_the_unheld_die();
     CHECK(lk_run_jobs(rt));
     CHECK(holds("calls === 4"));
     lk_discard_jobs(ctx);
+    let_the_unheld_die();
     CHECK(lk_run_jobs(rt));
     CHECK(holds("calls === 4"));
     CHECK(js("var seen = 0, later = new FinalizationRegistry(async () => { seen++; await 0; if (seen < 50) later.register({}, 0) });"
              "later.register({}, 0); 0") != LK_EMPTY);
+    let_the_unheld_die();
     CHECK(lk_run_jobs(rt));
     CHECK(holds("seen === 1"));
+    let_the_unheld_die();
     CHECK(lk_run_jobs(rt));
     CHECK(holds("seen === 2"));
     CHECK(js("registry.register({}, 0); 0") != LK_EMPTY);
+    let_the_unheld_die();
     CHECK(lk_run_jobs(rt));
     CHECK(holds("calls === 5 && seen === 3"));
     lk_promise_drop_later_cleanups(ctx);
+    let_the_unheld_die();
     CHECK(lk_run_jobs(rt));
     CHECK(holds("calls === 5 && seen === 3"));
 }

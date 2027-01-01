@@ -224,6 +224,7 @@ static void a_name_holds_the_text_of_an_addon(void)
     lk_scope_close(runtime, mark);
     lk_settle(runtime, mark);
     CHECK(texts_given_back == 0);
+    let_the_unheld_die();
     lk_impl_deref(name);
     CHECK(texts_given_back == 1);
     mark = lk_scope_open(runtime);

@@ -22,6 +22,7 @@ static void a_scope_lets_go_of_its_values(void)
     js(make_watched);
     CHECK(holds("weak.deref() !== undefined"));
     Lokma__Scope__close(mark);
+    let_the_unheld_die();
     CHECK(holds("weak.deref() === undefined"));
 }
 
@@ -52,10 +53,12 @@ static void an_inner_scope_can_finalize(void)
     size_t mark = Lokma__Scope__open();
     lk_own(ctx, lk_instance_create(ctx, class_info, JS_NULL, NULL));
     Lokma__Scope__close(mark);
+    let_the_unheld_die();
     CHECK(finalized == 0);
     mark = Lokma__Scope__open();
     lk_own(ctx, lk_instance_create(ctx, class_info, JS_NULL, NULL));
     Lokma__Scope__closeAndFinalize(mark);
+    let_the_unheld_die_and_settle();
     CHECK(finalized == 2);
     Lokma__Scope__close(outer);
 }
@@ -71,9 +74,11 @@ static void a_retained_value_outlives_its_scope(void)
     mark = Lokma__Scope__open();
     LkValue read = Lokma__JSValue__own(value);
     Lokma__JSValue__release(value);
+    let_the_unheld_die();
     CHECK(read == value);
     CHECK(holds("weak.deref() !== undefined"));
     Lokma__Scope__close(mark);
+    let_the_unheld_die();
     CHECK(holds("weak.deref() === undefined"));
 }
 
