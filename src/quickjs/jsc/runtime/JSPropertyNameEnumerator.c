@@ -57,7 +57,7 @@ static JSPropertyNameEnumerator *createEnumerator(VM *vm, Structure *structure, 
     StructureID id = structure ? StructureID_encode(structure) : 0;
     e->cachedPropertyNamesVector = vector;
     e->cachedStructureIDForNames = id;
-    e->cachedStructureIDForNamesAndOffsets = structure && Structure_canAccessPropertiesQuicklyForEnumeration(structure) && !Structure_hasNonReifiedStaticProperties(structure) ? id : 0;
+    e->cachedStructureIDForNamesAndOffsets = structure && Structure_canAccessPropertiesQuicklyForEnumeration(structure) ? id : 0;
     e->indexedLength = indexedLength;
     e->endStructurePropertyIndex = numberStructureProperties;
     e->endGenericPropertyIndex = names ? count : 0;
@@ -90,7 +90,7 @@ bool Structure_canAccessPropertiesQuicklyForEnumeration(const Structure *s)
     TypeInfo info = Structure_typeInfo(s);
     bool ordinarySlots = !(info.flags & OverridesGetOwnPropertySlot) || info.type == ArrayType || info.type == DerivedArrayType;
     return ordinarySlots && Structure_hasAnyOfBitFieldFlags(s, Structure_isQuickPropertyAccessAllowedForEnumeration) && !Structure_hasAnyOfBitFieldFlags(s, Structure_hasAnyKindOfGetterSetterProperties)
-        && !Structure_isUncacheableDictionary(s) && !(info.flags & OverridesGetOwnPropertyNames);
+        && !Structure_isUncacheableDictionary(s) && !(info.flags & (OverridesGetOwnPropertyNames | HasStaticPropertyTable));
 }
 JSPropertyNameEnumerator *Structure_cachedPropertyNameEnumerator(const Structure *s)
 {
@@ -341,9 +341,11 @@ static bool getEnumerablePropertyNames(PropertyNames *n, JSObject *base, uint32_
     if (!Structure_canCacheOwnPropertyNames(s) || (flagsOf(s) & OverridesGetPrototype))
         *allCacheable = false;
     bool fastSpecials = !(flagsOf(s) & OverridesGetOwnSpecialPropertyNames) || base->cell.type == ArrayType || base->cell.type == DerivedArrayType;
-    if (Structure_canAccessPropertiesQuicklyForEnumeration(s) && !Structure_hasNonReifiedStaticProperties(s) && fastSpecials && JSObject_indexingShape(base) < ArrayStorageShape
-        && *indexedLength == arrayLengthOf(base)) {
-        n->indexedLength = *indexedLength;
+    bool canFast = Structure_canAccessPropertiesQuicklyForEnumeration(s) && fastSpecials && JSObject_indexingShape(base) < ArrayStorageShape;
+    uint32_t enumerableLength = canFast ? JSObject_getEnumerableLength(base) : 0;
+    if (canFast && enumerableLength == arrayLengthOf(base)) {
+        *indexedLength = enumerableLength;
+        n->indexedLength = enumerableLength;
         n->includesDontEnum = false;
         Structure_forEachProperty(vm, s, takeEntry, n);
         PropertyNames_takeRaw(n);
@@ -402,9 +404,9 @@ static JSPropertyNameEnumerator *createFrom(PropertyNames *n, Structure *s, uint
 JSPropertyNameEnumerator *propertyNameEnumerator(JSGlobalObject *ctx, JSObject *base)
 {
     VM *vm = VM_ofCell(base);
-    uint32_t indexedLength = JSObject_getEnumerableLength(base), numberStructureProperties = 0;
+    uint32_t indexedLength = 0, numberStructureProperties = 0;
     Structure *s = JSCell_structure(&base->cell);
-    if (!indexedLength && !arrayLengthOf(base)) {
+    if (!arrayLengthOf(base)) {
         const StructureRareData *r = Structure_tryRareData(s);
         uintptr_t word = r ? __atomic_load_n(&r->cachedPropertyNameEnumeratorAndFlag, __ATOMIC_ACQUIRE) : 0;
         if (word & 1) {

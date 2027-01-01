@@ -1309,6 +1309,14 @@ static void testIndexedArraysHolesAndSpecialObjects(VM *vm, JSGlobalObject *ctx)
     assert(estat && estat->endStructurePropertyIndex == 0 && estat->cachedStructureIDForNamesAndOffsets == 0);
     n = collectEnumNames(ctx, estat, staticObj, names, 16);
     assert(n == 2 && strcmp(names[0], "staticKey") == 0 && strcmp(names[1], "ownKey") == 0);
+    JSObject_reifyAllStaticProperties(ctx, staticObj);
+    Structure *reifiedStruct = JSCell_structure(&staticObj->cell);
+    assert(!Structure_hasNonReifiedStaticProperties(reifiedStruct));
+    assert(!Structure_canAccessPropertiesQuicklyForEnumeration(reifiedStruct));
+    JSPropertyNameEnumerator *ereif = propertyNameEnumerator(ctx, staticObj);
+    assert(ereif && ereif->cachedStructureIDForNamesAndOffsets == 0);
+    n = collectEnumNames(ctx, ereif, staticObj, names, 16);
+    assert(n == 2 && strcmp(names[0], "staticKey") == 0 && strcmp(names[1], "ownKey") == 0);
 
     Structure *taProtoStruct = Structure_create(vm, ctx, ValueNull, (TypeInfo){ FinalObjectType, 0 }, &testFinalObjectInfo, 0, defaultInlineCapacity);
     JSObject *taProto = makeObject(vm, taProtoStruct);
@@ -1368,17 +1376,17 @@ static void testIndexedArraysHolesAndSpecialObjects(VM *vm, JSGlobalObject *ctx)
     ts->customPrototypeTarget = loopProxy;
     ts->customPrototypeDepth = 40005;
     assert(propertyNameEnumerator(ctx, loopProxy) == NULL);
-    assert(vm->fields.exception != NULL && ts->throwStackOverflowCount == 1);
+    assert(vm->fields.exception == (JSCell *)(uintptr_t)3 && ts->throwStackOverflowCount == 1);
     vm->fields.exception = NULL;
     ts->customPrototypeDepth = 40005;
     assert(!JSObject_hasEnumerableProperty(ctx, loopProxy, internAtom(vm, "missing", false, false)));
-    assert(vm->fields.exception != NULL && ts->throwStackOverflowCount == 2);
+    assert(vm->fields.exception == (JSCell *)(uintptr_t)3 && ts->throwStackOverflowCount == 2);
     vm->fields.exception = NULL;
     ts->customPrototypeDepth = 0;
 
     ts->forceGetOwnNamesThrow = true;
     assert(propertyNameEnumerator(ctx, loopProxy) == NULL);
-    assert(vm->fields.exception != NULL);
+    assert(vm->fields.exception == (JSCell *)(uintptr_t)1 && ts->throwStackOverflowCount == 2);
     vm->fields.exception = NULL;
     ts->forceGetOwnNamesThrow = false;
 }
