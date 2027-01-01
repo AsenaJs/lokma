@@ -4,7 +4,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 borders=${BORDERS:-$root/jsc/borders}
 wtf=${WTF:-$root/jsc/wtf}
-out=$LOKMA/.cache/tmp/b3-tests${TAG:-}
+out=${OUT:-$LOKMA/.cache/tmp}/b3-tests${TAG:-}
 mkdir -p "$out"
 b3=$root/jsc/b3
 test=$1
