@@ -448,6 +448,19 @@ static void checkRange(void *data, const B3Value *v, uint64_t bits)
 enum { Inputs = 10, MemorySize = 256 };
 static uint64_t runs, undefinedRuns, eventsSeen, stepsBefore, stepsAfter;
 
+static void checkExit(MacroAssembler *jit, const B3StackmapGenerationParams *params, void *data)
+{
+    (void)jit;
+    (void)params;
+    (void)data;
+    abort();
+}
+
+static bool isCheckExit(const B3Value *v)
+{
+    return ((const B3StackmapValue *)v)->generator == checkExit;
+}
+
 static void setInput(B3Run *run, uint8_t *memory)
 {
     *run = (B3Run){ .memory = memory, .size = MemorySize, .immutableFrom = MemorySize, .maxSteps = 20000 };
@@ -467,6 +480,11 @@ static bool judge(B3Procedure *p, void (*change)(B3Procedure *), const char *nam
 {
     static uint8_t memory[Inputs][MemorySize];
     B3Run given[Inputs], before[Inputs];
+    Vector_for(&p->values, i) {
+        B3Value *v = p->values.data[i];
+        if (v && v->kind.opcode == B3_Check)
+            ((B3CheckValue *)v)->generator = checkExit;
+    }
     Text text = { 0 };
     B3Procedure_dump(p, toText, &text);
     for (uint32_t i = 0; i < inputs; i++) {
@@ -483,6 +501,7 @@ static bool judge(B3Procedure *p, void (*change)(B3Procedure *), const char *nam
     change(p);
     for (uint32_t i = 0; i < inputs; i++) {
         B3Run after = given[i];
+        after.isExit = isCheckExit;
         B3Interpreter_run(p, &after);
         runs++;
         eventsSeen += before[i].numEvents;
@@ -897,16 +916,23 @@ static void ranges(void)
     printf("ranges: %llu numbers, %llu ranges were everything; %u failed\n", (unsigned long long)tried, (unsigned long long)tops, failures);
 }
 
-static char *read(const char *name)
+static char *readDump(const char *name)
 {
     FILE *f = fopen(name, "rb");
     if (!f)
         return NULL;
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    rewind(f);
+    long size = fseek(f, 0, SEEK_END) ? -1 : ftell(f);
+    if (size < 0 || fseek(f, 0, SEEK_SET)) {
+        fclose(f);
+        return NULL;
+    }
     char *text = malloc((size_t)size + 1);
-    text[fread(text, 1, (size_t)size, f)] = 0;
+    if (!text || fread(text, 1, (size_t)size, f) != (size_t)size) {
+        free(text);
+        fclose(f);
+        return NULL;
+    }
+    text[size] = 0;
     fclose(f);
     return text;
 }
@@ -914,7 +940,7 @@ static char *read(const char *name)
 /// Each procedure in front of a reduceStrength of the stock `bun`.
 static int replay(const char *name, uint32_t share, uint32_t shares)
 {
-    char *file = read(name), after[128], before[128];
+    char *file = readDump(name), after[128], before[128];
     if (!file)
         return 2;
     const char *at = file;
@@ -945,15 +971,15 @@ static int replay(const char *name, uint32_t share, uint32_t shares)
         Arena_end(&arena);
     }
     free(file);
-    printf("replay: %u procedures, %llu values, %llu left; %llu runs, %u procedures with an undefined one, %llu events, %llu steps before, %llu after, %.1f s; %u failed\n", procedures, (unsigned long long)values,
-        (unsigned long long)left, (unsigned long long)runs, unsupported, (unsigned long long)eventsSeen, (unsigned long long)stepsBefore, (unsigned long long)stepsAfter, seconds, failures);
+    printf("replay: %u procedures, %llu values, %llu left; %llu runs, %llu undefined across %u procedures, %llu events, %llu steps before, %llu after, %.1f s; %u failed\n", procedures, (unsigned long long)values,
+        (unsigned long long)left, (unsigned long long)runs, (unsigned long long)undefinedRuns, unsupported, (unsigned long long)eventsSeen, (unsigned long long)stepsBefore, (unsigned long long)stepsAfter, seconds, failures);
     return !procedures;
 }
 
 /// Milliseconds of the phase alone over all procedures of the dump, the best of `rounds`.
 static int measure(const char *name, uint32_t rounds)
 {
-    char *file = read(name), after[128], before[128];
+    char *file = readDump(name), after[128], before[128];
     double best = INFINITY;
     uint32_t procedures = 0;
     Options.validateGraphAtEachPhase = false;
@@ -967,6 +993,7 @@ static int measure(const char *name, uint32_t rounds)
             Arena arena;
             Arena_begin(&arena);
             B3Procedure *p = B3Reader_read(&arena, &at, &error);
+            B3_check(p, "measure: a procedure is not understood");
             B3Procedure_resetReachability(p);
             struct timespec from, until;
             clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &from);
@@ -1017,7 +1044,7 @@ static void collect(const B3Procedure *p, Numbers *into)
 /// What the stock `bun` made of the same procedure in the same phase.
 static int magic(const char *name)
 {
-    char *file = read(name), after[128], before[128];
+    char *file = readDump(name), after[128], before[128];
     if (!file)
         return 2;
     const char *at = file;
@@ -1075,9 +1102,12 @@ int main(int argc, char **argv)
         blocks();
     else if (!strcmp(what, "ranges"))
         ranges();
-    else if (!strcmp(what, "replay") && argc > 2)
-        bad = replay(argv[2], argc > 3 ? (uint32_t)(argv[3][0] - '0') : 0, argc > 3 ? (uint32_t)(argv[3][2] - '0') : 1);
-    else if (!strcmp(what, "measure") && argc > 2)
+    else if (!strcmp(what, "replay") && argc > 2) {
+        const char *part = argc > 3 ? argv[3] : "0/1";
+        if (strlen(part) != 3 || part[1] != '/' || part[0] < '0' || part[0] >= part[2] || part[2] > '9')
+            return 2;
+        bad = replay(argv[2], part[0] - '0', part[2] - '0');
+    } else if (!strcmp(what, "measure") && argc > 2)
         return measure(argv[2], 10);
     else if (!strcmp(what, "magic") && argc > 2)
         bad = magic(argv[2]);
