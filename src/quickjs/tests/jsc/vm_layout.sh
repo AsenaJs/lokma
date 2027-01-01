@@ -12,7 +12,7 @@ for mode in native wasm; do
     if [ "$mode" = wasm ]; then flags=-DLOKMA_WASM; fi
     limited free gcc -std=gnu2x -D_GNU_SOURCE -DLOKMA_JSVALUE64 -DLOKMA_REGISTERS "$@" $flags \
         -Ijsc/borders -I. -Iengine -Ijsc -Ijsc/runtime -Ijsc/interpreter -Ijsc/bytecode -Ijsc/heap -Ijsc/jit -Ijsc/assembler -Ijsc/llint \
-        -O1 -g1 -fsanitize=address,undefined -fno-sanitize-recover=all tests/jsc/vm_layout.c -o "$out/$mode"
+        -O1 -g1 -fsanitize=address,undefined -fno-sanitize-recover=all tests/jsc/vm_layout.c jsc/runtime/VMAccessors.c -o "$out/$mode"
     limited run "$out/$mode"
     echo "ok    vm_layout $mode"
 done
