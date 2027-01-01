@@ -193,6 +193,121 @@ typedef enum JSParseExportEnum {
     JS_PARSE_EXPORT_DEFAULT,
 } JSParseExportEnum;
 
+/// What the source says and stack code forgets. The parser writes marks as `OP_mark` between two instructions, resolve_variables()
+/// moves them into `marks` of the function and adds the first five. So the code that resolve_labels() reads has none: it guesses the
+/// width of a jump from distances in it. Paired marks of code that is never reached still arrive so what begins also ends, one
+/// inside of the other; JS_MARK_CALL is omitted when dead-code removal drops its call instruction.
+///
+/// Only the generator of registers reads them, so without LOKMA_REGISTERS none is written.
+///
+/// The operand holds the mark in its low 8 bits (js_source_mark) and a value above them (js_source_mark_value).
+typedef enum JSMark {
+    /// From here on a scope is open. The value of these five is its number in `scopes`.
+    JS_MARK_SCOPE_ENTER,
+    /// The end of the block: the scope is closed and not entered again below.
+    JS_MARK_SCOPE_LEAVE,
+    /// A `break` or `continue` jumps out of the scope. The text behind the jump is still inside of it.
+    JS_MARK_SCOPE_LEAVE_JUMP,
+    /// A new turn of `for (let …;;)`: new variables with the values of the old ones, in the same scope. Also before the first turn.
+    JS_MARK_SCOPE_COPY,
+    /// A new turn of `for … in` or `for … of`: new variables without a value, in the same scope. The first one ends what the
+    /// expression behind `in` or `of` sees.
+    JS_MARK_SCOPE_FRESH,
+
+    /// A loop. The value is a JSLoopKind. Behind it in this order, a section reaches to the next mark of the same loop:
+    ///
+    ///     while      TEST, TEST_END, BODY, END
+    ///     do         BODY, TEST, TEST_END, END
+    ///     for        [TEST, TEST_END,] [STEP,] BODY, [STEP,] END. The step stands in front of the body if there is no test
+    ///     for in/of  the expression, TARGET, BODY, STEP, CLOSE, END
+    ///
+    /// `for` has its first expression in front of this mark.
+    JS_MARK_LOOP,
+    JS_MARK_LOOP_TEST,
+    /// Behind the jump that ends the test.
+    JS_MARK_LOOP_TEST_END,
+    JS_MARK_LOOP_BODY,
+    /// The third expression of `for`, the next value of `for … in` and `for … of`.
+    JS_MARK_LOOP_STEP,
+    /// The value lies on the stack and goes into the variable, the target or the pattern.
+    JS_MARK_LOOP_TARGET,
+    /// Where `break` and the last turn meet: drops the undefined value, then closes the iterator.
+    JS_MARK_LOOP_CLOSE,
+    /// Behind the label of `break`, in front of the end of the scope.
+    JS_MARK_LOOP_END,
+
+    /// The value of the `switch` lies on the stack and its scope is open.
+    JS_MARK_SWITCH,
+    /// In front of the `dup` of a `case`, up to its jump.
+    JS_MARK_SWITCH_CASE,
+    /// The statements of the last `case`. Cases with nothing between them have one clause together.
+    JS_MARK_SWITCH_CLAUSE,
+    /// The statements of `default`.
+    JS_MARK_SWITCH_DEFAULT,
+    /// Behind the `drop` of the value, in front of the end of the scope.
+    JS_MARK_SWITCH_END,
+
+    /// A template with a substitution, without a tag. Its first text lies on the stack, also an empty one.
+    JS_MARK_TEMPLATE,
+    /// The next text or value of the template is computed: the `add` behind it, for a value with `to_propkey` in front, is the template's.
+    JS_MARK_TEMPLATE_JOIN,
+    JS_MARK_TEMPLATE_END,
+
+    /// `try`. The value is a sum of JSTryParts.
+    JS_MARK_TRY,
+    /// In front of the label where the thrown value goes to `catch`.
+    JS_MARK_TRY_CATCH,
+    /// Runs `finally` for an error that nobody caught and throws it again.
+    JS_MARK_TRY_RETHROW,
+    /// The part that `gosub` calls, nothing but `ret` without a `finally`.
+    JS_MARK_TRY_FINALLY,
+    JS_MARK_TRY_END,
+
+    /// The callee of a call lies on the stack, what is pushed from here on are the arguments; `super()` pushes its callee first,
+    /// `new` and `super()` push new.target. The value is a JSMarkedCall. The call ends with its own instruction.
+    JS_MARK_CALL,
+
+    /// A pattern. The value is a JSPatternKind.
+    JS_MARK_PATTERN,
+    /// The initializer stands behind its pattern. The next `goto` or `if_true` jumps to it.
+    JS_MARK_PATTERN_INITIALIZER_BEHIND,
+    /// In front of the label of that initializer, up to the `goto` back.
+    JS_MARK_PATTERN_INITIALIZER,
+    JS_MARK_PATTERN_END,
+
+    JS_MARK_COUNT,
+} JSMark;
+
+typedef enum JSLoopKind { JS_LOOP_WHILE, JS_LOOP_DO, JS_LOOP_FOR, JS_LOOP_FOR_IN, JS_LOOP_FOR_OF, JS_LOOP_FOR_AWAIT } JSLoopKind;
+typedef enum JSTryParts { JS_TRY_HAS_CATCH = 1, JS_TRY_HAS_FINALLY = 2 } JSTryParts;
+typedef enum JSPatternKind { JS_PATTERN_OBJECT, JS_PATTERN_ARRAY } JSPatternKind;
+/// The number of arguments in front of the first `...`, and whether there is one. A template with a tag counts its object.
+typedef enum JSMarkedCall { JS_CALL_ARGUMENTS = 0xffff, JS_CALL_HAS_SPREAD = 0x10000 } JSMarkedCall;
+
+static inline JSMark js_source_mark(uint32_t operand)
+{
+    return operand & 0xff;
+}
+
+static inline uint32_t js_source_mark_value(uint32_t operand)
+{
+    return operand >> 8;
+}
+
+#ifdef LOKMA_REGISTERS
+enum { JS_KEEPS_MARKS = true };
+#else
+enum { JS_KEEPS_MARKS = false };
+#endif
+
+enum { JS_MARK_CALL_END_INTERNAL = 0xff };
+
+typedef struct MarkSlot {
+    /// The instruction that the mark stands in front of, in the code that resolve_variables() has written, or the size of that code.
+    uint32_t pos;
+    uint32_t operand;
+} MarkSlot;
+
 typedef struct JSFunctionDef {
     JSContext *ctx;
     struct JSFunctionDef *parent;
@@ -304,6 +419,12 @@ typedef struct JSFunctionDef {
     JumpSlot *jump_slots;
     int jump_size;
     int jump_count;
+
+    /// Sorted by position, filled by resolve_variables().
+    MarkSlot *marks;
+    int mark_count;
+    /// Counted by the parser: as many as there can be.
+    int mark_size;
 
     SourceLocSlot *source_loc_slots;
     int source_loc_size;
@@ -3240,6 +3361,46 @@ static void emit_source_loc(JSParseState *s)
     emit_source_loc_at(s, s->token.line_num, s->token.col_num);
 }
 
+/// The last instruction stays the last one: get_prev_opcode() does not see a mark. Returns where it is.
+static int emit_mark(JSParseState *s, JSMark mark, uint32_t value)
+{
+    DynBuf *bc = &s->cur_func->byte_code;
+    int pos = bc->size;
+
+    if (!JS_KEEPS_MARKS)
+        return pos;
+    s->cur_func->mark_size++;
+    if (!dbuf_claim(bc, 5)) {
+        bc->buf[pos] = OP_mark;
+        put_u32(bc->buf + pos + 1, mark | value << 8);
+        bc->size = pos + 5;
+    }
+    return pos;
+}
+
+static void set_mark_value(JSParseState *s, int pos, uint32_t value)
+{
+    DynBuf *bc = &s->cur_func->byte_code;
+
+    if (JS_KEEPS_MARKS && !dbuf_error(bc))
+        put_u32(bc->buf + pos + 1, bc->buf[pos + 1] | value << 8);
+}
+
+/// Pairs a preceding JS_MARK_CALL in pass 1 so resolve_variables() can drop the call mark if dead-code elimination removes the call instruction.
+static void emit_call_end_mark(JSParseState *s)
+{
+    DynBuf *bc = &s->cur_func->byte_code;
+    int pos = bc->size;
+
+    if (!JS_KEEPS_MARKS)
+        return;
+    if (!dbuf_claim(bc, 5)) {
+        bc->buf[pos] = OP_mark;
+        put_u32(bc->buf + pos + 1, JS_MARK_CALL_END_INTERNAL);
+        bc->size = pos + 5;
+    }
+}
+
 static void emit_op(JSParseState *s, uint8_t val)
 {
     JSFunctionDef *fd = s->cur_func;
@@ -3247,6 +3408,15 @@ static void emit_op(JSParseState *s, uint8_t val)
 
     fd->last_opcode_pos = bc->size;
     dbuf_putc(bc, val);
+}
+
+/// Enters or leaves a scope.
+static void emit_scope_op(JSParseState *s, int op, int scope)
+{
+    if (JS_KEEPS_MARKS)
+        s->cur_func->mark_size++;
+    emit_op(s, op);
+    emit_u16(s, scope);
 }
 
 static void emit_atom(JSParseState *s, JSAtom name)
@@ -3785,8 +3955,7 @@ static int push_scope(JSParseState *s) {
         fd->scopes[scope].in_loop = is_in_loop(fd);
         fd->scopes[scope].using_label_catch = -1;
         fd->scopes[scope].using_label_end = -1;
-        emit_op(s, OP_enter_scope);
-        emit_u16(s, scope);
+        emit_scope_op(s, OP_enter_scope, scope);
         return fd->scope_level = scope;
     }
     return 0;
@@ -3811,18 +3980,18 @@ static void pop_scope(JSParseState *s) {
         /* disable scoped variables */
         JSFunctionDef *fd = s->cur_func;
         int scope = fd->scope_level;
-        emit_op(s, OP_leave_scope);
-        emit_u16(s, scope);
+        emit_scope_op(s, OP_leave_scope, scope);
         fd->scope_level = fd->scopes[scope].parent;
         fd->scope_first = get_first_lexical_var(fd, fd->scope_level);
     }
 }
 
-static void close_scopes(JSParseState *s, int scope, int scope_stop)
+/// Leaves the scopes from `scope` up to `scope_stop`. `turn_op` is for `turn_scope`, whose loop goes on with new variables, all
+/// others are left by a jump.
+static void close_scopes(JSParseState *s, int scope, int scope_stop, int turn_scope, int turn_op)
 {
     while (scope > scope_stop) {
-        emit_op(s, OP_leave_scope);
-        emit_u16(s, scope);
+        emit_scope_op(s, scope == turn_scope ? turn_op : OP_leave_scope_jump, scope);
         scope = s->cur_func->scopes[scope].parent;
     }
 }
@@ -4271,7 +4440,9 @@ static __exception int js_parse_template(JSParseState *s, int call, int *argc)
                 if (depth == 0) {
                     if (s->token.u.str.sep == '`')
                         goto done1;
+                    emit_mark(s, JS_MARK_TEMPLATE, 0);
                 } else {
+                    emit_mark(s, JS_MARK_TEMPLATE_JOIN, 0);
                     emit_op(s, OP_add);
                 }
                 depth++;
@@ -4288,6 +4459,7 @@ static __exception int js_parse_template(JSParseState *s, int call, int *argc)
         if (!call) {
             // ToString now, before the next substitution (ECMA-262 13.2.8.6);
             // OP_add throws on symbols, like ToString
+            emit_mark(s, JS_MARK_TEMPLATE_JOIN, 0);
             emit_op(s, OP_to_propkey);
             emit_op(s, OP_add);
         }
@@ -4312,6 +4484,8 @@ static __exception int js_parse_template(JSParseState *s, int call, int *argc)
         if (seal_template_obj(ctx, raw_array) || seal_template_obj(ctx, template_object))
             return -1;
         *argc = depth + 1;
+    } else {
+        emit_mark(s, JS_MARK_TEMPLATE_END, 0);
     }
  done1:
     return next_token(s);
@@ -6279,7 +6453,9 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
     label_parse = new_label(s);
     label_assign = new_label(s);
 
+    emit_mark(s, JS_MARK_PATTERN, s->token.val == '[' ? JS_PATTERN_ARRAY : JS_PATTERN_OBJECT);
     start_addr = s->cur_func->byte_code.size;
+    emit_mark(s, JS_MARK_PATTERN_INITIALIZER_BEHIND, 0);
     if (hasval) {
         /* consume value from the stack */
         emit_op(s, OP_dup);
@@ -6697,6 +6873,7 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
         label_done = emit_goto(s, OP_goto, -1);
         if (next_token(s))
             return -1;
+        emit_mark(s, JS_MARK_PATTERN_INITIALIZER, 0);
         emit_label(s, label_parse);
         if (hasval)
             emit_op(s, OP_drop);
@@ -6728,6 +6905,7 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
             s->cur_func->label_slots[label_parse].ref_count--;
         has_initializer = false;
     }
+    emit_mark(s, JS_MARK_PATTERN_END, 0);
     return has_initializer;
 
  prop_error:
@@ -7004,10 +7182,12 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             if (s->token.val != '(') {
                 /* new operator on an object */
                 emit_source_loc_at(s, new_line_num, new_col_num);
+                emit_mark(s, JS_MARK_CALL, 0);
                 emit_op(s, OP_dup);
                 emit_source_range(s, start_ptr, s->last_ptr);
                 emit_op(s, OP_call_constructor);
                 emit_u16(s, 0);
+                emit_call_end_mark(s);
             } else {
                 accept_lparen = true;
                 call_type = FUNC_CALL_NEW;
@@ -7266,6 +7446,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 opcode = OP_invalid;
             }
 
+            int marked = emit_mark(s, JS_MARK_CALL, 0);
             if (call_type == FUNC_CALL_TEMPLATE) {
                 if (js_parse_template(s, 1, &arg_count))
                     return -1;
@@ -7303,6 +7484,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                     return -1;
             }
             if (s->token.val == TOK_ELLIPSIS) {
+                set_mark_value(s, marked, arg_count | JS_CALL_HAS_SPREAD);
                 emit_op(s, OP_array_from);
                 emit_u16(s, arg_count);
                 emit_op(s, OP_push_i32);
@@ -7352,16 +7534,19 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                     emit_op(s, OP_perm3);
                     emit_op(s, OP_apply);
                     emit_u16(s, call_type == FUNC_CALL_NEW);
+                    emit_call_end_mark(s);
                     break;
                 case OP_eval:
                     emit_op(s, OP_apply_eval);
                     emit_u16(s, fd->scope_level);
+                    emit_call_end_mark(s);
                     fd->has_eval_call = true;
                     break;
                 default:
                     if (call_type == FUNC_CALL_SUPER_CTOR) {
                         emit_op(s, OP_apply);
                         emit_u16(s, 1);
+                        emit_call_end_mark(s);
                         /* set the 'this' value */
                         emit_op(s, OP_dup);
                         emit_op(s, OP_scope_put_var_init);
@@ -7374,12 +7559,14 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                         emit_op(s, OP_perm3);
                         emit_op(s, OP_apply);
                         emit_u16(s, 1);
+                        emit_call_end_mark(s);
                     } else {
                         /* func array -> func undef array */
                         emit_op(s, OP_undefined);
                         emit_op(s, OP_swap);
                         emit_op(s, OP_apply);
                         emit_u16(s, 0);
+                        emit_call_end_mark(s);
                     }
                     break;
                 }
@@ -7387,6 +7574,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 if (next_token(s))
                     return -1;
             emit_func_call:
+                set_mark_value(s, marked, arg_count);
                 if (call_type == FUNC_CALL_NEW)
                     emit_source_loc_at(s, new_line_num, new_col_num);
                 emit_source_loc_at(s, line_num, col_num);
@@ -7398,17 +7586,20 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 case OP_scope_get_ref:
                     emit_op(s, OP_call_method);
                     emit_u16(s, arg_count);
+                    emit_call_end_mark(s);
                     break;
                 case OP_eval:
                     emit_op(s, OP_eval);
                     emit_u16(s, arg_count);
                     emit_u16(s, fd->scope_level);
+                    emit_call_end_mark(s);
                     fd->has_eval_call = true;
                     break;
                 default:
                     if (call_type == FUNC_CALL_SUPER_CTOR) {
                         emit_op(s, OP_call_constructor);
                         emit_u16(s, arg_count);
+                        emit_call_end_mark(s);
 
                         /* set the 'this' value */
                         emit_op(s, OP_dup);
@@ -7420,9 +7611,11 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                     } else if (call_type == FUNC_CALL_NEW) {
                         emit_op(s, OP_call_constructor);
                         emit_u16(s, arg_count);
+                        emit_call_end_mark(s);
                     } else {
                         emit_op(s, OP_call);
                         emit_u16(s, arg_count);
+                        emit_call_end_mark(s);
                     }
                     break;
                 }
@@ -8545,12 +8738,11 @@ static __exception int emit_break(JSParseState *s, JSAtom name, int is_cont)
     scope_level = s->cur_func->scope_level;
     top = s->cur_func->top_break;
     while (top != NULL) {
-        close_scopes(s, scope_level, top->scope_level);
+        bool goes_on = is_cont && top->label_cont != -1 && (name == JS_ATOM_NULL || top->label_name == name);
+        close_scopes(s, scope_level, top->scope_level, goes_on ? top->cont_scope_level : -1, OP_leave_scope_fresh);
         scope_level = top->scope_level;
-        if (is_cont &&
-            top->label_cont != -1 &&
-            (name == JS_ATOM_NULL || top->label_name == name)) {
-            close_scopes(s, scope_level, top->cont_scope_level);
+        if (goes_on) {
+            close_scopes(s, scope_level, top->cont_scope_level, scope_level, OP_leave_scope_copy);
             emit_goto(s, OP_goto, top->label_cont);
             return 0;
         }
@@ -9030,9 +9222,11 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
                      label_name, label_break, label_cont, 1);
     break_entry.scope_level = block_scope_level;
 
+    int loop = emit_mark(s, JS_MARK_LOOP, JS_LOOP_FOR_IN);
     label_expr = emit_goto(s, OP_goto, -1);
 
     pos_next = s->cur_func->byte_code.size;
+    emit_mark(s, JS_MARK_LOOP_TARGET, 0);
     emit_label(s, label_next);
 
     tok = s->token.val;
@@ -9209,9 +9403,11 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
         if (js_parse_expr(s))
             return -1;
     }
+    if (is_for_of)
+        set_mark_value(s, loop, is_async ? JS_LOOP_FOR_AWAIT : JS_LOOP_FOR_OF);
     /* close the scope after having evaluated the expression so that
        the TDZ values are in the closures */
-    close_scopes(s, s->cur_func->scope_level, block_scope_level);
+    close_scopes(s, fd->scope_level, block_scope_level, fd->scope_level, OP_leave_scope_fresh);
     end_ptr = s->last_ptr;
     if (is_for_of) {
         /* set has_iterator after the iterable expression is parsed so
@@ -9266,6 +9462,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
         fd->last_source_loc = (JSSourceLoc){ 0 };
     }
 
+    emit_mark(s, JS_MARK_LOOP_BODY, 0);
     emit_label(s, label_body);
     {
         bool scope_has_using = fd->scopes[fd->scope_level].has_using;
@@ -9311,8 +9508,9 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
         }
     }
 
-    close_scopes(s, s->cur_func->scope_level, block_scope_level);
+    close_scopes(s, fd->scope_level, block_scope_level, fd->scope_level, OP_leave_scope_fresh);
 
+    emit_mark(s, JS_MARK_LOOP_STEP, 0);
     emit_label(s, label_cont);
     if (is_for_of) {
         emit_source_loc_again(s, of_loc);
@@ -9346,6 +9544,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
     }
     /* on stack: enum_rec / enum_obj value bool */
     emit_goto(s, OP_if_false, label_next);
+    emit_mark(s, JS_MARK_LOOP_CLOSE, 0);
     /* drop the undefined value from for_xx_next */
     emit_op(s, OP_drop);
 
@@ -9363,6 +9562,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
     } else {
         emit_op(s, OP_drop);
     }
+    emit_mark(s, JS_MARK_LOOP_END, 0);
     pop_break_entry(s->cur_func);
     pop_scope(s);
     return 0;
@@ -9572,10 +9772,14 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
 
             set_eval_ret_undefined(s);
 
+            emit_mark(s, JS_MARK_LOOP, JS_LOOP_WHILE);
+            emit_mark(s, JS_MARK_LOOP_TEST, 0);
             emit_label(s, label_cont);
             if (js_parse_expr_paren(s))
                 goto fail;
             emit_goto(s, OP_if_false, label_break);
+            emit_mark(s, JS_MARK_LOOP_TEST_END, 0);
+            emit_mark(s, JS_MARK_LOOP_BODY, 0);
 
             int body = js_count_block(s, s->token.ptr, JS_COUNTED_BLOCK);
             if (js_parse_statement(s))
@@ -9584,6 +9788,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             emit_goto(s, OP_goto, label_cont);
 
             emit_label(s, label_break);
+            emit_mark(s, JS_MARK_LOOP_END, 0);
 
             pop_break_entry(s->cur_func);
         }
@@ -9603,6 +9808,8 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             if (next_token(s))
                 goto fail;
 
+            emit_mark(s, JS_MARK_LOOP, JS_LOOP_DO);
+            emit_mark(s, JS_MARK_LOOP_BODY, 0);
             emit_label(s, label1);
 
             set_eval_ret_undefined(s);
@@ -9612,6 +9819,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                 goto fail;
             js_count_end(s, body, s->last_ptr);
 
+            emit_mark(s, JS_MARK_LOOP_TEST, 0);
             emit_label(s, label_cont);
             int condition = js_count_block(s, s->last_ptr, JS_COUNTED_BLOCK);
             if (js_parse_expect(s, TOK_WHILE))
@@ -9625,8 +9833,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             }
             emit_goto(s, OP_if_true, label1);
             js_count_end(s, condition, s->last_ptr);
+            emit_mark(s, JS_MARK_LOOP_TEST_END, 0);
 
             emit_label(s, label_break);
+            emit_mark(s, JS_MARK_LOOP_END, 0);
 
             pop_break_entry(s->cur_func);
         }
@@ -9739,7 +9949,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
 
             for_init_done:
                 /* close the closures before the first iteration */
-                close_scopes(s, s->cur_func->scope_level, block_scope_level);
+                close_scopes(s, for_scope_level, block_scope_level, for_scope_level, OP_leave_scope_copy);
             }
             if (js_parse_expect(s, ';'))
                 goto fail;
@@ -9758,15 +9968,18 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                 break_entry.drop_count = 1; /* catch_offset from OP_catch */
             }
 
+            emit_mark(s, JS_MARK_LOOP, JS_LOOP_FOR);
             /* test expression */
             if (s->token.val == ';') {
                 /* no test expression */
                 label_test = label_body;
             } else {
+                emit_mark(s, JS_MARK_LOOP_TEST, 0);
                 emit_label(s, label_test);
                 if (js_parse_expr(s))
                     goto fail;
                 emit_goto(s, OP_if_false, label_break);
+                emit_mark(s, JS_MARK_LOOP_TEST_END, 0);
             }
             if (js_parse_expect(s, ';'))
                 goto fail;
@@ -9780,6 +9993,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                 emit_goto(s, OP_goto, label_body);
 
                 pos_cont = s->cur_func->byte_code.size;
+                emit_mark(s, JS_MARK_LOOP_STEP, 0);
                 emit_label(s, label_cont);
                 if (js_parse_expr(s))
                     goto fail;
@@ -9791,6 +10005,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                 goto fail;
 
             pos_body = s->cur_func->byte_code.size;
+            emit_mark(s, JS_MARK_LOOP_BODY, 0);
             emit_label(s, label_body);
             int body = js_count_block(s, s->token.ptr, JS_COUNTED_BLOCK);
             if (js_parse_statement(s))
@@ -9798,7 +10013,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             js_count_end(s, body, s->last_ptr);
 
             /* close the closures before the next iteration */
-            close_scopes(s, s->cur_func->scope_level, block_scope_level);
+            close_scopes(s, for_scope_level, block_scope_level, for_scope_level, OP_leave_scope_copy);
 
             if (label_test != label_body && label_cont != label_test) {
                 /* move the increment code here */
@@ -9825,6 +10040,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             }
 
             emit_label(s, label_break);
+            emit_mark(s, JS_MARK_LOOP_END, 0);
 
             pop_break_entry(s->cur_func);
 
@@ -9889,6 +10105,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                 goto fail;
 
             push_scope(s);
+            emit_mark(s, JS_MARK_SWITCH, 0);
             label_break = new_label(s);
             push_break_entry(s->cur_func, &break_entry,
                              label_name, label_break, -1, 1);
@@ -9920,6 +10137,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                         /* parse a sequence of case clauses */
                         if (next_token(s))
                             goto fail;
+                        emit_mark(s, JS_MARK_SWITCH_CASE, 0);
                         emit_op(s, OP_dup);
                         if (js_parse_expr(s))
                             goto fail;
@@ -9930,6 +10148,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                             label1 = emit_goto(s, OP_if_true, label1);
                         } else {
                             label_case = emit_goto(s, OP_if_false, -1);
+                            emit_mark(s, JS_MARK_SWITCH_CLAUSE, 0);
                             emit_label(s, label1);
                             clause = js_count_block(s, clause_start, JS_COUNTED_BLOCK);
                             break;
@@ -9954,6 +10173,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                        because it would clobber label 0 address, preventing
                        proper optimizer operation.
                      */
+                    emit_mark(s, JS_MARK_SWITCH_DEFAULT, 0);
                     emit_op(s, OP_label);
                     emit_u32(s, 0);
                     default_label_pos = s->cur_func->byte_code.size - 4;
@@ -10012,6 +10232,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             }
             emit_label(s, label_break);
             emit_op(s, OP_drop); /* drop the switch expression */
+            emit_mark(s, JS_MARK_SWITCH_END, 0);
 
             pop_break_entry(s->cur_func);
             pop_scope(s);
@@ -10032,6 +10253,8 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             label_finally = new_label(s);
             label_end = new_label(s);
 
+            int marked = emit_mark(s, JS_MARK_TRY, 0);
+            int parts = 0;
             emit_goto(s, OP_catch, label_catch);
 
             push_break_entry(s->cur_func, &block_env,
@@ -10059,6 +10282,8 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                 if (next_token(s))
                     goto fail;
 
+                parts |= JS_TRY_HAS_CATCH;
+                emit_mark(s, JS_MARK_TRY_CATCH, 0);
                 emit_label(s, label_catch);
                 push_scope(s);  /* catch variable */
 
@@ -10122,6 +10347,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                 }
                 /* catch exceptions thrown in the catch block to execute the
                  * finally clause and rethrow the exception */
+                emit_mark(s, JS_MARK_TRY_RETHROW, 0);
                 emit_label(s, label_catch2);
                 emit_op(s, OP_keep_thrown);
                 /* catch value is at TOS, no need to push undefined */
@@ -10131,6 +10357,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             } else if (s->token.val == TOK_FINALLY) {
                 /* finally without catch : execute the finally clause
                  * and rethrow the exception */
+                emit_mark(s, JS_MARK_TRY_RETHROW, 0);
                 emit_label(s, label_catch);
                 emit_op(s, OP_keep_thrown);
                 /* catch value is at TOS, no need to push undefined */
@@ -10140,8 +10367,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                 js_parse_error(s, "expecting catch or finally");
                 goto fail;
             }
+            emit_mark(s, JS_MARK_TRY_FINALLY, 0);
             emit_label(s, label_finally);
             if (s->token.val == TOK_FINALLY) {
+                parts |= JS_TRY_HAS_FINALLY;
                 int saved_eval_ret_idx = 0; /* avoid warning */
                 const uint8_t *finally_start = s->last_ptr;
 
@@ -10180,6 +10409,8 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             }
             emit_op(s, OP_ret);
             emit_label(s, label_end);
+            emit_mark(s, JS_MARK_TRY_END, 0);
+            set_mark_value(s, marked, parts);
         }
         break;
     case ';':
